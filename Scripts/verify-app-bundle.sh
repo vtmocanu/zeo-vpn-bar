@@ -1,7 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-app="${1:?usage: verify-app-bundle.sh /path/to/ZeoVPNBar.app}"
+signature_mode='unsigned'
+expected_team_id=''
+if [[ "${1:-}" == '--signed' ]]; then
+    [[ "$#" -eq 3 ]] || {
+        printf '%s\n' 'usage: verify-app-bundle.sh --signed TEAMID /path/to/ZeoVPNBar.app' >&2
+        exit 2
+    }
+    signature_mode='signed'
+    expected_team_id="$2"
+    app="$3"
+else
+    app="${1:?usage: verify-app-bundle.sh /path/to/ZeoVPNBar.app}"
+fi
+
 app_id='io.github.vtmocanu.zeo-vpn-bar'
 helper_id='io.github.vtmocanu.zeo-vpn-bar.helper'
 app_info="$app/Contents/Info.plist"
@@ -21,6 +34,10 @@ fail() {
     printf 'bundle verification failed: %s\n' "$1" >&2
     exit 1
 }
+
+if [[ "$signature_mode" == 'signed' && ! "$expected_team_id" =~ ^[A-Z0-9]{10}$ ]]; then
+    fail 'signed verification requires a canonical Team ID'
+fi
 
 plist_value() {
     /usr/libexec/PlistBuddy -c "Print :$1" "$2" 2>/dev/null
@@ -106,11 +123,16 @@ fi
 
 require_universal "$app_executable"
 require_universal "$helper"
-require_unsigned_or_adhoc "$app_executable"
-require_unsigned_or_adhoc "$helper"
+if [[ "$signature_mode" == 'unsigned' ]]; then
+    require_unsigned_or_adhoc "$app_executable"
+    require_unsigned_or_adhoc "$helper"
+fi
 
 app_requirement="$(plist_value ZeoVPNAuthorizedHelperRequirement "$app_info")"
 app_team_id="$(validate_requirement "$app_requirement" "$helper_id" 'app helper requirement')"
+if [[ "$signature_mode" == 'signed' && "$app_team_id" != "$expected_team_id" ]]; then
+    fail 'embedded requirement Team ID differs from the code signature Team ID'
+fi
 
 helper_requirement=''
 for arch in arm64 x86_64; do
@@ -131,7 +153,8 @@ for entitlement in "${forbidden_entitlements[@]}"; do
     [[ "$helper_requirement" == *"! entitlement[\"$entitlement\"] exists"* ]] || fail "helper requirement omits $entitlement"
 done
 
-if otool -L "$app_executable" "$helper" | grep -F 'ServiceManagement.framework' >/dev/null; then
+if [[ "$signature_mode" == 'unsigned' ]] \
+    && otool -L "$app_executable" "$helper" | grep -F 'ServiceManagement.framework' >/dev/null; then
     fail 'unsigned products link live daemon registration APIs'
 fi
 

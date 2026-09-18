@@ -38,7 +38,11 @@ jobs:
           persist-credentials: false
       - name: Verify Integration build settings
         run: Scripts/verify-integration-build-settings.sh
+      - name: Test signed verifier entitlement controls
+        run: Scripts/test-signed-artifact-verifier.sh
       - name: Build unsigned universal app
         run: Scripts/build-unsigned-app.sh
+      - name: Test bundle requirement controls
+        run: Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
       - name: Verify app bundle
         run: Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app

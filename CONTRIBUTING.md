@@ -22,6 +22,7 @@ The committed Xcode project, not a SwiftPM executable, assembles the application
 
 ```bash
 Scripts/build-unsigned-app.sh
+Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
@@ -43,8 +44,10 @@ Run these commands from the repository root after staging the intended files:
 swift build
 swift test
 Scripts/build-unsigned-app.sh
+Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 Scripts/verify-integration-build-settings.sh
+Scripts/test-signed-artifact-verifier.sh
 Scripts/check-public-content.sh
 gitleaks git --staged --no-banner --redact
 ```

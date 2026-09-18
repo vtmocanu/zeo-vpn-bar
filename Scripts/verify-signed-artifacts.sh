@@ -1,8 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 
-app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
-helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+forbidden_entitlements=(
+    com.apple.security.get-task-allow
+    com.apple.security.cs.disable-library-validation
+    com.apple.security.cs.allow-dyld-environment-variables
+    com.apple.security.cs.allow-unsigned-executable-memory
+    com.apple.security.cs.disable-executable-page-protection
+    com.apple.security.cs.allow-jit
+)
 
 fail() {
     printf 'signed-artifact verification failed: %s\n' "$1" >&2
@@ -25,28 +32,44 @@ team_identifier() {
     return 0
 }
 
-verify_effective_entitlements() {
-    local binary="$1"
-    local entitlements
-    entitlements="$(codesign -d --entitlements - "$binary" 2>/dev/null)"
+verify_entitlements_data() {
+    local label="$1"
+    local entitlements="$2"
+    local entitlement
+    local key_path
+
     if [[ -z "$entitlements" ]]; then
         return 0
     fi
     printf '%s' "$entitlements" | plutil -lint - >/dev/null
 
-    for entitlement in \
-        com.apple.security.get-task-allow \
-        com.apple.security.cs.disable-library-validation \
-        com.apple.security.cs.allow-dyld-environment-variables \
-        com.apple.security.cs.allow-unsigned-executable-memory \
-        com.apple.security.cs.disable-executable-page-protection \
-        com.apple.security.cs.allow-jit; do
+    for entitlement in "${forbidden_entitlements[@]}"; do
+        key_path="${entitlement//./\.}"
         if printf '%s' "$entitlements" \
-            | plutil -extract "$entitlement" raw -o - - >/dev/null 2>&1; then
-            fail "$binary contains forbidden entitlement $entitlement"
+            | plutil -extract "$key_path" raw -o - - >/dev/null 2>&1; then
+            fail "$label contains forbidden entitlement $entitlement"
         fi
     done
 }
+
+verify_effective_entitlements() {
+    local binary="$1"
+    local entitlements
+    entitlements="$(codesign -d --entitlements - "$binary" 2>/dev/null)"
+    verify_entitlements_data "$binary" "$entitlements"
+}
+
+if [[ "${1:-}" == '--check-entitlements-plist' ]]; then
+    fixture="${2:?usage: verify-signed-artifacts.sh --check-entitlements-plist FILE}"
+    [[ "$#" -eq 2 ]] || fail 'entitlement fixture mode accepts exactly one file'
+    fixture_data="$(plutil -convert xml1 -o - -- "$fixture")"
+    verify_entitlements_data "$fixture" "$fixture_data"
+    printf '%s\n' 'Entitlement fixture verification passed.'
+    exit 0
+fi
+
+app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
+helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 
 [[ -d "$app" ]] || fail 'app bundle is missing'
 [[ -x "$helper" ]] || fail 'embedded helper is missing'
@@ -67,6 +90,7 @@ helper_team="$(team_identifier "$helper_details")"
 [[ "$app_team" =~ ^[A-Z0-9]{10}$ ]] || fail 'app Team ID is missing or invalid'
 [[ "$helper_team" == "$app_team" ]] || fail 'app and helper Team IDs differ'
 
+"$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
 verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
-printf '%s\n' 'Signed-artifact flags and entitlements verification passed.'
+printf '%s\n' 'Signed-artifact requirements, flags, and entitlements verification passed.'
