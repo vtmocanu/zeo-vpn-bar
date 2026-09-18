@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** Ready
+- **Status:** In Progress (M1 complete)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -361,7 +361,7 @@ Sources:
 
 | ID | Milestone | Dependencies | Primary files | Validation |
 |---|---|---|---|---|
-| M1 | [ ] Establish canonical production targets, preflight, and shared contracts | None | `Package.swift`, committed Xcode project, `App/**`, `Configurations/**`, `Resources/**`, `Scripts/verify-app-bundle.sh`, `Sources/VPNCore/**`, `Sources/PrivilegedIPC/**`, `.github/workflows/test.yml`, `CONTRIBUTING.md`, `.claude/agent-team.md` | SwiftPM tests pass; unsigned universal app and helper binaries build; bundle layout is inspected; exact endpoint, credential-slot, wire-envelope, operation-protocol, and target ownership contracts compile; contributor/team gates include the canonical Xcode build; unavailable signing identity and unknown test-account availability are recorded |
+| M1 | [x] Establish canonical production targets, preflight, and shared contracts | None | `Package.swift`, committed Xcode project, `App/**`, `Configurations/**`, `Resources/**`, `Scripts/verify-app-bundle.sh`, `Sources/VPNCore/**`, `Sources/PrivilegedIPC/**`, `.github/workflows/test.yml`, `CONTRIBUTING.md`, `.claude/agent-team.md` | SwiftPM tests pass; unsigned universal app and helper binaries build; bundle layout is inspected; exact endpoint, credential-slot, wire-envelope, operation-protocol, and target ownership contracts compile; contributor/team gates include the canonical Xcode build; unavailable signing identity and unknown test-account availability are recorded |
 
 M1 creates every package target, test target, project reference, shared protocol, and integration seam needed by later milestones. It precreates `ProfileStore`, `CredentialStore`, `PrivilegedIPCCodec`, `HelperClient`, `ZeoVPNHelperCore`, `VPNRuntime`, and `ZeoVPNBarUI` plus corresponding test targets, while freezing production behavior only in `VPNCore` and `PrivilegedIPC`. Exact reserved paths include `Sources/PrivilegedIPCCodec/**`, `Sources/HelperClient/**`, `Tests/PrivilegedIPCCodecTests/**`, and `Tests/HelperClientTests/**`. Later milestones may not edit `Package.swift`, Xcode project files, signing configuration, or M1-frozen contracts without stopping for coordination.
 
