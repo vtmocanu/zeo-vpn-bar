@@ -1,0 +1,26 @@
+# IDEs
+.cursor
+.vscode
+# Python
+__pycache__/
+*.py[cod]
+# Env files
+.env
+# Devbox
+.devbox/
+# Task remote-include cache
+.task/
+# Claude
+**/.claude/agent-team-tasks/
+**/.claude/scheduled_tasks.lock
+**/.claude/skill-stats.json
+**/.claude/worktrees/
+# Machine-local project instructions, stored outside this public repository.
+CLAUDE.local.md
+# macOS
+.DS_Store
+# Swift
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
