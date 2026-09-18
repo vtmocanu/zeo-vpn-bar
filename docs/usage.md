@@ -1,11 +1,14 @@
 # Usage
 
-Version 0.0.1 is an application scaffold. Launch it with:
+Build and launch the current application skeleton with:
 
 ```bash
-swift run ZeoVPNBar
+Scripts/build-unsigned-app.sh
+open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-A shield icon appears in the macOS menu bar. The initial menu displays the version and a Quit action.
+A shield icon appears in the macOS menu bar. The menu displays the application version, an explicit backend-not-installed message, and a Quit action.
 
-Connection controls, profile editing, concurrent tunnel management, status reporting, and notifications are not implemented yet.
+The embedded helper is a nonfunctional product skeleton. Unsigned and ad hoc builds do not register it or create a live XPC connection.
+
+Connection controls, profile editing and persistence, credential storage, concurrent tunnel management, status reporting, and notifications are not implemented yet.

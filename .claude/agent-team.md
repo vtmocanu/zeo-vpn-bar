@@ -23,8 +23,8 @@ has ONE implicit team; there is nothing to create or delete.
 
 Default flow for a typical task. The authoritative task graph is `SKILL.md`
 Mode 3 Step 2; this is a summary of it, never a second copy to maintain.
-1. Spawn coder with the full task context. The coder runs ``swift build` and `swift test``
-   before reporting done. ONE coder per file-disjoint unit. Most tasks are
+1. Spawn coder with the full task context. The coder runs the complete quality
+   gate below before reporting done. ONE coder per file-disjoint unit. Most tasks are
    one unit; the count comes from the split, not from this list.
 2. As each unit reports done, spawn reviewer + auditor IN PARALLEL on THAT
    unit's diff + report. Do not hold them for the other units: a validator
@@ -315,9 +315,13 @@ forever.
 - lint: none (gap)
 - typecheck: `swift build` (repo root; CI: GitHub-hosted `macos-latest`, default Swift toolchain, no services)
 - test: `swift test` (repo root; Swift Testing; same CI environment)
+- product build: `Scripts/build-unsigned-app.sh` (repo root; universal `arm64` and `x86_64` Development app and helper)
+- bundle contract: `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` (repo root; CI and local)
+- public-content scan: `Scripts/check-public-content.sh` (repo root; staged tracked content)
 - dead code: none (gap)
 - coverage: none (gap)
 - security scan: `gitleaks git --staged --no-banner --redact` (local only; not CI)
+- signed integration: blocked until an Apple Development identity and dedicated approval-capable macOS test account exist; never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: none currently
 
@@ -326,5 +330,5 @@ forever.
 - Release flow: none (gap); an initial tag exists, but no release workflow or release guide
 - Spec dir: `prds/`; supporting design docs are `docs/architecture.md` and `docs/prd-plan.md`
 - Authoring rules: `CONTRIBUTING.md`; no committed root `CLAUDE.md`
-- CI: GitHub Actions, `.github/workflows/test.yml`, GitHub-hosted `macos-latest`
+- CI: GitHub Actions, `.github/workflows/test.yml`, parallel SwiftPM and unsigned universal Xcode bundle jobs on GitHub-hosted `macos-latest`
 - Slash commands the orchestrator may invoke between delegations: `/prd-create`, `/prd-start`, `/prd-update-progress`, `/prd-update-decisions`, `/prd-done`, `/code-review`, `/security-review`, `/simplify`

@@ -1,0 +1,461 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000000000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* main.swift */; };
+		B10000000000000000000002 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* main.swift */; };
+		B10000000000000000000003 /* io.github.vtmocanu.zeo-vpn-bar.helper in Embed Privileged Helper */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000B /* io.github.vtmocanu.zeo-vpn-bar.helper */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B10000000000000000000004 /* io.github.vtmocanu.zeo-vpn-bar.helper.plist in Embed LaunchDaemon Plist */ = {isa = PBXBuildFile; fileRef = A10000000000000000000005 /* io.github.vtmocanu.zeo-vpn-bar.helper.plist */; };
+		B10000000000000000000005 /* ZeoVPNBarUI in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000001 /* ZeoVPNBarUI */; };
+		B10000000000000000000006 /* ZeoVPNHelperCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000002 /* ZeoVPNHelperCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D10000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T10000000000000000000002;
+			remoteInfo = ZeoVPNHelperDaemon;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C10000000000000000000001 /* Embed Privileged Helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 7;
+			files = (
+				B10000000000000000000003 /* io.github.vtmocanu.zeo-vpn-bar.helper in Embed Privileged Helper */,
+			);
+			name = "Embed Privileged Helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000002 /* Embed LaunchDaemon Plist */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchDaemons;
+			dstSubfolderSpec = 1;
+			files = (
+				B10000000000000000000004 /* io.github.vtmocanu.zeo-vpn-bar.helper.plist in Embed LaunchDaemon Plist */,
+			);
+			name = "Embed LaunchDaemon Plist";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A10000000000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A10000000000000000000002 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A10000000000000000000003 /* ZeoVPNBarApp-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ZeoVPNBarApp-Info.plist"; sourceTree = "<group>"; };
+		A10000000000000000000004 /* ZeoVPNHelperDaemon-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ZeoVPNHelperDaemon-Info.plist"; sourceTree = "<group>"; };
+		A10000000000000000000005 /* io.github.vtmocanu.zeo-vpn-bar.helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "io.github.vtmocanu.zeo-vpn-bar.helper.plist"; sourceTree = "<group>"; };
+		A1000000000000000000000D /* ZeoVPNBarApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZeoVPNBarApp.entitlements; sourceTree = "<group>"; };
+		A1000000000000000000000E /* ZeoVPNHelperDaemon.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ZeoVPNHelperDaemon.entitlements; sourceTree = "<group>"; };
+		A10000000000000000000006 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		A10000000000000000000007 /* Development.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Development.xcconfig; sourceTree = "<group>"; };
+		A10000000000000000000008 /* Integration.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Integration.xcconfig; sourceTree = "<group>"; };
+		A10000000000000000000009 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
+		A1000000000000000000000A /* LocalSigning.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = LocalSigning.xcconfig.example; sourceTree = "<group>"; };
+		A1000000000000000000000B /* io.github.vtmocanu.zeo-vpn-bar.helper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "io.github.vtmocanu.zeo-vpn-bar.helper"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000000C /* ZeoVPNBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ZeoVPNBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		P10000000000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000005 /* ZeoVPNBarUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		P10000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000006 /* ZeoVPNHelperCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G10000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000000000000000000002 /* App */,
+				G10000000000000000000005 /* Resources */,
+				G10000000000000000000006 /* Configurations */,
+				G10000000000000000000007 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000000000000000000002 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				G10000000000000000000003 /* ZeoVPNBarApp */,
+				G10000000000000000000004 /* ZeoVPNHelperDaemon */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000003 /* ZeoVPNBarApp */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000001 /* main.swift */,
+			);
+			path = ZeoVPNBarApp;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000004 /* ZeoVPNHelperDaemon */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000002 /* main.swift */,
+			);
+			path = ZeoVPNHelperDaemon;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000005 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000003 /* ZeoVPNBarApp-Info.plist */,
+				A10000000000000000000004 /* ZeoVPNHelperDaemon-Info.plist */,
+				A10000000000000000000005 /* io.github.vtmocanu.zeo-vpn-bar.helper.plist */,
+				A1000000000000000000000D /* ZeoVPNBarApp.entitlements */,
+				A1000000000000000000000E /* ZeoVPNHelperDaemon.entitlements */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000006 /* Configurations */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000006 /* Base.xcconfig */,
+				A10000000000000000000007 /* Development.xcconfig */,
+				A10000000000000000000008 /* Integration.xcconfig */,
+				A10000000000000000000009 /* Release.xcconfig */,
+				A1000000000000000000000A /* LocalSigning.xcconfig.example */,
+			);
+			path = Configurations;
+			sourceTree = "<group>";
+		};
+		G10000000000000000000007 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1000000000000000000000C /* ZeoVPNBar.app */,
+				A1000000000000000000000B /* io.github.vtmocanu.zeo-vpn-bar.helper */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000000000000000000001 /* ZeoVPNBarApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000000000000000000002 /* Build configuration list for PBXNativeTarget "ZeoVPNBarApp" */;
+			buildPhases = (
+				P10000000000000000000003 /* Sources */,
+				P10000000000000000000001 /* Frameworks */,
+				C10000000000000000000001 /* Embed Privileged Helper */,
+				C10000000000000000000002 /* Embed LaunchDaemon Plist */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D10000000000000000000002 /* PBXTargetDependency */,
+			);
+			name = ZeoVPNBarApp;
+			packageProductDependencies = (
+				F10000000000000000000001 /* ZeoVPNBarUI */,
+			);
+			productName = ZeoVPNBar;
+			productReference = A1000000000000000000000C /* ZeoVPNBar.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T10000000000000000000002 /* ZeoVPNHelperDaemon */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000000000000000000003 /* Build configuration list for PBXNativeTarget "ZeoVPNHelperDaemon" */;
+			buildPhases = (
+				P10000000000000000000005 /* Validate Signing Configuration */,
+				P10000000000000000000004 /* Sources */,
+				P10000000000000000000002 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ZeoVPNHelperDaemon;
+			packageProductDependencies = (
+				F10000000000000000000002 /* ZeoVPNHelperCore */,
+			);
+			productName = "io.github.vtmocanu.zeo-vpn-bar.helper";
+			productReference = A1000000000000000000000B /* io.github.vtmocanu.zeo-vpn-bar.helper */;
+			productType = "com.apple.product-type.tool";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					T10000000000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					T10000000000000000000002 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = L10000000000000000000001 /* Build configuration list for PBXProject "ZeoVPNBar" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G10000000000000000000001;
+			packageReferences = (
+				K10000000000000000000001 /* XCLocalSwiftPackageReference "." */,
+			);
+			productRefGroup = G10000000000000000000007 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000000000000000000001 /* ZeoVPNBarApp */,
+				T10000000000000000000002 /* ZeoVPNHelperDaemon */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		P10000000000000000000005 /* Validate Signing Configuration */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/validate-signing-configuration.sh",
+			);
+			name = "Validate Signing Configuration";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/Scripts/validate-signing-configuration.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		P10000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		P10000000000000000000004 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000002 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D10000000000000000000002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T10000000000000000000002 /* ZeoVPNHelperDaemon */;
+			targetProxy = D10000000000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		X10000000000000000000001 /* Development */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
+			buildSettings = {
+			};
+			name = Development;
+		};
+		X10000000000000000000002 /* Integration */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
+			buildSettings = {
+			};
+			name = Integration;
+		};
+		X10000000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		X10000000000000000000004 /* Development */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				ENABLE_APP_SANDBOX = NO;
+				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar";
+				PRODUCT_NAME = ZeoVPNBar;
+				SKIP_INSTALL = NO;
+			};
+			name = Development;
+		};
+		X10000000000000000000005 /* Integration */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				ENABLE_APP_SANDBOX = NO;
+				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar";
+				PRODUCT_NAME = ZeoVPNBar;
+				SKIP_INSTALL = NO;
+			};
+			name = Integration;
+		};
+		X10000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				ENABLE_APP_SANDBOX = NO;
+				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar";
+				PRODUCT_NAME = ZeoVPNBar;
+				SKIP_INSTALL = NO;
+			};
+			name = Release;
+		};
+		X10000000000000000000007 /* Development */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNHelperDaemon.entitlements;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				INFOPLIST_FILE = "Resources/ZeoVPNHelperDaemon-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				SKIP_INSTALL = YES;
+			};
+			name = Development;
+		};
+		X10000000000000000000008 /* Integration */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNHelperDaemon.entitlements;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				INFOPLIST_FILE = "Resources/ZeoVPNHelperDaemon-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				SKIP_INSTALL = YES;
+			};
+			name = Integration;
+		};
+		X10000000000000000000009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNHelperDaemon.entitlements;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				INFOPLIST_FILE = "Resources/ZeoVPNHelperDaemon-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.helper";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L10000000000000000000001 /* Build configuration list for PBXProject "ZeoVPNBar" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X10000000000000000000001 /* Development */,
+				X10000000000000000000002 /* Integration */,
+				X10000000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L10000000000000000000002 /* Build configuration list for PBXNativeTarget "ZeoVPNBarApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X10000000000000000000004 /* Development */,
+				X10000000000000000000005 /* Integration */,
+				X10000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L10000000000000000000003 /* Build configuration list for PBXNativeTarget "ZeoVPNHelperDaemon" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				X10000000000000000000007 /* Development */,
+				X10000000000000000000008 /* Integration */,
+				X10000000000000000000009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		K10000000000000000000001 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F10000000000000000000001 /* ZeoVPNBarUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = K10000000000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = ZeoVPNBarUI;
+		};
+		F10000000000000000000002 /* ZeoVPNHelperCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = K10000000000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = ZeoVPNHelperCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = E10000000000000000000001 /* Project object */;
+}

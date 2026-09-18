@@ -8,18 +8,87 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        .executable(name: "ZeoVPNBar", targets: ["ZeoVPNBar"]),
         .library(name: "VPNCore", targets: ["VPNCore"]),
+        .library(name: "PrivilegedIPC", targets: ["PrivilegedIPC"]),
+        .library(name: "PrivilegedIPCCodec", targets: ["PrivilegedIPCCodec"]),
+        .library(name: "ProfileStore", targets: ["ProfileStore"]),
+        .library(name: "CredentialStore", targets: ["CredentialStore"]),
+        .library(name: "HelperClient", targets: ["HelperClient"]),
+        .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),
+        .library(name: "VPNRuntime", targets: ["VPNRuntime"]),
+        .library(name: "ZeoVPNBarUI", targets: ["ZeoVPNBarUI"]),
     ],
     targets: [
-        .executableTarget(
-            name: "ZeoVPNBar",
+        .target(name: "VPNCore"),
+        .target(
+            name: "PrivilegedIPC",
             dependencies: ["VPNCore"]
         ),
-        .target(name: "VPNCore"),
+        .target(
+            name: "PrivilegedIPCCodec",
+            dependencies: ["PrivilegedIPC"]
+        ),
+        .target(
+            name: "ProfileStore",
+            dependencies: ["VPNCore"]
+        ),
+        .target(
+            name: "CredentialStore",
+            dependencies: ["VPNCore"]
+        ),
+        .target(
+            name: "HelperClient",
+            dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"]
+        ),
+        .target(
+            name: "ZeoVPNHelperCore",
+            dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"],
+            path: "Sources/ZeoVPNHelper"
+        ),
+        .target(
+            name: "VPNRuntime",
+            dependencies: ["VPNCore", "ProfileStore", "CredentialStore", "HelperClient"]
+        ),
+        .target(
+            name: "ZeoVPNBarUI",
+            dependencies: ["VPNCore", "ProfileStore", "CredentialStore", "VPNRuntime"],
+            path: "Sources/ZeoVPNBar"
+        ),
         .testTarget(
             name: "VPNCoreTests",
             dependencies: ["VPNCore"]
+        ),
+        .testTarget(
+            name: "PrivilegedIPCTests",
+            dependencies: ["PrivilegedIPC"]
+        ),
+        .testTarget(
+            name: "PrivilegedIPCCodecTests",
+            dependencies: ["PrivilegedIPCCodec"]
+        ),
+        .testTarget(
+            name: "ProfileStoreTests",
+            dependencies: ["ProfileStore"]
+        ),
+        .testTarget(
+            name: "CredentialStoreTests",
+            dependencies: ["CredentialStore"]
+        ),
+        .testTarget(
+            name: "HelperClientTests",
+            dependencies: ["HelperClient"]
+        ),
+        .testTarget(
+            name: "ZeoVPNHelperCoreTests",
+            dependencies: ["ZeoVPNHelperCore"]
+        ),
+        .testTarget(
+            name: "VPNRuntimeTests",
+            dependencies: ["VPNRuntime"]
+        ),
+        .testTarget(
+            name: "ZeoVPNBarUITests",
+            dependencies: ["ZeoVPNBarUI"]
         ),
     ]
 )

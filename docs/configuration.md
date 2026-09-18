@@ -1,18 +1,19 @@
 # Configuration
 
-Profile persistence and connection configuration are not implemented in version 0.0.1.
+Profile persistence and connection configuration are not implemented yet.
 
-The domain model is designed to keep VPN engines explicit:
+The frozen foundation profile contract contains only:
 
-- OpenConnect profiles select an OpenConnect-compatible protocol such as AnyConnect or GlobalProtect.
-- OpenVPN profiles use the separate OpenVPN backend.
-- Each profile owns its endpoint, split routes, split DNS rules, credentials, runtime state, and process lifecycle.
-- Multiple profiles may be active concurrently.
+- A stable, opaque UUID
+- A normalized display name
+- An `openConnect` or `openVPN` backend discriminator
+- One to sixteen ordered, normalized endpoint candidates
+- Null backend and network-policy extension points reserved for later PRDs
 
-A split DNS rule maps one or more private domains to the DNS servers reachable through that profile. Names outside those domains continue to use the existing macOS resolver configuration.
+Each endpoint owns its host and port. DNS names use ASCII LDH syntax and normalize to lowercase without one trailing root dot. IPv4 and IPv6 literals normalize to their standard textual form. Schemes, paths, user information, embedded ports, zone identifiers, and bracketed IPv6 are rejected.
 
-A profile installs only its declared routes. It must not replace the default route, local network routes, or the resolver used for unrelated names. DNS server addresses required by a profile must themselves be reachable through that profile.
+Routes, DNS policy, certificates, authentication groups, engine directives, credential slots, and full-tunnel policy do not belong in the stable foundation profile. Later PRDs own those versioned payloads.
 
-Password and passphrase fields provide an independent **Remember** checkbox. Remembered values are stored in macOS Keychain; unchecked values remain in memory only for the connection attempt and active session. Saved values can be replaced or forgotten from profile settings. One-time authentication responses are never remembered. See [Credential Storage](credentials.md).
+Credentials are not profile fields. Future engine adapters declare validated credential slots at runtime, and remembered values will be stored separately in macOS Keychain. See [Credential Storage](credentials.md).
 
 Committed examples must use neutral hosts and routes and must never contain real credentials or private network details.

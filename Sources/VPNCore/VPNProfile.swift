@@ -1,49 +1,95 @@
 import Foundation
 
-public enum OpenConnectProtocol: String, CaseIterable, Codable, Sendable {
-    case anyConnect = "anyconnect"
-    case globalProtect = "gp"
+public enum VPNProfileContract {
+    public static let schemaVersion = 1
+    public static let maximumProfiles = 128
+    public static let rootKeys = ["profiles", "schemaVersion"]
+    public static let profileKeys = [
+        "backend",
+        "backendExtension",
+        "displayName",
+        "endpoints",
+        "id",
+        "networkPolicyExtension",
+    ]
+    public static let endpointKeys = ["host", "port"]
+    public static let extensionKeys = ["payload", "schemaVersion"]
 }
 
-public enum VPNBackend: Codable, Equatable, Sendable {
-    case openConnect(OpenConnectProtocol)
+public enum VPNBackend: String, CaseIterable, Sendable {
+    case openConnect
     case openVPN
 }
 
-public struct SplitDNSRule: Codable, Equatable, Sendable {
-    public var domains: [String]
-    public var nameServers: [String]
+public enum VPNProfileValidationError: Error, Equatable, Sendable {
+    case invalidDisplayName
+    case invalidEndpointCount
+    case duplicateEndpoint
+}
 
-    public init(domains: [String], nameServers: [String]) {
-        self.domains = domains
-        self.nameServers = nameServers
+public struct ProfileExtensionEnvelope: Equatable, Sendable {
+    public let schemaVersion: UInt16
+    public let payload: Data
+
+    public init(schemaVersion: UInt16, payload: Data) {
+        self.schemaVersion = schemaVersion
+        self.payload = payload
     }
 }
 
-public struct VPNProfile: Identifiable, Codable, Equatable, Sendable {
-    public var id: UUID
-    public var name: String
-    public var host: String
-    public var port: Int
-    public var backend: VPNBackend
-    public var routes: [String]
-    public var splitDNS: [SplitDNSRule]
+public struct VPNProfile: Identifiable, Equatable, Sendable {
+    public let id: ProfileID
+    public let displayName: String
+    public let backend: VPNBackend
+    public let endpoints: [VPNEndpoint]
+    public let backendExtension: ProfileExtensionEnvelope?
+    public let networkPolicyExtension: ProfileExtensionEnvelope?
 
     public init(
-        id: UUID = UUID(),
-        name: String,
-        host: String,
-        port: Int,
+        id: ProfileID = ProfileID(),
+        displayName: String,
         backend: VPNBackend,
-        routes: [String] = [],
-        splitDNS: [SplitDNSRule] = []
-    ) {
+        endpoints: [VPNEndpoint],
+        backendExtension: ProfileExtensionEnvelope? = nil,
+        networkPolicyExtension: ProfileExtensionEnvelope? = nil
+    ) throws {
+        let normalizedDisplayName = displayName
+            .precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard (1...80).contains(normalizedDisplayName.count),
+              normalizedDisplayName.utf8.count <= 256,
+              normalizedDisplayName.unicodeScalars.allSatisfy({
+                  !CharacterSet.controlCharacters.contains($0)
+              })
+        else {
+            throw VPNProfileValidationError.invalidDisplayName
+        }
+
+        guard (1...16).contains(endpoints.count) else {
+            throw VPNProfileValidationError.invalidEndpointCount
+        }
+
+        guard Set(endpoints).count == endpoints.count else {
+            throw VPNProfileValidationError.duplicateEndpoint
+        }
+
         self.id = id
-        self.name = name
-        self.host = host
-        self.port = port
+        self.displayName = normalizedDisplayName
         self.backend = backend
-        self.routes = routes
-        self.splitDNS = splitDNS
+        self.endpoints = endpoints
+        self.backendExtension = backendExtension
+        self.networkPolicyExtension = networkPolicyExtension
+    }
+
+    public func renamed(to displayName: String) throws -> Self {
+        try Self(
+            id: id,
+            displayName: displayName,
+            backend: backend,
+            endpoints: endpoints,
+            backendExtension: backendExtension,
+            networkPolicyExtension: networkPolicyExtension
+        )
     }
 }

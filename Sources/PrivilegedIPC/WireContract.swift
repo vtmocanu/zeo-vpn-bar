@@ -1,0 +1,184 @@
+import Foundation
+
+public enum PrivilegedIPCWireContract {
+    public static let wireEnvelopeVersion: UInt16 = 1
+    public static let negotiationProtocolVersion: UInt16 = 0
+    public static let supportedProtocolVersions: [UInt16] = [1]
+    public static let maximumFrameBytes = 65_536
+    public static let maximumNestingDepth = 8
+    public static let maximumObjectMembers = 32
+    public static let maximumArrayElements = 128
+    public static let maximumTotalNodes = 1_024
+    public static let maximumStringBytes = 4_096
+    public static let maximumNegotiatedVersions = 16
+    public static let maximumActiveLeases = 128
+    public static let envelopeKeys = [
+        "operation",
+        "payload",
+        "protocolVersion",
+        "requestID",
+        "wireEnvelopeVersion",
+    ]
+    public static let responsePayloadKeys = ["error", "result", "status"]
+    public static let errorKeys = ["code", "retryable"]
+    public static let lifecycleLeaseResultKeys = ["errorCode", "leaseID", "outcome"]
+    public static let transportErrorDomain = "io.github.vtmocanu.zeo-vpn-bar.xpc.transport"
+}
+
+public enum PrivilegedIPCTransportErrorCode: Int, CaseIterable, Sendable {
+    case invalidFrame = 1
+    case unsupportedWireEnvelope = 2
+    case responseEncodingFailure = 3
+
+    public var error: NSError {
+        NSError(
+            domain: PrivilegedIPCWireContract.transportErrorDomain,
+            code: rawValue,
+            userInfo: [:]
+        )
+    }
+}
+
+public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
+    case negotiate
+    case health
+    case leaseCreate = "lease.create"
+    case leaseQuery = "lease.query"
+    case leaseRemove = "lease.remove"
+    case leaseRecover = "lease.recover"
+    case lifecycleBeginUnregister = "lifecycle.beginUnregister"
+    case lifecycleCancelUnregister = "lifecycle.cancelUnregister"
+    case error
+
+    public var isRequestOperation: Bool { self != .error }
+
+    public var requestPayloadKeys: [String]? {
+        switch self {
+        case .negotiate:
+            ["supportedProtocolVersions"]
+        case .health:
+            []
+        case .leaseCreate, .leaseRecover:
+            ["operationID", "profileID"]
+        case .leaseQuery, .leaseRemove:
+            ["capability", "leaseID", "profileID"]
+        case .lifecycleBeginUnregister, .lifecycleCancelUnregister:
+            ["operationID"]
+        case .error:
+            nil
+        }
+    }
+
+    public var successResultKeys: [String]? {
+        switch self {
+        case .negotiate:
+            ["selectedProtocolVersion", "supportedProtocolVersions"]
+        case .health:
+            ["activeLeaseCount", "buildVersion", "mode"]
+        case .leaseCreate:
+            ["capability", "leaseID", "outcome"]
+        case .leaseQuery:
+            ["state"]
+        case .leaseRemove, .leaseRecover, .lifecycleCancelUnregister:
+            ["outcome"]
+        case .lifecycleBeginUnregister:
+            ["leases", "outcome"]
+        case .error:
+            nil
+        }
+    }
+}
+
+public enum PrivilegedIPCResponseStatus: String, CaseIterable, Sendable {
+    case ok
+    case error
+}
+
+public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
+    case invalidRequest
+    case noCommonProtocolVersion
+    case protocolVersionMismatch
+    case notNegotiated
+    case unknownOperation
+    case invalidArgument
+    case conflict
+    case notFound
+    case quiescing
+    case internalFailure
+}
+
+public struct PrivilegedIPCErrorPayload: Equatable, Sendable {
+    public let code: PrivilegedIPCErrorCode
+    public let retryable: Bool
+
+    public init(code: PrivilegedIPCErrorCode, retryable: Bool) {
+        self.code = code
+        self.retryable = retryable
+    }
+}
+
+public struct PrivilegedIPCEnvelopeHeader: Equatable, Sendable {
+    public let wireEnvelopeVersion: UInt16
+    public let protocolVersion: UInt16
+    public let operation: PrivilegedIPCOperation
+    public let requestID: RequestID
+
+    public init(
+        wireEnvelopeVersion: UInt16 = PrivilegedIPCWireContract.wireEnvelopeVersion,
+        protocolVersion: UInt16,
+        operation: PrivilegedIPCOperation,
+        requestID: RequestID
+    ) {
+        self.wireEnvelopeVersion = wireEnvelopeVersion
+        self.protocolVersion = protocolVersion
+        self.operation = operation
+        self.requestID = requestID
+    }
+}
+
+public struct PrivilegedIPCRequestEnvelope<Payload: ~Copyable & Sendable>: ~Copyable, Sendable {
+    public let header: PrivilegedIPCEnvelopeHeader
+    public var payload: Payload
+
+    public init(
+        header: PrivilegedIPCEnvelopeHeader,
+        payload: consuming Payload
+    ) {
+        self.header = header
+        self.payload = payload
+    }
+}
+
+public enum PrivilegedIPCResponsePayload<Result: ~Copyable & Sendable>: ~Copyable, Sendable {
+    case success(Result)
+    case failure(PrivilegedIPCErrorPayload)
+
+    public var status: PrivilegedIPCResponseStatus {
+        switch self {
+        case .success:
+            .ok
+        case .failure:
+            .error
+        }
+    }
+}
+
+public struct PrivilegedIPCResponseEnvelope<Result: ~Copyable & Sendable>: ~Copyable, Sendable {
+    public let header: PrivilegedIPCEnvelopeHeader
+    public var payload: PrivilegedIPCResponsePayload<Result>
+
+    public init(
+        header: PrivilegedIPCEnvelopeHeader,
+        payload: consuming PrivilegedIPCResponsePayload<Result>
+    ) {
+        self.header = header
+        self.payload = payload
+    }
+}
+
+@objc public protocol PrivilegedIPCService {
+    func perform(
+        _ request: Data,
+        withReply reply: @escaping (Data?, NSError?) -> Void
+    )
+}

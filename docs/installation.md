@@ -3,20 +3,34 @@
 ## Requirements
 
 - macOS 14 Sonoma or newer
-- Xcode Command Line Tools with Swift 6 or newer
+- Xcode with Swift 6 or newer
 
 ## Build from source
+
+The committed Xcode project is the canonical app and helper assembler. Build the unsigned universal Development product with:
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
 cd zeo-vpn-bar
-swift build
+Scripts/build-unsigned-app.sh
+Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-Run the development build with:
+Launch it with:
 
 ```bash
-swift run ZeoVPNBar
+open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-A packaged and notarized application is not available in version 0.0.1.
+The Development bundle contains `arm64` and `x86_64` app and helper binaries. The helper is embedded at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`, with its launch-daemon property list under `Contents/Library/LaunchDaemons`.
+
+This build is unsigned or ad hoc and cannot register the daemon. Live registration is compile-time unavailable, and there is no signing fallback. The signed Integration lane remains blocked until an Apple Development identity and a dedicated approval-capable test account exist. See [Signing configurations](../Configurations/README.md).
+
+SwiftPM remains the reusable-module and unit-test path:
+
+```bash
+swift build
+swift test
+```
+
+There is no SwiftPM application executable. A packaged, notarized application is not available yet.

@@ -9,11 +9,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  swiftpm:
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -21,7 +21,22 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build
+      - name: Build modules
         run: swift build
-      - name: Test
+      - name: Run unit tests
         run: swift test
+      - name: Check public content
+        run: Scripts/check-public-content.sh
+
+  xcode-bundle:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build unsigned universal app
+        run: Scripts/build-unsigned-app.sh
+      - name: Verify app bundle
+        run: Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app

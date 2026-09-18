@@ -1,0 +1,2 @@
+// Copy to LocalSigning.xcconfig only on an approved integration-test Mac.
+DEVELOPMENT_TEAM = ABCDE12345

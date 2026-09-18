@@ -10,29 +10,45 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-Zeo VPN Bar currently provides an initial application and domain-model scaffold.
+Zeo VPN Bar currently provides the application and privileged-helper product skeleton plus reusable foundation contracts. VPN connection management is not implemented.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
 cd zeo-vpn-bar
-swift run ZeoVPNBar
+Scripts/build-unsigned-app.sh
+open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The menu bar shows the application name, version, and a Quit action. VPN process management is not implemented in version 0.0.1.
+The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it cannot register or contact the daemon. Live transport code is absent; later Development transport work is restricted to a fake implementation.
 
-## Example
+## Foundation contracts
 
-The core model distinguishes OpenConnect protocols from the separate OpenVPN backend:
+The stable profile model uses an opaque UUID, a validated display name, one backend discriminator, and ordered normalized endpoints:
 
 ```swift
-let profile = VPNProfile(
-    name: "Example",
-    host: "vpn.example.com",
-    port: 443,
-    backend: .openConnect(.globalProtect),
-    routes: ["10.20.0.0/16"]
+let profile = try VPNProfile(
+    displayName: "Example",
+    backend: .openConnect,
+    endpoints: [
+        try VPNEndpoint(host: "vpn.example.com", port: 443),
+    ]
 )
 ```
+
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Profile persistence, Keychain behavior, XPC transport, helper operations, and VPN engines are not implemented yet.
+
+## Development
+
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler.
+
+```bash
+swift build
+swift test
+Scripts/build-unsigned-app.sh
+Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+```
+
+The signed Integration lane remains blocked until an Apple Development identity and a dedicated approval-capable macOS test account are available. See [Signing configurations](Configurations/README.md).
 
 ## Documentation
 
