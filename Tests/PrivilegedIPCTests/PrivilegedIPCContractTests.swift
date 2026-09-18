@@ -65,6 +65,16 @@ func operationAndErrorAllowlistsAreExact() {
         "error",
     ])
     #expect(!PrivilegedIPCOperation.error.isRequestOperation)
+    #expect(PrivilegedIPCOperation.allCases.filter(\.isRequestOperation).map(\.rawValue) == [
+        "negotiate",
+        "health",
+        "lease.create",
+        "lease.query",
+        "lease.remove",
+        "lease.recover",
+        "lifecycle.beginUnregister",
+        "lifecycle.cancelUnregister",
+    ])
     #expect(PrivilegedIPCErrorCode.allCases.map(\.rawValue) == [
         "invalidRequest",
         "noCommonProtocolVersion",
@@ -149,6 +159,19 @@ func v1PayloadTypesFreezeOperationOwnership() throws {
     let cleanup = LeaseCleanupResult(leaseID: leaseID, outcome: .failed(.ownershipMismatch))
     let unregister = try BeginUnregisterResult(outcome: .partial, leases: [cleanup])
     #expect(unregister.leases == [cleanup])
+    _ = try BeginUnregisterResult(
+        outcome: .complete,
+        leases: [LeaseCleanupResult(leaseID: leaseID, outcome: .removed)]
+    )
+    #expect(throws: PrivilegedIPCContractValidationError.inconsistentUnregisterOutcome) {
+        try BeginUnregisterResult(outcome: .complete, leases: [cleanup])
+    }
+    #expect(throws: PrivilegedIPCContractValidationError.inconsistentUnregisterOutcome) {
+        try BeginUnregisterResult(
+            outcome: .partial,
+            leases: [LeaseCleanupResult(leaseID: leaseID, outcome: .alreadyAbsent)]
+        )
+    }
     #expect(throws: PrivilegedIPCContractValidationError.tooManyLeaseResults) {
         try BeginUnregisterResult(
             outcome: .partial,
@@ -167,6 +190,7 @@ func helperHealthFieldsAreBounded() throws {
     )
 
     #expect(health.activeLeaseCount == 128)
+    #expect(HelperMode.allCases.map(\.rawValue) == ["active", "quiescing"])
     #expect(HelperBuildVersion(rawValue: "bad version") == nil)
     #expect(throws: PrivilegedIPCContractValidationError.invalidActiveLeaseCount) {
         try HealthResult(mode: .active, buildVersion: version, activeLeaseCount: 129)
@@ -188,30 +212,109 @@ func leaseCapabilityIsFixedLengthAndRedacted() throws {
 }
 
 @Test
-func codeRequirementsFreezeBilateralIdentifiersAndHardeningClauses() {
+func codeRequirementsFreezeBilateralIdentifiersAndHardeningClauses() throws {
     #expect(PeerCodeSigningRequirements.appIdentifier == "io.github.vtmocanu.zeo-vpn-bar")
     #expect(PeerCodeSigningRequirements.helperIdentifier == "io.github.vtmocanu.zeo-vpn-bar.helper")
     #expect(PeerCodeSigningRequirements.machServiceName == PeerCodeSigningRequirements.helperIdentifier)
+    #expect(PeerCodeSigningRequirements.authorizedClientTemplate.hasPrefix(
+        "anchor apple generic and identifier \"io.github.vtmocanu.zeo-vpn-bar\""
+    ))
+    #expect(PeerCodeSigningRequirements.authorizedHelperTemplate.hasPrefix(
+        "anchor apple generic and identifier \"io.github.vtmocanu.zeo-vpn-bar.helper\""
+    ))
+    #expect(PeerCodeSigningRequirements.authorizedHelperInfoKey == "ZeoVPNAuthorizedHelperRequirement")
+    #expect(PeerCodeSigningRequirements.authorizedClientInfoKey == "ZeoVPNAuthorizedClientRequirement")
+
+    let expectedForbiddenEntitlements = [
+        "com.apple.security.get-task-allow",
+        "com.apple.security.cs.disable-library-validation",
+        "com.apple.security.cs.allow-dyld-environment-variables",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-executable-page-protection",
+        "com.apple.security.cs.allow-jit",
+    ]
+    #expect(PeerCodeSigningRequirements.forbiddenEntitlements == expectedForbiddenEntitlements)
 
     let fixtureTeamID = "ABCDE12345"
     for template in [
-        PeerCodeSigningRequirements.authorizedClient,
-        PeerCodeSigningRequirements.authorizedHelper,
+        PeerCodeSigningRequirements.authorizedClientTemplate,
+        PeerCodeSigningRequirements.authorizedHelperTemplate,
     ] {
         let expanded = template.replacingOccurrences(
             of: PeerCodeSigningRequirements.developmentTeamBuildSetting,
             with: fixtureTeamID
         )
-        var requirement: SecRequirement?
-        let status = SecRequirementCreateWithString(
-            expanded as CFString,
-            SecCSFlags(rawValue: 0),
-            &requirement
+        let validated = try PeerCodeSigningRequirements.validateExpandedRequirement(
+            expanded,
+            template: template
         )
-        #expect(status == errSecSuccess)
-        #expect(requirement != nil)
-        for entitlement in PeerCodeSigningRequirements.forbiddenEntitlements {
+        #expect(validated.value == expanded)
+        for entitlement in expectedForbiddenEntitlements {
             #expect(expanded.contains("! entitlement[\"\(entitlement)\"] exists"))
         }
+
+        let weakened = expanded.replacingOccurrences(
+            of: " and ! entitlement[\"com.apple.security.get-task-allow\"] exists",
+            with: ""
+        )
+        #expect(throws: PeerCodeSigningRequirementError.unexpectedRequirement) {
+            try PeerCodeSigningRequirements.validateExpandedRequirement(
+                weakened,
+                template: template
+            )
+        }
     }
+
+    let invalidTeam = PeerCodeSigningRequirements.authorizedClientTemplate.replacingOccurrences(
+        of: PeerCodeSigningRequirements.developmentTeamBuildSetting,
+        with: "abcde12345"
+    )
+    #expect(throws: PeerCodeSigningRequirementError.invalidTeamID) {
+        try PeerCodeSigningRequirements.validateExpandedRequirement(
+            invalidTeam,
+            template: PeerCodeSigningRequirements.authorizedClientTemplate
+        )
+    }
+}
+
+@Test
+func bundleRequirementLoaderUsesValidatedInfoValues() throws {
+    let fixtureTeamID = "ABCDE12345"
+    let bundleURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString)
+        .appendingPathExtension("bundle")
+    let contentsURL = bundleURL.appendingPathComponent("Contents")
+    try FileManager.default.createDirectory(
+        at: contentsURL,
+        withIntermediateDirectories: true
+    )
+    defer { try? FileManager.default.removeItem(at: bundleURL) }
+
+    let helperRequirement = PeerCodeSigningRequirements.authorizedHelperTemplate
+        .replacingOccurrences(
+            of: PeerCodeSigningRequirements.developmentTeamBuildSetting,
+            with: fixtureTeamID
+        )
+    let clientRequirement = PeerCodeSigningRequirements.authorizedClientTemplate
+        .replacingOccurrences(
+            of: PeerCodeSigningRequirements.developmentTeamBuildSetting,
+            with: fixtureTeamID
+        )
+    let info: [String: Any] = [
+        "CFBundleIdentifier": "com.example.requirement-fixture",
+        "CFBundlePackageType": "BNDL",
+        "CFBundleVersion": "1",
+        PeerCodeSigningRequirements.authorizedHelperInfoKey: helperRequirement,
+        PeerCodeSigningRequirements.authorizedClientInfoKey: clientRequirement,
+    ]
+    let data = try PropertyListSerialization.data(
+        fromPropertyList: info,
+        format: .xml,
+        options: 0
+    )
+    try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+
+    let bundle = try #require(Bundle(url: bundleURL))
+    #expect(try PeerCodeSigningRequirements.authorizedHelper(in: bundle).value == helperRequirement)
+    #expect(try PeerCodeSigningRequirements.authorizedClient(in: bundle).value == clientRequirement)
 }

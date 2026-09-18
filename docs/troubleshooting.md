@@ -34,7 +34,7 @@ xcodebuild -version
 xcodebuild -project ZeoVPNBar.xcodeproj -scheme ZeoVPNBar -configuration Development -showBuildSettings
 ```
 
-The Development product intentionally disables signing. The `ZeoVPNBar-SignedIntegration` scheme fails until its documented identity and test-account prerequisites exist.
+The Development product intentionally disables signing. The `ZeoVPNBar-SignedIntegration` scheme is an Apple Development fixture without LLDB attachment. It cannot prove live daemon registration; see the signing configuration guide for the separate notarized live-lane prerequisites.
 
 ## The helper does not run
 

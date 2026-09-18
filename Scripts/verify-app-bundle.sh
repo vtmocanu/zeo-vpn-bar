@@ -8,6 +8,14 @@ app_info="$app/Contents/Info.plist"
 app_executable="$app/Contents/MacOS/ZeoVPNBar"
 helper="$app/Contents/Resources/$helper_id"
 daemon_plist="$app/Contents/Library/LaunchDaemons/$helper_id.plist"
+forbidden_entitlements=(
+    com.apple.security.get-task-allow
+    com.apple.security.cs.disable-library-validation
+    com.apple.security.cs.allow-dyld-environment-variables
+    com.apple.security.cs.allow-unsigned-executable-memory
+    com.apple.security.cs.disable-executable-page-protection
+    com.apple.security.cs.allow-jit
+)
 
 fail() {
     printf 'bundle verification failed: %s\n' "$1" >&2
@@ -16,6 +24,35 @@ fail() {
 
 plist_value() {
     /usr/libexec/PlistBuddy -c "Print :$1" "$2" 2>/dev/null
+}
+
+requirement_prefix() {
+    local identifier="$1"
+    printf '%s' "anchor apple generic and identifier \"$identifier\" and certificate leaf[subject.OU] = \""
+}
+
+requirement_suffix() {
+    printf '%s' '" and ! entitlement["com.apple.security.get-task-allow"] exists and ! entitlement["com.apple.security.cs.disable-library-validation"] exists and ! entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists and ! entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists and ! entitlement["com.apple.security.cs.disable-executable-page-protection"] exists and ! entitlement["com.apple.security.cs.allow-jit"] exists'
+}
+
+validate_requirement() {
+    local value="$1"
+    local identifier="$2"
+    local label="$3"
+    local prefix
+    local suffix
+    local team_id
+    prefix="$(requirement_prefix "$identifier")"
+    suffix="$(requirement_suffix)"
+
+    [[ "$value" == "$prefix"*"$suffix" ]] || fail "$label does not match the exact requirement template"
+    team_id="${value:${#prefix}:${#value}-${#prefix}-${#suffix}}"
+    [[ "$value" == "$prefix$team_id$suffix" ]] || fail "$label contains unexpected requirement text"
+    if [[ -n "$team_id" && ! "$team_id" =~ ^[A-Z0-9]{10}$ ]]; then
+        fail "$label contains an invalid Team ID"
+    fi
+    csreq -r="$value" -t >/dev/null || fail "$label does not compile as a Security requirement"
+    printf '%s' "$team_id"
 }
 
 require_universal() {
@@ -38,31 +75,33 @@ require_unsigned_or_adhoc() {
     fi
 }
 
-[[ -d "$app" ]] || fail "app bundle is missing"
-[[ -f "$app_info" ]] || fail "app Info.plist is missing"
-[[ -x "$app_executable" ]] || fail "app executable is missing"
-[[ -x "$helper" ]] || fail "helper is missing from Contents/Resources"
-[[ -f "$daemon_plist" ]] || fail "launch daemon plist is missing"
-[[ ! -e "$app/Contents/Library/LaunchServices/$helper_id" ]] || fail "legacy LaunchServices helper location is present"
+[[ -d "$app" ]] || fail 'app bundle is missing'
+[[ -f "$app_info" ]] || fail 'app Info.plist is missing'
+[[ -x "$app_executable" ]] || fail 'app executable is missing'
+[[ -x "$helper" ]] || fail 'helper is missing from Contents/Resources'
+[[ -f "$daemon_plist" ]] || fail 'launch daemon plist is missing'
+[[ ! -e "$app/Contents/MacOS/ZeoVPNBar.debug.dylib" ]] || fail 'debug dylib is present'
+[[ ! -e "$app/Contents/MacOS/__preview.dylib" ]] || fail 'preview dylib is present'
+[[ ! -e "$app/Contents/Library/LaunchServices/$helper_id" ]] || fail 'legacy LaunchServices helper location is present'
 
 plutil -lint "$app_info" >/dev/null
 plutil -lint "$daemon_plist" >/dev/null
 
-[[ "$(plist_value CFBundleIdentifier "$app_info")" == "$app_id" ]] || fail "app bundle identifier is incorrect"
-[[ "$(plist_value CFBundleExecutable "$app_info")" == 'ZeoVPNBar' ]] || fail "app executable name is incorrect"
-[[ "$(plist_value Label "$daemon_plist")" == "$helper_id" ]] || fail "launchd label is incorrect"
-[[ "$(plist_value BundleProgram "$daemon_plist")" == "Contents/Resources/$helper_id" ]] || fail "BundleProgram is not the fixed relative helper path"
-[[ "$(plist_value "MachServices:$helper_id" "$daemon_plist")" == 'true' ]] || fail "Mach service is missing or disabled"
-[[ "$(plist_value MachServices "$daemon_plist" | grep -c ' = true')" -eq 1 ]] || fail "launch daemon plist contains an unexpected Mach service"
+[[ "$(plist_value CFBundleIdentifier "$app_info")" == "$app_id" ]] || fail 'app bundle identifier is incorrect'
+[[ "$(plist_value CFBundleExecutable "$app_info")" == 'ZeoVPNBar' ]] || fail 'app executable name is incorrect'
+[[ "$(plist_value Label "$daemon_plist")" == "$helper_id" ]] || fail 'launchd label is incorrect'
+[[ "$(plist_value BundleProgram "$daemon_plist")" == "Contents/Resources/$helper_id" ]] || fail 'BundleProgram is not the fixed relative helper path'
+[[ "$(plist_value "MachServices:$helper_id" "$daemon_plist")" == 'true' ]] || fail 'Mach service is missing or disabled'
+[[ "$(plist_value MachServices "$daemon_plist" | grep -c ' = true')" -eq 1 ]] || fail 'launch daemon plist contains an unexpected Mach service'
 
 if plist_value Program "$daemon_plist" >/dev/null; then
-    fail "legacy Program key is present"
+    fail 'legacy Program key is present'
 fi
 if plist_value ProgramArguments "$daemon_plist" >/dev/null; then
-    fail "ProgramArguments is present"
+    fail 'ProgramArguments is present'
 fi
 if plist_value SMPrivilegedExecutables "$app_info" >/dev/null; then
-    fail "legacy SMJobBless authorization keys are present"
+    fail 'legacy SMJobBless authorization keys are present'
 fi
 
 require_universal "$app_executable"
@@ -71,38 +110,29 @@ require_unsigned_or_adhoc "$app_executable"
 require_unsigned_or_adhoc "$helper"
 
 app_requirement="$(plist_value ZeoVPNAuthorizedHelperRequirement "$app_info")"
-[[ "$app_requirement" == *"identifier \"$helper_id\""* ]] || fail "app helper requirement has the wrong identifier"
-[[ "$app_requirement" == *'certificate leaf[subject.OU]'* ]] || fail "app helper requirement has no Team ID clause"
+app_team_id="$(validate_requirement "$app_requirement" "$helper_id" 'app helper requirement')"
 
-for entitlement in \
-    com.apple.security.get-task-allow \
-    com.apple.security.cs.disable-library-validation \
-    com.apple.security.cs.allow-dyld-environment-variables \
-    com.apple.security.cs.allow-unsigned-executable-memory \
-    com.apple.security.cs.disable-executable-page-protection \
-    com.apple.security.cs.allow-jit; do
-    [[ "$app_requirement" == *"! entitlement[\"$entitlement\"] exists"* ]] || fail "app requirement omits $entitlement"
+helper_requirement=''
+for arch in arm64 x86_64; do
+    arch_requirement="$(
+        otool -arch "$arch" -X -P "$helper" \
+            | plutil -extract ZeoVPNAuthorizedClientRequirement raw -o - -
+    )"
+    arch_team_id="$(validate_requirement "$arch_requirement" "$app_id" "$arch helper client requirement")"
+    [[ "$arch_team_id" == "$app_team_id" ]] || fail "$arch helper Team ID differs from the app requirement"
+    if [[ -n "$helper_requirement" ]]; then
+        [[ "$arch_requirement" == "$helper_requirement" ]] || fail 'helper architectures embed different client requirements'
+    fi
+    helper_requirement="$arch_requirement"
 done
 
-for arch in arm64 x86_64; do
-    helper_info="$(otool -arch "$arch" -P "$helper")"
-    [[ "$helper_info" == *'<key>CFBundleIdentifier</key>'* ]] || fail "$arch helper has no embedded Info.plist"
-    [[ "$helper_info" == *"<string>$helper_id</string>"* ]] || fail "$arch helper embedded identifier is incorrect"
-    [[ "$helper_info" == *'<key>ZeoVPNAuthorizedClientRequirement</key>'* ]] || fail "$arch helper client requirement is missing"
-    [[ "$helper_info" == *"identifier &quot;$app_id&quot;"* || "$helper_info" == *"identifier \"$app_id\""* ]] || fail "$arch helper client requirement has the wrong identifier"
-    for entitlement in \
-        com.apple.security.get-task-allow \
-        com.apple.security.cs.disable-library-validation \
-        com.apple.security.cs.allow-dyld-environment-variables \
-        com.apple.security.cs.allow-unsigned-executable-memory \
-        com.apple.security.cs.disable-executable-page-protection \
-        com.apple.security.cs.allow-jit; do
-        [[ "$helper_info" == *"! entitlement[\"$entitlement\"] exists"* ]] || fail "$arch helper requirement omits $entitlement"
-    done
+for entitlement in "${forbidden_entitlements[@]}"; do
+    [[ "$app_requirement" == *"! entitlement[\"$entitlement\"] exists"* ]] || fail "app requirement omits $entitlement"
+    [[ "$helper_requirement" == *"! entitlement[\"$entitlement\"] exists"* ]] || fail "helper requirement omits $entitlement"
 done
 
 if otool -L "$app_executable" "$helper" | grep -F 'ServiceManagement.framework' >/dev/null; then
-    fail "unsigned products link live daemon registration APIs"
+    fail 'unsigned products link live daemon registration APIs'
 fi
 
 printf '%s\n' 'Bundle verification passed.'

@@ -1,0 +1,84 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+project="$root/ZeoVPNBar.xcodeproj"
+validator="$root/Scripts/validate-signing-configuration.sh"
+fixture_team_id='ABCDE12345'
+
+fail() {
+    printf 'build-settings verification failed: %s\n' "$1" >&2
+    exit 1
+}
+
+setting_value() {
+    local settings="$1"
+    local key="$2"
+    local prefix="    $key = "
+    local line
+
+    while IFS= read -r line; do
+        if [[ "$line" == "$prefix"* ]]; then
+            printf '%s' "${line#"$prefix"}"
+            return 0
+        fi
+    done <<<"$settings"
+
+    return 0
+}
+
+validate_target() {
+    local target="$1"
+    local settings
+    settings="$(xcodebuild \
+        -project "$project" \
+        -target "$target" \
+        -configuration Integration \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id")"
+
+    env \
+        CONFIGURATION="$(setting_value "$settings" CONFIGURATION)" \
+        DEVELOPMENT_TEAM="$(setting_value "$settings" DEVELOPMENT_TEAM)" \
+        CODE_SIGNING_ALLOWED="$(setting_value "$settings" CODE_SIGNING_ALLOWED)" \
+        CODE_SIGNING_REQUIRED="$(setting_value "$settings" CODE_SIGNING_REQUIRED)" \
+        CODE_SIGN_STYLE="$(setting_value "$settings" CODE_SIGN_STYLE)" \
+        CODE_SIGN_IDENTITY="$(setting_value "$settings" CODE_SIGN_IDENTITY)" \
+        CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION="$(setting_value "$settings" CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION)" \
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS="$(setting_value "$settings" CODE_SIGN_INJECT_BASE_ENTITLEMENTS)" \
+        ENABLE_DEBUG_DYLIB="$(setting_value "$settings" ENABLE_DEBUG_DYLIB)" \
+        ENABLE_HARDENED_RUNTIME="$(setting_value "$settings" ENABLE_HARDENED_RUNTIME)" \
+        ENABLE_TESTABILITY="$(setting_value "$settings" ENABLE_TESTABILITY)" \
+        OTHER_CODE_SIGN_FLAGS="$(setting_value "$settings" OTHER_CODE_SIGN_FLAGS)" \
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS="$(setting_value "$settings" SWIFT_ACTIVE_COMPILATION_CONDITIONS)" \
+        PRODUCT_BUNDLE_IDENTIFIER="$(setting_value "$settings" PRODUCT_BUNDLE_IDENTIFIER)" \
+        CODE_SIGN_ENTITLEMENTS="$(setting_value "$settings" CODE_SIGN_ENTITLEMENTS)" \
+        SRCROOT="$(setting_value "$settings" SRCROOT)" \
+        ZEO_SKIP_SIGNING_IDENTITY_CHECK=YES \
+        "$validator"
+
+    local release_settings
+    local release_conditions
+    release_settings="$(xcodebuild \
+        -project "$project" \
+        -target "$target" \
+        -configuration Release \
+        -showBuildSettings)"
+    release_conditions=" $(setting_value "$release_settings" SWIFT_ACTIVE_COMPILATION_CONDITIONS) "
+    [[ "$release_conditions" != *' ZEO_FAKE_HELPER_TRANSPORT '* ]] \
+        || fail "$target Release configuration enables fake helper transport"
+    [[ "$release_conditions" != *' ZEO_SIGNED_INTEGRATION '* ]] \
+        || fail "$target Release configuration enables signed Integration transport"
+}
+
+validate_target ZeoVPNBarApp
+validate_target ZeoVPNHelperDaemon
+
+signed_scheme="$root/ZeoVPNBar.xcodeproj/xcshareddata/xcschemes/ZeoVPNBar-SignedIntegration.xcscheme"
+if grep -F 'LLDB' "$signed_scheme" >/dev/null; then
+    fail 'signed Integration scheme enables LLDB'
+fi
+grep -F 'Xcode.IDEFoundation.Launcher.PosixSpawn' "$signed_scheme" >/dev/null \
+    || fail 'signed Integration scheme does not use the non-debug launcher'
+
+printf '%s\n' 'Integration and Release build-settings verification passed.'

@@ -24,7 +24,7 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 
 The Development bundle contains `arm64` and `x86_64` app and helper binaries. The helper is embedded at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`, with its launch-daemon property list under `Contents/Library/LaunchDaemons`.
 
-This build is unsigned or ad hoc and cannot register the daemon. Live registration is compile-time unavailable, and there is no signing fallback. The signed Integration lane remains blocked until an Apple Development identity and a dedicated approval-capable test account exist. See [Signing configurations](../Configurations/README.md).
+This build is unsigned or ad hoc and cannot register the daemon. M1 implements no helper transport, and there is no signing fallback. Apple Development signing can validate a future non-daemon XPC fixture, but it is insufficient to claim live `SMAppService` LaunchDaemon registration. Live acceptance requires M4 code, an appropriately signed and notarized app, administrator approval, and a dedicated test account. See [Signing configurations](../Configurations/README.md).
 
 SwiftPM remains the reusable-module and unit-test path:
 

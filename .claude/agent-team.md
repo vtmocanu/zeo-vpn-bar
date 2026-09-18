@@ -317,11 +317,13 @@ forever.
 - test: `swift test` (repo root; Swift Testing; same CI environment)
 - product build: `Scripts/build-unsigned-app.sh` (repo root; universal `arm64` and `x86_64` Development app and helper)
 - bundle contract: `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` (repo root; CI and local)
+- Integration settings: `Scripts/verify-integration-build-settings.sh` (repo root; validates both native targets with a fixture Team ID and no identity use)
 - public-content scan: `Scripts/check-public-content.sh` (repo root; staged tracked content)
 - dead code: none (gap)
 - coverage: none (gap)
 - security scan: `gitleaks git --staged --no-banner --redact` (local only; not CI)
-- signed integration: blocked until an Apple Development identity and dedicated approval-capable macOS test account exist; never substitute ad hoc signing
+- signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
+- live daemon integration: blocked until M4 transport exists and an appropriately signed and notarized app, administrator approval, and dedicated test account are available; never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: none currently
 

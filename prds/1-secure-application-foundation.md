@@ -32,7 +32,7 @@ The foundation must support future concurrent profiles and two separate engine f
 | XPC wire | Bounded `Data` containing strict UTF-8 JSON; immutable `wireEnvelopeVersion = 1` is separate from negotiated operation-protocol versions; no redundant payload-length field |
 | XPC peer trust | Public bilateral code-signing requirements installed before activation on `NSXPCListener` and `NSXPCConnection`; no private audit-token, KVC, or PID-to-code lookup |
 | Keychain accessibility | Data Protection Keychain, device-local, non-synchronizing, available only while unlocked |
-| Signing availability | Unsigned/ad hoc builds support app development and fake helper only; live daemon registration stays compile-time disabled until an Apple Development identity and dedicated test account exist |
+| Signing availability | Unsigned/ad hoc builds support app development only; M4 owns the fake transport; Apple Development can validate a non-daemon fixture but live daemon registration remains blocked until M4 exists and an appropriately signed and notarized app, administrator approval, and a dedicated test account are available |
 | Telemetry | None; adding telemetry requires a separate explicit decision |
 | Fake engine | Tests and explicit development builds only; never presented as working VPN functionality in production builds |
 
@@ -42,7 +42,8 @@ The foundation must support future concurrent profiles and two separate engine f
 |---|---|---|---|---|
 | 2026-09-18 | Accept ASCII LDH hostnames, including pre-encoded `xn--` labels as opaque text, in M1 | Avoid an unpinned IDNA implementation or new dependency in the stable foundation contract | Unicode-to-IDNA conversion and semantic A-label validation move to a later explicit feature; endpoint fixtures freeze ASCII behavior | User |
 | 2026-09-18 | Use the `io.github.vtmocanu.zeo-vpn-bar` identifier namespace | It is neutral, public, and tied to repository ownership | Fixes app/helper IDs, Mach service, plist stem, and Keychain service | User |
-| 2026-09-18 | Defer the live signed lane | No Apple Development identity is installed and a dedicated test account is not confirmed | M1 builds unsigned; M4, M5, and M9 signed acceptance stays blocked rather than weakened | User |
+| 2026-09-18 | Defer the live signed lane | No signing identity is installed, a dedicated test account is not confirmed, M4 transport is absent, and the LaunchDaemon-containing app is not appropriately signed and notarized | M1 builds unsigned; Apple Development is limited to a future non-daemon fixture; M4, M5, and M9 live acceptance stays blocked rather than weakened | User |
+| 2026-09-18 | Separate the Apple Development fixture from live daemon acceptance | The local SDK requires code signing for `SMAppService` and notarization for apps containing LaunchDaemons | The fixture validates requirements, flags, entitlements, and non-daemon XPC; live acceptance additionally requires implemented transport, appropriate signing and notarization, administrator approval, and the dedicated account | M1 validation |
 | 2026-09-18 | Use public bilateral XPC code-signing requirement APIs | They are available at the macOS 14 floor and reject peers without private audit-token access | Replaces stale audit-token/manual-SecCode design; both requirements are installed before activation | M1 design review |
 | 2026-09-18 | Separate immutable wire envelope v1 from negotiated operation protocol versions and omit payload length | Peers must parse negotiation before selecting a semantic protocol, and `Data.count` is authoritative | Changes fixed envelope keys, fixtures, error correlation, and version-skew tests | M1 design review |
 | 2026-09-18 | Give M4 one shared `PrivilegedIPCCodec` target | One parser must be shared by client and helper while M1 freezes only contracts | Adds explicit target/test ownership without duplicating codec behavior | M1 design review |
@@ -64,7 +65,7 @@ The foundation must support future concurrent profiles and two separate engine f
 - Creating tunnel interfaces or changing routes and DNS
 - Freezing backend-specific authentication, certificate, route, DNS, or full-tunnel schemas
 - Implementing protocol-specific forms, client-certificate import, or browser SSO
-- Production Developer ID signing, notarization, release packaging, or automatic updates
+- Implementing production Developer ID signing, notarization, release packaging, or automatic updates; because the distribution PRD owns those capabilities, live LaunchDaemon acceptance remains blocked until that prerequisite exists
 - Polished connection status, logs, notifications, or reconnect UX
 - Migrating any existing deployment configuration
 
@@ -117,12 +118,14 @@ A test-only engine starts two profiles concurrently. Each advances through its o
 - Embed the helper at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper` and its plist at `Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist`. The plist uses a relative `BundleProgram` and fixed Mach service; do not use legacy SMJobBless keys or the legacy LaunchServices helper location.
 - Build foundation-owned app and helper binaries for `arm64` and `x86_64`.
 - Version the immutable wire envelope separately from negotiated operation-protocol versions and reject incompatible peers with a typed, actionable error.
-- M1 preflight records that no valid Apple Development identity is currently installed and dedicated approval-capable test-account availability is unknown. Signed-helper acceptance remains explicitly blocked and M4, M5, and M9 cannot be marked complete until both exist.
+- M1 preflight records that no valid signing identity is currently installed, dedicated approval-capable test-account availability is unknown, and no notarized app exists. Apple Development may support a future non-daemon fixture only. Live-helper acceptance remains explicitly blocked and M4, M5, and M9 cannot be marked complete until M4 transport exists and an appropriately signed and notarized app, administrator approval, and the dedicated test account are available.
 - Commit Development, Integration, and Release build configurations plus an ignored local signing override template. Integration is Release-derived, hardened, and contains no debug trust weakening.
-- Define three verification modes:
-  - **CI/unsigned development:** build and inspect the bundle, use fake helper transport, and unit-test requirement construction with fixtures. Daemon registration code is compile-time unavailable.
-  - **Local signed integration:** use a future Apple Development identity and dedicated test account to exercise real registration, approval, bilateral code requirements, XPC, unregister, and replacement. The effective signed artifacts must omit `get-task-allow`, disabled library validation, DYLD environment entitlement, JIT, unsigned executable memory, and debugger weakening.
-  - **Release:** reserve Developer ID, notarization, and production signing-key isolation for the distribution PRD.
+- Define four verification modes:
+  - **CI/unsigned development:** build and inspect the bundle and unit-test requirement construction with fixtures. M1 has no helper transport; M4 may add fake transport. Daemon registration code is compile-time unavailable.
+  - **Apple Development fixture:** use a future Apple Development identity without debugger attachment to validate expanded requirements, effective flags and entitlements, and a non-daemon XPC fixture. This lane does not claim `SMAppService` LaunchDaemon registration.
+  - **Live daemon integration:** exercise registration, administrator approval, bilateral code requirements, XPC, unregister, and replacement only after M4 exists and the app is appropriately signed and notarized on the dedicated test account. The effective artifacts must omit `get-task-allow`, disabled library validation, DYLD environment entitlement, JIT, unsigned executable memory, and debugger weakening.
+  - **Release:** reserve implementation of Developer ID signing, notarization, and production signing-key isolation for the distribution PRD. Until that prerequisite lands, live daemon acceptance stays blocked.
+- Validate effective Integration settings for both native targets before building. Independently inspect each signed artifact's hardened-runtime flags, identity class, Team ID, and effective entitlements; configuration presence alone is not evidence of an effective signature.
 - Do not weaken peer authentication for ad hoc builds. The signed-development lane proves wiring and policy mechanics, not resistance to an attacker who can use the same development signing key. Production same-user resistance requires a distribution signing key absent from the endpoint.
 
 #### Frozen target and product map
@@ -339,6 +342,7 @@ Acceptance rules:
 
 - `SMAppService` on macOS 13 and newer registers bundled login items, launch agents, and launch daemons. Registering a launch daemon is subject to user approval and its state is available through `SMAppService.status`.
 - `SMAppService.daemon(plistName:)` expects the launch-daemon plist in `Contents/Library/LaunchDaemons`. Modern `BundleProgram` is relative to the app bundle and may target an executable in `Contents/Resources`; the legacy SMJobBless LaunchServices layout and authorization keys do not apply.
+- The local macOS SDK contract requires apps using `SMAppService` to be code signed and apps containing LaunchDaemons to be notarized. Apple Development signing can validate a non-daemon fixture but cannot establish live LaunchDaemon acceptance.
 - The macOS 14-floor public APIs `NSXPCListener.setConnectionCodeSigningRequirement(_:)` and `NSXPCConnection.setCodeSigningRequirement(_:)` enforce requirements in both directions before application messages. `NSXPCConnection` exposes audit session, PID, UID, and GID but no public peer audit-token property.
 - `NSXPCConnection` protocols are Objective-C-compatible; `Data` is suitable as a secure-coding-compatible carrier. This PRD uses a strict UTF-8 JSON envelope with explicit duplicate-key, trailing-data, unknown-key, and size rejection rather than relying on synthesized Codable decoding.
 - Keychain generic-password items support in-place value replacement with `SecItemUpdate`; delete and re-add is unnecessary.
@@ -367,7 +371,7 @@ M1 creates every package target, test target, project reference, shared protocol
 |---|---|---|---|---|
 | M2 | [ ] Implement stable profile envelope, versioned persistence, validation, recovery, and cleanup manifests | M1 | `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**` | Endpoint normalization, round-trip, atomic-write, permissions, rename, corruption recovery, cleanup-manifest persistence, known migration, and future-version rejection tests pass; corrupt and future-version originals remain byte-identical |
 | M3 | [ ] Implement Keychain credential lifecycle and attempt-scoped replacement | M1 | `Sources/CredentialStore/**`, `Tests/CredentialStoreTests/**` | Fake-store tests cover remember, memory-only, locked, update, forget, stale attempt, pending replacement, persistence warning, deletion outcomes, and error propagation; CredentialStore never writes profile state; explicit real-Keychain tests remain local |
-| M4 | [ ] Implement helper registration, strict bounded XPC, protocol negotiation, and bilateral peer trust | M1 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, wire/service version skew, and code-requirement fixtures; recorded local signed integration remains blocked until identity/account setup, then covers register, approval, both peer requirements, replacement, and connection teardown without debug trust weakening |
+| M4 | [ ] Implement helper registration, strict bounded XPC, protocol negotiation, and bilateral peer trust | M1 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, wire/service version skew, and code-requirement fixtures; an Apple Development lane may cover the non-daemon XPC fixture; live registration and approval remain blocked until M4 exists and an appropriately signed and notarized app, administrator approval, and a dedicated test account are available |
 
 M2, M3, and M4 can run concurrently because M1 creates their exact target boundaries and shared contracts first.
 
@@ -378,7 +382,7 @@ M2, M3, and M4 can run concurrently because M1 creates their exact target bounda
 | M5 | [ ] Implement profile-scoped helper leases, journal, recovery, and safe unregister | M4 | `Sources/ZeoVPNHelper/**`, lease-specific helper-client files, helper lease tests | Create/query/remove tuple and capability checks, traversal rejection, active and stale recovery, cross-profile isolation, helper restart, and unregister success/refusal cases pass; signed local lease run is recorded |
 | M6 | [ ] Add profile-scoped runtime coordination with a test-only fake engine | M2, M3, M5 | `Sources/VPNRuntime/**`, `Tests/VPNRuntimeTests/**` | Two fake profiles run concurrently; attempt IDs reject stale events; runtime advances ProfileStore cleanup manifests from CredentialStore and helper outcomes; locked credential, persistence warning, deletion, independent failure, and cleanup cases pass |
 | M7 | [ ] Add foundation profile and helper-status UI plus development credential harness | M2, M3, M4, M6 | `Sources/ZeoVPNBar/**`, focused UI tests | Profile CRUD, endpoint validation, corrupt-store recovery, helper denial/version states, and cleanup status are testable; credential fields exist only for adapter-declared slots; production UI does not imply a real backend exists |
-| M8 | [ ] Complete security and integration verification | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow | Credential and lease-capability sentinels are absent from copyable adapters, profile files, journals, logs, errors, envelopes, explicit diagnostics, and process arguments; move-only wrappers expose only constant `redactedSummary` and no standard diagnostic conformance; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI or recorded signed-local lane |
+| M8 | [ ] Complete security and integration verification | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow | Credential and lease-capability sentinels are absent from copyable adapters, profile files, journals, logs, errors, envelopes, explicit diagnostics, and process arguments; move-only wrappers expose only constant `redactedSummary` and no standard diagnostic conformance; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI, Apple Development fixture, or notarized live daemon lane |
 | M9 | [ ] Complete documentation and foundation completion gate | M8 | `README.md`, `docs/**`, `CONTRIBUTING.md`, build documentation | Canonical local build is reproducible; required CI and signed local integration checklists are distinct and complete; docs describe only implemented behavior; eventual-public hygiene scan passes without private deployment data |
 
 ### Phase 3: Cross-repository work
@@ -410,18 +414,25 @@ ProfileStore owns the durable cleanup manifest. CredentialStore returns only ide
 - Secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions
 - Repository secret scan
 
-### Required local signed integration
+### Required Apple Development fixture
 
-This is a mandatory maintainer lane, not an optional test category. Record the test date, macOS version, app/helper build identity, code-signing identity class, and sanitized result artifact. M4, M5, and M9 remain incomplete until this lane has passed with an Apple Development identity on the designated test account.
+This mandatory maintainer fixture validates signed build mechanics without claiming LaunchDaemon registration. It must run without LLDB attachment. Record the test date, macOS version, app/helper build identity, code-signing identity class, effective flags and entitlements, and sanitized result artifact.
 
-- Confirm the integration build omits `get-task-allow` and other debug trust weakening
+- Confirm the Integration build omits `get-task-allow` and every other debug trust weakening
+- Compile both build-expanded requirement strings with the public Security parser
+- Exercise a non-daemon bilateral XPC fixture: a wrong app ID or signer never reaches the listener delegate, and a wrong service ID or signer invalidates the client connection before trusted traffic
+- Verify real Keychain remember, locked access, update, forget, profile deletion, and retry behavior when those features exist
+- Run two fake profile lifecycles and independently stop or delete each one when M6 exists
+
+### Required live daemon integration
+
+This mandatory lane remains blocked until M4 transport exists and the app is appropriately signed and notarized for a dedicated test account with administrator approval. Apple Development alone is insufficient. M4, M5, and M9 remain incomplete until this lane passes. Record the test date, macOS version, notarized app/helper identities, approval state, and sanitized result artifact.
+
 - Register, approve, deny, query, replace, and unregister the launch daemon
-- Verify both public requirement setters: wrong app ID or signer never reaches the helper delegate, and wrong helper ID or signer invalidates the app connection before trusted traffic
-- Verify real Keychain remember, locked access, update, forget, profile deletion, and retry behavior
+- Verify both public requirement setters against the registered daemon
 - Inspect process arguments, environment, journal, and log output for sentinels
 - Move or replace the app and verify stale registration and version-skew recovery
 - Exercise unregister with no leases, active leases, stale leases, and cleanup failure
-- Run two fake profile lifecycles and independently stop or delete each one
 
 ### Manual UX
 
@@ -440,13 +451,13 @@ This is a mandatory maintainer lane, not an optional test category. Record the t
 - The helper rejects unauthorized, malformed, oversized, path-traversal, cross-profile, and protocol-incompatible requests.
 - Foundation helper operations are limited to negotiation, health, profile-scoped leases, signed-app recovery authority, and unregister quiescing under one fixed root-owned parent.
 - Two fake profile lifecycles operate concurrently without shared global process state.
-- Required CI gates pass, and the mandatory signed-local lane has a recorded passing run with the declared identity and debug-entitlement constraints.
+- Required CI gates and the Apple Development fixture pass, and the mandatory live daemon lane has a recorded passing run with an appropriately signed and notarized app, administrator approval, the dedicated test account, and the declared debug-entitlement constraints.
 
 ## Risks and mitigations
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Helper signing differs across CI, local development, and release | Registration or peer validation fails late | Keep CI fixture-based, require Apple Development identity for live local integration, and defer Developer ID rules to distribution |
+| Helper signing differs across CI, local development, and release | Registration or peer validation fails late | Keep CI fixture-based, use Apple Development only for non-daemon signed fixtures, and keep live daemon acceptance blocked until the distribution PRD supplies appropriately signed and notarized artifacts |
 | XPC decoding accepts resource-exhaustion payloads | A local caller pressures a root process | Check byte limit before decode; enforce element and string limits; reject unknown versions and operations |
 | Keychain integration prompts or hangs CI | Tests become flaky | Use fake store in CI; keep real-Keychain checks explicit and local |
 | Profile and Keychain changes cannot be atomic together | Deleted profiles orphan secrets or replacement loses a valid value | Use attempt IDs, state separation, ProfileStore-owned cleanup manifests, retry, and never claim cleanup before confirmation |

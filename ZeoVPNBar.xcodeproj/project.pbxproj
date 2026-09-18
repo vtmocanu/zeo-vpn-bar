@@ -251,6 +251,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/Scripts/validate-signing-configuration.sh",
+				"$(SRCROOT)/Resources/ZeoVPNHelperDaemon.entitlements",
 			);
 			name = "Validate Signing Configuration";
 			outputFileListPaths = (

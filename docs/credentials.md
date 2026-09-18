@@ -1,66 +1,55 @@
 # Credential Storage
 
-Zeo VPN Bar uses macOS Keychain Services through the Security framework. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
+## Current foundation status
 
-## Remembering credentials
+M1 defines credential-slot identifiers, descriptors, and a move-only secret boundary. It does not implement profile forms, macOS Keychain access, credential persistence, helper transport, authentication, or VPN engines.
 
-Each secret field has its own opt-in control:
+The sections below define required future behavior. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
+
+## Planned remembering behavior
+
+Each future secret field will have its own opt-in control:
 
 - Remember password
 - Remember certificate or PKCS#12 passphrase
 - Remember private-key passphrase
 
-Remember defaults to off. When it is disabled, the value remains in memory only for the current connection attempt. One-time codes, interactive approval responses, browser state, and session cookies are never remembered.
+Remember must default to off. When it is disabled, the value may remain in memory only for the current connection attempt. One-time codes, interactive approval responses, browser state, and session cookies must never be remembered.
 
-Remembered values are separate generic-password items. Each item is keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile therefore does not change its Keychain identity.
+Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
-Items use the Data Protection Keychain with:
+Future items must use the Data Protection Keychain with:
 
 - `kSecAttrSynchronizable: false`
 - `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
 - Device-local storage
 
-Automatic reconnection while the Mac is locked waits for unlock rather than weakening credential protection or treating the locked Keychain as an authentication failure.
+Automatic reconnection while the Mac is locked must wait for unlock rather than weakening credential protection or treating the locked Keychain as an authentication failure.
 
-## Reading and transporting credentials
+## Planned reading and transport
 
-The unprivileged menu bar application owns Keychain access. The privileged helper does not query or persist the user's Keychain items.
+The unprivileged menu bar application will own Keychain access. The privileged helper must not query or persist the user's Keychain items.
 
-The app passes a short-lived secret to the authenticated helper in memory. The helper supplies it to a VPN engine through standard input or a protocol management channel, never through process arguments, environment variables, files, or logs.
+A future app may pass a short-lived secret to an authenticated helper in memory. The helper must supply it to a VPN engine through standard input or a protocol management channel, never through process arguments, environment variables, files, or logs.
 
-Secret handling minimizes lifetime and copies, uses mutable byte buffers where practical, and applies best-effort clearing. It does not claim guaranteed zeroization because Swift, UI controls, serialization, and framework internals may create copies outside application control.
+Secret handling must minimize lifetime and copies, use mutable byte buffers where practical, and apply best-effort clearing. It must not claim guaranteed zeroization because Swift, UI controls, serialization, and framework internals may create copies outside application control.
 
-## Replacing expired credentials
+## Planned replacement behavior
 
-A replacement candidate is tied to profile UUID, credential-slot ID, and connection-attempt ID.
+A replacement candidate must be tied to profile UUID, credential-slot ID, and connection-attempt ID.
 
-After an authentication rejection, the app may prompt for a replacement and offer **Replace saved credential**. The new value is used for that attempt. Only a matching authentication-success event may replace the Keychain item. A stale event, network failure, helper error, or typing mistake cannot overwrite the known value.
+After an authentication rejection, the future app may prompt for a replacement and offer **Replace saved credential**. Only a matching authentication-success event may replace the Keychain item. A stale event, network failure, helper error, or typing mistake must not overwrite the known value.
 
-Replacement uses `SecItemUpdate`; `SecItemAdd` is used only when no matching item exists. Delete and re-add is not used for ordinary updates.
+Replacement must use `SecItemUpdate`; `SecItemAdd` may be used only when no matching item exists. Ordinary updates must not delete and re-add the item.
 
-If authentication succeeds but Keychain persistence fails, the connection and persistence results remain distinct. The app reports a visible save warning, retains the previous item, and offers retry.
+If authentication succeeds but Keychain persistence fails, connection and persistence results must remain distinct. The app must report a visible save warning, retain the previous item, and offer retry.
 
-## Forgetting and deleting
+## Planned forgetting and deletion
 
-Turning Remember off or selecting **Forget saved credential** requests deletion of only that profile and slot item. The UI does not claim success when deletion fails.
+Turning Remember off or selecting **Forget saved credential** must request deletion of only that profile and slot item. The UI must not claim success when deletion fails.
 
-Deleting a profile first stops its active attempt and owned resources. The profile remains as a cleanup tombstone until every saved credential and privileged resource has been removed. Cleanup resumes after restart when necessary.
+Deleting a profile must first stop its active attempt and owned resources. The profile must remain as a cleanup tombstone until every saved credential and privileged resource has been removed. Cleanup must resume after restart when necessary.
 
 ## Biometrics
 
 Remembering and biometric protection are separate choices. Biometric access control prevents unattended reconnect, so it is not part of the foundation. A later UX decision may add **Require Touch ID** as an explicit opt-in policy with that tradeoff clearly stated.
-
-## Prior-art findings incorporated
-
-A survey of existing macOS VPN menu applications found recurring weaknesses that this design avoids:
-
-- Always saving every password with no memory-only choice
-- Keying items by mutable profile name or username
-- Updating Keychain while a user is still editing or before authentication succeeds
-- Deleting and re-adding items while ignoring Keychain errors
-- Leaving saved values behind when Remember is disabled
-- Persisting one-time seeds, cookies, or temporary plaintext credential files
-- Sending secrets through unauthenticated local HTTP or UID-only helper boundaries
-- Treating a mutable timestamp as biometric protection
-
-The useful recurring patterns were opaque profile identifiers, separate item purposes, update-or-add semantics, explicit forget actions, stdin or management-channel delivery, and authenticated XPC. Zeo VPN Bar combines those patterns without copying source code from another project.

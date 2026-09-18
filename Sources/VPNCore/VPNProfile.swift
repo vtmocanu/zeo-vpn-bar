@@ -25,15 +25,14 @@ public enum VPNProfileValidationError: Error, Equatable, Sendable {
     case invalidDisplayName
     case invalidEndpointCount
     case duplicateEndpoint
+    case unsupportedExtension
 }
 
 public struct ProfileExtensionEnvelope: Equatable, Sendable {
-    public let schemaVersion: UInt16
-    public let payload: Data
+    init() {}
 
-    public init(schemaVersion: UInt16, payload: Data) {
-        self.schemaVersion = schemaVersion
-        self.payload = payload
+    public init(schemaVersion: UInt16, payload: Data) throws {
+        throw VPNProfileValidationError.unsupportedExtension
     }
 }
 
@@ -53,6 +52,10 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         backendExtension: ProfileExtensionEnvelope? = nil,
         networkPolicyExtension: ProfileExtensionEnvelope? = nil
     ) throws {
+        guard backendExtension == nil, networkPolicyExtension == nil else {
+            throw VPNProfileValidationError.unsupportedExtension
+        }
+
         let normalizedDisplayName = displayName
             .precomposedStringWithCanonicalMapping
             .trimmingCharacters(in: .whitespacesAndNewlines)

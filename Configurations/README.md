@@ -1,15 +1,27 @@
 # Signing configurations
 
-Development and Release builds are unsigned and compile only the fake-helper seam. They never register or connect to the launch daemon.
+Development is unsigned or ad hoc. It reserves `ZEO_FAKE_HELPER_TRANSPORT` for the fake transport implemented by M4, but M1 contains no transport. Release defines neither fake nor live transport, so the scaffold fails closed.
 
-Integration derives from the hardened Release configuration and is reserved for the mandatory signed local lane. It requires an Apple Development identity, a ten-character Team ID in the ignored `LocalSigning.xcconfig`, and a dedicated macOS test account that can approve the bundled daemon.
+Integration derives from the hardened Release configuration. It fixes signing, hardened-runtime, entitlement, and compilation-condition safety settings after the optional local override is read. The ignored `LocalSigning.xcconfig` may supply the local Team ID, but it cannot weaken those fixed settings.
 
-Preflight on 2026-09-18 found no valid code-signing identity. Availability of the dedicated approval-capable test account is unknown. The Integration lane is therefore blocked and must not be weakened with ad hoc signing or relaxed code requirements.
+The Apple Development fixture lane validates build-expanded requirement construction, effective signature flags and entitlements, and a future non-daemon XPC fixture. Apple Development signing is not sufficient to claim live `SMAppService` LaunchDaemon registration. The signed scheme does not attach LLDB. Build it first, verify the products, and launch the app separately.
 
-When both prerequisites exist:
+Preflight on 2026-09-18 found no valid code-signing identity. Availability of a dedicated approval-capable test account is unknown. M4 transport code is not implemented. Live daemon registration also requires an appropriately signed and notarized app plus administrator approval. The live lane therefore remains blocked and must not be weakened with ad hoc signing or relaxed code requirements.
+
+When an Apple Development fixture identity is available:
 
 ```bash
 cp Configurations/LocalSigning.xcconfig.example Configurations/LocalSigning.xcconfig
+Scripts/verify-integration-build-settings.sh
+xcodebuild \
+  -project ZeoVPNBar.xcodeproj \
+  -scheme ZeoVPNBar-SignedIntegration \
+  -configuration Integration \
+  -destination 'generic/platform=macOS' \
+  -derivedDataPath DerivedData \
+  build
+Scripts/verify-signed-artifacts.sh DerivedData/Build/Products/Integration/ZeoVPNBar.app
+open DerivedData/Build/Products/Integration/ZeoVPNBar.app
 ```
 
-Replace the example Team ID locally, then use the `ZeoVPNBar-SignedIntegration` scheme. Do not commit the local override.
+Replace the example Team ID locally and do not commit the override. These commands validate the signed fixture only. They do not authorize or prove daemon registration.

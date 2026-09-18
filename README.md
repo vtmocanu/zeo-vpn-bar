@@ -48,7 +48,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The signed Integration lane remains blocked until an Apple Development identity and a dedicated approval-capable macOS test account are available. See [Signing configurations](Configurations/README.md).
+The Apple Development fixture lane and live daemon lane are not implemented. Live `SMAppService` LaunchDaemon acceptance requires M4 code, an appropriately signed and notarized app, administrator approval, and a dedicated test account. See [Signing configurations](Configurations/README.md).
 
 ## Documentation
 

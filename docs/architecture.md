@@ -1,10 +1,16 @@
 # Architecture
 
+## Current foundation status
+
+M1 provides a universal app and embedded-helper product skeleton, stable `VPNCore` and `PrivilegedIPC` contracts, and package-owned composition seams. It does not implement profile persistence, Keychain access, helper transport, VPN engines, routes, DNS, or live daemon registration.
+
+The sections below describe required future architecture. They are not statements of current behavior.
+
 ## Goals
 
-Zeo VPN Bar must manage multiple concurrent VPN profiles without taking ownership of unrelated network traffic.
+Zeo VPN Bar must eventually manage multiple concurrent VPN profiles without taking ownership of unrelated network traffic.
 
-Each profile has:
+Each implemented profile will own:
 
 - An OpenConnect or OpenVPN backend
 - An independently managed process and tunnel interface
@@ -13,43 +19,47 @@ Each profile has:
 - Independent connection state, logs, and cleanup ownership
 - Credentials stored in macOS Keychain
 
-## Routing
+## Planned routing
 
-Only routes declared by a profile are installed through its tunnel. The existing default route and local network routes remain untouched, so normal internet access and LAN resources continue to work.
+Only routes declared by a profile may be installed through its tunnel. The existing default route and local network routes must remain untouched so normal internet access and LAN resources continue to work.
 
-Route installation must detect conflicting or overlapping declarations across active profiles. Disconnecting one profile removes only routes owned by that profile.
+Route installation must detect conflicting or overlapping declarations across active profiles. Disconnecting one profile must remove only routes owned by that profile.
 
-## Split DNS
+## Planned split DNS
 
-Each profile may map private DNS domains to resolvers reachable through its tunnel. Queries outside those domains continue through the existing macOS resolver configuration.
+A profile may map private DNS domains to resolvers reachable through its tunnel. Queries outside those domains must continue through the existing macOS resolver configuration.
 
 Gateway names must be resolved through the pre-connection system resolver before tunnel-specific DNS state is installed. A VPN must never depend on a resolver that is reachable only after that same VPN connects.
 
-The application must manage domain-scoped resolver state directly so no separate local DNS forwarder is required. Disconnect, failed connection, application crash, sleep, wake, and network changes must not leave stale resolver state behind.
+The application must eventually manage domain-scoped resolver state directly so no separate local DNS forwarder is required. Disconnect, failed connection, application crash, sleep, wake, and network changes must not leave stale resolver state behind.
 
-## Lifecycle ownership
+## Planned lifecycle ownership
 
-Network mutations must be journaled before they are applied. Recovery removes only resources whose ownership can be verified. A failed or interrupted profile must not remove another profile's routes, DNS state, interface, or process.
+Network mutations must be journaled before they are applied. Recovery must remove only resources whose ownership can be verified. A failed or interrupted profile must not remove another profile's routes, DNS state, interface, or process.
 
-## Credentials
+## Planned credentials
 
-The unprivileged application owns all Keychain interaction. Remembering each password or passphrase is an explicit per-field choice. Saved credentials use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and validated credential-slot ID.
+The unprivileged application will own all Keychain interaction. Remembering each password or passphrase will be an explicit per-field choice. Saved credentials must use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and validated credential-slot ID.
 
-One-time codes and interactive approval responses are never persisted. A replacement for an expired saved credential is committed to Keychain only after successful authentication. The privileged helper receives secrets in memory and never stores them.
+One-time codes and interactive approval responses must never be persisted. A replacement for an expired saved credential may be committed to Keychain only after successful authentication. The privileged helper will receive secrets in memory and must never store them.
 
-See [Credential Storage](credentials.md) for the lifecycle and user experience.
+See [Credential Storage](credentials.md) for the planned lifecycle and user experience.
 
-## Privileged helper
+## Planned privileged helper
 
-The menu bar application remains unprivileged. A bundled launch daemon registered through `SMAppService` performs operations that require root access, including starting VPN engines, managing tunnel interfaces, installing routes, and managing scoped DNS state. Registration requires explicit user approval through macOS System Settings.
+The menu bar application must remain unprivileged. A future bundled launch daemon may perform operations that require root access, including starting VPN engines, managing tunnel interfaces, installing routes, and managing scoped DNS state.
 
-The application communicates with the daemon through a narrow XPC interface. Before either side activates its connection, the daemon listener requires the exact signed app identity and the app connection requires the exact signed helper identity through the public macOS code-signing requirement APIs. Unsigned builds use a fake transport and cannot register the live daemon. The helper accepts structured, validated requests only and must not expose arbitrary command execution, arbitrary file writes, user-selected executable paths, or shell interpolation.
+The future app and daemon will communicate through the narrow XPC contract. Before either side activates a connection, the daemon listener must require the exact signed app identity and the app connection must require the exact signed helper identity through public macOS code-signing requirement APIs. The helper must accept structured, validated requests only and must not expose arbitrary command execution, arbitrary file writes, user-selected executable paths, or shell interpolation.
 
-Credentials and session cookies travel in memory and are supplied to VPN processes through standard input or another non-command-line channel. They must never appear in process arguments, configuration files, journals, or logs.
+M1 does not implement fake or live transport. Development reserves a fake-transport compilation condition for M4. Release enables no transport and fails closed.
 
-The daemon owns the child process and network-state lifecycle. It journals intended mutations before applying them and cleans up only resources associated with the requesting profile. Passwordless `sudoers` rules and user-writable privileged scripts are not acceptable substitutes.
+Apple Development signing can validate requirement construction and a future non-daemon XPC fixture. It is insufficient to claim live `SMAppService` LaunchDaemon registration. Live registration requires implemented M4 code, an appropriately signed and notarized app, administrator approval, and a dedicated test account.
 
-## Acceptance criteria
+Credentials and session cookies must travel in memory and be supplied to VPN processes through standard input or another non-command-line channel. They must never appear in process arguments, configuration files, journals, or logs.
+
+The future daemon must own child-process and network-state lifecycles. It must journal intended mutations before applying them and clean up only resources associated with the requesting profile. Passwordless `sudoers` rules and user-writable privileged scripts are not acceptable substitutes.
+
+## Future acceptance criteria
 
 - Two or more profiles can remain connected simultaneously.
 - Each profile's declared private destinations use its own tunnel.

@@ -6,6 +6,7 @@ public enum PrivilegedIPCContractValidationError: Error, Equatable, Sendable {
     case invalidBuildVersion
     case invalidActiveLeaseCount
     case tooManyLeaseResults
+    case inconsistentUnregisterOutcome
 }
 
 public struct SupportedProtocolVersions: Equatable, Sendable {
@@ -260,6 +261,18 @@ public struct BeginUnregisterResult: Equatable, Sendable {
         guard leases.count <= PrivilegedIPCWireContract.maximumActiveLeases else {
             throw PrivilegedIPCContractValidationError.tooManyLeaseResults
         }
+
+        let hasFailure = leases.contains { result in
+            if case .failed = result.outcome {
+                true
+            } else {
+                false
+            }
+        }
+        guard (outcome == .partial) == hasFailure else {
+            throw PrivilegedIPCContractValidationError.inconsistentUnregisterOutcome
+        }
+
         self.outcome = outcome
         self.leases = leases
     }

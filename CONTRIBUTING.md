@@ -44,11 +44,12 @@ swift build
 swift test
 Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+Scripts/verify-integration-build-settings.sh
 Scripts/check-public-content.sh
 gitleaks git --staged --no-banner --redact
 ```
 
-The signed Integration lane is a separate mandatory maintainer gate. It remains blocked until an Apple Development identity and dedicated approval-capable macOS test account exist. Never replace it with ad hoc signing or weakened peer requirements. See [Configurations/README.md](Configurations/README.md).
+The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture lane does not prove daemon registration. Live `SMAppService` LaunchDaemon acceptance requires implemented helper transport, an appropriately signed and notarized app, administrator approval, and a dedicated test account. Never substitute ad hoc signing or weakened peer requirements. See [Configurations/README.md](Configurations/README.md).
 
 ## Security
 

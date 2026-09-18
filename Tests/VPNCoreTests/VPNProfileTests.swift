@@ -19,6 +19,14 @@ func stableProfileContainsOnlyFoundationFields() throws {
     #expect(profile.endpoints == [endpoint])
     #expect(profile.backendExtension == nil)
     #expect(profile.networkPolicyExtension == nil)
+    #expect(Mirror(reflecting: profile).children.compactMap(\.label) == [
+        "id",
+        "displayName",
+        "backend",
+        "endpoints",
+        "backendExtension",
+        "networkPolicyExtension",
+    ])
     #expect(VPNProfileContract.schemaVersion == 1)
     #expect(VPNProfileContract.maximumProfiles == 128)
     #expect(VPNProfileContract.rootKeys == ["profiles", "schemaVersion"])
@@ -30,6 +38,42 @@ func stableProfileContainsOnlyFoundationFields() throws {
         "id",
         "networkPolicyExtension",
     ])
+    #expect(VPNProfileContract.endpointKeys == ["host", "port"])
+    #expect(VPNProfileContract.extensionKeys == ["payload", "schemaVersion"])
+    #expect(VPNBackend.allCases.map(\.rawValue) == ["openConnect", "openVPN"])
+}
+
+@Test
+func profileExtensionsRemainNullOnlyInM1() throws {
+    let payload = Data([1])
+    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
+        try ProfileExtensionEnvelope(schemaVersion: 1, payload: payload)
+    }
+    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
+        try ProfileExtensionEnvelope(
+            schemaVersion: 1,
+            payload: Data(repeating: 0, count: 65_537)
+        )
+    }
+
+    let hostileExtension = ProfileExtensionEnvelope()
+    let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
+        try VPNProfile(
+            displayName: "Example",
+            backend: .openConnect,
+            endpoints: [endpoint],
+            backendExtension: hostileExtension
+        )
+    }
+    #expect(throws: VPNProfileValidationError.unsupportedExtension) {
+        try VPNProfile(
+            displayName: "Example",
+            backend: .openConnect,
+            endpoints: [endpoint],
+            networkPolicyExtension: hostileExtension
+        )
+    }
 }
 
 @Test
@@ -184,6 +228,8 @@ func credentialSlotsEnforceStableGrammar() throws {
     #expect(CredentialContract.keychainService == "io.github.vtmocanu.zeo-vpn-bar.credentials")
     #expect(descriptor.id == id)
     #expect(descriptor.kind == .password)
+    #expect(CredentialSlotKind.allCases.map(\.rawValue) == ["password", "passphrase"])
+    #expect(CredentialPersistencePolicy.allCases.map(\.rawValue) == ["allowed", "forbidden"])
     #expect(descriptor.persistencePolicy.rawValue == "allowed")
     #expect(CredentialSlotID(rawValue: "certificate-passphrase") != nil)
     #expect(CredentialSlotID(rawValue: "private-key-passphrase") != nil)
