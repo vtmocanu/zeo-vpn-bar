@@ -33,7 +33,7 @@ Network mutations must be journaled before they are applied. Recovery removes on
 
 ## Credentials
 
-The unprivileged application owns all Keychain interaction. Remembering each password or passphrase is an explicit per-field choice. Saved credentials use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and credential purpose.
+The unprivileged application owns all Keychain interaction. Remembering each password or passphrase is an explicit per-field choice. Saved credentials use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and validated credential-slot ID.
 
 One-time codes and interactive approval responses are never persisted. A replacement for an expired saved credential is committed to Keychain only after successful authentication. The privileged helper receives secrets in memory and never stores them.
 
@@ -43,7 +43,7 @@ See [Credential Storage](credentials.md) for the lifecycle and user experience.
 
 The menu bar application remains unprivileged. A bundled launch daemon registered through `SMAppService` performs operations that require root access, including starting VPN engines, managing tunnel interfaces, installing routes, and managing scoped DNS state. Registration requires explicit user approval through macOS System Settings.
 
-The application communicates with the daemon through a narrow XPC interface. The daemon authenticates the connecting application by its code-signing requirement and accepts structured, validated requests only. It must not expose arbitrary command execution, arbitrary file writes, user-selected executable paths, or shell interpolation.
+The application communicates with the daemon through a narrow XPC interface. Before either side activates its connection, the daemon listener requires the exact signed app identity and the app connection requires the exact signed helper identity through the public macOS code-signing requirement APIs. Unsigned builds use a fake transport and cannot register the live daemon. The helper accepts structured, validated requests only and must not expose arbitrary command execution, arbitrary file writes, user-selected executable paths, or shell interpolation.
 
 Credentials and session cookies travel in memory and are supplied to VPN processes through standard input or another non-command-line channel. They must never appear in process arguments, configuration files, journals, or logs.
 

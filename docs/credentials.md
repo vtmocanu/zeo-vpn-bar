@@ -12,7 +12,7 @@ Each secret field has its own opt-in control:
 
 Remember defaults to off. When it is disabled, the value remains in memory only for the current connection attempt. One-time codes, interactive approval responses, browser state, and session cookies are never remembered.
 
-Remembered values are separate generic-password items. Each item is keyed by a constant service plus an opaque profile UUID and credential purpose rather than a profile name. Renaming a profile therefore does not change its Keychain identity.
+Remembered values are separate generic-password items. Each item is keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile therefore does not change its Keychain identity.
 
 Items use the Data Protection Keychain with:
 
@@ -32,7 +32,7 @@ Secret handling minimizes lifetime and copies, uses mutable byte buffers where p
 
 ## Replacing expired credentials
 
-A replacement candidate is tied to profile UUID, credential purpose, and connection-attempt ID.
+A replacement candidate is tied to profile UUID, credential-slot ID, and connection-attempt ID.
 
 After an authentication rejection, the app may prompt for a replacement and offer **Replace saved credential**. The new value is used for that attempt. Only a matching authentication-success event may replace the Keychain item. A stale event, network failure, helper error, or typing mistake cannot overwrite the known value.
 
@@ -42,7 +42,7 @@ If authentication succeeds but Keychain persistence fails, the connection and pe
 
 ## Forgetting and deleting
 
-Turning Remember off or selecting **Forget saved credential** requests deletion of only that profile and purpose item. The UI does not claim success when deletion fails.
+Turning Remember off or selecting **Forget saved credential** requests deletion of only that profile and slot item. The UI does not claim success when deletion fails.
 
 Deleting a profile first stops its active attempt and owned resources. The profile remains as a cleanup tombstone until every saved credential and privileged resource has been removed. Cleanup resumes after restart when necessary.
 

@@ -21,15 +21,32 @@ The foundation must support future concurrent profiles and two separate engine f
 |---|---|
 | Minimum OS | macOS 14 or newer |
 | CPU architectures | Apple Silicon and Intel (`arm64` and `x86_64`) for foundation-owned binaries |
-| Production build | Committed Xcode app and launch-daemon targets; SwiftPM modules remain the unit-test and reusable-logic path |
+| Production build | Committed Xcode app and launch-daemon targets assemble and sign products; SwiftPM modules remain the reusable-logic and unit-test path |
+| Public identifiers | App `io.github.vtmocanu.zeo-vpn-bar`; helper, launchd label, Mach service, and plist stem `io.github.vtmocanu.zeo-vpn-bar.helper`; Keychain service `io.github.vtmocanu.zeo-vpn-bar.credentials` |
+| Helper bundle layout | Executable at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper`; plist at `Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist` using relative `BundleProgram` |
 | Stable profile fields | Schema version, UUID, display name, backend discriminator, and ordered normalized endpoint candidates |
+| Endpoint DNS input | ASCII LDH hostnames only, including pre-encoded `xn--` labels treated as opaque LDH text; Unicode-to-IDNA conversion and A-label semantic validation are deferred |
 | Future profile fields | Backend and network-policy payloads live behind separately versioned extension points owned by later PRDs |
 | Credential fields | Engine adapters declare generic credential-slot descriptors at runtime; slots are not persisted in the stable profile envelope |
 | Unsupported future schema | Reject without modifying the original file; return a recoverable upgrade-required error |
-| XPC payload | Bounded `Data` containing strict UTF-8 JSON with explicit protocol version, operation, request ID, exact key sets, and payload length |
+| XPC wire | Bounded `Data` containing strict UTF-8 JSON; immutable `wireEnvelopeVersion = 1` is separate from negotiated operation-protocol versions; no redundant payload-length field |
+| XPC peer trust | Public bilateral code-signing requirements installed before activation on `NSXPCListener` and `NSXPCConnection`; no private audit-token, KVC, or PID-to-code lookup |
 | Keychain accessibility | Data Protection Keychain, device-local, non-synchronizing, available only while unlocked |
+| Signing availability | Unsigned/ad hoc builds support app development and fake helper only; live daemon registration stays compile-time disabled until an Apple Development identity and dedicated test account exist |
 | Telemetry | None; adding telemetry requires a separate explicit decision |
 | Fake engine | Tests and explicit development builds only; never presented as working VPN functionality in production builds |
+
+## Decision log
+
+| Date | Decision | Rationale | Impact | Owner |
+|---|---|---|---|---|
+| 2026-09-18 | Accept ASCII LDH hostnames, including pre-encoded `xn--` labels as opaque text, in M1 | Avoid an unpinned IDNA implementation or new dependency in the stable foundation contract | Unicode-to-IDNA conversion and semantic A-label validation move to a later explicit feature; endpoint fixtures freeze ASCII behavior | User |
+| 2026-09-18 | Use the `io.github.vtmocanu.zeo-vpn-bar` identifier namespace | It is neutral, public, and tied to repository ownership | Fixes app/helper IDs, Mach service, plist stem, and Keychain service | User |
+| 2026-09-18 | Defer the live signed lane | No Apple Development identity is installed and a dedicated test account is not confirmed | M1 builds unsigned; M4, M5, and M9 signed acceptance stays blocked rather than weakened | User |
+| 2026-09-18 | Use public bilateral XPC code-signing requirement APIs | They are available at the macOS 14 floor and reject peers without private audit-token access | Replaces stale audit-token/manual-SecCode design; both requirements are installed before activation | M1 design review |
+| 2026-09-18 | Separate immutable wire envelope v1 from negotiated operation protocol versions and omit payload length | Peers must parse negotiation before selecting a semantic protocol, and `Data.count` is authoritative | Changes fixed envelope keys, fixtures, error correlation, and version-skew tests | M1 design review |
+| 2026-09-18 | Give M4 one shared `PrivilegedIPCCodec` target | One parser must be shared by client and helper while M1 freezes only contracts | Adds explicit target/test ownership without duplicating codec behavior | M1 design review |
+| 2026-09-18 | Make unregister a durable quiesce flow and make create replay state-idempotent | New leases must stop before cleanup; verifier-only capability storage cannot replay a lost secret | Adds lifecycle operations, partial/retry states, and lost-create recovery semantics | M1 design review |
 
 ## Goals
 
@@ -95,17 +112,41 @@ A test-only engine starts two profiles concurrently. Each advances through its o
 
 ### Application and package structure
 
-- Use a committed Xcode project as the canonical production build for the app bundle, embedded helper, entitlements, launch-daemon property list, Mach service, and signing settings.
-- Keep domain, persistence, credential, IPC, and runtime logic in independently testable SwiftPM modules consumed by the Xcode targets.
-- Bundle the launch-daemon property list and helper executable in the locations required by `SMAppService.daemon(plistName:)`.
+- Use a committed Xcode project as the canonical product assembler for the app bundle, embedded helper, entitlements, launch-daemon property list, Mach service, and signing settings.
+- Keep domain, persistence, credential, IPC, and runtime logic in independently testable SwiftPM modules consumed by thin Xcode app and helper entrypoints.
+- Embed the helper at `Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper` and its plist at `Contents/Library/LaunchDaemons/io.github.vtmocanu.zeo-vpn-bar.helper.plist`. The plist uses a relative `BundleProgram` and fixed Mach service; do not use legacy SMJobBless keys or the legacy LaunchServices helper location.
 - Build foundation-owned app and helper binaries for `arm64` and `x86_64`.
-- Version the app-to-helper protocol and reject incompatible peers with a typed, actionable error.
-- M1 preflight must confirm both a suitable Apple Development code-signing identity and a dedicated test Mac account where launch-daemon approval is allowed. If either is unavailable, signed-helper acceptance remains explicitly blocked and M4, M5, and M9 cannot be marked complete.
+- Version the immutable wire envelope separately from negotiated operation-protocol versions and reject incompatible peers with a typed, actionable error.
+- M1 preflight records that no valid Apple Development identity is currently installed and dedicated approval-capable test-account availability is unknown. Signed-helper acceptance remains explicitly blocked and M4, M5, and M9 cannot be marked complete until both exist.
+- Commit Development, Integration, and Release build configurations plus an ignored local signing override template. Integration is Release-derived, hardened, and contains no debug trust weakening.
 - Define three verification modes:
-  - **CI:** build and inspect the bundle; unit-test peer-verifier logic with fixtures; do not register a daemon.
-  - **Local signed integration:** use the confirmed Apple Development identity and exercise real registration, approval, XPC, unregister, and replacement. The integration configuration must omit `get-task-allow` and every debug entitlement that weakens the code-signature trust boundary.
-  - **Release:** reserve Developer ID, Team ID, notarization, and release requirement pinning for the distribution PRD.
-- Do not weaken peer authentication for ad hoc builds. Developers without a suitable signing identity use the fake helper boundary and CI-verifier tests rather than an unauthenticated root daemon.
+  - **CI/unsigned development:** build and inspect the bundle, use fake helper transport, and unit-test requirement construction with fixtures. Daemon registration code is compile-time unavailable.
+  - **Local signed integration:** use a future Apple Development identity and dedicated test account to exercise real registration, approval, bilateral code requirements, XPC, unregister, and replacement. The effective signed artifacts must omit `get-task-allow`, disabled library validation, DYLD environment entitlement, JIT, unsigned executable memory, and debugger weakening.
+  - **Release:** reserve Developer ID, notarization, and production signing-key isolation for the distribution PRD.
+- Do not weaken peer authentication for ad hoc builds. The signed-development lane proves wiring and policy mechanics, not resistance to an attacker who can use the same development signing key. Production same-user resistance requires a distribution signing key absent from the endpoint.
+
+#### Frozen target and product map
+
+| Product | Target | Source path | Dependencies | Owner after M1 |
+|---|---|---|---|---|
+| `VPNCore` | `VPNCore` | `Sources/VPNCore/**` | None | Frozen by M1 |
+| `PrivilegedIPC` | `PrivilegedIPC` | `Sources/PrivilegedIPC/**` | `VPNCore` | Frozen by M1 |
+| `PrivilegedIPCCodec` | `PrivilegedIPCCodec` | `Sources/PrivilegedIPCCodec/**` | `PrivilegedIPC` | M4 |
+| `ProfileStore` | `ProfileStore` | `Sources/ProfileStore/**` | `VPNCore` | M2 |
+| `CredentialStore` | `CredentialStore` | `Sources/CredentialStore/**` | `VPNCore` | M3 |
+| `HelperClient` | `HelperClient` | `Sources/HelperClient/**` | `VPNCore`, `PrivilegedIPC`, `PrivilegedIPCCodec` | M4 |
+| `ZeoVPNHelperCore` | `ZeoVPNHelperCore` | `Sources/ZeoVPNHelper/**` | `VPNCore`, `PrivilegedIPC`, `PrivilegedIPCCodec` | M4 and M5 sequentially |
+| `VPNRuntime` | `VPNRuntime` | `Sources/VPNRuntime/**` | `VPNCore`, `ProfileStore`, `CredentialStore`, `HelperClient` | M6 |
+| `ZeoVPNBarUI` | `ZeoVPNBarUI` | `Sources/ZeoVPNBar/**` | `VPNCore`, `ProfileStore`, `CredentialStore`, `VPNRuntime` | M7 |
+
+Create one matching test target and directory per package target under `Tests/<TargetName>Tests/**` in M1. Empty later-milestone targets contain only a documented placeholder so M2-M7 never need to edit `Package.swift`.
+
+| Xcode target | Type and product | Thin entrypoint | Linked package product |
+|---|---|---|---|
+| `ZeoVPNBarApp` | application, `ZeoVPNBar.app` | `App/ZeoVPNBarApp/main.swift` | `ZeoVPNBarUI` |
+| `ZeoVPNHelperDaemon` | command-line tool, `io.github.vtmocanu.zeo-vpn-bar.helper` | `App/ZeoVPNHelperDaemon/main.swift` | `ZeoVPNHelperCore` |
+
+The shared schemes are `ZeoVPNBar` and `ZeoVPNBar-SignedIntegration`. Xcode configurations are Development, Integration, and Release. The app target depends on the helper target, copies it to `Contents/Resources`, copies the daemon plist to `Contents/Library/LaunchDaemons`, and signs the helper before signing the outer app. Do not use `codesign --deep`.
 
 ### Profile model and persistence
 
@@ -118,12 +159,24 @@ The stable envelope guaranteed by this PRD contains only:
 - Ordered endpoint candidates, each containing its own host and port
 - Separately versioned optional extension envelopes for later backend and network-policy PRDs
 
+Persisted schema v1 uses exact keys:
+
+- Root: `schemaVersion`, `profiles`; `schemaVersion` is integer `1`; at most 128 profiles.
+- Profile: `id`, `displayName`, `backend`, `endpoints`, `backendExtension`, `networkPolicyExtension`.
+- Endpoint: `host`, `port`.
+- Extension: either `null` or an object with exact keys `schemaVersion` and `payload`. M1 emits and accepts only `null`; later PRDs activate versioned extensions without changing profile v1 keys.
+- Backend raw values: `openConnect` and `openVPN`.
+
+`displayName` is normalized to NFC, has leading and trailing Unicode whitespace removed, contains no control characters, and must contain 1...80 extended grapheme clusters and at most 256 UTF-8 bytes. Duplicate display names are allowed because UUID is identity. A profile contains 1...16 ordered endpoints.
+
 Requirements:
 
 - Do not put routes, DNS policy, certificate references, authentication groups, OpenVPN directives, credential slots, or full-tunnel policy into the stable foundation schema.
 - Use UUID as the sole internal identity; rename changes display metadata only.
 - An endpoint host is either a DNS name or an IP literal. It contains no scheme, path, query, fragment, userinfo, or port.
-- Normalize DNS names to lowercase ASCII IDNA A-labels, remove one trailing root dot, and validate label and total lengths. Normalize IPv4 and IPv6 literals with system address parsers and store IPv6 without brackets.
+- Accept DNS input only as ASCII LDH hostnames. Each label must match `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`; lowercase the value, remove exactly one trailing root dot, and limit the full output to 253 bytes. Reject underscores, percent escapes, empty labels, leading or trailing hyphens, extra trailing dots, controls, NUL, whitespace, and non-ASCII input.
+- Treat pre-encoded `xn--` labels as opaque LDH text only. M1 does not claim that they decode or satisfy IDNA semantics. Unicode-to-IDNA conversion and semantic A-label validation are deferred.
+- Normalize IPv4 and IPv6 literals with `inet_pton` and `inet_ntop`; store IPv6 unbracketed and reject bracketed or zone-qualified input.
 - Restrict ports to `1...65535`, reject duplicate normalized host-port pairs, and preserve candidate order.
 - Confine engine-specific URL paths and selectors to later versioned backend extensions.
 - Persist a versioned, non-secret envelope under Application Support using atomic replacement and owner-only permissions.
@@ -136,7 +189,9 @@ Requirements:
 ### Credential lifecycle
 
 - Store remembered values as separate `kSecClassGenericPassword` items keyed by a constant service plus opaque profile UUID and validated credential-slot ID.
-- Define generic slot kinds for password and passphrase. The fake development adapter declares login-password, certificate-passphrase, and private-key-passphrase slots; real slot requirements and certificate or key material ownership belong to the engine PRDs.
+- `CredentialSlotID` is 1...64 lowercase ASCII bytes matching `[a-z][a-z0-9._-]{0,63}`. Define generic slot kinds for password and passphrase. The fake development adapter declares `login-password`, `certificate-passphrase`, and `private-key-passphrase`; real slot requirements and certificate or key material ownership belong to the engine PRDs.
+- `CredentialSlotDescriptor` is immutable and runtime-only, does not conform to Codable, and contains slot ID, kind, persistence policy with exact values `allowed` or `forbidden`, and a label of 1...80 extended grapheme clusters and at most 256 UTF-8 bytes with no control characters.
+- M1 freezes a move-only `SecretBytes` boundary with scoped byte access, no public raw `Data` or `String` export, no Codable or Hashable conformance, redacted description/debug/mirror output, and best-effort wiping of its owned mutable buffer. Safe credential errors use fixed codes and never retain an underlying secret-bearing value.
 - Set `kSecUseDataProtectionKeychain: true`, `kSecAttrSynchronizable: false`, and `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
 - Use `SecItemUpdate` for replacement and `SecItemAdd` only when the item does not exist. Never delete and re-add during ordinary replacement.
 - Default Remember to off for every secret field.
@@ -159,38 +214,88 @@ Requirements:
 
 ### XPC contract and peer trust
 
-- Expose an Objective-C-compatible XPC protocol whose methods accept and return `Data` plus an error channel.
-- Encode strict UTF-8 JSON inside `Data`, with a top-level protocol version, operation, request UUID, and operation-specific payload. Responses use the same envelope shape.
-- Reject payloads above 64 KiB before parsing. Disallow floating-point values and require canonical emission with sorted keys.
-- Use a strict parser or validation layer that detects duplicate keys, trailing bytes, malformed UTF-8, unknown keys at every object level, and unknown operations. Synthesized Codable decoding alone is not sufficient because it normally ignores unknown keys.
-- Enforce maximum string, array, endpoint, and journal sizes before constructing request objects.
-- The helper validates the client's audit token and designated code requirement before handling a request. UID, PID, socket ownership, or possession of a token is insufficient.
-- The app connects only to the fixed launchd-registered Mach service and validates helper protocol identity and version. Do not claim cryptographic mutual authentication where the chosen client API exposes no trustworthy server audit identity.
-- Transfer credential bytes in memory. The helper never persists them and the foundation helper has no operation that needs credential bytes.
+- Expose one Objective-C-compatible XPC method: `perform(_ request: Data, withReply: @escaping (Data?, NSError?) -> Void)`. Exactly one reply value is non-nil. `NSError` is transport/framing only; authorized operation failures use a bounded response envelope.
+- Encode strict UTF-8 JSON inside `Data`. Exact top-level keys are `wireEnvelopeVersion`, `protocolVersion`, `operation`, `requestID`, and `payload`. There is no payload-length field because `Data.count` is authoritative.
+- Freeze immutable `wireEnvelopeVersion = 1` for framing, strict-JSON grammar, and correlation. A wire change requires a new wire generation and Mach-service generation rather than an operation-protocol bump.
+- Reserve `protocolVersion = 0` exclusively for `negotiate` request and success or no-overlap response. Negotiation under wire v1 selects the highest common nonzero member of bounded discrete operation-protocol versions. Every other operation and response must carry the selected nonzero version.
+- Reject payloads above 65,536 bytes before UTF-8 parsing. Disallow BOM, leading or trailing bytes or whitespace, a second document, malformed or overlong UTF-8, floating point and exponent forms, out-of-range integers, duplicate decoded keys, unknown keys, and unknown operations.
+- Require canonical emission with compact JSON, lexicographically sorted object keys, integer-only numbers, canonical lowercase UUIDs, and canonical unpadded base64url. This is project-canonical JSON, not a claim of RFC 8785 conformance.
+- Enforce nesting depth 8, at most 32 object members, at most 128 generic array elements, at most 1,024 total nodes, and at most 4,096 UTF-8 bytes per generic string before constructing closed request/response enums. Field-specific limits are tighter.
+
+Nominal IDs `ProfileID`, `RequestID`, `OperationID`, `LeaseID`, and `AttemptID` use canonical lowercase 36-byte UUID strings, reject the nil UUID and noncanonical spellings, and are not interchangeable in Swift APIs.
+
+Every response echoes request ID and operation. Its payload has exact keys `status`, `result`, and `error`. `status` is `ok` or `error`; exactly one of `result` and `error` is non-null. Error objects have exact keys `code` and `retryable`, no free-form text, and one code from: `invalidRequest`, `wireVersionMismatch`, `noCommonProtocolVersion`, `protocolVersionMismatch`, `notNegotiated`, `unknownOperation`, `invalidArgument`, `conflict`, `notFound`, `quiescing`, `cleanupPartial`, or `internalFailure`. Unauthorized peers are invalidated before an operation response.
+
+Operation protocol v1 freezes these exact payloads:
+
+| Operation | Request payload | Success result |
+|---|---|---|
+| `negotiate` | `supportedProtocolVersions` containing 1...16 unique, ascending nonzero `UInt16` values | `selectedProtocolVersion` and helper `supportedProtocolVersions`; outer `protocolVersion` remains `0` |
+| `health` | empty object | `mode` (`active` or `quiescing`), `buildVersion` (1...64 printable ASCII bytes), `activeLeaseCount` (`0...128`) |
+| `lease.create` | `profileID`, `operationID` | exact keys `outcome`, `leaseID`, `capability`; created returns all values, already-created returns known lease ID and null capability |
+| `lease.query` | `profileID`, `leaseID`, `capability` | `state` (`active` or `cleanupPending`) |
+| `lease.remove` | `profileID`, `leaseID`, `capability` | `outcome` (`removed` or `alreadyAbsent`) |
+| `lease.recover` | `profileID`, originating create `operationID` | `outcome` (`removed` or `alreadyAbsent`) |
+| `lifecycle.beginUnregister` | `operationID` | `outcome` (`complete` or `partial`) and `leases`, at most 128 exact objects containing `leaseID`, `outcome`, and nullable stable `errorCode` |
+| `lifecycle.cancelUnregister` | `operationID` | `outcome` (`active` or `alreadyActive`) |
+
+All v1 string fields are ASCII and field-grammar constrained. Canonical emission uses UTF-8, sorted keys, no insignificant whitespace, and standard JSON escaping for quote, backslash, and controls; no v1 schema value permits quote, backslash, control, or non-ASCII input. Golden bytes freeze every request, response, result, and error shape.
+
+- `NSXPCListener` installs `setConnectionCodeSigningRequirement(_:)` before activation with exact Apple anchor, Team ID, app identifier, and no trust-weakening entitlements. Nonmatching clients are rejected before delegate dispatch.
+- The app's `NSXPCConnection` installs `setCodeSigningRequirement(_:)` before activation with the corresponding helper requirement. Do not use private audit-token access, KVC, PID lookup, or manual PID-to-code verification.
+- Embed immutable build-expanded requirements as `ZeoVPNAuthorizedHelperRequirement` in the app Info.plist and `ZeoVPNAuthorizedClientRequirement` in the helper's embedded Info.plist. `INFOPLIST_EXPAND_BUILD_SETTINGS=YES`; `$(DEVELOPMENT_TEAM)` exists only at build time. Integration builds fail when it is empty, while unsigned builds compile out live registration and connection construction.
+- The helper's accepted-client requirement is exactly the following template; the app's accepted-helper requirement changes only the identifier to `io.github.vtmocanu.zeo-vpn-bar.helper`:
+
+```text
+anchor apple generic
+and identifier "io.github.vtmocanu.zeo-vpn-bar"
+and certificate leaf[subject.OU] = "$(DEVELOPMENT_TEAM)"
+and ! entitlement["com.apple.security.get-task-allow"] exists
+and ! entitlement["com.apple.security.cs.disable-library-validation"] exists
+and ! entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists
+and ! entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists
+and ! entitlement["com.apple.security.cs.disable-executable-page-protection"] exists
+and ! entitlement["com.apple.security.cs.allow-jit"] exists
+```
+
+- Validate both expanded strings with `SecRequirementCreateWithString` before calling Objective-C setters, whose malformed-input behavior is an exception. Signed-artifact verification separately inspects Team ID, hardened-runtime flags, library validation, and effective entitlements.
+- UID and PID are diagnostic only. Signed-development requirements use a build-time Team ID that is unavailable to request, environment, or runtime configuration.
+- Health/version negotiation is compatibility only and must not carry a self-asserted identity field. A pre-health invalidation maps to one actionable `helperUnavailableOrUntrusted` state because public XPC need not distinguish missing registration from requirement mismatch.
+- Transfer credential bytes in memory only in later protocol versions. The foundation helper has no secret-bearing operation and the v1 payload union cannot represent a credential.
 
 ### Foundation helper operations
 
-The helper exposes only:
+The v1 operation allowlist contains only:
 
-1. Health and protocol-version negotiation
-2. Create a lease using parsed profile UUID and operation UUID, returning a helper-generated 256-bit opaque lease capability
-3. Query that lease using the exact profile UUID, operation UUID, and capability
-4. Idempotently remove that lease using the same tuple
-5. Enumerate and recover stale leases owned by this app through a separate recovery operation
+1. `negotiate`: select an operation-protocol version inside wire envelope v1
+2. `health`: report bounded helper mode and compatible build metadata after negotiation
+3. `lease.create`: create from canonical profile and create-operation IDs, returning a helper-generated lease ID and 256-bit capability
+4. `lease.query`: query using exact profile ID, lease ID, and capability
+5. `lease.remove`: remove idempotently using the same tuple
+6. `lease.recover`: remove a lost-capability or stale lease using exact profile ID plus originating create-operation ID through the signed app's explicit recovery authority
+7. `lifecycle.beginUnregister`: durably quiesce creation, recover all leases, and report complete or partial cleanup
+8. `lifecycle.cancelUnregister`: leave quiescing mode and re-enable creation only after no cleanup operation is running
 
-A lease creates one root-owned runtime directory beneath a single compiled-in parent and writes an allowlisted, secret-free journal record. The helper stores only a verifier for the capability, never the raw capability. The app keeps the capability in memory. The API accepts parsed UUIDs, not caller-supplied paths. It does not start processes, execute commands, write arbitrary files, or touch routes, DNS, interfaces, certificates, or credentials.
+A lease has a helper-generated canonical UUID lease ID, creates one root-owned runtime directory beneath a single compiled-in parent, and writes an allowlisted, secret-free journal record. Capability bytes come from `SecRandomCopyBytes`; generation failure aborts creation. Encode 32 bytes as exactly 43 unpadded base64url characters. Store only `SHA256("zeovpnbar-lease-capability-v1" || capabilityBytes)` and compare verifiers in constant time; never use Swift `Hasher` or `hashValue`.
 
-The capability protects against accidental or stale cross-profile operations. It is not claimed to contain a fully compromised, correctly signed app, which remains inside the trusted computing base.
+`LeaseCapability` is a bearer secret. It uses the same non-printable, non-Codable, non-Hashable, redacted description/debug/mirror, scoped-access, and best-effort owned-buffer wiping rules as credential material. Capability bytes and verifiers never enter logs, errors, profile files, response diagnostics, mirrors, or journals. The app retains the capability only in memory.
+
+The API accepts parsed UUIDs, not caller-supplied paths. It does not start processes, execute commands, write arbitrary files, or touch routes, DNS, interfaces, certificates, or credentials.
+
+Create is state-idempotent, not response-replayable: reuse of one create-operation ID with an identical create request returns `alreadyCreated` without a capability; reuse of that create-operation ID with a different profile or canonical create payload returns a typed conflict. Query and remove legally reuse the returned lease ID and do not participate in create-operation replay checks. If the original create reply is lost, the app uses `lease.recover` for the exact profile and originating create-operation IDs, then retries with a new create-operation ID. Request ID is correlation only and changes on transport retry.
+
+The capability protects against accidental or stale cross-profile operations. `lease.recover` and unregister are intentional cross-profile authorities granted to the correctly signed app. They do not contain a fully compromised signed app, which remains inside the trusted computing base.
 
 Acceptance rules:
 
 - Reject path traversal, oversized payloads, unknown fields or operations, mismatched lease tuples, and cross-profile removal.
 - Journal intended mutations before applying them.
-- Make create, query, remove, and recovery idempotent.
-- Exercise app crash, helper restart, stale lease, cleanup retry, and app/helper version skew.
+- Make query, remove, recover, begin-unregister, and cancel-unregister idempotent.
+- Exercise app crash, helper restart, lost create reply, stale lease, cleanup retry, and app/helper version skew.
 - Support register, status, denied approval, helper replacement, stale registration, and app move or replacement.
-- Unregister first disables new lease creation, recovers every active or stale owned lease, and proceeds only when no lease remains. A cleanup failure refuses unregister and returns a visible retryable cleanup state.
-- Test unregister with no leases, active leases, stale leases, and injected cleanup failure.
+- `lifecycle.beginUnregister` atomically persists quiescing before cleanup and rejects subsequent `lease.create`. The app calls `SMAppService.unregister()` only after a complete response and zero remaining leases.
+- A cleanup failure leaves the helper quiesced and returns a visible retryable partial state. Explicit cancel may resume service only when no cleanup operation is active.
+- Test unregister with no leases, active leases, stale leases, lost capabilities, and injected cleanup failure.
 - Leave production installer uninstall hooks to the distribution PRD.
 
 ### Runtime coordination
@@ -217,8 +322,8 @@ Acceptance rules:
 
 ### Required controls
 
-- Helper-side audit-token and designated-requirement validation
-- Fixed launchd Mach service plus app/helper protocol-version validation
+- Bilateral public XPC code-signing requirements installed before activation
+- Fixed launchd Mach service plus wire-envelope and operation-protocol validation
 - Bounded structured requests and strict allowlists, with no shell invocation
 - Device-local Keychain storage controlled by the unprivileged app
 - Secret redaction by construction plus sentinel-based regression tests
@@ -229,7 +334,8 @@ Acceptance rules:
 ## External platform facts resolved
 
 - `SMAppService` on macOS 13 and newer registers bundled login items, launch agents, and launch daemons. Registering a launch daemon is subject to user approval and its state is available through `SMAppService.status`.
-- `SMAppService.daemon(plistName:)` expects the launch-daemon property list inside the app bundle. Bundle, property-list, and Mach-service identities must agree.
+- `SMAppService.daemon(plistName:)` expects the launch-daemon plist in `Contents/Library/LaunchDaemons`. Modern `BundleProgram` is relative to the app bundle and may target an executable in `Contents/Resources`; the legacy SMJobBless LaunchServices layout and authorization keys do not apply.
+- The macOS 14-floor public APIs `NSXPCListener.setConnectionCodeSigningRequirement(_:)` and `NSXPCConnection.setCodeSigningRequirement(_:)` enforce requirements in both directions before application messages. `NSXPCConnection` exposes audit session, PID, UID, and GID but no public peer audit-token property.
 - `NSXPCConnection` protocols are Objective-C-compatible; `Data` is suitable as a secure-coding-compatible carrier. This PRD uses a strict UTF-8 JSON envelope with explicit duplicate-key, trailing-data, unknown-key, and size rejection rather than relying on synthesized Codable decoding.
 - Keychain generic-password items support in-place value replacement with `SecItemUpdate`; delete and re-add is unnecessary.
 - Keychain access control that requires biometric presence prevents unattended background use. The foundation therefore uses unlocked, device-local accessibility and leaves biometric gating for a later explicit policy.
@@ -247,9 +353,9 @@ Sources:
 
 | ID | Milestone | Dependencies | Primary files | Validation |
 |---|---|---|---|---|
-| M1 | [ ] Establish canonical production targets, preflight, and shared contracts | None | `Package.swift`, committed Xcode project, `Sources/VPNCore/**`, `Sources/PrivilegedIPC/**`, `.github/workflows/test.yml` | SwiftPM tests pass; universal app and helper binaries build; bundle layout is inspected; exact endpoint, credential-slot, strict-JSON, protocol-version, and target ownership contracts compile; Apple Development identity and dedicated test account availability are recorded |
+| M1 | [ ] Establish canonical production targets, preflight, and shared contracts | None | `Package.swift`, committed Xcode project, `App/**`, `Configurations/**`, `Resources/**`, `Scripts/verify-app-bundle.sh`, `Sources/VPNCore/**`, `Sources/PrivilegedIPC/**`, `.github/workflows/test.yml`, `CONTRIBUTING.md`, `.claude/agent-team.md` | SwiftPM tests pass; unsigned universal app and helper binaries build; bundle layout is inspected; exact endpoint, credential-slot, wire-envelope, operation-protocol, and target ownership contracts compile; contributor/team gates include the canonical Xcode build; unavailable signing identity and unknown test-account availability are recorded |
 
-M1 creates every target, test target, project reference, shared protocol, and integration seam needed by Phase 1. It reserves exact paths including `Sources/HelperClient/**` and `Tests/HelperClientTests/**`. Phase 1 milestones may not edit `Package.swift`, Xcode project files, signing configuration, or shared contracts without stopping for coordination.
+M1 creates every package target, test target, project reference, shared protocol, and integration seam needed by later milestones. It precreates `ProfileStore`, `CredentialStore`, `PrivilegedIPCCodec`, `HelperClient`, `ZeoVPNHelperCore`, `VPNRuntime`, and `ZeoVPNBarUI` plus corresponding test targets, while freezing production behavior only in `VPNCore` and `PrivilegedIPC`. Exact reserved paths include `Sources/PrivilegedIPCCodec/**`, `Sources/HelperClient/**`, `Tests/PrivilegedIPCCodecTests/**`, and `Tests/HelperClientTests/**`. Later milestones may not edit `Package.swift`, Xcode project files, signing configuration, or M1-frozen contracts without stopping for coordination.
 
 ### Phase 1: Parallel implementation
 
@@ -257,7 +363,7 @@ M1 creates every target, test target, project reference, shared protocol, and in
 |---|---|---|---|---|
 | M2 | [ ] Implement stable profile envelope, versioned persistence, validation, recovery, and cleanup manifests | M1 | `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**` | Endpoint normalization, round-trip, atomic-write, permissions, rename, corruption recovery, cleanup-manifest persistence, known migration, and future-version rejection tests pass; corrupt and future-version originals remain byte-identical |
 | M3 | [ ] Implement Keychain credential lifecycle and attempt-scoped replacement | M1 | `Sources/CredentialStore/**`, `Tests/CredentialStoreTests/**` | Fake-store tests cover remember, memory-only, locked, update, forget, stale attempt, pending replacement, persistence warning, deletion outcomes, and error propagation; CredentialStore never writes profile state; explicit real-Keychain tests remain local |
-| M4 | [ ] Implement helper registration, strict bounded XPC, protocol negotiation, and peer trust | M1 | `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, verifier fixtures, and version skew; recorded local signed integration covers register, approval, allowed app, unauthorized peer, replacement, and connection teardown without debug trust weakening |
+| M4 | [ ] Implement helper registration, strict bounded XPC, protocol negotiation, and bilateral peer trust | M1 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, wire/service version skew, and code-requirement fixtures; recorded local signed integration remains blocked until identity/account setup, then covers register, approval, both peer requirements, replacement, and connection teardown without debug trust weakening |
 
 M2, M3, and M4 can run concurrently because M1 creates their exact target boundaries and shared contracts first.
 
@@ -268,7 +374,7 @@ M2, M3, and M4 can run concurrently because M1 creates their exact target bounda
 | M5 | [ ] Implement profile-scoped helper leases, journal, recovery, and safe unregister | M4 | `Sources/ZeoVPNHelper/**`, lease-specific helper-client files, helper lease tests | Create/query/remove tuple and capability checks, traversal rejection, active and stale recovery, cross-profile isolation, helper restart, and unregister success/refusal cases pass; signed local lease run is recorded |
 | M6 | [ ] Add profile-scoped runtime coordination with a test-only fake engine | M2, M3, M5 | `Sources/VPNRuntime/**`, `Tests/VPNRuntimeTests/**` | Two fake profiles run concurrently; attempt IDs reject stale events; runtime advances ProfileStore cleanup manifests from CredentialStore and helper outcomes; locked credential, persistence warning, deletion, independent failure, and cleanup cases pass |
 | M7 | [ ] Add foundation profile and helper-status UI plus development credential harness | M2, M3, M4, M6 | `Sources/ZeoVPNBar/**`, focused UI tests | Profile CRUD, endpoint validation, corrupt-store recovery, helper denial/version states, and cleanup status are testable; credential fields exist only for adapter-declared slots; production UI does not imply a real backend exists |
-| M8 | [ ] Complete security and integration verification | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow | Sentinel scans prove profile files, journals, logs, errors, XPC descriptions, and process arguments contain no secrets; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI or recorded signed-local lane |
+| M8 | [ ] Complete security and integration verification | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow | Credential and lease-capability sentinel scans prove profile files, journals, logs, errors, mirrors, XPC descriptions, and process arguments contain no secrets; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI or recorded signed-local lane |
 | M9 | [ ] Complete documentation and foundation completion gate | M8 | `README.md`, `docs/**`, `CONTRIBUTING.md`, build documentation | Canonical local build is reproducible; required CI and signed local integration checklists are distinct and complete; docs describe only implemented behavior; eventual-public hygiene scan passes without private deployment data |
 
 ### Phase 3: Cross-repository work
@@ -281,7 +387,7 @@ M2, M3, and M4 can run concurrently because M1 creates their exact target bounda
 |---|---|
 | M2 | `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**` |
 | M3 | `Sources/CredentialStore/**`, `Tests/CredentialStoreTests/**` |
-| M4 | `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and resources |
+| M4 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and resources |
 
 ProfileStore owns the durable cleanup manifest. CredentialStore returns only idempotent credential outcomes. The helper returns only lease outcomes. M6 is the first milestone allowed to orchestrate all three.
 
@@ -294,8 +400,8 @@ ProfileStore owns the durable cleanup manifest. CredentialStore returns only ide
 - Bundle-layout and property-list inspection without daemon registration
 - Profile endpoint, schema, migration, corrupt-store recovery, cleanup-manifest, and future-version fixtures
 - Keychain query and state-machine tests through a fake store
-- XPC envelope, size, field validation, versioning, and peer-verifier fixture tests
-- Helper lease, traversal, cross-profile isolation, and recovery tests in a non-root test harness
+- XPC envelope, size, field validation, wire and protocol versioning, requirement-string grammar, exact identifier/Team substitution, forbidden-entitlement clauses, and negative ad-hoc requirement evidence
+- Helper lease ID, CSPRNG failure, domain-separated verifier, constant-time comparison, traversal, cross-profile isolation, lost-capability recovery, and unregister tests in a non-root harness
 - Runtime concurrency, stale-event, credential transaction, and independent cleanup tests
 - Secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions
 - Repository secret scan
@@ -306,7 +412,7 @@ This is a mandatory maintainer lane, not an optional test category. Record the t
 
 - Confirm the integration build omits `get-task-allow` and other debug trust weakening
 - Register, approve, deny, query, replace, and unregister the launch daemon
-- Verify an allowed app connects and an unauthorized peer is rejected
+- Verify both public requirement setters: wrong app ID or signer never reaches the helper delegate, and wrong helper ID or signer invalidates the app connection before trusted traffic
 - Verify real Keychain remember, locked access, update, forget, profile deletion, and retry behavior
 - Inspect process arguments, environment, journal, and log output for sentinels
 - Move or replace the app and verify stale registration and version-skew recovery
@@ -328,7 +434,7 @@ This is a mandatory maintainer lane, not an optional test category. Record the t
 - Remembered password and passphrase items are device-local and independently replaceable or forgettable.
 - Authentication-triggered replacement is attempt-scoped and cannot overwrite a saved value from a stale event.
 - The helper rejects unauthorized, malformed, oversized, path-traversal, cross-profile, and protocol-incompatible requests.
-- Foundation helper operations are limited to health, versioning, and profile-scoped leases under one fixed root-owned parent.
+- Foundation helper operations are limited to negotiation, health, profile-scoped leases, signed-app recovery authority, and unregister quiescing under one fixed root-owned parent.
 - Two fake profile lifecycles operate concurrently without shared global process state.
 - Required CI gates pass, and the mandatory signed-local lane has a recorded passing run with the declared identity and debug-entitlement constraints.
 
@@ -339,7 +445,7 @@ This is a mandatory maintainer lane, not an optional test category. Record the t
 | Helper signing differs across CI, local development, and release | Registration or peer validation fails late | Keep CI fixture-based, require Apple Development identity for live local integration, and defer Developer ID rules to distribution |
 | XPC decoding accepts resource-exhaustion payloads | A local caller pressures a root process | Check byte limit before decode; enforce element and string limits; reject unknown versions and operations |
 | Keychain integration prompts or hangs CI | Tests become flaky | Use fake store in CI; keep real-Keychain checks explicit and local |
-| Profile and Keychain changes cannot be atomic together | Deleted profiles orphan secrets or replacement loses a valid value | Use operation IDs, state separation, durable tombstones, retry, and never claim cleanup before confirmation |
+| Profile and Keychain changes cannot be atomic together | Deleted profiles orphan secrets or replacement loses a valid value | Use attempt IDs, state separation, ProfileStore-owned cleanup manifests, retry, and never claim cleanup before confirmation |
 | App/helper protocol changes strand an older helper | Privileged work becomes unsafe or unavailable | Negotiate every session, disable privileged actions on mismatch, and provide unregister or replacement recovery |
 | Profile schema changes destroy unknown data | User configuration is lost | Migrate known older versions only; reject future versions without rewrite; retain validated backups |
 | Swift secret values cannot be guaranteed zeroized | Memory may retain copies | Minimize lifetime and copies, use mutable bytes where practical, zero best-effort, and make no guarantee |
