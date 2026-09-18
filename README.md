@@ -39,6 +39,7 @@ let profile = VPNProfile(
 - [Installation](docs/installation.md)
 - [Configuration](docs/configuration.md)
 - [Architecture](docs/architecture.md)
+- [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
 - [Troubleshooting](docs/troubleshooting.md)
 

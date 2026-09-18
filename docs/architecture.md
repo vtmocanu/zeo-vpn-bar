@@ -31,6 +31,14 @@ The application must manage domain-scoped resolver state directly so no separate
 
 Network mutations must be journaled before they are applied. Recovery removes only resources whose ownership can be verified. A failed or interrupted profile must not remove another profile's routes, DNS state, interface, or process.
 
+## Credentials
+
+The unprivileged application owns all Keychain interaction. Remembering each password or passphrase is an explicit per-field choice. Saved credentials use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and credential purpose.
+
+One-time codes and interactive approval responses are never persisted. A replacement for an expired saved credential is committed to Keychain only after successful authentication. The privileged helper receives secrets in memory and never stores them.
+
+See [Credential Storage](credentials.md) for the lifecycle and user experience.
+
 ## Privileged helper
 
 The menu bar application remains unprivileged. A bundled launch daemon registered through `SMAppService` performs operations that require root access, including starting VPN engines, managing tunnel interfaces, installing routes, and managing scoped DNS state. Registration requires explicit user approval through macOS System Settings.

@@ -13,4 +13,6 @@ A split DNS rule maps one or more private domains to the DNS servers reachable t
 
 A profile installs only its declared routes. It must not replace the default route, local network routes, or the resolver used for unrelated names. DNS server addresses required by a profile must themselves be reachable through that profile.
 
-Credentials must be stored in macOS Keychain. Committed examples must use neutral hosts and routes and must never contain real credentials or private network details.
+Password and passphrase fields provide an independent **Remember** checkbox. Remembered values are stored in macOS Keychain; unchecked values remain in memory only for the connection attempt and active session. Saved values can be replaced or forgotten from profile settings. One-time authentication responses are never remembered. See [Credential Storage](credentials.md).
+
+Committed examples must use neutral hosts and routes and must never contain real credentials or private network details.
