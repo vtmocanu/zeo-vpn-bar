@@ -1,0 +1,151 @@
+import Darwin
+import Foundation
+
+/// Thin POSIX file primitives used by the atomic writer and loader.
+///
+/// Every store path is opened with `O_NOFOLLOW` so a symlink planted at a store
+/// location is treated as an unreadable non-regular file rather than followed.
+/// Permissions are set explicitly (never left to the umask) and failures to set
+/// them are fatal to the operation (fail closed).
+enum POSIXFile {
+    enum ReadOutcome: Equatable {
+        case missing
+        case data(Data)
+        case oversize(fileSize: Int)
+        case notRegularFile
+    }
+
+    /// Reads a file, refusing to allocate for anything above `cap`.
+    static func read(at url: URL, cap: Int) throws -> ReadOutcome {
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_NOFOLLOW)
+        }
+        if fd < 0 {
+            let err = errno
+            switch err {
+            case ENOENT: return .missing
+            case ELOOP: return .notRegularFile
+            default: throw ProfileStoreError.ioFailure(code: err)
+            }
+        }
+        defer { close(fd) }
+
+        var status = stat()
+        guard fstat(fd, &status) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+        guard (status.st_mode & S_IFMT) == S_IFREG else { return .notRegularFile }
+
+        let size = Int(status.st_size)
+        if size > cap { return .oversize(fileSize: size) }
+        if size == 0 { return .data(Data()) }
+
+        var buffer = [UInt8](repeating: 0, count: size)
+        var total = 0
+        try buffer.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while total < size {
+                let n = pread(fd, base.advanced(by: total), size - total, off_t(total))
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw ProfileStoreError.ioFailure(code: errno)
+                }
+                if n == 0 { break }
+                total += n
+            }
+        }
+        return .data(Data(buffer[0..<total]))
+    }
+
+    /// Creates a brand-new file (fails if one exists) with mode 0600, writes and
+    /// fsyncs the bytes, and removes the partial file on any failure.
+    static func writeNewFile(_ data: Data, to url: URL) throws {
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        }
+        guard fd >= 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+        do {
+            guard fchmod(fd, 0o600) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+            try writeAll(fd: fd, data: data)
+            guard fsync(fd) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+            close(fd)
+        } catch {
+            close(fd)
+            remove(url)
+            throw error
+        }
+    }
+
+    static func rename(from source: URL, to destination: URL) throws {
+        let result = source.withUnsafeFileSystemRepresentation { src -> Int32 in
+            destination.withUnsafeFileSystemRepresentation { dst -> Int32 in
+                guard let src, let dst else { return -1 }
+                return Darwin.rename(src, dst)
+            }
+        }
+        guard result == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+    }
+
+    /// Fsyncs a directory so a rename into it is durable.
+    static func fsyncDirectory(_ url: URL) throws {
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_RDONLY | O_DIRECTORY)
+        }
+        guard fd >= 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+        let result = fsync(fd)
+        close(fd)
+        guard result == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+    }
+
+    /// Ensures the directory exists and is owner-only (0700), failing closed if
+    /// the permissions cannot be set.
+    static func ensureDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return chmod(path, 0o700)
+        }
+        guard result == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+    }
+
+    @discardableResult
+    static func remove(_ url: URL) -> Bool {
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return unlink(path)
+        }
+        return result == 0
+    }
+
+    /// POSIX mode bits of a regular file, or nil if it is absent or not regular.
+    static func permissions(of url: URL) -> mode_t? {
+        var status = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return lstat(path, &status)
+        }
+        guard result == 0, (status.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return status.st_mode & 0o777
+    }
+
+    private static func writeAll(fd: Int32, data: Data) throws {
+        guard !data.isEmpty else { return }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var total = 0
+            while total < raw.count {
+                let n = write(fd, base.advanced(by: total), raw.count - total)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw ProfileStoreError.ioFailure(code: errno)
+                }
+                total += n
+            }
+        }
+    }
+}
