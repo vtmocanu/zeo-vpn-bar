@@ -194,6 +194,24 @@ func rejectsNonIntegerSchemaVersion() {
     #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .malformedJSON)
 }
 
+@Test
+func rejectsNonNullNetworkPolicyExtensionInV1() {
+    let json = rootJSON(profiles: [profileObjectJSON(
+        id: Fixtures.idA,
+        networkPolicyExtension: #"{"payload":"AA","schemaVersion":1}"#
+    )])
+    #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .validationFailed(.unsupportedExtension))
+}
+
+@Test
+func scannerRejectsNestingBeyondDepthCap() {
+    let depth = ProfileStoreLimits.maximumNestingDepth + 1
+    let json = String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
+    #expect(throws: JSONScanner.Failure.depthExceeded) {
+        try JSONScanner.parse(Data(json.utf8), maxDepth: ProfileStoreLimits.maximumNestingDepth)
+    }
+}
+
 extension Result where Success == ProfileCatalog, Failure == RecoveryReport.Reason {
     var failureReason: RecoveryReport.Reason? {
         if case .failure(let reason) = self { return reason }

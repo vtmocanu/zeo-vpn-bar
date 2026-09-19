@@ -11,8 +11,15 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case recoveryRequired
     /// A recovery action was attempted while the store is not in recovery.
     case notInRecovery
+    /// A cleanup-manifest operation was attempted while the manifest is in
+    /// recovery (corrupt on disk); healthy profiles remain usable.
+    case manifestRecoveryRequired
     /// Restore was requested but no decodable validated backup exists.
     case backupUnavailable
+    /// The corrupt original cannot be safely retained (a non-regular file such
+    /// as a symlink at the store path), so restore refuses rather than destroy
+    /// or follow it.
+    case corruptOriginalUnretainable
     /// Upserting would exceed `VPNProfileContract.maximumProfiles`.
     case profileLimitExceeded
     /// A profile with the same identity already exists in the catalog.

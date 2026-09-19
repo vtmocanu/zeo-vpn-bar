@@ -11,6 +11,15 @@ public enum LoadState: Equatable, Sendable {
     case recovery(RecoveryReport)
 }
 
+/// The observable state of the cleanup manifest, tracked independently of the
+/// profiles file so a corrupt manifest never blocks access to healthy profiles.
+public enum ManifestState: Equatable, Sendable {
+    case ready
+    /// The manifest on disk could not be decoded; it is preserved byte-for-byte
+    /// and cleanup operations are blocked until restore or discard.
+    case recovery
+}
+
 /// Serialized, versioned, atomic persistence for the stable profile envelope,
 /// plus the secret-free cleanup manifest that profile deletion advances.
 ///
@@ -26,6 +35,9 @@ public actor ProfileStore {
     private var recovery: RecoveryReport?
     private var catalog = ProfileCatalog()
     private var manifest = CleanupManifest()
+    /// True when the manifest on disk failed to decode; the corrupt file is kept
+    /// byte-identical and the in-memory manifest stays empty until recovery.
+    private var manifestCorrupt = false
 
     /// True after an in-memory migration, until the next save preserves the
     /// pre-migration original as the backup.
@@ -48,6 +60,10 @@ public actor ProfileStore {
         return .ready
     }
 
+    public var manifestState: ManifestState {
+        manifestCorrupt ? .recovery : .ready
+    }
+
     // MARK: Loading
 
     /// Reads the profiles file and cleanup manifest without ever writing them.
@@ -56,9 +72,12 @@ public actor ProfileStore {
     /// problem (malformed, unknown/duplicate keys, validation, future version)
     /// enters recovery. A read error other than absence (permissions, I/O, a
     /// symlink at the path) is surfaced, never treated as an empty store.
+    ///
+    /// The manifest is loaded independently: a corrupt manifest sets the manifest
+    /// into recovery without blocking access to healthy profiles.
     public func load() throws {
         try loadProfiles()
-        try loadManifest()
+        loadManifest()
         loaded = true
     }
 
@@ -136,14 +155,33 @@ public actor ProfileStore {
         }
     }
 
-    private func loadManifest() throws {
-        switch try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes) {
+    /// Loads the manifest into memory without ever writing it. A corrupt or
+    /// unreadable manifest sets `manifestCorrupt` (recovery) with the on-disk
+    /// bytes left byte-identical; it never fails the whole store.
+    private func loadManifest() {
+        let outcome: POSIXFile.ReadOutcome
+        do {
+            outcome = try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes)
+        } catch {
+            manifest = CleanupManifest()
+            manifestCorrupt = true
+            return
+        }
+        switch outcome {
         case .missing:
             manifest = CleanupManifest()
+            manifestCorrupt = false
         case .oversize, .notRegularFile:
-            throw ProfileStoreError.manifestCorrupt
+            manifest = CleanupManifest()
+            manifestCorrupt = true
         case .data(let data):
-            manifest = try CleanupManifestCodec.decode(data)
+            if let decoded = try? CleanupManifestCodec.decode(data) {
+                manifest = decoded
+                manifestCorrupt = false
+            } else {
+                manifest = CleanupManifest()
+                manifestCorrupt = true
+            }
         }
     }
 
@@ -180,6 +218,7 @@ public actor ProfileStore {
     public func deleteProfile(id: ProfileID, cleanupSteps: [CleanupStep]) throws {
         try requireLoaded()
         try requireReady()
+        try requireManifestReady()
         guard catalog.contains(id) else { throw ProfileStoreError.profileNotFound }
 
         var nextManifest = manifest
@@ -198,6 +237,7 @@ public actor ProfileStore {
     /// Updates the status of one cleanup step and persists the manifest.
     public func markCleanupStep(profileID: ProfileID, index: Int, status: CleanupStepStatus) throws {
         try requireLoaded()
+        try requireManifestReady()
         var next = manifest
         guard next.markStep(profileID: profileID, index: index, status: status) else {
             throw ProfileStoreError.profileNotFound
@@ -206,9 +246,20 @@ public actor ProfileStore {
         manifest = next
     }
 
-    /// Removes a completed cleanup entry and persists the manifest.
+    /// Completes a cleanup entry. This is the tombstone-first completion side:
+    /// if the profile is still present in the catalog (a crash left it after the
+    /// tombstone but before catalog removal), it is removed and `profiles.json`
+    /// is persisted BEFORE the tombstone is cleared, so a crash can never
+    /// resurrect a deleted profile.
     public func removeCleanupEntry(profileID: ProfileID) throws {
         try requireLoaded()
+        try requireManifestReady()
+        if catalog.contains(profileID) {
+            var nextCatalog = catalog
+            nextCatalog.remove(profileID)
+            try persistProfiles(nextCatalog)
+            catalog = nextCatalog
+        }
         var next = manifest
         next.removeEntry(profileID: profileID)
         try persistManifest(next)
@@ -217,12 +268,42 @@ public actor ProfileStore {
 
     public func pendingCleanups() throws -> [CleanupEntry] {
         try requireLoaded()
+        try requireManifestReady()
         return manifest.pending
     }
 
     public func cleanupEntries() throws -> [CleanupEntry] {
         try requireLoaded()
+        try requireManifestReady()
         return manifest.entries
+    }
+
+    // MARK: Manifest recovery
+
+    /// Restores the cleanup manifest from its validated backup, atomically
+    /// installing it and clearing manifest recovery.
+    public func restoreManifestFromBackup() throws {
+        try requireLoaded()
+        guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
+        guard case .data(let backupData) = try POSIXFile.read(
+            at: paths.manifestBackupFile,
+            cap: ProfileStoreLimits.maximumManifestFileBytes
+        ), let restored = try? CleanupManifestCodec.decode(backupData) else {
+            throw ProfileStoreError.backupUnavailable
+        }
+        try persistManifest(restored)
+        manifest = restored
+        manifestCorrupt = false
+    }
+
+    /// Discards a corrupt cleanup manifest, resetting it to empty. The manifest
+    /// is secret-free, so discard is low-risk.
+    public func discardCorruptManifest() throws {
+        try requireLoaded()
+        guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
+        POSIXFile.remove(paths.manifestFile)
+        manifest = CleanupManifest()
+        manifestCorrupt = false
     }
 
     // MARK: Recovery actions
@@ -243,15 +324,27 @@ public actor ProfileStore {
             throw ProfileStoreError.backupUnavailable
         }
 
-        if case .data(let corrupt) = try POSIXFile.read(
-            at: paths.profilesFile,
-            cap: ProfileStoreLimits.maximumProfilesFileBytes
-        ) {
+        // Retain the corrupt original (never move) before it is overwritten,
+        // including when it is oversized (copied uncapped) so byte-retention
+        // holds on the restore path too. A non-regular file (e.g. a symlink)
+        // cannot be safely retained, so restore refuses rather than destroy it.
+        switch try POSIXFile.read(at: paths.profilesFile, cap: ProfileStoreLimits.maximumProfilesFileBytes) {
+        case .data(let corrupt):
             let quarantine = paths.quarantineURL(timestamp: timestamp())
             try POSIXFile.ensureDirectory(paths.storeDirectory)
             try POSIXFile.writeNewFile(corrupt, to: quarantine)
             try POSIXFile.fsyncDirectory(paths.storeDirectory)
             pendingQuarantine = quarantine
+        case .oversize:
+            let quarantine = paths.quarantineURL(timestamp: timestamp())
+            try POSIXFile.ensureDirectory(paths.storeDirectory)
+            try POSIXFile.copyFile(from: paths.profilesFile, to: quarantine)
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            pendingQuarantine = quarantine
+        case .notRegularFile:
+            throw ProfileStoreError.corruptOriginalUnretainable
+        case .missing:
+            break
         }
 
         pendingMigrationBackup = false
@@ -266,7 +359,7 @@ public actor ProfileStore {
         try requireLoaded()
         guard let recovery else { throw ProfileStoreError.notInRecovery }
         let data = try JSONEncoder.canonical.encode(DiagnosticReport(recovery))
-        try data.write(to: url, options: .atomic)
+        try writeSecureFile(data, to: url)
     }
 
     /// Discards a retained corrupt original: the quarantine from a prior restore
@@ -332,8 +425,36 @@ public actor ProfileStore {
         guard recovery == nil else { throw ProfileStoreError.recoveryRequired }
     }
 
-    private func backupExists() -> Bool {
-        POSIXFile.permissions(of: paths.profilesBackupFile) != nil
+    private func requireManifestReady() throws {
+        guard !manifestCorrupt else { throw ProfileStoreError.manifestRecoveryRequired }
+    }
+
+    /// Whether the backup exists AND decodes, so `backupAvailable` reflects a
+    /// restore that will actually succeed (not a present-but-corrupt or
+    /// pre-migration backup that would throw).
+    private func backupIsRestorable() -> Bool {
+        guard case .data(let data)? = try? POSIXFile.read(
+            at: paths.profilesBackupFile,
+            cap: ProfileStoreLimits.maximumProfilesFileBytes
+        ) else {
+            return false
+        }
+        if case .success = ProfilesCodec.decodeStrict(data) { return true }
+        return false
+    }
+
+    /// Writes a file with the same fail-closed 0600 discipline as store
+    /// artifacts: a fresh temp file in the target's directory, then atomic rename.
+    private func writeSecureFile(_ data: Data, to url: URL) throws {
+        let directory = url.deletingLastPathComponent()
+        let temp = directory.appendingPathComponent(".tmp.\(UUID().uuidString)")
+        try POSIXFile.writeNewFile(data, to: temp)
+        do {
+            try POSIXFile.rename(from: temp, to: url)
+        } catch {
+            POSIXFile.remove(temp)
+            throw error
+        }
     }
 
     private func makeReport(
@@ -344,7 +465,7 @@ public actor ProfileStore {
     ) -> RecoveryReport {
         RecoveryReport(
             reason: reason,
-            backupAvailable: backupExists(),
+            backupAvailable: backupIsRestorable(),
             originalByteCount: byteCount,
             originalSHA256: hash,
             peekedSchemaVersion: version

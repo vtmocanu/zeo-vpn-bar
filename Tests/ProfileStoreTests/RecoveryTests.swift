@@ -80,6 +80,51 @@ func restoreFromBackupInstallsBackupAndQuarantinesCorruptOriginal() async throws
 }
 
 @Test
+func restoreRetainsOversizeCorruptOriginal() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Keep me"))
+
+    // Replace the primary with an oversized corrupt file.
+    let oversize = Data(repeating: UInt8(ascii: "a"), count: ProfileStoreLimits.maximumProfilesFileBytes + 32)
+    try files.writeProfiles(oversize)
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+    #expect(recoveryReason(await store.state) == .oversizeInput)
+
+    try await store.restoreFromValidatedBackup()
+    #expect(await store.state == .ready)
+
+    // The oversized corrupt original was retained byte-for-byte (uncapped copy).
+    let quarantine = try #require(quarantineFile(in: files.paths.storeDirectory))
+    #expect(try Data(contentsOf: quarantine) == oversize)
+    #expect(try await store.profiles().first?.displayName == "Keep me")
+}
+
+@Test
+func backupAvailableReflectsDecodabilityNotExistence() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    // A present-but-undecodable backup alongside a corrupt primary.
+    try files.writeBackup(Data("not a valid backup".utf8))
+    try files.writeProfiles("not json")
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+
+    guard case .recovery(let report) = await store.state else {
+        Issue.record("expected recovery")
+        return
+    }
+    #expect(report.backupAvailable == false)
+}
+
+@Test
 func restoreFailsWhenNoValidBackupExists() async throws {
     let base = Fixtures.makeBase()
     let files = StoreFiles(base: base)
@@ -110,6 +155,10 @@ func diagnosticExportIsStructuredAndNeverLeaksRawBytes() async throws {
     #expect(text.contains("reason"))
     #expect(text.contains("originalSHA256"))
     #expect(text.contains("backupAvailable"))
+
+    // Written with the same fail-closed 0600 discipline as store artifacts.
+    let perms = try FileManager.default.attributesOfItem(atPath: exportURL.path)[.posixPermissions] as? Int
+    #expect(perms == 0o600)
 }
 
 @Test

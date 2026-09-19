@@ -69,7 +69,7 @@ func manifestPersistsAndAdvancesAcrossReloads() async throws {
 }
 
 @Test
-func tombstonedButPresentProfileIsHiddenAndResumable() async throws {
+func tombstonedButPresentProfileIsHiddenThenStaysGoneAfterCleanup() async throws {
     // Simulate a crash between persisting the tombstone and removing the
     // profile: both A and B remain in the catalog while A is tombstoned.
     let base = Fixtures.makeBase()
@@ -86,8 +86,86 @@ func tombstonedButPresentProfileIsHiddenAndResumable() async throws {
     let store = ProfileStore(paths: files.paths)
     try await store.load()
 
+    // Hidden while present-and-tombstoned, and cleanup resumes.
     #expect(try await store.profiles().map(\.id.rawValue) == [Fixtures.idB])
     #expect(try await store.pendingCleanups().map(\.profileID.rawValue) == [Fixtures.idA])
+
+    // Complete cleanup: the completion side removes the still-present profile.
+    try await store.markCleanupStep(profileID: a.id, index: 0, status: .completed)
+    try await store.removeCleanupEntry(profileID: a.id)
+    #expect(try await store.profiles().map(\.id.rawValue) == [Fixtures.idB])
+
+    // And it stays gone across a reload — no resurrection.
+    let reloaded = ProfileStore(paths: files.paths)
+    try await reloaded.load()
+    #expect(try await reloaded.profiles().map(\.id.rawValue) == [Fixtures.idB])
+    #expect(try await reloaded.cleanupEntries().isEmpty)
+}
+
+@Test
+func corruptManifestLeavesProfilesUsableAndIsRestorable() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    // Seed a store with a valid manifest and manifest backup.
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Doomed"))
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idB, name: "Survivor", backend: .openVPN))
+    try await seed.deleteProfile(
+        id: try profileID(Fixtures.idA),
+        cleanupSteps: [.credentialSweep(slot: nil, status: .pending)]
+    )
+
+    // Corrupt the manifest only.
+    let corrupt = Data("{not a manifest".utf8)
+    try files.writeManifest(corrupt)
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+
+    // Healthy profiles remain fully usable; only the manifest is in recovery.
+    #expect(await store.state == .ready)
+    #expect(await store.manifestState == .recovery)
+    #expect(try await store.profiles().map(\.id.rawValue) == [Fixtures.idB])
+    // The corrupt manifest is preserved byte-for-byte (load never wrote it).
+    #expect(try Data(contentsOf: files.paths.manifestFile) == corrupt)
+
+    // Restore reinstates the persisted cleanup entry.
+    try await store.restoreManifestFromBackup()
+    #expect(await store.manifestState == .ready)
+    #expect(try await store.cleanupEntries().map(\.profileID.rawValue) == [Fixtures.idA])
+}
+
+@Test
+func corruptManifestCanBeDiscardedToEmpty() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Doomed"))
+    try await seed.deleteProfile(
+        id: try profileID(Fixtures.idA),
+        cleanupSteps: [.credentialSweep(slot: nil, status: .pending)]
+    )
+    try files.writeManifest(Data("{not a manifest".utf8))
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+    #expect(await store.manifestState == .recovery)
+
+    try await store.discardCorruptManifest()
+    #expect(await store.manifestState == .ready)
+    #expect(try await store.cleanupEntries().isEmpty)
+}
+
+@Test
+func manifestDecodeRejectsUnknownKey() {
+    let json = #"{"entries":[],"extra":1,"schemaVersion":1}"#
+    #expect(throws: ProfileStoreError.manifestCorrupt) {
+        try CleanupManifestCodec.decode(Data(json.utf8))
+    }
 }
 
 @Test
@@ -113,18 +191,6 @@ func manifestContainsOnlyAllowlistedSecretFreeKeys() throws {
     let text = String(decoding: data, as: UTF8.self)
     for forbidden in ["displayName", "host", "endpoints", "backend", "payload"] {
         #expect(!text.contains(forbidden))
-    }
-}
-
-@Test
-func corruptManifestIsSurfacedNotResetSilently() async throws {
-    let base = Fixtures.makeBase()
-    let files = StoreFiles(base: base)
-    try files.writeManifest(Data("{not a manifest".utf8))
-
-    let store = ProfileStore(paths: files.paths)
-    await #expect(throws: ProfileStoreError.manifestCorrupt) {
-        try await store.load()
     }
 }
 
