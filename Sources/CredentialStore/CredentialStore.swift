@@ -138,7 +138,10 @@ public actor CredentialStore {
         secret: consuming SecretBytes,
         remember: Bool
     ) throws -> CredentialState {
-        if remember && descriptor.persistencePolicy == .forbidden {
+        // Fail closed: only an explicitly `.allowed` policy may be remembered, so
+        // a future policy case is refused by default rather than persisted. This
+        // matches the allowlist gate in `save(...)`.
+        if remember && descriptor.persistencePolicy != .allowed {
             throw CredentialStoreError.persistenceForbidden
         }
         let key = CredentialItemKey(profileID: profileID, slotID: descriptor.id)
@@ -251,6 +254,10 @@ public actor CredentialStore {
             try candidate.withSecret { try persist(key, secret: $0) }
             clearCandidate(key)
             persistenceWarnings.remove(key)
+            // A value is now durably saved, so any prior failed-deletion marker is
+            // stale; clear it so `currentState` reports `.saved` rather than a
+            // lingering `.deletionPending` (mirrors `save(...)`).
+            deletionPending.remove(key)
             return .saved
         } catch {
             persistenceWarnings.insert(key)

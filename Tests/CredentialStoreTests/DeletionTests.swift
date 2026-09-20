@@ -90,12 +90,44 @@ func purgeAlsoDropsInFlightCandidatesForTheProfile() async throws {
 }
 
 @Test
-func deletionReturnsOutcomesOnlyAndCredentialStoreOwnsNoProfileState() async throws {
-    // CredentialStore has no reference to profile persistence: it returns
-    // idempotent outcomes and the caller (the runtime coordinator) advances the
-    // ProfileStore-owned cleanup manifest. This is enforced structurally by the
-    // module graph (CredentialStore depends on VPNCore only), and behaviourally
-    // here: a full delete lifecycle mutates only the injected backend.
+func commitAfterAFailedForgetClearsTheStaleDeletionPendingMarker() async throws {
+    // Regression (W1): a failed deletion leaves `.deletionPending`; a later
+    // attempt-scoped commit that writes a new value must clear that stale marker
+    // so `currentState` reports `.saved`, matching the durable backend value.
+    let backend = InMemoryCredentialBackend()
+    let store = CredentialStore(backend: backend)
+    let profile = try Fixtures.profileID()
+    let slot = try Fixtures.slotID()
+
+    try await store.save(profileID: profile, descriptor: try Fixtures.descriptor(), secret: secret("v1"))
+
+    // Forget fails: the marker is set and the item is retained.
+    backend.setDeleteFailure(injectedFailureStatus)
+    #expect(await store.forget(profileID: profile, slotID: slot) == .failed(status: injectedFailureStatus, retryable: true))
+    #expect(try await store.currentState(profileID: profile, slotID: slot) == .deletionPending)
+    backend.setDeleteFailure(nil)
+
+    // Re-enter, stage a replacement, and commit on a matching auth success.
+    try await store.stageCandidate(
+        profileID: profile, descriptor: try Fixtures.descriptor(),
+        attemptID: try Fixtures.attemptID(), secret: secret("v2"), remember: true
+    )
+    #expect(await store.commitOnAuthenticationSuccess(profileID: profile, slotID: slot, attemptID: try Fixtures.attemptID()) == .saved)
+
+    // Backend holds the new value and the state agrees — no lingering pending.
+    #expect(try await readBytes(store, profile: profile, slot: slot) == Array("v2".utf8))
+    #expect(backend.itemCount == 1)
+    #expect(try await store.currentState(profileID: profile, slotID: slot) == .saved)
+}
+
+@Test
+func purgeMutatesOnlyTheInjectedBackend() async throws {
+    // That CredentialStore never writes profile state is guaranteed STRUCTURALLY:
+    // the module depends on VPNCore only and holds no ProfileStore seam, so it
+    // cannot advance the ProfileStore-owned cleanup manifest — the caller (the
+    // runtime coordinator) does that from the returned outcome. This test asserts
+    // only what a body can: a purge mutates the injected backend and nothing else
+    // is observable through the store.
     let backend = InMemoryCredentialBackend()
     let store = CredentialStore(backend: backend)
     let profile = try Fixtures.profileID()
