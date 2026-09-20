@@ -140,3 +140,21 @@ func rejectsLoneSurrogateAndUnknownEscape() throws {
 func rejectsEmptyInput() {
     #expect(throws: CodecParseError.empty) { _ = try parse([]) }
 }
+
+@Test
+func rejectsNegativeZero() {
+    #expect(throws: CodecParseError.invalidNumber) { _ = try parse("{\"a\":-0}") }
+    // Positive controls: canonical zero and a valid negative integer parse.
+    #expect(throws: Never.self) { _ = try parse("{\"a\":0}") }
+    #expect(throws: Never.self) { _ = try parse("{\"a\":-5}") }
+}
+
+@Test
+func rejectsOverlongNumberTokens() {
+    func document(digitCount: Int) -> String {
+        // A leading nonzero digit keeps the token grammatical at any length.
+        "{\"a\":1" + String(repeating: "0", count: digitCount - 1) + "}"
+    }
+    #expect(throws: CodecParseError.numberTooLong) { _ = try parse(document(digitCount: 4097)) }
+    #expect(throws: Never.self) { _ = try parse(document(digitCount: 4096)) }
+}

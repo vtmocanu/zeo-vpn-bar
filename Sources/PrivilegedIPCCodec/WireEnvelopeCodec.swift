@@ -50,11 +50,18 @@ public enum ResponseDecodeError: Error, Equatable, Sendable {
 /// Strict, bounded encode/decode for the wire envelope shared by client and
 /// helper.
 ///
-/// The transport/semantic split is deliberate: `decodeRequestFrame` returns a
-/// transport error only when the bytes are not one valid strict-JSON document or
-/// not a well-formed wire-v1 envelope (there is no correlatable `requestID` to
-/// answer). Everything past that point — unknown operation, wrong payload —
-/// travels back as a bounded response envelope with nil `NSError`.
+/// The transport/semantic split is deliberate and drawn at the envelope header,
+/// which decodes atomically. `decodeRequestFrame` returns a transport error when
+/// the bytes are not one valid strict-JSON document (`invalidFrame`) or not a
+/// well-formed wire-v1 envelope (`unsupportedWireEnvelope`). "Well-formed" means
+/// the exact five envelope keys, `wireEnvelopeVersion` == 1, a canonical
+/// `requestID`, a `protocolVersion` in `UInt16` range, an `operation` of string
+/// type, and a `payload` that is an object. A malformed or out-of-range header
+/// field therefore maps to `unsupportedWireEnvelope` (code 2) EVEN WHEN a valid
+/// `requestID` was parsed: the header is accepted or rejected as a whole, not
+/// field by field. Only past a well-formed header is validation semantic: an
+/// unknown operation token or bad payload contents travel back as a bounded
+/// response envelope with nil `NSError`.
 public enum WireEnvelopeCodec {
     // MARK: Request decode (helper, untrusted input)
 

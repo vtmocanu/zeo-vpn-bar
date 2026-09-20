@@ -18,6 +18,7 @@ public enum CodecParseError: Error, Equatable, Sendable {
     case stringTooLong
     case invalidUTF8
     case invalidNumber
+    case numberTooLong
 }
 
 /// A strict, allocation-bounded JSON scanner for untrusted XPC frames.
@@ -171,15 +172,24 @@ public struct StrictJSONParser {
         }
     }
 
-    /// Parses an integer token. Fraction and exponent forms and leading zeros
-    /// are rejected outright, so no float can enter the wire grammar.
+    /// Parses an integer token. Fraction and exponent forms, leading zeros, and
+    /// negative zero are rejected outright, so no float and no non-canonical
+    /// integer can enter the wire grammar. A per-token byte cap (mirroring the
+    /// per-string cap) bounds the token so a number is not limited only by the
+    /// frame size.
     private mutating func parseInteger() throws -> String {
         let start = index
-        if peek() == UInt8(ascii: "-") { advance() }
+        var hadMinus = false
+        if peek() == UInt8(ascii: "-") {
+            advance()
+            hadMinus = true
+        }
         guard let lead = peek(), isDigit(lead) else { throw CodecParseError.invalidNumber }
         if lead == UInt8(ascii: "0") {
             advance()
             if let next = peek(), isDigit(next) { throw CodecParseError.invalidNumber }
+            // Reject `-0`: a leading minus with a zero magnitude is non-canonical.
+            if hadMinus { throw CodecParseError.invalidNumber }
         } else {
             while let digit = peek(), isDigit(digit) { advance() }
         }
@@ -189,6 +199,9 @@ public struct StrictJSONParser {
                || next == UInt8(ascii: "e")
                || next == UInt8(ascii: "E") {
             throw CodecParseError.invalidNumber
+        }
+        guard index - start <= PrivilegedIPCWireContract.maximumStringBytes else {
+            throw CodecParseError.numberTooLong
         }
         return String(decoding: bytes[start..<index], as: UTF8.self)
     }

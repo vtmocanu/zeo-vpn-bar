@@ -20,6 +20,30 @@ func roundTripsArbitraryCapabilityBytes() throws {
 }
 
 @Test
+func encodesHighSextetsUsingURLSafeAlphabet() throws {
+    // 0xFB forces sextet 62 ('-') as the first character; the trailing 0xFF
+    // bytes force sextet 63 ('_'). Without these, a 0..31 vector never exercises
+    // the url-safe alphabet positions, so a '+'/'/'-vs-'-'/'_' swap would go
+    // undetected.
+    let bytes: [UInt8] = [0xFB] + [UInt8](repeating: 0xFF, count: 31)
+    let encoded = Base64URLCodec.encode(bytes)
+
+    // Independent oracle: Foundation standard base64, mapped to url-safe form.
+    let oracle = Data(bytes).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-")
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "=", with: "")
+    #expect(encoded == oracle)
+    #expect(encoded.hasPrefix("-"))
+    #expect(encoded.contains("_"))
+    #expect(!encoded.contains("+"))
+    #expect(!encoded.contains("/"))
+
+    let decoded = try Base64URLCodec.decode(encoded, expectedByteCount: 32)
+    #expect(decoded == bytes)
+}
+
+@Test
 func rejectsWrongLength() {
     #expect(throws: Base64URLCodec.DecodeError.invalidLength) {
         _ = try Base64URLCodec.decode(String(repeating: "A", count: 42), expectedByteCount: 32)
