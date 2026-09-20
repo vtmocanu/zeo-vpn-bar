@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 complete)
+- **Status:** In Progress (M1 through M3 complete; M4 implementation merged, live daemon lane blocked)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -370,8 +370,8 @@ M1 creates every package target, test target, project reference, shared protocol
 | ID | Milestone | Dependencies | Owned files | Validation |
 |---|---|---|---|---|
 | M2 | [x] Implement stable profile envelope, versioned persistence, validation, recovery, and cleanup manifests | M1 | `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**` | Endpoint normalization, round-trip, atomic-write, permissions, rename, corruption recovery, cleanup-manifest persistence, known migration, and future-version rejection tests pass; corrupt and future-version originals remain byte-identical |
-| M3 | [ ] Implement Keychain credential lifecycle and attempt-scoped replacement | M1 | `Sources/CredentialStore/**`, `Tests/CredentialStoreTests/**` | Fake-store tests cover remember, memory-only, locked, update, forget, stale attempt, pending replacement, persistence warning, deletion outcomes, and error propagation; CredentialStore never writes profile state; explicit real-Keychain tests remain local |
-| M4 | [ ] Implement helper registration, strict bounded XPC, protocol negotiation, and bilateral peer trust | M1 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, wire/service version skew, and code-requirement fixtures; an Apple Development lane may cover the non-daemon XPC fixture; live registration and approval remain blocked until M4 exists and an appropriately signed and notarized app, administrator approval, and a dedicated test account are available |
+| M3 | [x] Implement Keychain credential lifecycle and attempt-scoped replacement | M1 | `Sources/CredentialStore/**`, `Tests/CredentialStoreTests/**` | Fake-store tests cover remember, memory-only, locked, update, forget, stale attempt, pending replacement, persistence warning, deletion outcomes, and error propagation; CredentialStore never writes profile state; explicit real-Keychain tests remain local |
+| M4 | [!] Implement helper registration, strict bounded XPC, protocol negotiation, and bilateral peer trust (CI/codec/router/peer-trust implementation merged 2026-09-20; completion blocked on the live daemon lane per line 429) | M1 | `Sources/PrivilegedIPCCodec/**`, `Tests/PrivilegedIPCCodecTests/**`, `Sources/ZeoVPNHelper/**`, `Sources/HelperClient/**`, `Tests/HelperClientTests/**`, helper transport tests and bundle resources | CI covers strict JSON, limits, duplicate and unknown keys, wire/service version skew, and code-requirement fixtures; an Apple Development lane may cover the non-daemon XPC fixture; live registration and approval remain blocked until M4 exists and an appropriately signed and notarized app, administrator approval, and a dedicated test account are available |
 
 M2, M3, and M4 can run concurrently because M1 creates their exact target boundaries and shared contracts first.
 
