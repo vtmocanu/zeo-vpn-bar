@@ -9,11 +9,12 @@
 
 - units: 2 — M3 (`CredentialStore`) and M4 (`PrivilegedIPCCodec`+`HelperClient`+`ZeoVPNHelper`). This brief is M4.
 - coder-m4: dispatched — implements M4.
-- reviewer: to dispatch per-unit on the M4 diff.
-- auditor: to dispatch per-unit on the M4 diff (trust boundary: untrusted-input parser feeding a root helper, bilateral peer trust).
-- tester: to dispatch after first commit (strict-JSON limit/rejection behaviour, negotiation, peer-trust requirement strings).
-- fact-checker: to dispatch in review wave, scoped to canonical-JSON / peer-trust / M4-vs-M5-boundary invariant claims.
-- architect: closed — design frozen by the M1-reviewed PRD; M4 stays inside frozen contracts. (Re-open only if review finds the M4/M5 seam needs a boundary decision.)
+- coder-m4: round 1 done at `0ad337b`; no blocking findings (see Amendments 2026-09-20). Optional micro-hardening pending user go/no-go.
+- reviewer: dispatched at `0ad337b` (reviewer-m4) — 0 blocking; non-blocking (transitive import, boundary question) + nits.
+- auditor: dispatched at `0ad337b` (auditor-m4) — 0 blocking; 12 adversarial probes pass; N1/N2/N3 non-blocking.
+- tester: dispatched at `0ad337b` (tester-m4) — PASS, mutation-controlled golden bytes; base64 coverage-floor note.
+- fact-checker: dispatched at `0ad337b` (factchecker-m4) — 8/8 claims CONFIRMED, 0 refuted.
+- architect: closed — design frozen by the M1-reviewed PRD; M4 stays inside frozen contracts, no boundary moved.
 - documenter: closed — no CHANGELOG exists; docs are M9-owned.
 
 ## Scope (HARD boundary — create/edit only here)
@@ -80,3 +81,41 @@ Run each gate once to a worktree-local ignored log and read it; do not re-run to
 ## Report
 
 SendMessage to `main` with: files changed, commit tip SHA (lead-first), gate output, the M4/M5 coordinator-seam design summary, which parts are behind compile conditions, and any surprises. Missing critical context → put it in the report, do not guess.
+
+## Amendments
+
+### 2026-09-20 — M4 review round 1 (reviewed SHA `0ad337b`) — NO BLOCKING FINDINGS
+
+Bar: standard. Four validators (reviewer/auditor/tester/fact-checker) each verified tree evidence, built/tested in their own detached worktrees, and confirmed scope + hygiene. Gate green: `swift build` (0 warnings), `swift test` 142, live lane type-checks under `-DZEOVPN_LIVE_XPC`. All 5 frozen codec decisions and 8 fact-check claims CONFIRMED; peer trust type-guaranteed; token never reflected; parser limits enforced pre-parse with no amplification.
+
+**Proposed disposition (awaiting user go/no-go on the optional items — none blocks merge):**
+
+**H1 [optional hardening, in M4 scope] — base64 coverage floor.**
+> tester-m4: "the shipped `roundTripsArbitraryCapabilityBytes` (bytes 0..31) never produces sextets 62/63, so it does NOT exercise the `-`/`_` alphabet positions and did NOT red under the alphabet-swap mutation." auditor/reviewer confirmed the alphabet is correct; the *test* just doesn't cover it.
+>
+> lead's read: cheap, worth doing — add a high-sextet vector (e.g. `FB FF FF …`) to the round-trip test so the url-safe alphabet is a bound assertion. Security-critical codec; the fix is one fixture.
+
+**H2 [optional hardening, in M4 scope] — reject `-0`.**
+> reviewer-m4 + auditor-m4 (N1): `parseInteger` accepts negative zero (`-0` → integer 0). Harmless today (the version sink rejects 0), but a deviation from strict canonical integers.
+>
+> lead's read: cheap strictness tightening in a security parser; reject `-0`. Flagged independently by two validators.
+
+**H3 [optional, in M4 scope, marginal] — per-token number byte cap.**
+> auditor-m4 (N2): number tokens have no per-token byte cap (strings cap at 4096); bounded only by the 64KB frame, `Int()` parse is linear, no DoS.
+>
+> lead's read: marginal; asymmetry only. Do only if H1/H2 are being done anyway.
+
+**S1 [spec-owner decision — user] — transport-vs-semantic boundary.**
+> reviewer-m4: an out-of-`UInt16` `protocolVersion` (or non-object `payload`) with an otherwise-valid `requestID` maps to transport `unsupportedWireEnvelope` (code 2), not a semantic `protocolVersionMismatch`. Internally consistent (the header decodes atomically into `PrivilegedIPCEnvelopeHeader` whose `protocolVersion` is `UInt16`) and harmless (real clients send only 0 or the negotiated 1). factchecker-m4 independently judged the current reading FAITHFUL to PRD :230. reviewer notes PRD :232 could be read to want the semantic path, and it slightly contradicts the code's own rationale comment at `WireEnvelopeCodec.swift:55-56`.
+>
+> lead's read: current behaviour is defensible and safe; needs the spec owner to confirm the intended boundary (no code change if the atomic-header reading is intended). At minimum, reconcile the rationale comment.
+
+**D1 [deferred — needs frozen `Package.swift`, not M4's to edit] — transitive VPNCore import.**
+> reviewer-m4: `PrivilegedIPCCodec` uses `ProfileID` (VPNCore) via a transitive import; `Package.swift` declares only `PrivilegedIPC` as its dependency. Builds clean today; latent fragility under a stricter future toolchain.
+>
+> lead's read: correct to leave `Package.swift` untouched in M4. Record for the next milestone allowed to edit it (add `VPNCore` as a direct dep of the `PrivilegedIPCCodec` target). Belongs in the decision log.
+
+**D2 [repo infra, out of M4 scope] — CI secret scan before publishing.**
+> auditor-m4 (N3): gitleaks is local-only by repo policy; no CI secret/dep scan. NOTED state, not a finding. Given the repo is slated to go public, wire diff-scoped gitleaks into CI before publishing.
+
+**No action:** transport code 3 (`responseEncodingFailure`) unreachable in M4 (canonical writer is total) — expected, matches the frozen contract; the unwiped transient capability wire-copy is PRD-permitted (:215) and an M5 secret-review note; router holds `NSLock` across the coordinator call — an M5 seam-contract note.
