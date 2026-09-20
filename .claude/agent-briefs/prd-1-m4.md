@@ -119,3 +119,14 @@ Bar: standard. Four validators (reviewer/auditor/tester/fact-checker) each verif
 > auditor-m4 (N3): gitleaks is local-only by repo policy; no CI secret/dep scan. NOTED state, not a finding. Given the repo is slated to go public, wire diff-scoped gitleaks into CI before publishing.
 
 **No action:** transport code 3 (`responseEncodingFailure`) unreachable in M4 (canonical writer is total) — expected, matches the frozen contract; the unwiped transient capability wire-copy is PRD-permitted (:215) and an M5 secret-review note; router holds `NSLock` across the coordinator call — an M5 seam-contract note.
+
+### 2026-09-20 — M4 round 2 worklist for coder-m4 (user-approved)
+
+User approved H1 + H2 + H3, and "keep current" for S1 (reconcile the comment, no behaviour change). Land as NEW follow-up commits on `feature/prd-1-m4-helper-xpc` (do NOT amend `0ad337b`). All within M4 scope. Then re-run the full gate.
+
+- **W-H1 [test]:** add a high-sextet base64url round-trip vector (bytes forcing sextets 62/63, e.g. `FB FF FF …`) to `Base64URLTests`, so the `-`/`_` alphabet positions are a BOUND assertion (today's `roundTripsArbitraryCapabilityBytes` on bytes 0..31 never exercises them). Keep it non-vacuous (the encode must equal an independent oracle and round-trip).
+- **W-H2 [code+test]:** make `StrictJSONParser.parseInteger` reject `-0` (a leading `-` before a lone `0` with no nonzero magnitude) as `.invalidNumber`, matching the existing leading-zero rejection. Add a rejection test with a positive control (a valid negative integer, and `0`, still parse).
+- **W-H3 [code+test]:** add a per-token byte cap on number tokens (mirror the 4096-byte string cap; a sane number-token limit), so numbers are not bounded only by the 64 KB frame. Add a boundary test (at-limit parses, one-over rejected).
+- **W-S1 [comment only]:** reconcile the rationale comment at `WireEnvelopeCodec.swift:55-56` with the actual, intended behaviour — a malformed/out-of-range header field (e.g. out-of-`UInt16` `protocolVersion`, non-object `payload`) decodes atomically and maps to transport `unsupportedWireEnvelope` (code 2) EVEN WHEN a valid `requestID` was parsed. No behaviour change; the comment must stop implying "transport error only when there is no correlatable requestID."
+
+Do NOT touch `Package.swift` (D1 is deferred to a later milestone) or CI config (D2). Not-accepted items above stay untouched. Finish the loop: `swift build`, `swift test`, `gitleaks git --staged --no-banner --redact`, commit by explicit path, report the new tip SHA (lead-first).
