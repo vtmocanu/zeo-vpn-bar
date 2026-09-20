@@ -1,0 +1,141 @@
+import Foundation
+import PrivilegedIPC
+import VPNCore
+
+/// Maps a bounded, already-parsed payload tree into a frozen typed request.
+///
+/// Shape and JSON-type problems raise `invalidRequest`; a value outside its
+/// allowed domain (bad UUID, out-of-range version, non-canonical capability)
+/// raises `invalidArgument`. Each decoder first enforces the operation's exact
+/// frozen key set, so unknown or missing members are rejected before any field
+/// is read.
+public enum RequestPayloadDecoders {
+    private static func requireExactKeys(
+        _ payload: JSONValue,
+        _ operation: PrivilegedIPCOperation
+    ) throws {
+        guard let keys = operation.requestPayloadKeys else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let actual = payload.objectKeys, actual == Set(keys) else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+    }
+
+    public static func decodeNegotiate(_ payload: JSONValue) throws -> NegotiateRequest {
+        try requireExactKeys(payload, .negotiate)
+        guard case .array(let rawVersions)? = payload.member("supportedProtocolVersions") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        var versions: [UInt16] = []
+        versions.reserveCapacity(rawVersions.count)
+        for raw in rawVersions {
+            guard let version = CodecScalars.uint16(from: raw) else {
+                throw CodecSemanticError(.invalidArgument)
+            }
+            versions.append(version)
+        }
+        do {
+            return NegotiateRequest(supportedProtocolVersions: try SupportedProtocolVersions(versions))
+        } catch {
+            throw CodecSemanticError(.invalidArgument)
+        }
+    }
+
+    public static func decodeHealth(_ payload: JSONValue) throws -> HealthRequest {
+        try requireExactKeys(payload, .health)
+        return HealthRequest()
+    }
+
+    public static func decodeLeaseCreate(_ payload: JSONValue) throws -> LeaseCreateRequest {
+        try requireExactKeys(payload, .leaseCreate)
+        let profileID = try requireProfileID(payload)
+        let operationID = try requireOperationID(payload)
+        return LeaseCreateRequest(profileID: profileID, operationID: operationID)
+    }
+
+    public static func decodeLeaseRecover(_ payload: JSONValue) throws -> LeaseRecoverRequest {
+        try requireExactKeys(payload, .leaseRecover)
+        let profileID = try requireProfileID(payload)
+        let operationID = try requireOperationID(payload)
+        return LeaseRecoverRequest(profileID: profileID, operationID: operationID)
+    }
+
+    public static func decodeLeaseQuery(_ payload: JSONValue) throws -> LeaseQueryRequest {
+        try requireExactKeys(payload, .leaseQuery)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let capability = try requireCapability(payload)
+        return LeaseQueryRequest(profileID: profileID, leaseID: leaseID, capability: capability)
+    }
+
+    public static func decodeLeaseRemove(_ payload: JSONValue) throws -> LeaseRemoveRequest {
+        try requireExactKeys(payload, .leaseRemove)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let capability = try requireCapability(payload)
+        return LeaseRemoveRequest(profileID: profileID, leaseID: leaseID, capability: capability)
+    }
+
+    public static func decodeBeginUnregister(_ payload: JSONValue) throws -> BeginUnregisterRequest {
+        try requireExactKeys(payload, .lifecycleBeginUnregister)
+        return BeginUnregisterRequest(operationID: try requireOperationID(payload))
+    }
+
+    public static func decodeCancelUnregister(_ payload: JSONValue) throws -> CancelUnregisterRequest {
+        try requireExactKeys(payload, .lifecycleCancelUnregister)
+        return CancelUnregisterRequest(operationID: try requireOperationID(payload))
+    }
+
+    // MARK: Field helpers
+
+    private static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {
+        guard let value = payload.member("profileID") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let profileID = CodecScalars.profileID(from: value) else {
+            throw CodecSemanticError(.invalidArgument)
+        }
+        return profileID
+    }
+
+    private static func requireOperationID(_ payload: JSONValue) throws -> OperationID {
+        guard let value = payload.member("operationID") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let operationID = CodecScalars.operationID(from: value) else {
+            throw CodecSemanticError(.invalidArgument)
+        }
+        return operationID
+    }
+
+    private static func requireLeaseID(_ payload: JSONValue) throws -> LeaseID {
+        guard let value = payload.member("leaseID") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let leaseID = CodecScalars.leaseID(from: value) else {
+            throw CodecSemanticError(.invalidArgument)
+        }
+        return leaseID
+    }
+
+    private static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {
+        guard let value = payload.member("capability") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let encoded = CodecScalars.string(from: value) else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        let bytes: [UInt8]
+        do {
+            bytes = try Base64URLCodec.decode(encoded, expectedByteCount: LeaseCapability.byteCount)
+        } catch {
+            throw CodecSemanticError(.invalidArgument)
+        }
+        do {
+            return try LeaseCapability(copying: bytes)
+        } catch {
+            throw CodecSemanticError(.invalidArgument)
+        }
+    }
+}
