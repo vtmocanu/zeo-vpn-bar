@@ -1,0 +1,156 @@
+import Foundation
+import VPNCore
+
+/// A deterministic, in-memory ``CredentialBackend`` for tests and development.
+///
+/// It never touches the real Keychain, so it is safe to run headless in CI where
+/// the real Keychain prompts or hangs (PRD Risks: "Keychain integration prompts
+/// or hangs CI"). It records an ordered operation log and supports injecting
+/// locked reads and write/delete failures so the full state machine can be
+/// exercised, including the "update in place, never delete-and-re-add" invariant
+/// and persistence-warning recovery.
+///
+/// This is a test double. It holds secret bytes in the clear so tests can assert,
+/// as a positive control, that a real leak would be detected. Never use it in a
+/// production build.
+public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Sendable {
+    /// One recorded backend call. Accounts and profile IDs are non-secret
+    /// identifiers (UUIDs and slot IDs), never credential material.
+    public enum Operation: Equatable, Sendable {
+        case exists(account: String)
+        case copy(account: String)
+        case add(account: String)
+        case update(account: String)
+        case delete(account: String)
+        case deleteAll(profile: String)
+    }
+
+    private let lock = NSLock()
+    private var storage: [CredentialItemKey: [UInt8]] = [:]
+    private var log: [Operation] = []
+
+    /// When true, ``copy(_:)`` throws ``CredentialStoreError/interactionNotAllowed``
+    /// to simulate a locked Keychain. Existence checks are unaffected, matching a
+    /// data-less query that does not require unlock.
+    private var readLocked = false
+    /// When set, ``add(_:secret:)`` and ``update(_:secret:)`` throw
+    /// ``CredentialStoreError/keychainFailure(status:)`` with this status.
+    private var writeFailure: Int32?
+    /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
+    /// ``CredentialStoreError/keychainFailure(status:)`` with this status.
+    private var deleteFailure: Int32?
+
+    public init() {}
+
+    // MARK: CredentialBackend
+
+    public func exists(_ key: CredentialItemKey) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.exists(account: key.account))
+        return storage[key] != nil
+    }
+
+    public func copy(_ key: CredentialItemKey) throws -> SecretBytes? {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.copy(account: key.account))
+        if readLocked { throw CredentialStoreError.interactionNotAllowed }
+        guard let bytes = storage[key] else { return nil }
+        return SecretBytes(copying: bytes)
+    }
+
+    public func add(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.add(account: key.account))
+        if let writeFailure { throw CredentialStoreError.keychainFailure(status: writeFailure) }
+        guard storage[key] == nil else { throw CredentialStoreError.duplicateItem }
+        storage[key] = secret.withUnsafeBytes { Array($0) }
+    }
+
+    public func update(_ key: CredentialItemKey, secret: borrowing SecretBytes) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.update(account: key.account))
+        if let writeFailure { throw CredentialStoreError.keychainFailure(status: writeFailure) }
+        guard storage[key] != nil else { throw CredentialStoreError.itemNotFound }
+        storage[key] = secret.withUnsafeBytes { Array($0) }
+    }
+
+    public func delete(_ key: CredentialItemKey) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.delete(account: key.account))
+        if let deleteFailure { throw CredentialStoreError.keychainFailure(status: deleteFailure) }
+        return storage.removeValue(forKey: key) != nil
+    }
+
+    public func deleteAll(forProfile profileID: ProfileID) throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        log.append(.deleteAll(profile: profileID.rawValue))
+        if let deleteFailure { throw CredentialStoreError.keychainFailure(status: deleteFailure) }
+        let matching = storage.keys.filter { $0.profileID == profileID }
+        for key in matching { storage.removeValue(forKey: key) }
+        return matching.count
+    }
+
+    // MARK: Fault injection (tests only)
+
+    public func setReadLocked(_ locked: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        readLocked = locked
+    }
+
+    public func setWriteFailure(_ status: Int32?) {
+        lock.lock()
+        defer { lock.unlock() }
+        writeFailure = status
+    }
+
+    public func setDeleteFailure(_ status: Int32?) {
+        lock.lock()
+        defer { lock.unlock() }
+        deleteFailure = status
+    }
+
+    // MARK: Inspection (tests only)
+
+    /// A snapshot of the recorded operations in call order.
+    public var operations: [Operation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return log
+    }
+
+    /// The accounts currently stored.
+    public var storedAccounts: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.keys.map(\.account).sorted()
+    }
+
+    /// The number of stored items.
+    public var itemCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.count
+    }
+
+    public func contains(_ key: CredentialItemKey) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[key] != nil
+    }
+
+    /// The stored plaintext bytes for a key, exposed so a leak test can prove its
+    /// scan is non-vacuous (the secret provably exists somewhere). Not for
+    /// production use.
+    public func storedBytes(_ key: CredentialItemKey) -> [UInt8]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage[key]
+    }
+}
