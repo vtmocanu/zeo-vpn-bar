@@ -8,11 +8,11 @@
 ## Roster (this run, both units)
 
 - units: 2 — M3 (`CredentialStore`) and M4 (`PrivilegedIPCCodec`+`HelperClient`+`ZeoVPNHelper`). This brief is M3.
-- coder-m3: dispatched — implements M3.
-- reviewer: to dispatch per-unit on the M3 diff.
-- auditor: to dispatch per-unit on the M3 diff (secret handling / trust boundary).
-- tester: to dispatch after first commit (credential state-machine behaviour via fake store).
-- fact-checker: to dispatch in review wave, scoped to redaction / no-secret-leak / never-writes-profile-state invariant claims.
+- coder-m3: round 1 done at `c340bb2`; fix round dispatched (see Amendments 2026-09-20).
+- reviewer: dispatched at `c340bb2` (reviewer-m3) — 1 blocking (W1) + non-blocking/nits.
+- auditor: dispatched at `c340bb2` (auditor-m3) — 0 blocking; mechanism items (W2 + defense-in-depth note).
+- tester: dispatched at `c340bb2` (tester-m3) — PASS, mutation-controlled; 0 blocking.
+- fact-checker: dispatched at `c340bb2` (factchecker-m3) — 7/7 claims CONFIRMED, 0 refuted.
 - architect: closed — design frozen by the M1-reviewed PRD; M3 stays inside frozen contracts, no boundary moved.
 - documenter: closed — no CHANGELOG exists; docs are M9-owned; `docs/credentials.md` is already the M3 spec.
 
@@ -86,3 +86,31 @@ The fake dev adapter declares slots `login-password`, `certificate-passphrase`, 
 ## Report
 
 SendMessage to `main` with: files changed, commit tip SHA (lead-first), gate output (build/test pass counts), backend-abstraction design summary, any surprises. Missing critical context → put it in the report, do not guess.
+
+## Amendments
+
+### 2026-09-20 — M3 review round 1 (reviewed SHA `c340bb2`) — worklist for coder-m3
+
+Bar: standard (this round produced the implementation; blocking = a demonstrated failure). All four validators verified tree evidence, built/tested in their own detached worktrees, and left the m3 worktree untouched.
+
+**W1 [BLOCKING] — accepted.**
+> reviewer-m3: "the success branch of `attemptPersist` (lines ~250-254) does `clearCandidate` + `persistenceWarnings.remove` but omits `deletionPending.remove(key)`. Its sibling write path `save(...)` DOES clear it (line 119). Reachable: save → forget FAILS (`.deletionPending`, item retained) → re-enter → `stageCandidate` → `commitOnAuthenticationSuccess` returns `.saved` and backend holds the new value, but `currentState` returns `.deletionPending`. Probe at pinned SHA: `readBytes=="v2"`, `itemCount==1`, yet `currentState==.deletionPending` (asserted `==.saved`, failed)."
+>
+> lead's read: real state-machine defect in M3's core deliverable, demonstrated. FIX: add `deletionPending.remove(key)` to the `attemptPersist` success branch (mirror `save()` at :119); `retryPersistence` shares the path. Add a regression test for the failed-forget → re-save sequence (none exists today).
+
+**W2 [HARDEN] — accepted.**
+> auditor-m3: "`save` requires `persistencePolicy == .allowed` (:112, allowlist → fails closed). `stageCandidate` blocks only `remember && persistencePolicy == .forbidden` (:141, denylist → fails open for anything not `.forbidden`). Two-case enum today so the paths agree; a third policy case would make `stageCandidate(remember:true)` persist it while `save` refuses. One-line: change :141 to `remember && persistencePolicy != .allowed`."
+>
+> lead's read: same security gate, divergent fail-direction; make `stageCandidate` fail-closed to match `save`. Apply the one-line change.
+
+**W3 [CLEANUP] — accepted.**
+> reviewer-m3: test `deletionReturnsOutcomesOnlyAndCredentialStoreOwnsNoProfileState` over-names — its body only asserts backend itemCount 1→0 (duplicating the purge test); "never writes profile state" is guaranteed STRUCTURALLY (no ProfileStore seam), not by the body.
+>
+> lead's read: rename the test to what it asserts (backend item deletion), or drop the redundant behavioural half; keep the structural guarantee as the stronger statement.
+
+**Not accepted / no action:**
+- auditor #2 (re-assert policy at the write boundary): defense-in-depth that overlaps W2; W2 closes the reachable case. Optional follow-up, not required for M3.
+- reviewer nits: #3 reflective leak scan cannot cover the real `~Copyable` read outcome (unavoidable — the non-reflectability IS the guarantee; `loadedSecretRedacts...` exercises the real type); #4 unreachable `persistenceForbidden` branch in `statusCode` (exists for switch exhaustiveness). Won't-fix.
+- transient un-wiped `[UInt8]`/`Data` copies at the Security-API boundary (auditor #3 / factchecker note): PRD:215 explicitly permits framework copies / no guaranteed zeroization. Not a defect.
+
+**Carried fact:** after W1, a failed prior deletion no longer leaves `currentState` reporting `.deletionPending` for a subsequently saved credential — any consumer treating `currentState` as authoritative after a successful commit is now correct.
