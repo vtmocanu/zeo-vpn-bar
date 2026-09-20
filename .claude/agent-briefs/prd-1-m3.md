@@ -8,7 +8,7 @@
 ## Roster (this run, both units)
 
 - units: 2 — M3 (`CredentialStore`) and M4 (`PrivilegedIPCCodec`+`HelperClient`+`ZeoVPNHelper`). This brief is M3.
-- coder-m3: round 1 done at `c340bb2`; fix round dispatched (see Amendments 2026-09-20).
+- coder-m3: round 1 done (`c340bb2`); fixes landed (`9afef4b`); delta re-review CLEARED (reviewer-m3). M3 merge-ready.
 - reviewer: dispatched at `c340bb2` (reviewer-m3) — 1 blocking (W1) + non-blocking/nits.
 - auditor: dispatched at `c340bb2` (auditor-m3) — 0 blocking; mechanism items (W2 + defense-in-depth note).
 - tester: dispatched at `c340bb2` (tester-m3) — PASS, mutation-controlled; 0 blocking.
@@ -114,3 +114,7 @@ Bar: standard (this round produced the implementation; blocking = a demonstrated
 - transient un-wiped `[UInt8]`/`Data` copies at the Security-API boundary (auditor #3 / factchecker note): PRD:215 explicitly permits framework copies / no guaranteed zeroization. Not a defect.
 
 **Carried fact:** after W1, a failed prior deletion no longer leaves `currentState` reporting `.deletionPending` for a subsequently saved credential — any consumer treating `currentState` as authoritative after a successful commit is now correct.
+
+### 2026-09-20 — M3 review round 2 (delta re-review of `9afef4b`) — CLEARED
+
+reviewer-m3 delta-reviewed `git diff 80c42b8..9afef4b` (W1/W2/W3 only). Verdict: all three correctly resolved, round-1 blocking cleared. W1 fix proven NON-VACUOUS (folding the `deletionPending.remove(key)` line back out reds the new regression test at `currentState == .saved`, the stated reason); no sibling state-transition path shares the omission (`git grep deletionPending`: removes at save/forget-success/attemptPersist-success, insert only at forget-failure, filter in purge). No scope creep, no new issues. **M3 is merge-ready at `9afef4b`.**
