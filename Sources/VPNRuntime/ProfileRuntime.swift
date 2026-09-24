@@ -57,6 +57,10 @@ actor ProfileRuntime {
         var unresolved: [CredentialSlotID]
         var prompt: [CredentialSlotID]
         var staged: Set<CredentialSlotID> = []
+        /// Slots whose remembered submit is awaiting staging. A second submit
+        /// for the same slot is refused so it cannot withdraw the first's
+        /// candidate.
+        var submitting: Set<CredentialSlotID> = []
         var warnings: [CredentialSlotID] = []
         var credentialsFinalized = false
         var lease: LeaseSlot = .none
@@ -155,13 +159,18 @@ actor ProfileRuntime {
         guard case .waitingForAuthentication(.credentials(let slots)) = attempt.phase else {
             throw RuntimeError.invalidPhase
         }
-        guard slots.contains(slotID), let descriptor = attempt.descriptors.first(where: { $0.id == slotID }) else {
+        guard slots.contains(slotID),
+              !attempt.submitting.contains(slotID),
+              let descriptor = attempt.descriptors.first(where: { $0.id == slotID })
+        else {
             throw RuntimeError.unexpectedSlot
         }
 
         if remember {
             guard descriptor.persistencePolicy == .allowed else { throw RuntimeError.persistenceForbidden }
             let duplicate = AttemptSecrets.stagingDuplicate(of: secret)
+            attempt.submitting.insert(slotID)
+            defer { attempt.submitting.remove(slotID) }
             do {
                 try await credentialStore.stageCandidate(
                     profileID: profileID,

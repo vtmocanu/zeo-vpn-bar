@@ -175,3 +175,38 @@ func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
     }
     #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
 }
+
+/// W7: two concurrent remembered submits for one slot must not leave the
+/// attempt with no candidate; exactly one submitted value is committed.
+@Test
+func concurrentRememberedSubmitsForOneSlotStillCommitAValue() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    let attempt = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(attempt, .credentials([login])))
+
+    let submits = [RuntimeFixtures.secretA, RuntimeFixtures.replacementA].map { bytes in
+        Task {
+            try await h.coordinator.submitCredential(
+                profileID: a.id,
+                attemptID: attempt,
+                slotID: login,
+                secret: SecretBytes(copying: bytes),
+                remember: true
+            )
+        }
+    }
+    var succeeded = 0
+    for submit in submits {
+        if (try? await submit.value) != nil { succeeded += 1 }
+    }
+    #expect(succeeded == 1)
+
+    let session = try #require(h.adapter.session(for: attempt))
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connected(attempt) })
+    let savedA = try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let savedReplacement = try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login)
+    #expect(savedA != savedReplacement)
+}
