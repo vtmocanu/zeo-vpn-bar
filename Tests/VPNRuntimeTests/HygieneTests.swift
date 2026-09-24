@@ -152,9 +152,55 @@ func runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion() throws {
         for token in forbidden {
             #expect(!text.contains(token), "\(token) in \(file.lastPathComponent)")
         }
-        let copies = text.components(separatedBy: "[UInt8]($0)").count - 1
-        copySites += Array(repeating: file.lastPathComponent, count: copies)
+        copySites += Array(repeating: file.lastPathComponent, count: copyingByteAccesses(in: text))
     }
-    // The single allowlisted staging duplicate.
+    // The single allowlisted staging duplicate (AttemptSecrets.stagingDuplicate).
     #expect(copySites == ["AttemptSecrets.swift"])
+}
+
+/// Counts `withUnsafeBytes` calls whose closure (or function argument) builds a
+/// copyable value from the bytes: `Array`, `[UInt8]`, `Data`, or `String`,
+/// called directly or passed as `.init`.
+private func copyingByteAccesses(in text: String) -> Int {
+    let copyMakers = ["Array(", "[UInt8](", "Data(", "String(", "Array.init", "[UInt8].init", "Data.init", "String.init"]
+    let characters = Array(text)
+    let needle = Array("withUnsafeBytes")
+    var count = 0
+    var index = 0
+    while index + needle.count <= characters.count {
+        guard Array(characters[index..<(index + needle.count)]) == needle else {
+            index += 1
+            continue
+        }
+        var cursor = index + needle.count
+        while cursor < characters.count, characters[cursor] == " " { cursor += 1 }
+        guard cursor < characters.count, let close = ["{": Character("}"), "(": Character(")")][characters[cursor]] else {
+            index = cursor
+            continue
+        }
+        let open = characters[cursor]
+        var depth = 0
+        var end = cursor
+        while end < characters.count {
+            if characters[end] == open { depth += 1 }
+            if characters[end] == close {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            end += 1
+        }
+        let body = String(characters[cursor..<min(end + 1, characters.count)])
+        if copyMakers.contains(where: body.contains) { count += 1 }
+        index = end
+    }
+    return count
+}
+
+@Test
+func theByteCopyScanFlagsRetainedCopies() {
+    // Positive controls for the scan: each shape of a copied-out secret counts.
+    #expect(copyingByteAccesses(in: "let debugCopy = secret.withUnsafeBytes { Array($0) }") == 1)
+    #expect(copyingByteAccesses(in: "x = s.withUnsafeBytes(Array.init)") == 1)
+    #expect(copyingByteAccesses(in: "s.withUnsafeBytes { bytes in\n let d = Data(bytes)\n }") == 1)
+    #expect(copyingByteAccesses(in: "s.withUnsafeBytes { $0.elementsEqual(expected) }") == 0)
 }
