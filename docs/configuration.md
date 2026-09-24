@@ -1,6 +1,6 @@
 # Configuration
 
-Profile persistence and connection configuration are not implemented yet.
+Profile persistence is implemented by `ProfileStore` as atomic, versioned JSON with a separate cleanup manifest. Full connection configuration, routes, and DNS policy are not implemented yet.
 
 The frozen foundation profile contract contains only:
 

@@ -2,7 +2,7 @@
 
 ## Current foundation status
 
-M1 defines credential-slot identifiers, descriptors, and a move-only secret boundary. It does not implement profile forms, macOS Keychain access, credential persistence, helper transport, authentication, or VPN engines.
+`CredentialStore` and `SystemKeychainBackend` implement macOS Keychain access and credential persistence: attempt-scoped replacement, update-in-place, a persistence-warning state distinct from authentication failure, and wait-for-unlock reads, all against Data Protection Keychain items keyed by profile UUID and credential-slot ID. It does not implement profile forms, biometric protection, a remember-toggle UI, VPN engine authentication, or a live privileged-helper connection.
 
 The sections below define required future behavior. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
 
@@ -18,7 +18,7 @@ Remember must default to off. When it is disabled, the value may remain in memor
 
 Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
-Future items must use the Data Protection Keychain with:
+Items already use the Data Protection Keychain with:
 
 - `kSecAttrSynchronizable: false`
 - `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
