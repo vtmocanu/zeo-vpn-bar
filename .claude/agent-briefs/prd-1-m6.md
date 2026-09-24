@@ -9,7 +9,7 @@
 
 - units: 1 — state machine, per-profile actor, lease box, cleanup driver and adapter contract share one contract (architect Q10, reviewer R9 agree). ProfileStore ledger (D7) is in the same unit: the runtime is its only consumer and the two must land together.
 - architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design). Shut down (protocol-confirmed) after freeze.
-- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2). Round 2 at `ec8ceaf`: 0 blocking.
+- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2). Round 2 at `ec8ceaf`: 0 blocking. Round 3 at `579475f` (single, bar armed): 2 prose-FALSE (A5 Y1, Y2).
 - auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan). Round 2 at `ec8ceaf`: 0 blocking, K1 closed.
 - fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12). Round 2 at `ec8ceaf`: 4 REFUTED (X1–X3).
 - coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2); round 1 `ec8ceaf` (375 tests, TSan clean).
@@ -263,3 +263,13 @@ Routed, not M6 (added to the A3 routed list; lead records at milestone close):
 - M8: commit the auditor's lock-free slow-start probe in the `--sanitize=thread` CI lane (auditor; tester: the latched W3 tests cannot make TSan fire). W8 late-reply safety relies on the helper's 1,024-entry tombstone FIFO (auditor, factchecker; not demonstrable with the stub).
 
 Report: tip SHA first; per X-item the commit, the test, and the fold with its red line; full gate incl. the TSan run.
+
+### A5 (2026-09-24) Round-3 worklist for coder-m6 (single reviewer at `579475f`, bar armed)
+
+reviewer-m6 round 3: 0 behavioural defects; 2 Blocking prose-shown-FALSE; X2 watchdog attribution verified (issue lands on the owning test; a stalled awaited test ends RED).
+
+- **Y1 Byte-access scan misses the capability accessor (X1).** reviewer (executed): added `LeaseRemoveRequest(profileID:leaseID:capability: takeCapability()).withCapabilityBytes { Array($0) }` to `Sources/VPNRuntime/HeldLease.swift`; "`runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion` and `theByteAccessScanFlagsEveryCopyShape` both stayed GREEN". `PrivilegedIPC` exposes capability bytes via `withCapabilityBytes` (`LeaseRemoveRequest`, `LeaseQueryRequest`, `Operations.swift`). Fix: match every `with…Bytes` accessor (e.g. `with\w*Bytes`), add a `withCapabilityBytes` control, and reword the `byteAccesses` doc and allowlist comment to name the accessor set covered. Fold: the reviewer's injection must now red.
+- **Y2 `Attempt.owedCleanup` doc (`ProfileRuntime.swift:74-78`) is false.** reviewer (writer enumeration): set at `:545` when `recoverOwnOutstandingIntents()` fails (earlier intents, not this attempt's), and at `:594`/`:609` for this attempt's refused or lost create; no release path writes it. Reviewer's wording: "Set when recovering this profile's earlier intents, or this attempt's own refused or lost create, did not confirm it gone. A failed release reports through `releaseLease`'s summary instead."
+- **Y3 (Non-blocking, cheap) X2 test's `withKnownIssue` has no `matching:` filter.** reviewer (executed): reconnecting to an unknown profile inside it "passed … with 1 known issue" without reaching the gate. Add `matching:` on the "AsyncGate was still closed" comment and assert the gate was reached (`arrivedCount == 1`). Also note in the `AsyncGate` doc that the bound is measured from gate creation, not from park (reviewer N2).
+
+Report: tip SHA first; per Y-item the commit and fold with its red line; `swift test`, TSan `--filter VPNRuntimeTests`, `Scripts/check-public-content.sh`.
