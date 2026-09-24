@@ -100,7 +100,7 @@ struct CleanupTests {
         #expect(h.model.pendingDeletions.count == 1)
     }
 
-    @Test("an unreleased lease on a live profile shows its failure and is retryable; no failure cause is shown")
+    @Test("an unreleased lease on a live profile shows its lease failure and is retryable; the attempt's own failure cause is not shown")
     func leaseReleaseCleanup() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [a])
@@ -120,6 +120,9 @@ struct CleanupTests {
         await h.model.disconnect(a.id)
         #expect(await h.awaitState(a.id) { if case .cleanupPending(let s) = $0 { return s.scope == .leaseRelease } else { return false } })
         #expect(RuntimeText.state(h.state(a.id)!) == "Cleanup pending")
+        let summary = try #require(h.model.leaseReleaseCleanup(a.id))
+        #expect(summary.failures == [.helper(.unavailable)])
+        #expect(summary.failures.map(UIText.cleanupFailure) == ["Helper lease: helper unavailable"])
         #expect(h.model.connectControl(for: a) == .connect)
 
         h.helper.replyToRecover(.alreadyAbsent)

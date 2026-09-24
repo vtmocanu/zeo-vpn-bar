@@ -134,17 +134,30 @@ struct ProfileEditingTests {
         #expect(try await h.model.profileStore.profiles().isEmpty)
     }
 
-    @Test("editing during an attempt is allowed and applies on the next connect")
+    @Test("editing during an attempt is allowed, leaves that attempt running, and applies on the next connect")
     func renameDuringAttempt() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
         let h = try await UIHarness.make(profiles: [profile])
+        for slot in FakeEngineAdapter.allSlots {
+            try await h.saveCredential(UIFixtures.loginSentinel, profileID: profile.id, slot: slot)
+        }
         await h.model.connect(profile.id)
-        #expect(await h.awaitState(profile.id) { $0.isPrompting })
+        let first = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
+        #expect(await eventually { h.engine.session(first) != nil })
 
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
         #expect(editor.appliesOnNextConnect)
         editor.draft.displayName = UIFixtures.nameB
         #expect(await editor.save())
-        #expect(h.state(profile.id)?.isPrompting == true)
+        #expect(await h.model.coordinator.state(of: profile.id).attemptID == first)
+        #expect(h.engine.session(first)?.profileName == UIFixtures.nameA)
+
+        await h.model.disconnect(profile.id)
+        #expect(await h.awaitState(profile.id) { $0.attemptID == nil })
+        await h.model.connect(profile.id)
+        let second = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
+        #expect(second != first)
+        #expect(await eventually { h.engine.session(second) != nil })
+        #expect(h.engine.session(second)?.profileName == UIFixtures.nameB)
     }
 }

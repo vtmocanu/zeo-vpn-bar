@@ -61,22 +61,34 @@ struct HelperStatusTests {
         #expect(all.filter(\.allowsPrivilegedActions) == [.ready(activeLeaseCount: 0)])
     }
 
-    @Test("a denied or missing helper leaves profile editing available and Connect unavailable")
+    @Test("every helper status other than ready leaves profile editing available and Connect unavailable")
     func editingSurvivesEveryHelperState() async throws {
         let profile = try UIFixtures.profile(UIFixtures.nameA)
-        let denied = HelperObservation(registration: .requiresApproval, probe: nil)
-        let h = try await UIHarness.make(profiles: [profile], helperObservation: denied)
+        let h = try await UIHarness.make(profiles: [profile])
+        let notReady: [(HelperObservation, HelperStatus)] = [
+            (HelperObservation(registration: nil, probe: nil), .notIncludedInThisBuild),
+            (HelperObservation(registration: .notRegistered, probe: nil), .notInstalled),
+            (HelperObservation(registration: .requiresApproval, probe: nil), .approvalRequired),
+            (HelperObservation(registration: .notFound, probe: nil), .missingFromApp),
+            (HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted), .unreachableOrUntrusted),
+            (HelperObservation(registration: .enabled, probe: .protocolError(.protocolVersionMismatch)), .incompatible),
+            (HelperObservation(registration: .unknown, probe: nil), .unavailable),
+            (HelperObservation(registration: .enabled, probe: .healthy(mode: .quiescing, activeLeaseCount: 1)), .paused),
+        ]
+        for (index, (observation, status)) in notReady.enumerated() {
+            h.status.set(observation)
+            await h.model.refreshHelperStatus()
+            #expect(h.model.helperStatus == status)
+            #expect(h.model.profileEditingBlock == nil)
+            #expect(h.model.connectControl(for: profile) == .unavailable(.helperNotReady))
+            await h.model.connect(profile.id)
 
-        #expect(h.model.helperStatus == .approvalRequired)
-        #expect(h.model.profileEditingBlock == nil)
-        #expect(h.model.connectControl(for: profile) == .unavailable(.helperNotReady))
-        await h.model.connect(profile.id)
+            let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+            editor.draft.displayName = "Renamed \(index)"
+            #expect(await editor.save())
+            #expect(h.model.profiles.map(\.displayName) == ["Renamed \(index)"])
+        }
         #expect(h.helper.calls.isEmpty)
-
-        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
-        editor.draft.displayName = UIFixtures.nameB
-        #expect(await editor.save())
-        #expect(h.model.profiles.map(\.displayName) == [UIFixtures.nameB])
     }
 
     @Test("actions: install registers then refreshes, settings opens, check again re-reads; unoffered actions do nothing")
@@ -97,8 +109,16 @@ struct HelperStatusTests {
         await h.model.performHelperAction(.openSystemSettings)
         #expect(h.status.openSettingsCount == 1)
 
-        h.status.set(FixedHelperStatusSource.ready)
+        h.status.set(HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted))
         await h.model.refreshHelperStatus()
+        #expect(h.model.helperStatus == .unreachableOrUntrusted)
+        h.status.set(FixedHelperStatusSource.ready)
+        let beforeCheck = h.status.observeCount
+        await h.model.performHelperAction(.checkAgain)
+        #expect(h.status.observeCount == beforeCheck + 1)
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
+        // Ready offers no actions, so a second check is not performed.
+        await h.model.performHelperAction(.checkAgain)
+        #expect(h.status.observeCount == beforeCheck + 1)
     }
 }

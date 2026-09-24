@@ -24,6 +24,10 @@ struct CredentialTests {
         await task?.value
     }
 
+    private static func copyCount(_ h: UIHarness) -> Int {
+        h.backend.operations.filter { if case .copy = $0 { return true } else { return false } }.count
+    }
+
     private static func connectAndAuthenticate(_ h: UIHarness, _ id: ProfileID) async throws -> AttemptID {
         let attemptID = try #require(h.state(id)?.attemptID)
         #expect(await eventually { h.engine.session(attemptID)?.startedWith.isEmpty == false })
@@ -102,8 +106,11 @@ struct CredentialTests {
         #expect(h.model.promptedSlots(a.id).isEmpty)
         #expect(h.model.replaceableSlots(a.id).isEmpty)
 
-        // Still locked: the hint retries and the attempt waits again.
+        // Still locked: the hint retries (the Keychain is read again) and the
+        // attempt waits again.
+        let reads = Self.copyCount(h)
         await h.model.keychainMayHaveUnlocked()
+        #expect(Self.copyCount(h) > reads)
         #expect(await h.awaitState(a.id) { if case .waitingForCredentialAccess = $0 { return true } else { return false } })
 
         h.backend.setReadLocked(false)
@@ -185,7 +192,7 @@ struct CredentialTests {
         await h.model.forget(a.id, Self.login)
         let failed = h.model.slotDisplay(a.id, Self.login)
         #expect(failed == .forgetFailed(status: -34018))
-        #expect(failed.text.contains("signed build"))
+        #expect(failed.text.contains("not entitled in this build"))
         #expect(failed.offersForget)
         #expect(h.backend.itemCount == 1)
 

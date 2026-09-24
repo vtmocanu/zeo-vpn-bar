@@ -36,7 +36,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
         let session = lock.withLock {
-            let made = FakeEngineSession(attemptID: attemptID, expected: expected[profile.id] ?? [:])
+            let made = FakeEngineSession(attemptID: attemptID, profileName: profile.displayName, expected: expected[profile.id] ?? [:])
             sessionsByAttempt[attemptID] = made
             return made
         }
@@ -65,6 +65,8 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
 
 final class FakeEngineSession: EngineSession, @unchecked Sendable {
     let attemptID: AttemptID
+    /// The display name of the profile snapshot the attempt started with.
+    let profileName: String
     let events: AsyncStream<EngineEvent>
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let lock = NSLock()
@@ -72,8 +74,9 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     private var receivedSlots: Set<CredentialSlotID> = []
     private var matched: [CredentialSlotID: Bool] = [:]
 
-    init(attemptID: AttemptID, expected: [CredentialSlotID: [UInt8]]) {
+    init(attemptID: AttemptID, profileName: String, expected: [CredentialSlotID: [UInt8]]) {
         self.attemptID = attemptID
+        self.profileName = profileName
         self.expected = expected
         (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
     }
