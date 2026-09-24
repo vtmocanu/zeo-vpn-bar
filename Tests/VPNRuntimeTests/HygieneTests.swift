@@ -154,23 +154,25 @@ func runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion() throws {
         }
         byteAccessSites += byteAccesses(in: text).map { "\(file.lastPathComponent): \($0)" }
     }
-    // Allowlist, not a pattern match: any access to secret or capability bytes
-    // in the runtime is a new site that fails here and needs review. The only
-    // sites are the staging duplicate in AttemptSecrets.stagingDuplicate: the
-    // copy it makes and the wipe of that copy.
+    // Allowlist, not a pattern match: any `with…Bytes` accessor call in the
+    // runtime (`withUnsafeBytes`, `withUnsafeMutableBytes`,
+    // `withCapabilityBytes`, or any future one) is a new site that fails here
+    // and needs review. The only sites are the staging duplicate in
+    // AttemptSecrets.stagingDuplicate: the copy it makes and the wipe of it.
     #expect(byteAccessSites.sorted() == [
         "AttemptSecrets.swift: staging.withUnsafeMutableBytes { buffer in",
         "AttemptSecrets.swift: var staging = secret.withUnsafeBytes { [UInt8]($0) }",
     ])
 }
 
-/// Every line that reaches raw bytes through `withUnsafeBytes` or
-/// `withUnsafeMutableBytes`, on any receiver, trimmed. `SecretBytes` and
-/// `LeaseCapability` expose their bytes only through these, so this finds
-/// every copy regardless of how the closure builds it.
+/// Every line that calls a `with…Bytes` accessor (matched as `with\w*Bytes`),
+/// on any receiver, trimmed. `SecretBytes` and `LeaseCapability` expose bytes
+/// through `withUnsafeBytes`, and the PrivilegedIPC lease requests through
+/// `withCapabilityBytes`; matching the whole accessor family finds every copy
+/// regardless of how the closure builds it, including accessors added later.
 private func byteAccesses(in text: String) -> [String] {
     text.split(separator: "\n", omittingEmptySubsequences: false)
-        .filter { $0.contains("withUnsafeBytes") || $0.contains("withUnsafeMutableBytes") }
+        .filter { $0.contains(/with\w*Bytes/) }
         .map { $0.trimmingCharacters(in: .whitespaces) }
 }
 
@@ -186,6 +188,8 @@ func theByteAccessScanFlagsEveryCopyShape() {
         "secret.withUnsafeBytes { copy.append(contentsOf: $0) }",
         "secret.withUnsafeBytes { $0.copyBytes(to: buffer) }",
         "let c = secret.withUnsafeBytes { Array<UInt8>($0) }",
+        "request.withCapabilityBytes { Array($0) }",
+        "buffer.withUnsafeMutableBytes { $0.copyMemory(from: source) }",
     ]
     for shape in shapes {
         #expect(byteAccesses(in: shape).count == 1, "\(shape)")
