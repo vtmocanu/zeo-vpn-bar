@@ -238,6 +238,29 @@ extension Acceptance {
             return (attempt, session)
         }
 
+        /// Makes every atomic write of the named store file fail, through public
+        /// behaviour only: the original is moved aside and a non-empty directory
+        /// takes its path, so the writer's final rename cannot land.
+        func blockWrites(to fileName: String) throws {
+            let target = storeDirectory.appendingPathComponent(fileName)
+            let aside = storeDirectory.appendingPathComponent("\(fileName).aside")
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.moveItem(at: target, to: aside)
+            }
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            try Data("x".utf8).write(to: target.appendingPathComponent("occupied"))
+        }
+
+        /// Undoes ``blockWrites(to:)``, restoring the original bytes.
+        func unblockWrites(to fileName: String) throws {
+            let target = storeDirectory.appendingPathComponent(fileName)
+            let aside = storeDirectory.appendingPathComponent("\(fileName).aside")
+            try FileManager.default.removeItem(at: target)
+            if FileManager.default.fileExists(atPath: aside.path) {
+                try FileManager.default.moveItem(at: aside, to: target)
+            }
+        }
+
         /// Every regular file under the temp base, recursively.
         func filesOnDisk() -> [(URL, Data)] {
             guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey]) else {

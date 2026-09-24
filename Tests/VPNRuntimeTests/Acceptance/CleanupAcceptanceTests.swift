@@ -8,7 +8,7 @@ import VPNRuntime
 
 /// PRD journey "Forget credentials or delete a profile" (the runtime advances
 /// the manifest; restart resumes instead of orphaning secrets) and brief D6.
-@Suite("Acceptance: deletion and restart cleanup")
+@Suite("Acceptance: deletion and restart cleanup", .timeLimit(.minutes(1)))
 struct CleanupAcceptanceTests {
     private static func ref(_ op: OperationID) -> OperationReference {
         OperationReference(rawValue: op.rawValue)!

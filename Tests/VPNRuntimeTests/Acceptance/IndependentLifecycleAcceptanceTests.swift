@@ -9,7 +9,7 @@ import VPNRuntime
 /// PRD journey "Run independent profile lifecycles" and PRD "Runtime
 /// coordination": stopping, deleting, renaming, or failing one profile cannot
 /// change another's state or lease.
-@Suite("Acceptance: independent profile lifecycles")
+@Suite("Acceptance: independent profile lifecycles", .timeLimit(.minutes(1)))
 struct IndependentLifecycleAcceptanceTests {
     private static let allSlots = [
         Acceptance.loginPassword, Acceptance.certificatePassphrase, Acceptance.privateKeyPassphrase,

@@ -180,6 +180,7 @@ extension Acceptance {
         private var made: [Session] = []
         private var registered: [ProfileID: [CredentialSlotID: [UInt8]]] = [:]
         private var stopLatch: Latch?
+        private var startLatch: Latch?
         private var profilesSeen: [VPNProfile] = []
 
         init(backend: VPNBackend = .openConnect, descriptors: [CredentialSlotDescriptor]? = nil) {
@@ -195,6 +196,12 @@ extension Acceptance {
         /// Sessions made after this call park in `stop()` until `latch` opens.
         func parkStops(on latch: Latch?) {
             lock.withLock { stopLatch = latch }
+        }
+
+        /// Sessions made after this call park at the top of `start`, before
+        /// reading any credential, until `latch` opens.
+        func parkStarts(on latch: Latch?) {
+            lock.withLock { startLatch = latch }
         }
 
         var sessions: [Session] { lock.withLock { made } }
@@ -220,7 +227,8 @@ extension Acceptance {
                     attemptID: attemptID,
                     own: own,
                     foreign: foreign,
-                    stopLatch: stopLatch
+                    stopLatch: stopLatch,
+                    startLatch: startLatch
                 )
                 made.append(session)
                 profilesSeen.append(profile)
@@ -246,6 +254,7 @@ extension Acceptance {
         private let own: [CredentialSlotID: [UInt8]]
         private let foreign: [[UInt8]]
         private let stopLatch: Latch?
+        private let startLatch: Latch?
         private let lock = NSLock()
         private var starts = 0
         private var stops = 0
@@ -256,13 +265,15 @@ extension Acceptance {
             attemptID: AttemptID,
             own: [CredentialSlotID: [UInt8]],
             foreign: [[UInt8]],
-            stopLatch: Latch?
+            stopLatch: Latch?,
+            startLatch: Latch? = nil
         ) {
             self.profileID = profileID
             self.attemptID = attemptID
             self.own = own
             self.foreign = foreign
             self.stopLatch = stopLatch
+            self.startLatch = startLatch
             (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
         }
 
@@ -281,6 +292,7 @@ extension Acceptance {
         }
 
         func start(credentials: borrowing AttemptCredentials) async {
+            if let startLatch { await startLatch.pass() }
             var seen: [CredentialSlotID: Received] = [:]
             for slot in credentials.slots {
                 let want = own[slot]
@@ -354,6 +366,19 @@ extension Acceptance {
         private var recoverQueue: [ReleaseScript] = []
         private var live: [OperationID: LeaseID] = [:]
         private var leaseProfiles: [LeaseID: ProfileID] = [:]
+        private var createFailures: [ProfileID: HelperFailure] = [:]
+        private var recoverFailures: [ProfileID: HelperFailure] = [:]
+
+        /// Every create (and recover) for `profileID` fails with this, ahead of
+        /// the scripted queues, until cleared with nil. Models one persistently
+        /// failing profile beside healthy ones.
+        func failCreates(for profileID: ProfileID, with failure: HelperFailure?) {
+            lock.withLock { createFailures[profileID] = failure }
+        }
+
+        func failRecovers(for profileID: ProfileID, with failure: HelperFailure?) {
+            lock.withLock { recoverFailures[profileID] = failure }
+        }
 
         var calls: [Call] { lock.withLock { log } }
         var liveLeases: [OperationID: LeaseID] { lock.withLock { live } }
@@ -373,6 +398,7 @@ extension Acceptance {
         func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
             let script: CreateScript = lock.withLock {
                 log.append(.create(profileID, operationID))
+                if let failure = createFailures[profileID] { return .fail(failure) }
                 return createQueue.isEmpty ? .created : createQueue.removeFirst()
             }
             switch script {
@@ -420,6 +446,7 @@ extension Acceptance {
         func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
             let script: ReleaseScript? = lock.withLock {
                 log.append(.recover(profileID, operationID))
+                if let failure = recoverFailures[profileID] { return .fail(failure) }
                 return recoverQueue.isEmpty ? nil : recoverQueue.removeFirst()
             }
             guard let script else {

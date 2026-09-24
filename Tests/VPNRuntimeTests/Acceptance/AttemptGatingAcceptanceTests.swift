@@ -7,7 +7,7 @@ import VPNRuntime
 /// PRD "Carry attempt ID through every asynchronous event and ignore stale
 /// events", journey "Replace an expired credential" (only a matching success may
 /// commit), and brief D1 reentrancy rule / D12 T1-T3.
-@Suite("Acceptance: attempt gating and stale events")
+@Suite("Acceptance: attempt gating and stale events", .timeLimit(.minutes(1)))
 struct AttemptGatingAcceptanceTests {
     private static func isCommitWrite(_ op: InMemoryCredentialBackend.Operation) -> Bool {
         switch op {
