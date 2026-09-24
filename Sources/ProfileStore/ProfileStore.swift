@@ -293,8 +293,8 @@ public actor ProfileStore {
         try requireLoaded()
         try requireReady()
         try requireManifestReady()
-        guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
         guard !manifest.isTombstoned(profileID) else { throw ProfileStoreError.profileDeletionPending }
+        guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
         let intent = LeaseIntent(profileID: profileID, operation: operation)
         if manifest.leaseIntents.contains(intent) { return }
         guard manifest.leaseIntents.count < ManifestContract.maximumLeaseIntents else {

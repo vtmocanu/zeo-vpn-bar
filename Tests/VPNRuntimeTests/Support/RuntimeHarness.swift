@@ -69,22 +69,34 @@ struct RuntimeHarness {
 
     /// A fresh harness with `profiles` saved and the fake engine installed
     /// (unless `installFake` is false).
+    ///
+    /// `slots` narrows the fake's declared slots (default: all three).
+    /// `storeFactory` builds the runtime's ProfileStore over the seeded paths,
+    /// for tests that inject a faulting writer.
     static func make(
         profiles: [VPNProfile],
         installFake: Bool = true,
-        timeouts: RuntimeTimeouts = .default
+        slots: [CredentialSlotID]? = nil,
+        timeouts: RuntimeTimeouts = .default,
+        storeFactory: ((ProfileStorePaths) -> ProfileStore)? = nil
     ) async throws -> RuntimeHarness {
         let base = RuntimeFixtures.makeBase()
         let paths = ProfileStorePaths(baseDirectory: base)
-        let store = ProfileStore(paths: paths)
-        try await store.load()
-        for profile in profiles { try await store.upsert(profile) }
+        let seed = ProfileStore(paths: paths)
+        try await seed.load()
+        for profile in profiles { try await seed.upsert(profile) }
+        var store = seed
+        if let storeFactory {
+            store = storeFactory(paths)
+            try await store.load()
+        }
         return make(
             base: base,
             profileStore: store,
             backend: InMemoryCredentialBackend(),
             helper: ScriptedHelperLeaseService(),
             installFake: installFake,
+            slots: slots,
             timeouts: timeouts
         )
     }
@@ -95,9 +107,10 @@ struct RuntimeHarness {
         backend: InMemoryCredentialBackend,
         helper: ScriptedHelperLeaseService,
         installFake: Bool,
+        slots: [CredentialSlotID]?,
         timeouts: RuntimeTimeouts
     ) -> RuntimeHarness {
-        let adapter = FakeEngineAdapter()
+        let adapter = FakeEngineAdapter(slots: slots)
         let clock = ManualClock()
         let recorder = StateRecorder()
         let credentialStore = CredentialStore(backend: backend)
@@ -136,6 +149,7 @@ struct RuntimeHarness {
             backend: backend,
             helper: helper,
             installFake: true,
+            slots: adapter.declaredSlots,
             timeouts: .default
         )
     }

@@ -26,6 +26,10 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         self.declared = slots ?? [Self.loginPassword, Self.certificatePassphrase, Self.privateKeyPassphrase]
     }
 
+    var declaredSlots: [CredentialSlotID] {
+        lock.withLock { declared }
+    }
+
     func expect(_ bytes: [UInt8], profileID: ProfileID, slot: CredentialSlotID) {
         lock.withLock { expected[profileID, default: [:]][slot] = bytes }
     }
