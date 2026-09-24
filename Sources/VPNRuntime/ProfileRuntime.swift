@@ -71,11 +71,13 @@ actor ProfileRuntime {
         var consumer: Task<Void, Never>?
         var timer: Task<Void, Never>?
         var timerGeneration = 0
-        /// Set when this attempt's own release or recover did not confirm its
-        /// operation gone; the attempt then reports cleanupPending, not failed.
-        /// An intent of a still-unanswered create is not recorded here: it is
-        /// owned by the create's compensation, or by explicit retry, startup,
-        /// or the next connect, and the attempt reports its failure cause.
+        /// Set when recovering this profile's earlier intents, or this
+        /// attempt's own refused or lost create, did not confirm it gone; the
+        /// attempt then reports cleanupPending, not failed. A failed release
+        /// reports through `releaseLease`'s summary instead. An intent of a
+        /// still-unanswered create is not recorded here: it is owned by the
+        /// create's compensation, or by explicit retry, startup, or the next
+        /// connect, and the attempt reports its failure cause.
         var owedCleanup: CleanupFailureCode?
         /// True while the engine holds the borrowed credentials view. The box
         /// is wiped when `start` returns, never underneath it.
