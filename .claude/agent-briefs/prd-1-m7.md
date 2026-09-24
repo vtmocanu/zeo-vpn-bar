@@ -3,26 +3,29 @@
 - **Base:** local `main` @ `0365ea0` (the M6 merge). `origin/main` @ `46c0bd4` is an ancestor (fetched 2026-09-24; nothing new on the remote); local `main` is unpushed.
 - **Branch / worktree:** `feature/prd-1-m7-ui` in `../zeo-vpn-bar-m7`.
 - **Durable spec:** `prds/1-secure-application-foundation.md` is authoritative. This brief is the run's spec layer: scope, design (DRAFT until frozen), roster, dated amendments. It is tracked (not gitignored); sweep it with `git grep`.
-- **Status:** DESIGN WAVE. Nothing below "Design questions" is frozen. A design change after the coder spawns is a new wave, not a message.
+- **Status:** DESIGN FROZEN 2026-09-24 (see "Frozen design"). A design change after the coder spawns is a new wave, not a message. The "Design questions" section is kept as the record of what the wave answered.
 
 ## Roster
 
-- units: TBD by the design wave (Q11).
-- architect-m7: pending (design wave)
-- reviewer-m7: pending (design wave)
-- auditor-m7: pending (design wave)
-- fact-checker-m7: pending (design wave)
+- units: 1 — unregister moved to M8 (U2), so the helper-status slice is too small for a seam (architect Q11, reviewer N13 agree).
+- architect-m7: dispatched (design wave) at `6493bd2` — Q1–Q12 answered, F1–F9, U1–U12 raised (folded into Frozen design).
+- reviewer-m7: dispatched (design wave) at `6493bd2` — citations CONFIRMED except PRD :164-166 → :386; 4 blocking (manifest restore overwrites original; constraints 2–4 unmet in scope), all resolved by user decisions or D-items.
+- auditor-m7: dispatched (design wave) at `6493bd2` — 6 blocking (shared CredentialStore, fail-closed helper stub, deletion confirmed by manifest, recovery mutation block, U+2028/2029 forged rows, production reachability), all folded. Noted: lead's dispatch stated tree state instead of pasting it.
+- fact-checker-m7: dispatched (design wave) at `6493bd2` — platform premises VERIFIED; `ZEOVPN_LIVE_XPC` set in no configuration; `DEBUG` (not `ZEO_FAKE_HELPER_TRANSPORT`) reaches package targets in Development; 8 stale docs REFUTED (routed to a separate docs change, U-docs).
 - coder-m7: pending (after freeze)
 - tester-m7: pending (after the coder's first commit)
-- documenter: pending decision (docs are M9-owned per the PRD M9 row)
+- documenter: M7 docs closed — docs are M9-owned; the stale-doc fix is a separate branch (`docs/refresh-post-m6`), not M7.
 
-## Scope (DRAFT, frozen at design freeze)
+## Scope (FROZEN 2026-09-24)
 
 - `Sources/ZeoVPNBar/**` (target `ZeoVPNBarUI`), `Tests/ZeoVPNBarUITests/**`.
-- `App/ZeoVPNBarApp/main.swift` only if the composition root must move (Q1).
-- `Package.swift`: NOT editable unless the user approves a specific dependency edit (PRD :164-166 "Later milestones may not edit `Package.swift` ... without stopping for coordination"; M6 precedent: user decision 2026-09-24, deps only).
+- `Package.swift`: ONLY the dependency lines in D2 (user decision 2026-09-24).
+- `Sources/VPNRuntime/**` + `Tests/VPNRuntimeTests/**`: ONLY the D9 "retry including permanent failures" API and its tests (user decision 2026-09-24).
+- `Sources/ProfileStore/**` + `Tests/ProfileStoreTests/**`: ONLY D8 (manifest restore keeps the corrupt original) and its tests (user decision 2026-09-24).
+- `Sources/VPNCore/**` + `Tests/VPNCoreTests/**`: ONLY D11.2 (reject U+2028/U+2029 in display names and slot labels) and its tests (user decision 2026-09-24).
+- `App/ZeoVPNBarApp/main.swift`: unchanged.
 - `prds/1-secure-application-foundation.md`: NOT the coder's. The lead records decision-log rows.
-- NOT editable without a STOP: every other `Sources/**` target (M2–M6 owned), Xcode project, `Configurations/**`, `Scripts/**`, `.github/**`, `docs/**`, `README.md`, `CONTRIBUTING.md` (M9).
+- NOT editable without a STOP: everything else — `Sources/CredentialStore/**`, `Sources/HelperClient/**`, `Sources/ZeoVPNHelper/**`, `Sources/PrivilegedIPC*/**`, Xcode project, `Configurations/**`, `Scripts/**`, `.github/**`, `docs/**`, `README.md`, `CONTRIBUTING.md`.
 
 ## What M7 must deliver
 
@@ -61,6 +64,111 @@ Also from the 2026-09-24 decision log: "M7/M8 own quiesce, retry, and unregister
 - **Q10 Production vs. fake honesty.** How is "production UI does not imply a real backend exists" made testable (a test asserting no Connect affordance and no credential fields with `.none`)?
 - **Q11 Split.** One unit, or a file-disjoint split (e.g. helper-status vs. profile/credential UI) worth parallelising? Name file scopes if split.
 - **Q12 Test surface.** What "focused UI tests" means here: view-model tests only, or also view construction? Which PRD Manual UX bullets stay manual, and which become automated?
+
+## Frozen design (2026-09-24)
+
+User decisions (AskUserQuestion, 2026-09-24): **U1** Package.swift deps edit; **U2** helper unregister goes to M8; **U3** VPNRuntime "retry including permanent failures" API; reviewer B1 → ProfileStore manifest restore keeps the corrupt original; auditor B5 → VPNCore rejects U+2028/U+2029; **U4–U12** accepted as recommended (below); stale docs fixed on a separate branch now.
+
+Source of each item is named. Where a report is paraphrased, the paraphrase is the lead's. Line anchors are pinned to `6493bd2`; re-derive before relying on them.
+
+### D1 Composition (architect Q1; auditor B1, B2, B6; reviewer N8)
+- `App/ZeoVPNBarApp/main.swift` unchanged. `ZeoVPNBarApplication` stays `public` with a no-arg `init()` that does NO I/O (keeps `CompositionSeamTests` off the real Application Support). It holds `@NSApplicationDelegateAdaptor(AppDelegate.self)`; the delegate owns `AppModel` and calls `model.start()` from `applicationDidFinishLaunching`.
+- `struct AppDependencies { profileStore, credentialStore, helperLeaseService: any HelperLeaseService, helperStatusSource: any HelperStatusSource, adapters: EngineAdapterRegistry, clock, timeouts }`. `AppComposition.make(profileStorePaths:)` is `internal` (reached by `@testable`); `production()` passes `ProfileStorePaths.production`. No `public` injectable init (auditor B6).
+- **ONE `CredentialStore` instance** shared by `RuntimeCoordinator` and every UI Forget/Remember/state read (auditor B1, executed: two instances let a staged remember re-save after a reported Forget). Test asserts identity.
+- Production wiring: `CredentialStore()` (SystemKeychainBackend), `adapters: .none`, one `PrivilegedHelperClient` shared by runtime and helper status, whose transport is `#if ZEOVPN_LIVE_XPC` `LiveXPCTransport` `#else` a UI-owned `UnavailableHelperTransport` that always throws.
+- **Fail closed (auditor B2, executed):** with no transport, every lease call must yield `.failed(.unavailable)` (never `.alreadyAbsent`/`.removed`), or startup cleanup erases the only record of a prior install's lease. Test calls `leaseCreate`, `leaseRemove`, `leaseRecover` on the production service and asserts `.failed(.unavailable)`.
+- `AppModel` is `@MainActor @Observable`. The runtime observer (synchronous, inside the per-profile actor, `ProfileRuntime.swift:796-798`) ONLY yields into one `AsyncStream` (unbounded); one MainActor task drains it into `[ProfileID: ProfileRuntimeState]` (auditor N4, reviewer N8: no `Task {}` per event). Seed from `state(of:)` only for profiles with no event yet.
+- `start()` order: `profileStore.load()`; then `resumeCleanup()` ONLY when `state == .ready && manifestState == .ready`, re-run after either recovery completes (reviewer N1, executed resurrection probe); then load profiles + `cleanupEntries()` + `leaseIntents()`; refresh helper status; register the unlock observer.
+- Scenes: `MenuBarExtra(.menu)` with one status line per profile, the helper status line, "Open Zeo VPN Bar…", Quit. One `Window(id: "main")` with `NavigationSplitView`: sidebar (profiles + "Pending deletion" section), detail (editor, credentials, status/cleanup), helper banner. Store recovery replaces the window content. Open via `openWindow` + `NSApp.activate` (activation is a Manual UX check, fact-checker F7).
+
+### D2 Package.swift (U1; architect Q2) — exactly these edits, nothing else
+```
+        .target(
+            name: "ZeoVPNBarUI",
+            dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime"],
+            path: "Sources/ZeoVPNBar"
+        ),
+        .testTarget(
+            name: "ZeoVPNBarUITests",
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "VPNRuntime"]
+        ),
+```
+If a test genuinely needs another direct dependency, STOP and report; do not add it.
+
+### D3 Helper status (architect Q3; fact-checker F2–F4; auditor B6; reviewer N6, N7)
+- UI-owned closed `HelperStatus` with a pure `resolve(registration: HelperRegistrationObservation?, probe: HelperProbeOutcome?)`; both inputs are UI-owned enums. CI unit-tests every row of the table below.
+- Live glue in `Sources/ZeoVPNBar/Helper/LiveHelperStatusSource.swift`, the WHOLE file under `#if ZEOVPN_LIVE_XPC` (converts `SMAppService.Status`, calls `register()` and `SMAppService.openSystemSettingsLoginItems()`, runs negotiate + health). **No `SMAppService`/`ServiceManagement` reference anywhere else in `Sources/ZeoVPNBar`** (unsigned bundle gate `Scripts/verify-app-bundle.sh:156-158`; PRD :144). `@unknown default` maps to `.unavailable` (privileged off). `.enabled` alone never enables privileged actions without a successful negotiate + health.
+- `allowsPrivilegedActions == true` only for `.ready`. Profile editing is never gated on helper status. Refresh on start, on app activation, after register, and from "Check again"; no polling.
+
+| Observation | Status | One action |
+|---|---|---|
+| live lane not compiled (every current build) | notIncludedInThisBuild | none; text: helper not part of this build, editing available, connecting not |
+| `.notRegistered` | notInstalled | "Install helper…" (explanation, then register) |
+| `.requiresApproval` (includes denial / toggled off, `SMAppService.h:244`) | approvalRequired | Open System Settings |
+| `.notFound` | missingFromApp | none; text: reinstall the app |
+| `.enabled` + `helperUnavailableOrUntrusted` | unreachableOrUntrusted (ONE state, PRD :290) | Open System Settings + Check again |
+| `.enabled` + `noCommonProtocolVersion` / `protocolVersionMismatch` | incompatible | Open System Settings (replacement is M8 / live lane) |
+| `.enabled` + other protocol error; `@unknown` status | unavailable | Check again |
+| health `.quiescing` | paused | none in M7 (unregister/resume is M8); text says privileged actions are paused |
+| health `.active` | ready(activeLeaseCount) | none |
+
+- Unregister, quiesce, `cancelUnregister` and the `beginUnregister` retry cap: **M8** (U2).
+
+### D4 Development credential harness (U9; architect Q5; reviewer N11)
+- Test-target only: `Tests/ZeoVPNBarUITests/Support/{FakeEngineAdapter, ScriptedHelperLeaseService, UIHarness}`. Fresh UI-side doubles of the M6 protocols, NOT copies of `Tests/VPNRuntimeTests` code. The fake declares `login-password` (password), `certificate-passphrase`, `private-key-passphrase` (passphrase), all `.allowed` (PRD :215).
+- No development-build affordance, no fake in `Sources/**`. Manual UX bullet "Locked Keychain waits…" is automated-only until M8/M9.
+
+### D5 Profile CRUD and validation (architect Q6; reviewer N10)
+- `ProfileDraft` (raw strings, never normalized in place) + `ProfileDraftValidator` → `[ProfileField: FieldError]`, `ProfileField = .displayName | .endpointCount | .host(i) | .port(i) | .duplicate(i)`. Per row `VPNEndpoint(host:port:)`; non-integer port text → `.port(i)`; count 1...16; duplicate `j` = first row whose normalized `VPNEndpoint` equals an earlier row; name checked through `VPNProfile.init` with the validated endpoints, or a fixed neutral `vpn.example.com:443` probe endpoint if a row is invalid.
+- **Differential test:** `validator.isValid == ((try? VPNProfile(...)) != nil)` over fixtures, each asserted exercised: 0/1/16/17 rows; `VPN.Example.com.` vs `vpn.example.com`; `2001:db8::1` vs `2001:0db8:0:0:0:0:0:1`; same host different ports; whitespace-only name; 81 graphemes; a control character; the 256-byte boundary; U+2028 (after D11.2). Fixture IPs only from 192.0.2.0/24 and 2001:db8::/32 (`Scripts/check-public-content.sh`).
+- The draft survives until save succeeds. Store errors (`profileLimitExceeded`, `profileDeletionPending`, `recoveryRequired`, `ioFailure`, `writeVerificationFailed`) show at form level.
+- Create uses `ProfileID()` only; no path accepts a caller ID. Edit/rename = `VPNProfile(id: existing.id, …)` + `upsert`. Rename/edit during an active attempt is allowed with "applies on next connect".
+- Delete ONLY via `RuntimeCoordinator.deleteProfile(id:)`, after confirmation.
+
+### D6 Deletion and cleanup status (auditor B3; reviewer N9; architect Q9)
+- `deleteProfile` returning is NOT confirmation (auditor B3, executed: returns normally with `cleanupPending` and one manifest entry). Show "deleted" only when the ID is absent from `profileStore.cleanupEntries()`. Every cleanup entry is its own "Pending deletion" row (short ID + a name cached this session, if any) with per-step status, failure codes, and "Retry cleanup" (`retryCleanup`). Test: a Keychain delete failure leaves a visible pending row with no success text; a new `AppModel` over the same temp paths still shows it ("restart").
+- Live profile in `cleanupPending(.leaseRelease)`: codes + "Retry cleanup".
+- **D9 "Retry anyway"** is offered only when a step is `failed(retryable: false)`, behind an explicit confirmation; nothing else re-runs permanent failures. No "Dismiss".
+- Constraint 4 (U5): do NOT show the attempt's failure cause next to `cleanupPending`.
+
+### D7 Recovery (architect Q7; auditor B4, N3; reviewer B1, N2–N5; U6–U8, U11)
+- **Profile store in recovery:** full recovery view (store blocks mutation). "Restore from backup" iff `report.backupAvailable`; after success "Remove retained corrupt copy" (same session only, U11: after relaunch the gap is routed to the ProfileStore owner, not fixed in M7). "Export diagnostic…" = NSSavePanel → `exportDiagnostic(to:)` only; the UI adds nothing to the report (auditor N3). Future version (`schemaMismatch(found: v)`, `v > VPNProfileContract.schemaVersion`): "created by a newer version; update the app", Export only, no Restore (U8). Discarding the corrupt primary without a restore (empty store) is NOT offered (U7).
+- **Manifest in recovery:** banner with "Restore cleanup records" (D8) and "Discard" behind a destructive confirmation whose text says pending deletions and helper-lease records are lost (U6; reviewer N3, auditor B4). While in manifest recovery: block ALL profile create/edit/rename/delete and connect; label rows "may be pending deletion"; profile-store Restore also waits for manifest recovery (reviewer N2). Test: no `upsert` of an existing ID is reachable from the view model while the manifest is in recovery.
+
+### D8 ProfileStore: manifest restore keeps the corrupt original (reviewer B1; user decision)
+- `restoreManifestFromBackup()` must quarantine the corrupt `cleanup-manifest.json` by copy before installing the restored manifest, exactly as `restoreFromValidatedBackup` does for profiles (ProfileStore.swift :367-398), and retain it until explicit removal. Nothing else in ProfileStore changes (no diagnostic export for the manifest; no post-relaunch quarantine API — U11).
+- Test: plant a corrupt manifest containing a sentinel, `load()`, `restoreManifestFromBackup()` → a file retaining the corrupt bytes byte-for-byte exists. Positive control: the test must red against the current code (reviewer's probe did: `corruptRetained=false`).
+- Also correct the `discardCorruptManifest` doc comment ("low-risk" is false: it drops pending credential sweeps and all lease intents, reviewer N3).
+
+### D9 VPNRuntime: retry including permanent failures (U3; architect Q9; reviewer B2)
+- New public `RuntimeCoordinator.retryCleanup(profileID:includingPermanentFailures: Bool)` (or an equivalently named method; keep the existing `retryCleanup(profileID:)` behaviour unchanged). With `true`, the cleanup driver re-runs `failed(retryable: false)` steps once; they are idempotent recover/purge calls. Same actor serialization and deletion gate as `retryCleanup`; same `cleanupUnavailable(.manifestRecovery)` refusal.
+- Tests: a permanently failed step is NOT re-run by `retryCleanup`/`resumeCleanup` (pin current behaviour) and IS re-run by the new call; success removes the entry; a still-failing step stays visible.
+
+### D10 Credential UI (architect Q8; auditor N1, N2, N5; reviewer B4, N12; U4, U10, U12)
+- Slots: `credentialSlots(profileID:)`. saved/absent/deletionPending/pendingReplacement: `CredentialStore.currentState` on the shared instance.
+- Memory-only this attempt (U4): a UI record of each successful `submitCredential(remember: false)`, keyed (profile, attempt, slot), cleared when the observed `attemptID` changes or becomes nil.
+- Prompt: `.waitingForAuthentication(_, .credentials(slots))` → one SecureField per slot; Remember defaults off, hidden for `.forbidden` slots.
+- Locked Keychain: `.waitingForCredentialAccess` → "Waiting for Keychain" + "Try again" (`retryCredentialAccess`) + Cancel; NO secret fields in this state (test). Unlock hint (U10): the `com.apple.screenIsUnlocked` distributed notification triggers `retryCredentialAccess` only; it is a hint, never evidence (auditor N5).
+- Persistence warning: `.connectedWithPersistenceWarning(slots:)` → "Retry save" (`retryCredentialPersistence`).
+- Replace (U12): after `failed(.authenticationRejected)`, "Replace saved credential" = `connect(promptingFor:)` the slots whose state is `.saved`, with Remember pre-checked for those slots.
+- Forget / Remember-off: "Forgetting…" until `forget` returns; show gone only on `CredentialDeletionOutcome.isConfirmedGone`, else deletionPending with the OSStatus and Retry. OSStatus -34018 → "Keychain requires a signed build" (architect F8).
+- **Secret path (auditor N1):** SecureField binds view-local `@State var entry: String`, never a model property. One allowlisted helper `SecretEntry.take(&entry) -> SecretBytes`: `var b = Array(entry.utf8)`; `SecretBytes(copying: b)`; `memset_s` over `b`; `entry = ""`. Also clear on dismiss and `onDisappear`. No `.textContentType(.password)`. UI input cap 4 KiB for secrets. State best-effort only (PRD :235).
+
+### D11 Rendering and hygiene (auditor B5, B6, N2; architect Q10, Q12)
+1. One display sanitizer at the render boundary maps Zl/Zp and any Cc/Cf to U+FFFD (or a space); used for menu items, list rows, window titles, accessibility labels. Names render with `Text(verbatim:)` or the `String` overload, never an interpolated `LocalizedStringKey`.
+2. **VPNCore (user decision):** `VPNProfile` display-name validation and `CredentialSlotDescriptor` label validation also reject U+2028 and U+2029. Test both, with a positive control (red against current code).
+3. Errors render via exhaustive switches over `RuntimeError`, `ProfileStoreError`, `CredentialStoreError`, `CleanupFailure`; never `"\(error)"` or `localizedDescription` of `any Error`.
+4. Source-scan tests over `Sources/ZeoVPNBar/**` fail on: `InMemoryCredentialBackend`, `InProcessTransport`, `#if DEBUG`, any `EngineAdapter` conformance; `SMAppService`/`ServiceManagement` outside `Helper/LiveHelperStatusSource.swift`; `print(`, `Logger`, `os_log`, `NSLog`, `String(decoding`, `UserDefaults`, `@AppStorage`; `cleanupSteps:`, `markCleanupStep`, `removeCleanupEntry`, `recordLeaseIntent`, `clearLeaseIntent`; `.utf8` outside `SecretEntry`. Each scan needs a positive control (planted token reds).
+5. Production honesty (Q10): per-profile `ConnectControl` = `.notInstalled(backend) | .connect | .disconnect | .cancel | .unavailable(reason)`. Via `AppComposition.make(profileStorePaths: temp)`: every `VPNBackend.allCases` → `.notInstalled`; slots empty; no prompt model; a direct connect → `backendNotInstalled` with zero helper calls.
+6. Sentinel scan: a deep `dump` of every view model after a full fake credential journey contains no sentinel secret.
+
+### D12 Tests and gate
+- "Focused UI tests" = Swift Testing `@MainActor` view-model tests (no app host) + a construction smoke test per top-level view. No snapshot testing, no ViewInspector, no third-party dependency. Bounded waits with `.timeLimit`.
+- Gate before reporting done (repo root): `swift build`; `swift build -Xswiftc -DZEOVPN_LIVE_XPC` (compiles the live glue); `swift test`; `Scripts/build-unsigned-app.sh`; `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app`; `Scripts/check-public-content.sh`; `gitleaks git --staged --no-banner --redact` before each commit.
+- Riskiest first (architect R1): compile the full `~Copyable SecretBytes` path from a MainActor model into `submitCredential` under Swift 6 strict concurrency in the first commit. Run the bundle scripts on the first commit (R2).
+
+### Manual UX (stays manual, recorded for M9)
+Window activation from the menu bar (fact-checker F7); unsigned app shows "not included in this build" and no Connect; SecureField undo / AutoFill behaviour (auditor below-bar); field error glance.
 
 ## Amendments
 
