@@ -1,0 +1,116 @@
+import VPNCore
+import VPNRuntime
+
+/// Why Connect is shown but not available.
+enum ConnectUnavailableReason: Equatable, Sendable {
+    case storeUnavailable
+    case helperNotReady
+    case cleanupRecordsNeedRecovery
+    case deletionPending
+    case busy
+
+    var text: String {
+        switch self {
+        case .storeUnavailable: return "Connecting waits until profile storage is recovered."
+        case .helperNotReady: return "Connecting needs the privileged helper."
+        case .cleanupRecordsNeedRecovery: return "Connecting waits until the cleanup records are recovered."
+        case .deletionPending: return "This profile is being deleted."
+        case .busy: return "Disconnecting…"
+        }
+    }
+}
+
+/// The one connection control a profile shows. With no engine installed for
+/// the backend it is a noninteractive "not installed" state.
+enum ConnectControl: Equatable, Sendable {
+    case notInstalled(VPNBackend)
+    case connect
+    case disconnect
+    case cancel
+    case unavailable(ConnectUnavailableReason)
+}
+
+extension AppModel {
+    func connectControl(for profile: VPNProfile) -> ConnectControl {
+        if case .backendNotInstalled(let backend) = dependencies.adapters.availability(for: profile.backend) {
+            return .notInstalled(backend)
+        }
+        switch runtimeStates[profile.id] ?? .disconnected {
+        case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials:
+            return .cancel
+        case .connected, .connectedWithPersistenceWarning:
+            return .disconnect
+        case .disconnecting:
+            return .unavailable(.busy)
+        case .cleanupPending(let summary) where summary.scope == .profileDeletion:
+            return .unavailable(.deletionPending)
+        case .disconnected, .failed, .cleanupPending:
+            break
+        }
+        if storeStatus != .ready { return .unavailable(.storeUnavailable) }
+        if manifestInRecovery { return .unavailable(.cleanupRecordsNeedRecovery) }
+        if !helperStatus.allowsPrivilegedActions { return .unavailable(.helperNotReady) }
+        return .connect
+    }
+
+    /// Starts an attempt when the control offers Connect.
+    func connect(_ profileID: ProfileID) async {
+        guard let profile = profiles.first(where: { $0.id == profileID }),
+              connectControl(for: profile) == .connect
+        else {
+            return
+        }
+        await startAttempt(profileID, promptingFor: [])
+    }
+
+    /// Cancels an attempt in progress or disconnects a connected one.
+    func disconnect(_ profileID: ProfileID) async {
+        await coordinator.disconnect(profileID: profileID)
+    }
+
+    func startAttempt(_ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>) async {
+        do {
+            try await coordinator.connect(profileID: profileID, promptingFor: slots)
+            profileMessages[profileID] = nil
+        } catch let error as RuntimeError {
+            rememberPresets[profileID] = nil
+            profileMessages[profileID] = .runtime(error)
+        } catch {
+            rememberPresets[profileID] = nil
+            profileMessages[profileID] = .unexpected
+        }
+    }
+}
+
+enum RuntimeText {
+    static func state(_ state: ProfileRuntimeState) -> String {
+        switch state {
+        case .disconnected: return "Disconnected"
+        case .connecting: return "Connecting…"
+        case .waitingForAuthentication(_, .credentials): return "Waiting for credentials"
+        case .waitingForAuthentication(_, .engineChallenge): return "Waiting for sign-in approval"
+        case .waitingForCredentialAccess: return "Waiting for Keychain"
+        case .finalizingCredentials: return "Finishing sign-in…"
+        case .connected: return "Connected"
+        case .connectedWithPersistenceWarning: return "Connected, credential not saved"
+        case .disconnecting: return "Disconnecting…"
+        case .cleanupPending: return "Cleanup pending"
+        case .failed(let cause): return "Failed: " + failure(cause)
+        }
+    }
+
+    static func failure(_ cause: RuntimeFailureCause) -> String {
+        switch cause {
+        case .userCancelled: return "cancelled"
+        case .authenticationRejected: return "sign-in rejected"
+        case .helperDenied(.helper(let failure)):
+            return "helper " + UIText.cleanupCode(CleanupFailureCode(failure))
+        case .helperDenied(.leaseIntentNotRecorded): return "the helper lease could not be recorded"
+        case .timedOut(.connecting): return "timed out while connecting"
+        case .timedOut(.disconnecting): return "timed out while disconnecting"
+        case .processExited(let status): return status.map { "engine exited (status \($0))" } ?? "engine exited"
+        case .cleanupFailed: return "cleanup failed"
+        case .credentialStoreFailure(let status): return UIText.keychain(status: status)
+        }
+    }
+}

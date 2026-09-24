@@ -51,7 +51,7 @@ let package = Package(
         ),
         .target(
             name: "ZeoVPNBarUI",
-            dependencies: ["VPNCore", "ProfileStore", "CredentialStore", "VPNRuntime"],
+            dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime"],
             path: "Sources/ZeoVPNBar"
         ),
         .testTarget(
@@ -88,7 +88,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "VPNRuntime"]
         ),
     ]
 )

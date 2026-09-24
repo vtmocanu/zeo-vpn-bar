@@ -1,0 +1,374 @@
+import Foundation
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// One step of a pending deletion, as shown to the user.
+struct PendingCleanupStep: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case credentials
+        case helperLease
+    }
+
+    let kind: Kind
+    let status: CleanupStepStatus
+
+    var isPermanentFailure: Bool {
+        if case .failed(retryable: false, _) = status { return true }
+        return false
+    }
+
+    var text: String {
+        let subject = kind == .credentials ? "Remove saved credentials" : "Release helper lease"
+        switch status {
+        case .pending:
+            return subject + ": pending"
+        case .completed:
+            return subject + ": done"
+        case .failed(let retryable, let code):
+            let cause: String
+            switch kind {
+            case .credentials:
+                cause = UIText.keychain(status: Int32(clamping: code))
+            case .helperLease:
+                cause = CleanupFailureCode(rawValue: code).map(UIText.cleanupCode) ?? "code \(code)"
+            }
+            return subject + ": failed, " + cause + (retryable ? "" : " (will not be retried automatically)")
+        }
+    }
+}
+
+/// A deleted profile whose cleanup is not finished. Each cleanup record is
+/// its own row until the store no longer lists it.
+struct PendingDeletion: Identifiable, Equatable, Sendable {
+    let id: ProfileID
+    /// The name seen this session, if any.
+    let name: String?
+    let steps: [PendingCleanupStep]
+
+    var shortID: String { String(id.rawValue.prefix(8)) }
+
+    var hasPermanentFailure: Bool { steps.contains(where: \.isPermanentFailure) }
+
+    var title: String {
+        if let name { return DisplayText.sanitize(name) + " (" + shortID + ")" }
+        return "Profile " + shortID
+    }
+}
+
+/// How a profile edit ended.
+enum ProfileSaveOutcome: Equatable, Sendable {
+    case saved(ProfileID)
+    case invalid
+    case failed(UIMessage)
+}
+
+/// Whether the editor creates a profile or edits an existing one.
+enum ProfileEditorMode: Equatable, Sendable {
+    case create
+    case edit(ProfileID)
+}
+
+extension AppModel {
+    // MARK: Lists
+
+    /// Reloads profiles, cleanup records, slots, credential states, and seeds
+    /// runtime states.
+    func reloadLists() async {
+        storeMessage = nil
+        guard storeStatus == .ready else {
+            profiles = []
+            pendingDeletions = []
+            profilesWithLeaseRecords = []
+            return
+        }
+        do {
+            profiles = try await profileStore.profiles()
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+        for profile in profiles {
+            namesSeen[profile.id] = profile.displayName
+        }
+        await reloadCleanupLists()
+        await reloadCredentialSlots()
+        await seedRuntimeStates()
+    }
+
+    /// Reloads pending deletions and outstanding lease records. Nothing is
+    /// listed while the cleanup records need recovery: they cannot be read.
+    func reloadCleanupLists() async {
+        manifestInRecovery = await profileStore.manifestState == .recovery
+        guard storeStatus == .ready, !manifestInRecovery else {
+            pendingDeletions = []
+            profilesWithLeaseRecords = []
+            return
+        }
+        do {
+            let entries = try await profileStore.cleanupEntries()
+            pendingDeletions = entries.map { entry in
+                PendingDeletion(
+                    id: entry.profileID,
+                    name: namesSeen[entry.profileID],
+                    steps: entry.steps.map(Self.step)
+                )
+            }
+            let pending = Set(entries.map(\.profileID))
+            profilesWithLeaseRecords = Set(try await profileStore.leaseIntents().map(\.profileID))
+                .subtracting(pending)
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+    }
+
+    private static func step(_ step: CleanupStep) -> PendingCleanupStep {
+        switch step {
+        case .credentialSweep(_, let status): return PendingCleanupStep(kind: .credentials, status: status)
+        case .helperLeaseRecover(_, let status): return PendingCleanupStep(kind: .helperLease, status: status)
+        }
+    }
+
+    // MARK: Editing
+
+    /// Why profile changes are refused right now, if they are.
+    var profileEditingBlock: ProfileEditingBlock? {
+        guard storeStatus == .ready else { return .storeUnavailable }
+        if manifestInRecovery { return .cleanupRecordsNeedRecovery }
+        return nil
+    }
+
+    /// Creates or updates a profile from a draft that already validated.
+    /// Create always mints a new identity; edit keeps the existing one.
+    func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
+        if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+        let validation = ProfileDraftValidator.validate(draft)
+        guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
+        do {
+            let profile: VPNProfile
+            switch mode {
+            case .create:
+                profile = try VPNProfile(
+                    id: ProfileID(),
+                    displayName: draft.displayName,
+                    backend: draft.backend,
+                    endpoints: endpoints
+                )
+            case .edit(let id):
+                // Editing must never re-add a profile that is gone.
+                guard let existing = try await profileStore.profile(id: id) else {
+                    return .failed(.profileStore(.profileNotFound))
+                }
+                if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+                profile = try VPNProfile(
+                    id: existing.id,
+                    displayName: draft.displayName,
+                    backend: existing.backend,
+                    endpoints: endpoints
+                )
+            }
+            try await profileStore.upsert(profile)
+            await reloadLists()
+            return .saved(profile.id)
+        } catch let error as ProfileStoreError {
+            return .failed(.profileStore(error))
+        } catch {
+            return .invalid
+        }
+    }
+
+    // MARK: Deletion and cleanup
+
+    /// Deletes through the runtime. Success is shown only once the store no
+    /// longer lists a cleanup record for the profile.
+    func deleteProfile(_ id: ProfileID) async {
+        if let block = profileEditingBlock {
+            profileMessages[id] = .profileEditingBlocked(block)
+            return
+        }
+        let name = namesSeen[id]
+        do {
+            try await coordinator.deleteProfile(id: id)
+            profileMessages[id] = nil
+        } catch let error as RuntimeError {
+            profileMessages[id] = .runtime(error)
+        } catch {
+            profileMessages[id] = .unexpected
+        }
+        await reloadLists()
+        if isConfirmedGone(id) {
+            notice = .profileDeleted(name: name)
+        }
+    }
+
+    /// Retries owed cleanup for one profile. Refused unless the profile store
+    /// and the cleanup records are both readable. `includingPermanentFailures`
+    /// is only honoured for a pending deletion with a permanently failed
+    /// step, after the user confirmed it.
+    func retryCleanup(_ id: ProfileID, includingPermanentFailures: Bool = false) async {
+        if let block = profileEditingBlock {
+            profileMessages[id] = .profileEditingBlocked(block)
+            return
+        }
+        let row = pendingDeletions.first { $0.id == id }
+        if includingPermanentFailures, row?.hasPermanentFailure != true { return }
+        do {
+            try await coordinator.retryCleanup(profileID: id, includingPermanentFailures: includingPermanentFailures)
+            profileMessages[id] = nil
+        } catch let error as RuntimeError {
+            profileMessages[id] = .runtime(error)
+        } catch {
+            profileMessages[id] = .unexpected
+        }
+        await reloadLists()
+        if let row, isConfirmedGone(id) {
+            notice = .cleanupCompleted(name: row.name)
+        }
+    }
+
+    /// A live profile's unreleased lease. Retry cleanup is offered whether or
+    /// not the failure is retryable: the plain retry re-runs lease recovery
+    /// for a live profile. Retry anyway applies only to pending deletions.
+    func leaseReleaseCleanup(_ id: ProfileID) -> CleanupSummary? {
+        guard case .cleanupPending(let summary)? = runtimeStates[id], summary.scope == .leaseRelease else { return nil }
+        return summary
+    }
+
+    /// True only when the cleanup records were read and neither they nor the
+    /// catalog list the profile. The store and manifest checks are defence in
+    /// depth: deletion and retry are already refused before they run in
+    /// either recovery state.
+    private func isConfirmedGone(_ id: ProfileID) -> Bool {
+        storeStatus == .ready
+            && !manifestInRecovery
+            && storeMessage == nil
+            && !pendingDeletions.contains { $0.id == id }
+            && !profiles.contains { $0.id == id }
+    }
+
+    // MARK: Profile store recovery
+
+    /// The version that wrote a store this build cannot read, if newer.
+    var newerStoreVersion: Int? {
+        guard case .recovery(let report) = storeStatus,
+              case .schemaMismatch(let found) = report.reason,
+              found > VPNProfileContract.schemaVersion
+        else {
+            return nil
+        }
+        return found
+    }
+
+    /// Whether "Restore from backup" is offered: a validated backup exists,
+    /// the store is not from a newer version, and the cleanup records are
+    /// readable.
+    var canRestoreProfiles: Bool {
+        guard case .recovery(let report) = storeStatus else { return false }
+        return report.backupAvailable && newerStoreVersion == nil && !manifestInRecovery
+    }
+
+    func restoreProfilesFromBackup() async {
+        guard canRestoreProfiles else { return }
+        do {
+            try await profileStore.restoreFromValidatedBackup()
+            retainedProfilesCopy = await profileStore.hasRetainedCorruptProfiles
+            storeMessage = nil
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+            return
+        } catch {
+            storeMessage = .unexpected
+            return
+        }
+        await readStoreState()
+        await resumeCleanupIfReady()
+        await reloadLists()
+    }
+
+    /// Removes the damaged profiles file kept by this session's restore.
+    func removeRetainedProfilesCopy() async {
+        // If the flag and the store disagree and the store is in recovery,
+        // the store call would remove the primary file, so it is made only
+        // when the store reports ready.
+        guard retainedProfilesCopy, storeStatus == .ready, await profileStore.state == .ready else { return }
+        do {
+            try await profileStore.discardCorruptOriginal()
+            retainedProfilesCopy = false
+            storeMessage = nil
+            notice = .retainedCopyRemoved
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+    }
+
+    /// Writes the store's own secret-free diagnostic report to `url`.
+    func exportDiagnostic(to url: URL) async {
+        do {
+            try await profileStore.exportDiagnostic(to: url)
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+    }
+
+    // MARK: Cleanup record recovery
+
+    func restoreCleanupRecords() async {
+        guard manifestInRecovery else { return }
+        do {
+            try await profileStore.restoreManifestFromBackup()
+            retainedManifestCopy = await profileStore.hasRetainedCorruptManifest
+            storeMessage = nil
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+            return
+        } catch {
+            storeMessage = .unexpected
+            return
+        }
+        await afterCleanupRecordRecovery()
+    }
+
+    /// Destructive: pending deletions and helper lease records are lost. The
+    /// view asks for confirmation first.
+    func discardCleanupRecords() async {
+        guard manifestInRecovery else { return }
+        do {
+            try await profileStore.discardCorruptManifest()
+            storeMessage = nil
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+            return
+        } catch {
+            storeMessage = .unexpected
+            return
+        }
+        await afterCleanupRecordRecovery()
+    }
+
+    func removeRetainedManifestCopy() async {
+        guard retainedManifestCopy else { return }
+        do {
+            try await profileStore.discardRetainedCorruptManifest()
+            retainedManifestCopy = false
+            storeMessage = nil
+            notice = .retainedCopyRemoved
+        } catch let error as ProfileStoreError {
+            storeMessage = .profileStore(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+    }
+
+    private func afterCleanupRecordRecovery() async {
+        await readStoreState()
+        await resumeCleanupIfReady()
+        await reloadLists()
+    }
+}

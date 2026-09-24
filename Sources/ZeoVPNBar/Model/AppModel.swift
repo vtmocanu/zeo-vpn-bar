@@ -1,0 +1,220 @@
+import AppKit
+import CredentialStore
+import Foundation
+import Observation
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// One runtime state change, as the runtime observer reported it.
+struct RuntimeEvent: Sendable {
+    let profileID: ProfileID
+    let state: ProfileRuntimeState
+}
+
+/// Whether the profile store could be loaded, and in which state.
+enum StoreStatus: Equatable, Sendable {
+    case loading
+    case ready
+    case recovery(RecoveryReport)
+    /// The store could not be read at all; nothing was modified.
+    case unreadable(UIMessage)
+}
+
+/// A short confirmation shown once an outcome is confirmed.
+enum UINotice: Equatable, Sendable {
+    case profileDeleted(name: String?)
+    case cleanupCompleted(name: String?)
+    case retainedCopyRemoved
+}
+
+/// One (profile, slot) credential.
+struct CredentialKey: Hashable, Sendable {
+    let profileID: ProfileID
+    let slotID: CredentialSlotID
+}
+
+/// A secret that was used for one attempt without being remembered.
+struct MemoryOnlyCredential: Hashable, Sendable {
+    let profileID: ProfileID
+    let attemptID: AttemptID
+    let slotID: CredentialSlotID
+}
+
+/// The app's single main-actor model. It owns the runtime coordinator built
+/// from ``AppDependencies`` and mirrors runtime, store, credential, and helper
+/// state for the views. Views never call a store or the runtime directly.
+@MainActor @Observable
+final class AppModel {
+    @ObservationIgnored let dependencies: AppDependencies
+    @ObservationIgnored let coordinator: RuntimeCoordinator
+    @ObservationIgnored private var drain: Task<Void, Never>?
+    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var started = false
+
+    // MARK: Store
+
+    var storeStatus: StoreStatus = .loading
+    /// Fail-closed until the store has been read.
+    var manifestInRecovery = true
+    var profiles: [VPNProfile] = []
+    var pendingDeletions: [PendingDeletion] = []
+    /// Live profiles with helper lease records still outstanding.
+    var profilesWithLeaseRecords: Set<ProfileID> = []
+    /// A corrupt profiles file kept by a restore in this session.
+    var retainedProfilesCopy = false
+    /// A corrupt cleanup manifest kept by a restore in this session.
+    var retainedManifestCopy = false
+    /// The latest store-level error: a recovery action, or reading the lists.
+    /// Cleared each time the lists are reloaded.
+    var storeMessage: UIMessage?
+    /// Why the last cleanup resume was refused, if it was.
+    var cleanupResumeMessage: UIMessage?
+    var notice: UINotice?
+    /// Display names seen this session, so a pending deletion can still be
+    /// named after its profile left the catalog.
+    @ObservationIgnored var namesSeen: [ProfileID: String] = [:]
+
+    // MARK: Runtime
+
+    /// The latest state per profile, in runtime order.
+    var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
+    /// The latest action error per profile.
+    var profileMessages: [ProfileID: UIMessage] = [:]
+
+    // MARK: Credentials
+
+    var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
+    var credentialStates: [CredentialKey: CredentialState] = [:]
+    var credentialReadFailures: [CredentialKey: UIMessage] = [:]
+    var forgetting: Set<CredentialKey> = []
+    /// The OSStatus of a Forget that did not confirm removal.
+    var forgetFailures: [CredentialKey: Int32] = [:]
+    /// Secrets submitted without Remember for the current attempt.
+    var memoryOnly: Set<MemoryOnlyCredential> = []
+    /// Slots whose Remember starts checked in the next prompt (replacement).
+    var rememberPresets: [ProfileID: Set<CredentialSlotID>] = [:]
+
+    // MARK: Helper
+
+    var helperStatus: HelperStatus = .unavailable
+    var helperMessage: UIMessage?
+
+    init(dependencies: AppDependencies) {
+        self.dependencies = dependencies
+        let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
+        coordinator = RuntimeCoordinator(
+            profileStore: dependencies.profileStore,
+            credentialStore: dependencies.credentialStore,
+            helper: dependencies.helperLeaseService,
+            adapters: dependencies.adapters,
+            clock: dependencies.clock,
+            timeouts: dependencies.timeouts,
+            // Runs inside a profile runtime: it only enqueues.
+            observer: { profileID, state in
+                continuation.yield(RuntimeEvent(profileID: profileID, state: state))
+            }
+        )
+        drain = Task { [weak self] in
+            for await event in events {
+                guard let self else { return }
+                await self.receive(event)
+            }
+        }
+    }
+
+    var credentialStore: CredentialStore { dependencies.credentialStore }
+    var profileStore: ProfileStore { dependencies.profileStore }
+
+    // MARK: Startup
+
+    /// Loads the stores, resumes owed cleanup, reads the helper status, and
+    /// listens for the unlock hint. Runs once.
+    func start() async {
+        guard !started else { return }
+        started = true
+        await loadStores()
+        await refreshHelperStatus()
+        unlockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.keychainMayHaveUnlocked() }
+        }
+    }
+
+    /// Loads both stores. Cleanup resumes only when the profiles and the
+    /// cleanup records are both readable.
+    func loadStores() async {
+        do {
+            try await profileStore.load()
+        } catch let error as ProfileStoreError {
+            storeStatus = .unreadable(.profileStore(error))
+            return
+        } catch {
+            storeStatus = .unreadable(.unexpected)
+            return
+        }
+        await readStoreState()
+        await resumeCleanupIfReady()
+        await reloadLists()
+    }
+
+    /// Reads both states before publishing either, so no gate opens on a
+    /// half-read store.
+    func readStoreState() async {
+        let state = await profileStore.state
+        let manifest = await profileStore.manifestState
+        manifestInRecovery = manifest == .recovery
+        switch state {
+        case .ready: storeStatus = .ready
+        case .recovery(let report): storeStatus = .recovery(report)
+        }
+    }
+
+    func resumeCleanupIfReady() async {
+        guard storeStatus == .ready, !manifestInRecovery else { return }
+        do {
+            try await coordinator.resumeCleanup()
+            cleanupResumeMessage = nil
+        } catch let error as RuntimeError {
+            cleanupResumeMessage = .runtime(error)
+        } catch {
+            cleanupResumeMessage = .unexpected
+        }
+    }
+
+    // MARK: Runtime events
+
+    private func receive(_ event: RuntimeEvent) async {
+        apply(event)
+        switch event.state {
+        case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
+            await refreshCredentialStates(event.profileID)
+            await reloadCleanupLists()
+        case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials,
+             .disconnecting:
+            break
+        }
+    }
+
+    private func apply(_ event: RuntimeEvent) {
+        runtimeStates[event.profileID] = event.state
+        let current = event.state.attemptID
+        memoryOnly = memoryOnly.filter { $0.profileID != event.profileID || $0.attemptID == current }
+        if current == nil {
+            rememberPresets[event.profileID] = nil
+        }
+    }
+
+    /// Seeds a state for profiles the runtime has not reported on yet.
+    func seedRuntimeStates() async {
+        for profile in profiles where runtimeStates[profile.id] == nil {
+            let state = await coordinator.state(of: profile.id)
+            if runtimeStates[profile.id] == nil {
+                runtimeStates[profile.id] = state
+            }
+        }
+    }
+}

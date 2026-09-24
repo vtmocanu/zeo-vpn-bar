@@ -63,7 +63,7 @@ public struct VPNProfile: Identifiable, Equatable, Sendable {
         guard (1...80).contains(normalizedDisplayName.count),
               normalizedDisplayName.utf8.count <= 256,
               normalizedDisplayName.unicodeScalars.allSatisfy({
-                  !CharacterSet.controlCharacters.contains($0)
+                  !CharacterSet.controlCharacters.contains($0) && !isLineOrParagraphSeparator($0)
               })
         else {
             throw VPNProfileValidationError.invalidDisplayName

@@ -180,6 +180,18 @@ enum POSIXFile {
         }
     }
 
+    /// Unlinks `url`. An absent file counts as removed; any other failure
+    /// throws `ioFailure` with the captured `errno`.
+    static func removeIfPresent(_ url: URL) throws {
+        let failure = url.withUnsafeFileSystemRepresentation { path -> Int32? in
+            guard let path else { return EINVAL }
+            return unlink(path) == 0 ? nil : errno
+        }
+        if let failure, failure != ENOENT {
+            throw ProfileStoreError.ioFailure(code: failure)
+        }
+    }
+
     @discardableResult
     static func remove(_ url: URL) -> Bool {
         let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in

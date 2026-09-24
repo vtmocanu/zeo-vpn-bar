@@ -269,3 +269,18 @@ func secretBytesExposeOnlyScopedBytesAndConstantRedaction() {
 func initialVersionIsZeroZeroOne() {
     #expect(AppVersion.current == "0.0.1")
 }
+
+@Test(arguments: ["\u{2028}", "\u{2029}"])
+func displayNamesAndSlotLabelsRejectLineAndParagraphSeparators(separator: String) throws {
+    let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+    #expect(throws: VPNProfileValidationError.invalidDisplayName) {
+        try VPNProfile(displayName: "Profile A\(separator)Profile B", backend: .openConnect, endpoints: [endpoint])
+    }
+    let slot = try #require(CredentialSlotID(rawValue: "login-password"))
+    #expect(throws: CredentialContractError.invalidLabel) {
+        try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Login\(separator)password")
+    }
+    // Controls: the same shapes with a plain space are accepted.
+    _ = try VPNProfile(displayName: "Profile A Profile B", backend: .openConnect, endpoints: [endpoint])
+    _ = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Login password")
+}

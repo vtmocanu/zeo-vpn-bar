@@ -1,0 +1,115 @@
+import CredentialStore
+import Foundation
+import HelperClient
+import PrivilegedIPC
+import ProfileStore
+import VPNCore
+import VPNRuntime
+
+/// Everything the app model is built from. One instance of each store is
+/// shared by the runtime and every UI read or action.
+struct AppDependencies: Sendable {
+    let profileStore: ProfileStore
+    let credentialStore: CredentialStore
+    let helperLeaseService: any HelperLeaseService
+    let helperStatusSource: any HelperStatusSource
+    let adapters: EngineAdapterRegistry
+    let clock: any Clock<Duration>
+    let timeouts: RuntimeTimeouts
+}
+
+/// Builds the production dependency graph. Construction performs no I/O; the
+/// model loads the stores when it starts.
+enum AppComposition {
+    static func production() -> AppDependencies {
+        make(profileStorePaths: .production)
+    }
+
+    /// The production graph over the given profile-store location.
+    static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
+        let client = try? PrivilegedHelperClient(transport: transport())
+        let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
+        return AppDependencies(
+            profileStore: ProfileStore(paths: profileStorePaths),
+            credentialStore: CredentialStore(),
+            helperLeaseService: leaseService,
+            helperStatusSource: statusSource(client: client),
+            adapters: .none,
+            clock: ContinuousClock(),
+            timeouts: .default
+        )
+    }
+
+    private static func transport() -> any PrivilegedIPCTransport {
+        #if ZEOVPN_LIVE_XPC
+        return LazyLiveTransport()
+        #else
+        return UnavailableHelperTransport()
+        #endif
+    }
+
+    private static func statusSource(client: PrivilegedHelperClient?) -> any HelperStatusSource {
+        #if ZEOVPN_LIVE_XPC
+        return LiveHelperStatusSource(client: client)
+        #else
+        return HelperNotIncludedSource()
+        #endif
+    }
+}
+
+/// The transport for builds without a helper: every send fails as a missing
+/// helper, so every lease call reports the helper unavailable and nothing is
+/// ever reported removed.
+struct UnavailableHelperTransport: PrivilegedIPCTransport {
+    func send(_ request: Data) async throws -> Data {
+        throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+    }
+}
+
+#if ZEOVPN_LIVE_XPC
+/// Opens the live connection on the first send, so building the graph opens
+/// nothing. Without a valid helper requirement every send fails as a missing
+/// helper.
+final class LazyLiveTransport: PrivilegedIPCTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved: (any PrivilegedIPCTransport)?
+
+    func send(_ request: Data) async throws -> Data {
+        try await transport().send(request)
+    }
+
+    private func transport() -> any PrivilegedIPCTransport {
+        lock.withLock {
+            if let resolved { return resolved }
+            let made: any PrivilegedIPCTransport
+            if let requirement = try? ClientPeerTrust.authorizedHelperRequirement() {
+                made = LiveXPCTransport(helperRequirement: requirement)
+            } else {
+                made = UnavailableHelperTransport()
+            }
+            resolved = made
+            return made
+        }
+    }
+}
+#endif
+
+/// Used only if the helper client cannot be constructed: every lease call
+/// fails as unavailable.
+struct UnavailableHelperLeaseService: HelperLeaseService {
+    func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
+        .failed(.unavailable)
+    }
+
+    func leaseRemove(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        capability: borrowing LeaseCapability
+    ) async -> LeaseReleaseOutcome {
+        .failed(.unavailable)
+    }
+
+    func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
+        .failed(.unavailable)
+    }
+}

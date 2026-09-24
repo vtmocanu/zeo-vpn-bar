@@ -12,6 +12,12 @@ public enum CredentialContractError: Error, Equatable, Sendable {
     case invalidLabel
 }
 
+/// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are not control
+/// characters, but they break a displayed name or label onto a new line.
+func isLineOrParagraphSeparator(_ scalar: Unicode.Scalar) -> Bool {
+    scalar.value == 0x2028 || scalar.value == 0x2029
+}
+
 public struct CredentialSlotID: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
 
@@ -59,7 +65,9 @@ public struct CredentialSlotDescriptor: Equatable, Sendable {
     ) throws {
         guard (1...CredentialContract.maximumLabelCharacters).contains(label.count),
               label.utf8.count <= CredentialContract.maximumLabelBytes,
-              label.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+              label.unicodeScalars.allSatisfy({
+                  !CharacterSet.controlCharacters.contains($0) && !isLineOrParagraphSeparator($0)
+              })
         else {
             throw CredentialContractError.invalidLabel
         }

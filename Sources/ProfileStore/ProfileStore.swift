@@ -44,6 +44,9 @@ public actor ProfileStore {
     private var pendingMigrationBackup = false
     /// A corrupt original preserved by a restore, retained until discarded.
     private var pendingQuarantine: URL?
+    /// A corrupt manifest preserved by a manifest restore, retained until
+    /// discarded.
+    private var pendingManifestQuarantine: URL?
 
     public init(paths: ProfileStorePaths, migrators: [ProfileMigrator] = []) {
         self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter())
@@ -62,6 +65,18 @@ public actor ProfileStore {
 
     public var manifestState: ManifestState {
         manifestCorrupt ? .recovery : .ready
+    }
+
+    /// Whether a restore in this session kept a corrupt profiles file that
+    /// ``discardCorruptOriginal()`` would remove.
+    public var hasRetainedCorruptProfiles: Bool {
+        pendingQuarantine != nil
+    }
+
+    /// Whether a manifest restore in this session kept a corrupt manifest
+    /// that ``discardRetainedCorruptManifest()`` would remove.
+    public var hasRetainedCorruptManifest: Bool {
+        pendingManifestQuarantine != nil
     }
 
     // MARK: Loading
@@ -334,8 +349,10 @@ public actor ProfileStore {
 
     // MARK: Manifest recovery
 
-    /// Restores the cleanup manifest from its validated backup, atomically
-    /// installing it and clearing manifest recovery.
+    /// Restores the cleanup manifest from its validated backup: quarantines the
+    /// corrupt manifest by copy (never move), then atomically installs the
+    /// backup and clears manifest recovery. The copy is retained until
+    /// ``discardRetainedCorruptManifest()`` in the same session.
     public func restoreManifestFromBackup() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
@@ -345,17 +362,49 @@ public actor ProfileStore {
         ), let restored = try? CleanupManifestCodec.decode(backupData) else {
             throw ProfileStoreError.backupUnavailable
         }
+
+        switch try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes) {
+        case .data(let corrupt):
+            let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
+            try POSIXFile.ensureDirectory(paths.storeDirectory)
+            try POSIXFile.writeNewFile(corrupt, to: quarantine)
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            pendingManifestQuarantine = quarantine
+        case .oversize:
+            let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
+            try POSIXFile.ensureDirectory(paths.storeDirectory)
+            try POSIXFile.copyFile(from: paths.manifestFile, to: quarantine)
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            pendingManifestQuarantine = quarantine
+        case .notRegularFile:
+            throw ProfileStoreError.corruptOriginalUnretainable
+        case .missing:
+            break
+        }
+
         try persistManifest(restored)
         manifest = restored
         manifestCorrupt = false
     }
 
-    /// Discards a corrupt cleanup manifest, resetting it to empty. The manifest
-    /// is secret-free, so discard is low-risk.
+    /// Removes the corrupt manifest copy retained by a restore in this
+    /// session. Throws `notInRecovery` when no copy is held; a copy left by an
+    /// earlier session has no handle here. A failed unlink throws
+    /// `ioFailure` and keeps the handle so the removal can be retried.
+    public func discardRetainedCorruptManifest() throws {
+        try requireLoaded()
+        guard let quarantine = pendingManifestQuarantine else { throw ProfileStoreError.notInRecovery }
+        try POSIXFile.removeIfPresent(quarantine)
+        pendingManifestQuarantine = nil
+    }
+
+    /// Discards a corrupt cleanup manifest, resetting it to empty. This is
+    /// destructive: every pending deletion's remaining cleanup steps (including
+    /// credential sweeps) and every live-lease intent recorded in it are lost.
     public func discardCorruptManifest() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
-        POSIXFile.remove(paths.manifestFile)
+        try POSIXFile.removeIfPresent(paths.manifestFile)
         manifest = CleanupManifest()
         manifestCorrupt = false
     }
@@ -418,16 +467,17 @@ public actor ProfileStore {
 
     /// Discards a retained corrupt original: the quarantine from a prior restore
     /// if present, otherwise the corrupt primary itself (transitioning to an
-    /// empty ready store as an explicit, user-driven data loss).
+    /// empty ready store as an explicit, user-driven data loss). A failed
+    /// unlink throws `ioFailure` and changes no state.
     public func discardCorruptOriginal() throws {
         try requireLoaded()
         if let quarantine = pendingQuarantine {
-            POSIXFile.remove(quarantine)
+            try POSIXFile.removeIfPresent(quarantine)
             pendingQuarantine = nil
             return
         }
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-        POSIXFile.remove(paths.profilesFile)
+        try POSIXFile.removeIfPresent(paths.profilesFile)
         catalog = ProfileCatalog()
         recovery = nil
     }

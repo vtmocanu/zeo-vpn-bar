@@ -1,23 +1,40 @@
 import AppKit
 import SwiftUI
-import VPNCore
 
 public struct ZeoVPNBarApplication: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    /// Performs no I/O: the model loads its stores once the app has launched.
     public init() {}
 
     public var body: some Scene {
         MenuBarExtra {
-            Text("Zeo VPN Bar")
-            Text("Version \(AppVersion.current)")
-            Text("VPN engines are not installed.")
-            Divider()
-            Button("Quit") {
-                NSApplication.shared.terminate(nil)
-            }
-            .keyboardShortcut("q")
+            MenuContentView(model: appDelegate.model)
         } label: {
             Label("Zeo VPN Bar", systemImage: "network.badge.shield.half.filled")
         }
         .menuBarExtraStyle(.menu)
+
+        Window("Zeo VPN Bar", id: MainWindow.id) {
+            MainWindowView(model: appDelegate.model)
+        }
+    }
+}
+
+enum MainWindow {
+    static let id = "main"
+}
+
+/// Owns the app model and starts it after launch.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel(dependencies: AppComposition.production())
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await model.start() }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await model.refreshHelperStatus() }
     }
 }
