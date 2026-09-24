@@ -3,24 +3,26 @@
 - **Base:** local `main` @ `a71ac75` (34 commits ahead of `origin/main` @ `46c0bd4`; unpushed; `origin/main` is an ancestor, so the local tip is the branch point).
 - **Branch / worktree:** `feature/prd-1-m6-runtime` in `../zeo-vpn-bar-m6`.
 - **Durable spec:** `prds/1-secure-application-foundation.md` is authoritative. This brief is the run's spec layer: scope, design (DRAFT until frozen), roster, dated amendments. It is tracked (not gitignored); sweep it with `git grep`.
-- **Status:** DRAFT 2026-09-24, out for design critique. Not frozen. No code exists yet.
+- **Status:** DESIGN FROZEN 2026-09-24 (see "Frozen design"). A design change after the coder spawns is a new wave, not a message. The "Design questions" section below is kept as the record of what the wave answered.
 
 ## Roster
 
-- units: 1 — (proposed) one new module plus its tests; the lifecycle state machine, the per-profile serialization boundary and cleanup-manifest driving share one contract. Design wave may argue for a split.
-- architect: pending (design wave)
-- reviewer: pending (design wave)
-- auditor: pending (design wave)
-- fact-checker: pending (design wave)
-- coder-m6: not spawned (waits for freeze)
-- tester-m6: not spawned (after the coder's first commit)
-- documenter: pending decision — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
+- units: 1 — state machine, per-profile actor, lease box, cleanup driver and adapter contract share one contract (architect Q10, reviewer R9 agree). ProfileStore ledger (D7) is in the same unit: the runtime is its only consumer and the two must land together.
+- architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design).
+- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded.
+- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed.
+- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports).
+- coder-m6: not spawned (spawns at the freeze commit)
+- tester-m6: not spawned (after the coder's contracts commit)
+- documenter: closed — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
 
-## Scope (PROPOSED hard boundary)
+## Scope (HARD boundary, frozen)
 
-- `Sources/VPNRuntime/**` (currently one-line `Placeholder.swift`), `Tests/VPNRuntimeTests/**` (placeholder).
-- NOT editable (proposed): `Sources/ProfileStore/**`, `Sources/CredentialStore/**`, `Sources/HelperClient/**`, `Sources/ZeoVPNHelper/**`, `Sources/PrivilegedIPC*/**`, `Sources/VPNCore/**`, `Sources/ZeoVPNBar/**` (M7), Xcode project, `Configurations/**`.
-- `Package.swift`: OPEN QUESTION Q7. `VPNRuntime` already depends on `VPNCore`, `ProfileStore`, `CredentialStore`, `HelperClient` (`Package.swift:48-51`); `VPNRuntimeTests` depends on `VPNRuntime` only (`Package.swift:85-88`).
+- `Sources/VPNRuntime/**` (delete `Placeholder.swift`), `Tests/VPNRuntimeTests/**` (delete placeholder).
+- `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**`: ONLY the live-lease ledger (D7) and the tombstoned-ID `upsert` guard (D7.6). User-approved scope widening 2026-09-24 (U1).
+- `Package.swift`: ONLY the dependency edits in D10. User-approved 2026-09-24 (U2), per PRD :379 "stopping for coordination".
+- `prds/1-secure-application-foundation.md`: NOT the coder's. The lead records decision-log rows.
+- NOT editable: `Sources/CredentialStore/**`, `Sources/HelperClient/**`, `Sources/ZeoVPNHelper/**`, `Sources/PrivilegedIPC*/**`, `Sources/VPNCore/**`, `Sources/ZeoVPNBar/**` (M7), Xcode project, `Configurations/**`, `Scripts/**`, `.github/**`. Anything beyond this scope: STOP and report.
 
 ## What M6 must deliver (PRD M6 row + "Runtime coordination" + journeys)
 
@@ -61,9 +63,133 @@ Also: PRD "Validation strategy / Required in CI": "Runtime concurrency, stale-ev
 - **Q9 Rename.** Rename changes display metadata only; confirm the runtime keys everything by `ProfileID` and a rename during an active attempt has no effect on it or on other profiles.
 - **Q10 Split.** Is one unit right, or is there a file-disjoint split (e.g. adapter protocol + fake vs. coordinator) worth parallelising?
 
-## Frozen design
+## Frozen design (2026-09-24)
 
-(empty until the design wave settles)
+User decisions (AskUserQuestion, 2026-09-24): **U1** ProfileStore live-lease ledger; **U2** deps-only `Package.swift` edit + scripted helper stub (real-helper end-to-end stays M8); **U9** unregister orchestration OUT of M6 (M7/M8, with a retry cap); **U3–U8** recommended defaults (below).
+
+Source of each item is named. Where a design-wave report is paraphrased, the paraphrase is the lead's.
+
+### D1 Topology (architect Q1)
+- `public actor RuntimeCoordinator`: owns the shared `ProfileStore`, `CredentialStore`, `any HelperLeaseService`, `EngineAdapterRegistry`, `any Clock<Duration>`, and `[ProfileID: ProfileRuntime]`. Routes only; holds no per-attempt state.
+- `actor ProfileRuntime` per ProfileID: state, current `AttemptID`, attempt secrets box, held-lease box, engine session, and exactly one event-consumer Task per attempt (`for await e in session.events { await runtime.handle(e) }`).
+- **Reentrancy rule (auditor B3(i), reviewer R2):** every method captures the AttemptID before its first `await` and re-checks `current?.id == captured` AND the expected phase after EVERY `await`, before any CredentialStore / helper / ProfileStore call or state mutation. On mismatch: return without effect (plus D5.4 compensation for a lease).
+  - Reason: `CredentialStore.stageCandidate` overwrites any attempt's candidate unconditionally (`CredentialStore.swift:148`), and `commitOnAuthenticationSuccess` only compares against the staged candidate's own attempt (`:247-248`). Auditor executed: a cancelled attempt's commit returned `saved` and overwrote the stored value; a commit after `purge` resurrected an item.
+- **Routing (auditor N3):** a runtime consumes ONLY its own session's stream; never route by any profile field an event carries.
+
+### D2 States (architect Q2; U8)
+```
+public enum ProfileRuntimeState: Equatable, Sendable {
+  case disconnected
+  case connecting(AttemptID)
+  case waitingForAuthentication(AttemptID, AuthenticationPrompt)   // .credentials([CredentialSlotID]) | .engineChallenge
+  case waitingForCredentialAccess(AttemptID)
+  case finalizingCredentials(AttemptID)
+  case connected(AttemptID)
+  case connectedWithPersistenceWarning(AttemptID, slots: [CredentialSlotID])
+  case disconnecting(AttemptID)
+  case cleanupPending(CleanupSummary)
+  case failed(RuntimeFailureCause)
+}
+```
+- `RuntimeFailureCause` cases: `userCancelled`, `authenticationRejected`, `helperDenied(HelperDenial)`, `timedOut(TimedPhase)`, `processExited(status: Int32?)`, `cleanupFailed`, `credentialStoreFailure(status: Int32)`. The other two PRD :328 causes are states, never failures: locked credential access is `waitingForCredentialAccess`; persistence warning is `connectedWithPersistenceWarning`.
+- **Closed values only (auditor N7):** associated values are closed enums, IDs, or `Int32` status. No `String`, `any Error`, adapter text. Never cache or emit display names (auditor N8).
+- Locked Keychain → `waitingForCredentialAccess`; never mapped to `authenticationRejected`, never prompts for replacement, never touches the saved item. Switch over `CredentialReadOutcome` exhaustively, no `default:`; thrown CredentialStore errors map by typed case, never by catch-all (auditor N2).
+- Authentication rejection ends the attempt (U8); the replacement credential applies to the next attempt. It never calls `forget`/`purge`.
+- Every `failed` ends the attempt: lease released (D5), `discardCandidate` for every staged slot (auditor B3(ii)), secrets dropped. No automatic reconnect.
+- Persistence warning: the candidate is discarded on disconnect (U4); the previous saved value stays. `retryCredentialPersistence` → `retryPersistence` (`CredentialStore.swift:174`) on the current attempt; `.saved` → `connected`.
+
+### D3 Engine adapter (architect Q3; auditor B4; U3)
+- `EngineAdapter` (backend, `credentialSlots(for:)`, `makeSession(profile:attemptID:)`), `EngineSession` (`events: AsyncStream<EngineEvent>`, `start(credentials: borrowing AttemptCredentials) async`, `stop() async`), `EngineEvent { attemptID, kind }`, `EngineEventKind { authenticationChallenge, authenticated, authenticationRejected, connected, exited(status: Int32?) }`, `EngineAdapterRegistry` (`.none` in production), `EngineAvailability { available, backendNotInstalled(VPNBackend) }`.
+- Production registry is `.none`: `connect` returns `backendNotInstalled` BEFORE any CredentialStore or helper call; `credentialSlots` returns `[]`.
+- **The fake engine lives ONLY in `Tests/VPNRuntimeTests/`** (U3). No fake in `Sources/**`. Reason (auditor, executed): xcconfig conditions do not reach SwiftPM targets (Development build passes `-DDEBUG` to `VPNRuntime`, `-DZEO_FAKE_HELPER_TRANSPORT` only to the app), and the ungated public `InMemoryCredentialBackend` ships in the Release app today. A Release `nm` check for the fake is then unnecessary by construction.
+- Fake declares `login-password` (password), `certificate-passphrase`, `private-key-passphrase` (passphrase), all `.allowed` (PRD :208). Deterministic: tests drive events explicitly, no timers. It proves "receives only its own credentials" (PRD :123) by comparing INSIDE the borrow against a test-supplied `SecretBytes` (or recording a digest), never by retaining copyable bytes (auditor N1; PRD M8 row).
+
+### D4 Secrets (architect Q4; auditor N1; reviewer R3)
+- An `AsyncStream` cannot carry a `~Copyable` element (auditor, `swiftc -typecheck`). Events carry only IDs and fixed-code outcomes; secrets never appear in state, events, errors, `CleanupSummary`, or logs.
+- Per-attempt secrets live in a `final class AttemptSecrets` box inside `ProfileRuntime` (pattern: `StagedCandidate`, `CredentialStore.swift:303`). The adapter sees only a borrowing `AttemptCredentials` view with scoped `withSecret(slot) { borrowing }`.
+- Saved secret: `loadSecret` `.found` is consumed into the box. User entry: `submitCredential(profileID:attemptID:slotID:secret: consuming SecretBytes, remember:)`, rejected unless the attempt is current and the state is `waitingForAuthentication`.
+- `stageCandidate` consumes, and CredentialStore has no borrow API, so the runtime makes ONE best-effort-wiped duplicate for staging (precedent `PrivilegedHelperClient+Leases.swift:95-103`). This is best-effort per PRD :227; state it in a comment at that one site.
+- Box dropped (wiped) after engine start completes and on every attempt end.
+
+### D5 Leases (architect Q5; auditor B1, N4, N5; fact-checker quiescing qualification; reviewer R5, G3)
+1. One lease per attempt, created after credentials resolve, immediately before engine start. No helper state while paused on the user or the Keychain.
+2. **Fresh `OperationID` per create TRY**, never per attempt (a reused op ID after remove/recover returns `conflict`, PRD decision log 2026-09-24).
+3. **Write-ahead (D7):** `ProfileStore.recordLeaseIntent` BEFORE `createLease`. If the record write fails: fail the attempt, do not call the helper. Clear the intent only after a confirmed `removed` / `alreadyAbsent` / recover success.
+4. `.created` → keep capability in memory only (`HeldLease` class box, `~Copyable` capability). If the attempt was cancelled during the `createLease` await (reentrancy check fails): immediately `removeLease` with the returned capability; on failure fall back to recover by op ID (auditor N4).
+5. `.alreadyCreated` or transport / malformed / requestID-mismatch error (possible lost reply) → `recoverLease(profileID, opID)`, then ONE retry with a new op ID; if that fails → `failed(.helperDenied)`.
+6. Create returns `conflict` or `quiescing` or another protocol error → `failed(.helperDenied(code))`. `notNegotiated` → the production `HelperLeaseService` conformance runs `negotiate()` and retries once.
+7. Release: `removeLease` with the tuple. `notFound` → `recoverLease(profileID, opID)` (decision log 2026-09-24). `removed` / `alreadyAbsent` → done, clear intent. `quiescing` → cleanupPending, retryable (fact-checker: a quiescing/degraded helper answers `quiescing`, not `notFound`). `internalFailure` / unavailable → cleanupPending, retryable, intent kept. `conflict` → cleanupPending, NON-retryable (M5 brief :176: recover `conflict` cannot distinguish cross-profile binding from ownership mismatch; needs a human).
+8. **Bounded retries (M5 brief :185; reviewer-m5 non-blocking; reviewer G3):** `internalFailure` is always flagged retryable (`CodecSemanticError.swift:21`) even when permanent (non-lease entry in `leases/`, degraded root). The runtime never loops: no automatic retry in M6; retries are explicit calls (`retryCleanup`, startup resume). Do not treat the retryable flag as "eventually succeeds".
+9. `HelperLeaseService` is a runtime-owned protocol in `Sources/VPNRuntime` returning runtime-owned outcomes; `PrivilegedHelperClient` conforms in VPNRuntime. Tests use a scripted stub (per-call reply queue + call log), not a simulation of helper semantics (U2).
+
+### D6 Deletion and restart (architect Q6; reviewer B1, G7; auditor B2, B3(iii))
+1. `deleteProfile(id)`: set a per-profile **deletion gate** first (refuses connect / submit / stage for that ID) → cancel the active attempt and await its termination (`stop()`, `discardCandidate` per staged slot, drop secrets) → release the lease (D5.7).
+2. Steps = `[.credentialSweep(slot: nil, .pending)]` + `.helperLeaseRecover(opRef, .pending)` for EVERY outstanding lease intent of that profile (D7 ledger, not only the in-memory one). All steps must be known at `deleteProfile` time: `record` replaces the step list wholesale (`CleanupManifest.swift:78-80`).
+3. If `cleanupEntries()` already holds an entry for this ID, reuse it; never call `deleteProfile` again (it would reset statuses and throws `profileNotFound` for a tombstoned ID, `ProfileStore.swift:219-222`). If `deleteProfile` throws, re-read `cleanupEntries()` (manifest is written before the catalog) and proceed if an entry exists; otherwise surface the error and keep the profile.
+4. Drive every step independently (no stop at first failure): `slot nil` → `purge` (`:230`), `slot s` → `forget` (`:208`), `helperLeaseRecover` → `recoverLease`. Map each to `markCleanupStep(.completed | .failed(retryable:code:))`. `removeCleanupEntry` ONLY when every step is `.completed`.
+5. Codes: credential failures store `Int(OSStatus)` (negative), retryable true. Helper failures use a fixed positive `CleanupFailureCode` table: unavailable / malformed / requestID mismatch / internalFailure / quiescing retryable; conflict and other protocol codes non-retryable.
+6. **Resume from `cleanupEntries()`, never `pendingCleanups()`** (reviewer B1, auditor B2 executed: `pending=0 all=1` after a `failed(retryable: true)` mark; PRD :455). Resume runs pending and failed-retryable steps, and finishes entries whose steps are all completed. `failed(retryable: false)` stays visible as `cleanupPending` until the user acts; no force-dismiss in M6 (U7).
+7. Startup also recovers every outstanding D7 lease intent for LIVE profiles (`recoverLease` per intent; clear on success).
+8. `manifestState == .recovery`: deletion, resume and retry are refused with a typed `cleanupUnavailable(.manifestRecovery)`; never `try?` it into "nothing to clean" (auditor B2). Never call `discardCorruptManifest` / `restoreManifestFromBackup` (user actions, M7).
+9. Helper unavailable during cleanup: step → `failed(retryable: true, unavailable)`; credential steps still complete.
+
+### D7 ProfileStore live-lease ledger (U1; auditor B1; architect U1(a))
+1. Persist in the existing cleanup manifest file (`cleanup-manifest.json`, `ProfileStorePaths.swift:44-45`): bump `ManifestContract.schemaVersion` 1 → 2 and add a root key `leaseIntents`: array of `{profileID, operationID}` (closed grammar, exact keys, canonical UUIDs, no duplicates, secret-free: no capability, lease ID, names, hosts).
+2. **Known migration** v1 → v2 (`leaseIntents = []`) with deterministic fixtures; v2 writers never emit v1. Future versions (>2) still rejected with the original byte-identical (PRD "Reject unsupported future versions without modifying the original file"). Existing atomic-write + backup rules apply unchanged.
+3. Bound: at most 128 intents total (matches the helper's 128-lease capacity, decision log 2026-09-24); a decode exceeding it is a validation failure (recovery state), never a crash.
+4. API (names indicative; the coder may refine but not widen): `recordLeaseIntent(profileID:operation:)` (requires the profile to exist and not be tombstoned; idempotent for an identical pair), `clearLeaseIntent(profileID:operation:)` (idempotent), `leaseIntents() -> [LeaseIntent]`. All require the manifest ready; `.recovery` throws as today.
+5. `deleteProfile` does NOT silently absorb intents; the runtime passes them as `helperLeaseRecover` steps (D6.2) and then clears them. Specify and test what happens to an intent whose profile is tombstoned (must remain recoverable until its step completes).
+6. **`upsert` refuses a tombstoned ProfileID** (auditor N11: today `removeCleanupEntry` would delete a re-added profile and `purge` its credentials, `ProfileStore.swift:206-212`, `:257-261`). New typed error; test.
+
+### D8 Time (architect Q8; auditor N6; U5)
+- Inject `any Clock<Duration>` (`ContinuousClock` in production). Tests use an in-test `ManualClock`. No external dependency.
+- Defaults: connect 60s, disconnect 15s. NO timeout on `waitingForAuthentication` / `waitingForCredentialAccess` (PRD :103 "pauses until unlock or cancellation").
+- Timeouts fail closed: zero / negative clamps to a minimum, never "no timeout". A timeout during `createLease` is a lost reply → D5.5.
+- Keychain unlock: explicit `retryCredentialAccess(profileID:attemptID:)`; M7 wires it to the unlock notification (U6). No polling.
+
+### D9 Rename (architect Q9; reviewer G6; auditor N8)
+- Runtime snapshots the `VPNProfile` at attempt start and keys everything by `ProfileID`; it never reads `displayName` after that.
+
+### D10 Package.swift (U2; reviewer B2, G2; fact-checker notes)
+Deps-only edit, nothing else:
+- `VPNRuntime += PrivilegedIPC`.
+- `VPNRuntimeTests += VPNCore, ProfileStore, CredentialStore, HelperClient, PrivilegedIPC`.
+- `PrivilegedIPCCodec += VPNCore` (the deferred item, PRD decision log 2026-09-20).
+- `ProfileStoreTests` only if the ledger tests need a new direct import. No new targets, no product changes, no `@testable` of `ZeoVPNHelperCore`.
+
+### D11 File map (architect §3)
+`Sources/VPNRuntime/`: `RuntimeCoordinator.swift`, `ProfileRuntime.swift`, `ProfileRuntimeState.swift`, `EngineAdapter.swift`, `HelperLeaseService.swift`, `AttemptSecrets.swift`, `HeldLease.swift`, `ProfileCleanupDriver.swift`, `RuntimeError.swift`, `RuntimeTimeouts.swift`. `Tests/VPNRuntimeTests/Support/`: `FakeEngineAdapter`, `ScriptedHelperLeaseService`, `ManualClock`, temp-dir `ProfileStore` (`ProfileStorePaths(baseDirectory:)`, `ProfileStorePaths.swift:12`), `awaitState` helper.
+
+### D12 Required tests (acceptance + controls). Each control test names the fold that must turn it red.
+- Two fake profiles concurrently reach `connected`; each session saw only its own sentinel; interleaved events have no cross-effect.
+- Stale events: A1 event after cancel + reconnect to A2 ignored; A1 `.authenticated` does not commit (backend `operations` shows no add/update); stale `submitCredential` rejected; phase-invalid events ignored.
+- Attempt gating, each half pinned separately (auditor B3): T1 `authenticated(A)` after cancel(A) but before the discard completes (gated backend) → saved bytes unchanged, compared inside `withUnsafeBytes` (fold: remove the runtime attempt check). T2 after cancel(A), `currentState == .saved` (fold: remove the discard). T3 delete while `waitingForAuthentication`, then the fake delivers success → `itemCount == 0` and entry removed (fold: remove the deletion gate).
+- Cross-profile routing: A's event pushed through B's session changes nothing (fold: route by event field).
+- Manifest advancement: delete with live lease + saved items → sweep + recover steps → completed → entry removed. Credential delete failure → `failed(retryable, OSStatus)`; helper conflict → `failed(non-retryable)`.
+- Restart resume (auditor B2 fixture): `setDeleteFailure(-25308)` on the first run, none on the second → `itemCount == 0`, no entry (fold: resume via `pendingCleanups()`). Plus all-completed entry finished; manifest recovery → typed refusal, manifest bytes unchanged; `deleteProfile` catalog-write failure proceeds from the existing entry.
+- Durable op ID (auditor B1): scripted create applies the lease then drops the reply; tear down the runtime; new runtime over the same store paths → startup recovers the intent (stub log shows `recoverLease(opID)`; intent cleared) (fold: skip the pre-create record).
+- Leases: notFound on remove → recover; lost create reply → recover then new op ID; cancel during create await → immediate remove; quiescing on release → cleanupPending retryable; conflict → non-retryable.
+- Locked credential: `setReadLocked(true)` → `waitingForCredentialAccess`, no prompt, backend `operations` has no add/update/delete; unlock + retry → connected; cancel while locked → `userCancelled` (fold: map waiting → absent).
+- Persistence warning: `setWriteFailure(-25308)` at commit → `connectedWithPersistenceWarning`, old value intact; retry → connected. Replace after `authenticationRejected` commits only on the same attempt's success. Rejection issues no delete.
+- Independent failure: A `exited` / `timedOut` (ManualClock) leaves B connected; `timeout = .zero` still fails, never hangs. Rename A mid-attempt: no effect on A or B.
+- No adapter: registry `.none` → `backendNotInstalled`, zero store/helper calls, empty slots.
+- Hygiene (auditor N1, N7, N9; mirror `Tests/ZeoVPNHelperCoreTests/LeaseSecretHygieneTests.swift`): deep-dump every emitted state, event, error, `CleanupSummary`, plus manifest and profile files on disk; assert per-profile sentinels, display names, ESC and LF absent (fake fails with `"\u{1b}[2J\nFORGED"`); positive control: a planted copy IS detected. Source scan of `Sources/VPNRuntime` forbids `String(decoding`, `print(`, `Logger`/`os_log` interpolation, `ProcessInfo`, `getenv`, `CommandLine`; allowlist the single staging-duplicate site.
+- Ledger (D7): v1 → v2 migration fixture; round-trip; unknown/duplicate keys rejected; >128 intents → recovery with original byte-identical; future version rejected byte-identical; record on tombstoned/missing profile refused; `upsert` of tombstoned ID refused.
+
+### Routed elsewhere (not M6)
+- Unregister orchestration (U9) → M7/M8, with a `beginUnregister` retry cap (M5 brief :185).
+- Release app ships the ungated `InMemoryCredentialBackend` (auditor N10, measured with `nm`) → M8/M9 list (gate `#if DEBUG` or a test-support target).
+- End-to-end runtime against the real `LeaseCoordinator` → M8 (U2).
+- Apple Development fixture "two fake profile lifecycles" (PRD :438) needs a decision on how a test-only fake runs in a signed build → M8/M9.
+- Stale `Configurations/README.md:3` sentence about `ZEO_FAKE_HELPER_TRANSPORT`, and `PrivilegedIPCTransport.swift:31-32` "gated to development builds" (it is `#if DEBUG`) → M9 doc sweep.
+
+## Coder protocol (binding)
+
+- Work only in `../zeo-vpn-bar-m6` on `feature/prd-1-m6-runtime`. Stage by explicit path; never `git add -A`.
+- First commit: contracts only (public types + protocols from D2–D5, D7 API signatures, D10 `Package.swift`, compiling stub coordinator), all gates green. Report its SHA; the tester starts on it.
+- No amends once a SHA is reported; fixes land as follow-up commits.
+- Quality gate before every report: `swift build`, `swift test`, `swift build -Xswiftc -DZEOVPN_LIVE_XPC`, `Scripts/build-unsigned-app.sh` then `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app`, `Scripts/check-public-content.sh`, `gitleaks git --staged --no-banner --redact` (pre-commit hook runs it). Lead each report with the tip SHA.
+- Concurrent-writer guard: if foreign uncommitted changes or unexplained commits appear, STOP writing and report.
 
 ## Amendments
 
