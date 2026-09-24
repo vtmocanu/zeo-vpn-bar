@@ -3,17 +3,17 @@
 - **Base:** local `main` @ `a71ac75` (34 commits ahead of `origin/main` @ `46c0bd4`; unpushed; `origin/main` is an ancestor, so the local tip is the branch point).
 - **Branch / worktree:** `feature/prd-1-m6-runtime` in `../zeo-vpn-bar-m6`.
 - **Durable spec:** `prds/1-secure-application-foundation.md` is authoritative. This brief is the run's spec layer: scope, design (DRAFT until frozen), roster, dated amendments. It is tracked (not gitignored); sweep it with `git grep`.
-- **Status:** DESIGN FROZEN 2026-09-24 (see "Frozen design"). A design change after the coder spawns is a new wave, not a message. The "Design questions" section below is kept as the record of what the wave answered.
+- **Status:** IMPLEMENTATION COMPLETE 2026-09-24 at `eaf0c39` (review rounds 1–3 closed; A1–A5). Design frozen at `cc5b26e`. A design change after the coder spawns is a new wave, not a message. The "Design questions" section below is kept as the record of what the wave answered.
 
 ## Roster
 
 - units: 1 — state machine, per-profile actor, lease box, cleanup driver and adapter contract share one contract (architect Q10, reviewer R9 agree). ProfileStore ledger (D7) is in the same unit: the runtime is its only consumer and the two must land together.
 - architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design). Shut down (protocol-confirmed) after freeze.
 - reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2). Round 2 at `ec8ceaf`: 0 blocking. Round 3 at `579475f` (single, bar armed): 2 prose-FALSE (A5 Y1, Y2).
-- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan). Round 2 at `ec8ceaf`: 0 blocking, K1 closed.
-- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12). Round 2 at `ec8ceaf`: 4 REFUTED (X1–X3).
-- coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2); round 1 `ec8ceaf` (375 tests, TSan clean).
-- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 at `48d132e` → `7e7596e` (364 pass; T3b/T3c bind; T1 mutation reds); round 2 at `ec8ceaf` → `f7a0fbf` (391 pass, 0 defects).
+- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan). Round 2 at `ec8ceaf`: 0 blocking, K1 closed. Closed after round 2 (round 3 was single-reviewer, test/comment-only).
+- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12). Round 2 at `ec8ceaf`: 4 REFUTED (X1–X3). Closed after round 2.
+- coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2); round 1 `ec8ceaf` (375 tests, TSan clean); round 2 `579475f`; round 3 `eaf0c39` (final: 392 tests, 1 intentional known issue; TSan 127 clean). Lead re-ran the full suite and the Y1 capability-copy fold at `eaf0c39` (red at HygieneTests:162).
+- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 at `48d132e` → `7e7596e` (364 pass; T3b/T3c bind; T1 mutation reds); round 2 at `ec8ceaf` → `f7a0fbf` (391 pass, 0 defects). Final acceptance tip `f7a0fbf`, merged into the runtime branch (`3b30de3`).
 - documenter: closed — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
 
 ## Scope (HARD boundary, frozen)
