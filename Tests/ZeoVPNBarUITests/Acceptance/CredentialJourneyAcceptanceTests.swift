@@ -99,7 +99,8 @@ struct CredentialJourneyAcceptanceTests {
         let failed = rig.model.slotDisplay(profile.id, slots[0])
         #expect(failed == .forgetFailed(status: -34_018))
         #expect(failed.text.hasPrefix("Still saved"))
-        #expect(failed.text.contains("Keychain requires a signed build"))
+        #expect(failed.text.contains("Keychain access is not entitled in this build (status -34018)"))
+        #expect(!failed.text.contains("signed"))
         #expect(failed.offersForget)
         #expect(rig.backend.contains(key(profile.id, slots[0])))
 

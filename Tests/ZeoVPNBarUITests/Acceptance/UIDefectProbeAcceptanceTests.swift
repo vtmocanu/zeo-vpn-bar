@@ -7,10 +7,9 @@ import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
 
-/// Tester findings at ab2f54b, one test each. T1 and T2 are recorded as known
-/// issues so the gate stays green; when a fix lands they report "known issue
-/// was not recorded" and the wrapper must go. R2-4 was red 19/20 run alone at
-/// ab2f54b and 0/20 at c1c0070 (fixed in ca5ff5c); it is now a plain assertion.
+/// Tester findings at ab2f54b, one test each, now plain assertions: T1 and T2
+/// were pinned as known issues until e5a9d86 (A6 F-6, F-7); R2-4 was red
+/// 19/20 run alone at ab2f54b and 0/20 at c1c0070 (fixed in ca5ff5c).
 @Suite("Acceptance: UI defect probes", .timeLimit(.minutes(1)))
 @MainActor
 struct UIDefectProbeAcceptanceTests {
@@ -36,9 +35,7 @@ struct UIDefectProbeAcceptanceTests {
 
         await rig.model.removeRetainedProfilesCopy()
         #expect(rig.model.notice == .retainedCopyRemoved)
-        withKnownIssue("T1 at ab2f54b: removeRetained*Copy does not clear storeMessage on success") {
-            #expect(rig.model.storeMessage == nil, "shown together: \(rig.model.storeMessage?.text ?? "") / \(UIText.notice(.retainedCopyRemoved))")
-        }
+        #expect(rig.model.storeMessage == nil, "shown together: \(rig.model.storeMessage?.text ?? "") / \(UIText.notice(.retainedCopyRemoved))")
     }
 
     /// T2: "Replace Saved Credential…" is shown whenever replaceable slots
@@ -68,9 +65,7 @@ struct UIDefectProbeAcceptanceTests {
         await rig.model.replaceSavedCredential(profile.id)
         let explained = rig.model.profileMessages[profile.id] != nil
         #expect(rig.state(profile.id) == .failed(.authenticationRejected))
-        withKnownIssue("T2 at ab2f54b: Replace is offered while Connect is unavailable and then does nothing") {
-            #expect(!offered || explained, "Replace offered (\(offered)) but did nothing and said nothing")
-        }
+        #expect(!offered || explained, "Replace offered (\(offered)) but did nothing and said nothing")
     }
 
     /// A4 R2-4: while the stores load, editing must never be reported as
