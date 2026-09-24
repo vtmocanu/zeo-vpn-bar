@@ -136,7 +136,7 @@ User decisions (AskUserQuestion, 2026-09-24): **U1** verifiers memory-only; **ro
 
 Land as follow-up commits on top of `97137d0` (no amends). Each item quotes its finding's author; the lead's read is on its own line.
 
-**D5 correction (supersedes the D5 bullet "`cleanupFailed`: rmdir error, journal-intent I/O failure, …"):** in-memory state mirrors only what the journal has COMMITTED. A journal write that fails before `renameat` changes nothing in memory or on disk; a write whose `renameat` succeeded is committed even if the following directory sync fails.
+**D5 correction (supersedes the D5 bullet "`cleanupFailed`: rmdir error, journal-intent I/O failure, …"):** in-memory state mirrors only what the journal has COMMITTED, with one fail-safe exception: `beginUnregister` sets quiescing in memory before persisting and keeps it when that persist fails (D7). Otherwise a journal write that fails before `renameat` changes nothing in memory or on disk; a write whose `renameat` succeeded is committed even if the following directory sync fails.
 
 - **W1 [blocking] unregister on macOS 14 / unknown codes.** reviewer-m5: "`jobNotFoundDomains` returns `[]` when not `#available(macOS 15.0, *)`, so `isAlreadyUnregistered` is always false there and an already-unregistered job throws." factchecker-m5: third-party reports show macOS returning code 1 or 113, not `kSMErrorJobNotFound` (6), for an unknown job — primary source UNVERIFIABLE.
   lead's read: stop matching error domains/codes. After ANY `SMAppService.unregister()` error, re-read `status`; `.notRegistered` → success, otherwise rethrow the original error. Put the decision in a pure function (inputs: the thrown error, the status read afterwards) tested in CI; keep only the SMAppService calls behind `ZEOVPN_LIVE_XPC`.
@@ -161,4 +161,18 @@ Accepted without change: coder deviations 2, 3 (as corrected above), 5 (decode i
 
 Report correction: coder-m5 reported "60 new tests"; factchecker-m5 counted 70 (`@Test` 174 → 244). Its four mutation counts did not reproduce (every guard was still caught). In the R1 report, give counts from the tool output, and quote the exact mutation diff for any mutation claim.
 
-Gate for R1: the full Quality gate below, plus each W item's new test shown red under the matching mutation.
+Gate for R1: the full Quality gate (section above), plus each W item's new test shown red under the matching mutation.
+
+### 2026-09-24 R2 — delta review at `8c00943` (worklist for coder-m5)
+
+R1 verified: reviewer-m5, auditor-m5 and tester-m5 each re-ran gates (256 tests) and mutations at `8c00943`; W1–W10 landed and bind; auditor L1/L2 closed; tester G1–G3 now caught. Lead rulings: both coder judgment calls ACCEPTED (W3 success after a post-rename sync failure; W7 0700 on helper-created root and `leases/` only). Amended above: the D5 correction now states the D7 quiescing exception.
+
+- **X1 [Low, same class as W2] operational unregister ignores non-lease entries.** auditor-m5 probe: valid journal + one live lease + `mkdir leases/not-a-lease` → "`outcome=complete leases=1 mode=quiescing count=0 remaining=["not-a-lease"]`", so `permitsServiceUnregistration` is true. reviewer-m5 N3 found the same.
+  lead's read: W2's rule applies in every mode. In operational `beginUnregister`, any `leases/` entry that does not parse as a `LeaseID` → `internalFailure`, never `complete`. Add the fixture; show it red under the mutation that drops the check.
+- **X2 [blocking, prose] false header comment.** reviewer-m5: the new LeaseCoordinator header says "Memory mirrors only what the journal has committed: a write that fails before its rename changes nothing"; `unregisterPersistFailureStaysQuiescedAndCleansNothing` pins the opposite for quiescing.
+  lead's read: add the quiescing exception to the header, matching the amended D5 correction.
+- **X3 [minor] W1 input type.** reviewer-m5 N2: `resolveUnregisterError(_:serviceIsNotRegistered:)` takes a `Bool`, so the `.notRegistered` mapping is untested. lead's read: take the status read afterwards as `SMAppService.Status` if `ServiceManagement` can be imported outside `ZEOVPN_LIVE_XPC` without a `Package.swift` edit, and test `.notRegistered` against the other cases; otherwise leave it and say why.
+
+Follow-ups recorded (not M5): recover returns `conflict` for both "op ID bound to another profile" and "ownership mismatch", so M6 cannot tell them apart; both are non-retryable and need a human (reviewer-m5 N1 → M6). The post-rename directory sync failure is silent (`try?`); add a secret-free diagnostic when unified logging lands (reviewer-m5).
+
+Gate for R2: the full Quality gate; X1 red under its mutation.
