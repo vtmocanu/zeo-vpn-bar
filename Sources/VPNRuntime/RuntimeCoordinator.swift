@@ -150,11 +150,24 @@ public actor RuntimeCoordinator {
         await finish(entry, runtime: runtime)
     }
 
-    /// Explicitly retries owed cleanup for one profile. Never loops.
+    /// Explicitly retries owed cleanup for one profile. Never loops. Steps that
+    /// failed non-retryably are left as they are.
     public func retryCleanup(profileID: ProfileID) async throws {
+        try await retryCleanup(profileID: profileID, includingPermanentFailures: false)
+    }
+
+    /// Explicitly retries owed cleanup for one profile. With
+    /// `includingPermanentFailures`, steps that failed non-retryably are also
+    /// run once more; this is only for a user who confirmed the retry. Never
+    /// loops.
+    public func retryCleanup(profileID: ProfileID, includingPermanentFailures: Bool) async throws {
         try await requireManifestReady()
         if let entry = try await cleanupEntry(for: profileID) {
-            await finish(entry, runtime: runtime(for: profileID))
+            await finish(
+                entry,
+                runtime: runtime(for: profileID),
+                includingPermanentFailures: includingPermanentFailures
+            )
         }
         let intents = try await unreferencedIntents().filter { $0.profileID == profileID }
         guard !intents.isEmpty || runtimes[profileID] != nil else { return }
@@ -200,8 +213,12 @@ public actor RuntimeCoordinator {
         return created
     }
 
-    private func finish(_ entry: CleanupEntry, runtime: ProfileRuntime) async {
-        if await runtime.driveDeletion(entry) {
+    private func finish(
+        _ entry: CleanupEntry,
+        runtime: ProfileRuntime,
+        includingPermanentFailures: Bool = false
+    ) async {
+        if await runtime.driveDeletion(entry, includingPermanentFailures: includingPermanentFailures) {
             runtimes[entry.profileID] = nil
         }
     }
