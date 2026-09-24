@@ -14,7 +14,9 @@ import VPNCore
 /// Durable state is one journal snapshot written before each mutation is
 /// applied to disk. Memory mirrors only what the journal has committed: a
 /// write that fails before its rename changes nothing, and a write whose
-/// rename succeeded is committed. Capability verifiers are memory-only: after a helper
+/// rename succeeded is committed. The one fail-safe exception is
+/// `lifecycle.beginUnregister`, which sets quiescing in memory before
+/// persisting it and stays quiescing when that write fails. Capability verifiers are memory-only: after a helper
 /// restart a restored lease can no longer be queried or removed by capability
 /// and is cleaned up through `lease.recover` or `lifecycle.beginUnregister`.
 ///
@@ -378,9 +380,12 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         mode = .quiescing
         guard persist(store) else { return failure(.internalFailure) }
 
-        guard let entries = try? store.leaseDirectoryListing().leaseIDs else {
+        // An entry that is not a lease directory is state nobody can account
+        // for, so the cleanup cannot be reported, let alone as complete.
+        guard let listing = try? store.leaseDirectoryListing(), listing.otherEntryCount == 0 else {
             return failure(.internalFailure)
         }
+        let entries = listing.leaseIDs
         let trackedIDs = Set(leases.map(\.leaseID))
         // A directory with no record has no proof of ownership: report it and
         // never remove it.

@@ -126,8 +126,6 @@ func orphanLeaseDirectoryIsReportedNeverRemoved() throws {
     let lease = try createLease(coordinator, profileA, operationID(1))
     let orphan = syntheticLeaseID(42)
     try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + orphan.rawValue)
-    // A non-lease name is not reported.
-    try sandbox.makePrivateDirectory(sandbox.leasesPath + "/not-a-lease")
 
     let result = try beginResult(coordinator)
     #expect(result.outcome == .partial)
@@ -240,4 +238,24 @@ func unregisterIntentFailureLeavesLeaseActiveAndReportsCleanupFailed() throws {
     // The retry re-attempts it.
     #expect(try beginResult(coordinator).outcome == .complete)
     #expect(!sandbox.leaseDirectoryExists(lease.leaseID))
+}
+
+@Test
+func nonLeaseEntryInLeasesBlocksUnregister() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    let lease = try createLease(coordinator, profileA, operationID(1))
+    try sandbox.makePrivateDirectory(sandbox.leasesPath + "/not-a-lease")
+
+    // Never complete while unaccounted state exists, and clean nothing.
+    #expect(errorCode(send(coordinator, .lifecycleBeginUnregister, beginPayload())) == .internalFailure)
+    #expect(coordinator.currentHealth().mode == .quiescing)
+    #expect(sandbox.leaseDirectoryExists(lease.leaseID))
+    #expect(sandbox.leaseDirectoryNames().contains("not-a-lease"))
+
+    // Positive control: once the entry is gone, unregister completes.
+    #expect(rmdir(sandbox.leasesPath + "/not-a-lease") == 0)
+    let result = try beginResult(coordinator)
+    #expect(result.outcome == .complete)
+    #expect(result.leases == [LeaseCleanupResult(leaseID: lease.leaseID, outcome: .removed)])
 }

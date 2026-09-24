@@ -35,10 +35,7 @@ public enum HelperRegistration {
         do {
             try service.unregister()
         } catch {
-            try HelperUnregistration.resolveUnregisterError(
-                error,
-                serviceIsNotRegistered: service.status == .notRegistered
-            )
+            try HelperUnregistration.resolveUnregisterError(error, statusAfterwards: service.status)
         }
     }
 

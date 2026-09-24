@@ -1,5 +1,6 @@
 import Foundation
 import PrivilegedIPC
+import ServiceManagement
 
 /// Refusal to unregister the helper service.
 public enum HelperUnregistrationError: Error, Equatable, Sendable {
@@ -36,8 +37,8 @@ public enum HelperUnregistration {
     /// Decides the result of a failed unregister call from the service status
     /// read after it, never from the error's domain or code (which vary across
     /// macOS releases). A service that is no longer registered counts as
-    /// success; otherwise the original error is rethrown.
-    public static func resolveUnregisterError(_ error: any Error, serviceIsNotRegistered: Bool) throws {
-        guard serviceIsNotRegistered else { throw error }
+    /// success; any other status rethrows the original error.
+    public static func resolveUnregisterError(_ error: any Error, statusAfterwards: SMAppService.Status) throws {
+        guard statusAfterwards == .notRegistered else { throw error }
     }
 }

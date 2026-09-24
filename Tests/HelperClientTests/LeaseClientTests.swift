@@ -1,5 +1,6 @@
 import Foundation
 import PrivilegedIPC
+import ServiceManagement
 import PrivilegedIPCCodec
 import Testing
 import VPNCore
@@ -208,9 +209,11 @@ func unregistrationPredicateTruthTable() throws {
 func unregisterErrorIsResolvedByTheStatusReadAfterwards(error: NSError) throws {
     // Whatever the domain or code, a service that is no longer registered is
     // success.
-    try HelperUnregistration.resolveUnregisterError(error, serviceIsNotRegistered: true)
-    // Otherwise the original error surfaces unchanged.
-    #expect(throws: error) {
-        try HelperUnregistration.resolveUnregisterError(error, serviceIsNotRegistered: false)
+    try HelperUnregistration.resolveUnregisterError(error, statusAfterwards: .notRegistered)
+    // Every other status surfaces the original error unchanged.
+    for status: SMAppService.Status in [.enabled, .requiresApproval, .notFound] {
+        #expect(throws: error, "status \(status.rawValue)") {
+            try HelperUnregistration.resolveUnregisterError(error, statusAfterwards: status)
+        }
     }
 }
