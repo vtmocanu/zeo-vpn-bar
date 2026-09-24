@@ -9,11 +9,11 @@
 
 - units: 1 — state machine, per-profile actor, lease box, cleanup driver and adapter contract share one contract (architect Q10, reviewer R9 agree). ProfileStore ledger (D7) is in the same unit: the runtime is its only consumer and the two must land together.
 - architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design). Shut down (protocol-confirmed) after freeze.
-- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2).
-- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan).
-- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12).
-- coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2).
-- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 at `48d132e` → `7e7596e` (364 pass; T3b/T3c bind; T1 mutation reds).
+- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2). Round 2 at `ec8ceaf`: 0 blocking.
+- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan). Round 2 at `ec8ceaf`: 0 blocking, K1 closed.
+- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12). Round 2 at `ec8ceaf`: 4 REFUTED (X1–X3).
+- coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2); round 1 `ec8ceaf` (375 tests, TSan clean).
+- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 at `48d132e` → `7e7596e` (364 pass; T3b/T3c bind; T1 mutation reds); round 2 at `ec8ceaf` → `f7a0fbf` (391 pass, 0 defects).
 - documenter: closed — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
 
 ## Scope (HARD boundary, frozen)
@@ -243,3 +243,23 @@ Routed, not M6 (lead records in the PRD decision log at milestone close):
 - Not actioned: concurrent `deleteProfile(A)` (reviewer N6, idempotent at the store); fake sentinels held as `[UInt8]` fixtures (auditor NB4, fixtures not received bytes).
 
 Report: tip SHA first; per W-item the commit, the test, and the fold you ran with its red line; full gate incl. the TSan run.
+
+### A4 (2026-09-24) Round-2 worklist for coder-m6 (review of `ec8ceaf`)
+
+Round-2 inputs at `ec8ceaf`: reviewer-m6 0 blocking (B1/B2 closed); auditor-m6 0 blocking (K1 closed: its slow-start TSan probe is clean at `ec8ceaf` and reports the race again under the W3 fold); tester-m6 at `f7a0fbf`, 0 implementation defects (391 tests, TSan 126 clean); factchecker-m6 4 REFUTED. All W1–W13 folds bind (reviewer, tester). No behavioural defect was found in round 2, so from here **Blocking requires a demonstration** (a failing execution or a sentence shown FALSE); everything else is Non-blocking.
+
+**Step 0:** merge `feature/prd-1-m6-tester` at `f7a0fbf` (verify the ref first). Acceptance/** stays tester-owned.
+
+- **X1 Byte-access allowlist replaces the copy-maker token scan (W6).** auditor: "`attempt.debugCopy = secret.withUnsafeBytes { $0.map { $0 } }` → passed … `append(contentsOf: $0)` → passed … `copyBytes(to:)` → passed"; reviewer: "`Array<UInt8>(` matches none of the patterns"; factchecker R4: the W6 commit's "flags any … closure" is false. auditor's proposal: `Sources/VPNRuntime` has exactly one `withUnsafeBytes` today (`AttemptSecrets.swift:46`); assert the SET of `withUnsafeBytes` sites (any receiver) equals that allowlist, so any new byte access fails and needs review. Keep the existing positive controls; add the three escaped shapes as controls that now red. Correct the `copyingByteAccesses` doc.
+- **X2 The time limit must actually end a stalled gated test (W10).** factchecker R1 (executed): "Probe B, the real shape (stop-gated fake, `let t = Task { await h.coordinator.disconnect(...) }`, gate never opened, `await t.value`): the same issue was recorded at 60 s, but the test was still parked 160 s after parking. The run stalled until I killed it." Every owned gate use is that shape (ConcurrencyTests:126, :166; LeaseTests:86, :111, :134, :238; StaleEventTests:101, :140). Lead's read: cancellation cannot reach a waiter in a runtime-spawned task, so the gate itself needs a bound, e.g. `AsyncGate`/fake gates auto-release after a fixed test deadline and record an issue. Test: factchecker's probe B shape must END (with a recorded failure) within ~2× the bound. Correct the 676c764-era claim in the `AsyncGate.wait` doc.
+- **X3 Comment corrections (factchecker R2, R3), each stating the mechanism:**
+  - W2 wording ("an attempt that ends still owing an intent reports cleanupPending"): factchecker: "Cancelling during an unanswered create ends the attempt while its intent is still in the ledger … The test asserts `.failed(.userCancelled)`". Use its correction: "an attempt whose own release or recover failed reports cleanupPending; an intent of a still-unanswered create is owned by its compensation, or by retry, startup or the next connect". Behaviour unchanged (see routed item below).
+  - `AttemptSecrets.swift:14-16` and the `end()` docstring (`ProfileRuntime.swift:468-469`): the box is emptied "on attempt end, or when an in-flight start returns"; say that a start that never returns keeps it (reviewer N5, auditor residual).
+- **X4 W7 coder test is probabilistic.** reviewer: "Red 19 of 20 runs folded"; tester: under the fold "The coder's W7 test stayed green … only my 30-iteration race test fails." Either make it deterministic or state in its doc that it is a probabilistic control and that the acceptance race test is the binding one. Do not weaken it.
+
+Routed, not M6 (added to the A3 routed list; lead records at milestone close):
+- M7: a permanently failed own-intent recover (`conflict`) now blocks every later connect of that profile as `cleanupPending(retryable: false)`, with no M6 action to clear it (reviewer N3; W2 consequence) — same M7 item as the permanently failed cleanup step. `cleanupPending` shows the cleanup code, not the attempt's cause (e.g. helper denied) (reviewer N4): M7 decides whether to surface both. A hung create's intent after cancel shows `failed(.userCancelled)`, not owed cleanup (factchecker note on PRD :455): M7 may surface outstanding ledger intents.
+- Engine PRDs: `stop()` must unblock an in-flight `start()`; otherwise a hung start keeps the attempt's secrets resident (reviewer N5).
+- M8: commit the auditor's lock-free slow-start probe in the `--sanitize=thread` CI lane (auditor; tester: the latched W3 tests cannot make TSan fire). W8 late-reply safety relies on the helper's 1,024-entry tombstone FIFO (auditor, factchecker; not demonstrable with the stub).
+
+Report: tip SHA first; per X-item the commit, the test, and the fold with its red line; full gate incl. the TSan run.
