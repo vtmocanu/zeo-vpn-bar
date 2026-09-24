@@ -65,8 +65,11 @@ final class AppModel {
     var retainedProfilesCopy = false
     /// A corrupt cleanup manifest kept by a restore in this session.
     var retainedManifestCopy = false
-    /// The latest store-level action error (recovery, cleanup resume, lists).
+    /// The latest store-level error: a recovery action, or reading the lists.
+    /// Cleared each time the lists are reloaded.
     var storeMessage: UIMessage?
+    /// Why the last cleanup resume was refused, if it was.
+    var cleanupResumeMessage: UIMessage?
     var notice: UINotice?
     /// Display names seen this session, so a pending deletion can still be
     /// named after its profile left the catalog.
@@ -174,10 +177,11 @@ final class AppModel {
         guard storeStatus == .ready, !manifestInRecovery else { return }
         do {
             try await coordinator.resumeCleanup()
+            cleanupResumeMessage = nil
         } catch let error as RuntimeError {
-            storeMessage = .runtime(error)
+            cleanupResumeMessage = .runtime(error)
         } catch {
-            storeMessage = .unexpected
+            cleanupResumeMessage = .unexpected
         }
     }
 

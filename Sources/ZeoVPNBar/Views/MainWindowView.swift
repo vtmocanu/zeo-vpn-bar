@@ -111,6 +111,10 @@ struct StatusBanners: View {
         if model.retainedProfilesCopy || model.retainedManifestCopy {
             RetainedCopyBanner(model: model)
         }
+        if let message = model.cleanupResumeMessage {
+            Text(verbatim: message.text)
+                .foregroundStyle(.red)
+        }
         if let message = model.storeMessage {
             Text(verbatim: message.text)
                 .foregroundStyle(.red)

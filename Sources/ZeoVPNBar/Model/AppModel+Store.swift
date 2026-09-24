@@ -75,6 +75,7 @@ extension AppModel {
     /// Reloads profiles, cleanup records, slots, credential states, and seeds
     /// runtime states.
     func reloadLists() async {
+        storeMessage = nil
         guard storeStatus == .ready else {
             profiles = []
             pendingDeletions = []
@@ -232,7 +233,9 @@ extension AppModel {
     }
 
     /// True only when the cleanup records were read and neither they nor the
-    /// catalog list the profile.
+    /// catalog list the profile. The store and manifest checks are defence in
+    /// depth: deletion and retry are already refused before they run in
+    /// either recovery state.
     private func isConfirmedGone(_ id: ProfileID) -> Bool {
         storeStatus == .ready
             && !manifestInRecovery

@@ -71,7 +71,6 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     private let expected: [CredentialSlotID: [UInt8]]
     private var receivedSlots: Set<CredentialSlotID> = []
     private var matched: [CredentialSlotID: Bool] = [:]
-    private var stops = 0
 
     init(attemptID: AttemptID, expected: [CredentialSlotID: [UInt8]]) {
         self.attemptID = attemptID
@@ -88,10 +87,6 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     /// The slots that held a value when the engine started.
     var startedWith: Set<CredentialSlotID> {
         lock.withLock { receivedSlots }
-    }
-
-    var stopCount: Int {
-        lock.withLock { stops }
     }
 
     func emit(_ event: EngineEvent) {
@@ -113,7 +108,6 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     }
 
     func stop() async {
-        lock.withLock { stops += 1 }
         continuation.finish()
     }
 }

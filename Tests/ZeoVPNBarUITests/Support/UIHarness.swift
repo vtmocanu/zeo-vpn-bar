@@ -73,7 +73,7 @@ final class FixedHelperStatusSource: HelperStatusSource, @unchecked Sendable {
 }
 
 /// Builds an ``AppModel`` over a temporary profile store, the in-memory
-/// credential backend, the scripted helper, and (optionally) the fake engine.
+/// credential backend, the scripted helper, and the fake engine.
 @MainActor
 struct UIHarness {
     let base: URL
@@ -83,14 +83,12 @@ struct UIHarness {
     let helper: ScriptedHelperLeaseService
     let engine: FakeEngineAdapter
     let status: FixedHelperStatusSource
-    let installEngine: Bool
     let model: AppModel
 
     /// Seeds `profiles`, runs `beforeLoad` against the store directory, then
     /// builds and starts the model.
     static func make(
         profiles: [VPNProfile] = [],
-        installEngine: Bool = true,
         policy: CredentialPersistencePolicy = .allowed,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
         beforeLoad: ((URL) async throws -> Void)? = nil,
@@ -109,8 +107,7 @@ struct UIHarness {
             backend: backend,
             helper: ScriptedHelperLeaseService(),
             engine: FakeEngineAdapter(policy: policy),
-            status: FixedHelperStatusSource(helperObservation),
-            installEngine: installEngine
+            status: FixedHelperStatusSource(helperObservation)
         )
         if start { await harness.model.start() }
         return harness
@@ -124,8 +121,7 @@ struct UIHarness {
             backend: backend,
             helper: helper,
             engine: engine,
-            status: status,
-            installEngine: installEngine
+            status: status
         )
         await next.model.start()
         return next
@@ -136,8 +132,7 @@ struct UIHarness {
         backend: InMemoryCredentialBackend,
         helper: ScriptedHelperLeaseService,
         engine: FakeEngineAdapter,
-        status: FixedHelperStatusSource,
-        installEngine: Bool
+        status: FixedHelperStatusSource
     ) -> UIHarness {
         let paths = ProfileStorePaths(baseDirectory: base)
         let credentialStore = CredentialStore(backend: backend)
@@ -146,7 +141,7 @@ struct UIHarness {
             credentialStore: credentialStore,
             helperLeaseService: helper,
             helperStatusSource: status,
-            adapters: installEngine ? EngineAdapterRegistry(adapters: [engine]) : .none,
+            adapters: EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
             timeouts: .default
         )
@@ -158,7 +153,6 @@ struct UIHarness {
             helper: helper,
             engine: engine,
             status: status,
-            installEngine: installEngine,
             model: AppModel(dependencies: dependencies)
         )
     }
