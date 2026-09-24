@@ -67,6 +67,18 @@ public actor ProfileStore {
         manifestCorrupt ? .recovery : .ready
     }
 
+    /// Whether a restore in this session kept a corrupt profiles file that
+    /// ``discardCorruptOriginal()`` would remove.
+    public var hasRetainedCorruptProfiles: Bool {
+        pendingQuarantine != nil
+    }
+
+    /// Whether a manifest restore in this session kept a corrupt manifest
+    /// that ``discardRetainedCorruptManifest()`` would remove.
+    public var hasRetainedCorruptManifest: Bool {
+        pendingManifestQuarantine != nil
+    }
+
     // MARK: Loading
 
     /// Reads the profiles file and cleanup manifest without ever writing them.

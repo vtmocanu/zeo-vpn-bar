@@ -50,7 +50,7 @@ enum ProfileFieldError: Equatable, Sendable {
     var text: String {
         switch self {
         case .invalidDisplayName:
-            return "Enter a name of 1 to 80 characters without control characters or line breaks."
+            return "Enter a name of 1 to 80 characters (at most 256 bytes) without control characters or line breaks."
         case .invalidEndpointCount:
             return "Add between 1 and 16 endpoints."
         case .invalidHost:

@@ -14,16 +14,11 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
 
     private let lock = NSLock()
     private var log: [Call] = []
-    private var createFailure: HelperFailure?
     private var removeReply: LeaseReleaseOutcome = .removed
     private var recoverReply: LeaseReleaseOutcome = .alreadyAbsent
 
     var calls: [Call] {
         lock.withLock { log }
-    }
-
-    func failCreates(_ failure: HelperFailure?) {
-        lock.withLock { createFailure = failure }
     }
 
     func replyToRemove(_ outcome: LeaseReleaseOutcome) {
@@ -35,11 +30,7 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     }
 
     func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
-        let failure = lock.withLock {
-            log.append(.create(profileID))
-            return createFailure
-        }
-        if let failure { return .failed(failure) }
+        lock.withLock { log.append(.create(profileID)) }
         // A fixed 32-byte test capability; the length is always valid.
         let capability = try! LeaseCapability(copying: [UInt8](repeating: 0x5A, count: LeaseCapability.byteCount))
         return .created(leaseID: LeaseID(), capability: capability)

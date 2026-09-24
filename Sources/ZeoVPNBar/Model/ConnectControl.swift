@@ -3,6 +3,7 @@ import VPNRuntime
 
 /// Why Connect is shown but not available.
 enum ConnectUnavailableReason: Equatable, Sendable {
+    case storeUnavailable
     case helperNotReady
     case cleanupRecordsNeedRecovery
     case deletionPending
@@ -10,6 +11,7 @@ enum ConnectUnavailableReason: Equatable, Sendable {
 
     var text: String {
         switch self {
+        case .storeUnavailable: return "Connecting waits until profile storage is recovered."
         case .helperNotReady: return "Connecting needs the privileged helper."
         case .cleanupRecordsNeedRecovery: return "Connecting waits until the cleanup records are recovered."
         case .deletionPending: return "This profile is being deleted."
@@ -45,6 +47,7 @@ extension AppModel {
         case .disconnected, .failed, .cleanupPending:
             break
         }
+        if storeStatus != .ready { return .unavailable(.storeUnavailable) }
         if manifestInRecovery { return .unavailable(.cleanupRecordsNeedRecovery) }
         if !helperStatus.allowsPrivilegedActions { return .unavailable(.helperNotReady) }
         return .connect

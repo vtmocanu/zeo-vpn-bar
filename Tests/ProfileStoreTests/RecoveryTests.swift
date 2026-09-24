@@ -216,6 +216,8 @@ func failedRemovalOfRetainedCopiesThrowsAndKeepsTheHandle() async throws {
             .filter { $0.contains(".corrupt-") }
     }
     #expect(try retained().count == 2)
+    #expect(await store.hasRetainedCorruptManifest)
+    #expect(await store.hasRetainedCorruptProfiles)
 
     try await withReadOnlyDirectory(files.paths.storeDirectory) {
         await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await store.discardRetainedCorruptManifest() }
@@ -227,4 +229,6 @@ func failedRemovalOfRetainedCopiesThrowsAndKeepsTheHandle() async throws {
     try await store.discardRetainedCorruptManifest()
     try await store.discardCorruptOriginal()
     #expect(try retained().isEmpty)
+    #expect(!(await store.hasRetainedCorruptManifest))
+    #expect(!(await store.hasRetainedCorruptProfiles))
 }

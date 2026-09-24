@@ -55,7 +55,8 @@ final class AppModel {
     // MARK: Store
 
     var storeStatus: StoreStatus = .loading
-    var manifestInRecovery = false
+    /// Fail-closed until the store has been read.
+    var manifestInRecovery = true
     var profiles: [VPNProfile] = []
     var pendingDeletions: [PendingDeletion] = []
     /// Live profiles with helper lease records still outstanding.
@@ -64,8 +65,11 @@ final class AppModel {
     var retainedProfilesCopy = false
     /// A corrupt cleanup manifest kept by a restore in this session.
     var retainedManifestCopy = false
-    /// The latest store-level action error (recovery, cleanup resume, lists).
+    /// The latest store-level error: a recovery action, or reading the lists.
+    /// Cleared each time the lists are reloaded.
     var storeMessage: UIMessage?
+    /// Why the last cleanup resume was refused, if it was.
+    var cleanupResumeMessage: UIMessage?
     var notice: UINotice?
     /// Display names seen this session, so a pending deletion can still be
     /// named after its profile left the catalog.
@@ -157,22 +161,27 @@ final class AppModel {
         await reloadLists()
     }
 
+    /// Reads both states before publishing either, so no gate opens on a
+    /// half-read store.
     func readStoreState() async {
-        switch await profileStore.state {
+        let state = await profileStore.state
+        let manifest = await profileStore.manifestState
+        manifestInRecovery = manifest == .recovery
+        switch state {
         case .ready: storeStatus = .ready
         case .recovery(let report): storeStatus = .recovery(report)
         }
-        manifestInRecovery = await profileStore.manifestState == .recovery
     }
 
     func resumeCleanupIfReady() async {
         guard storeStatus == .ready, !manifestInRecovery else { return }
         do {
             try await coordinator.resumeCleanup()
+            cleanupResumeMessage = nil
         } catch let error as RuntimeError {
-            storeMessage = .runtime(error)
+            cleanupResumeMessage = .runtime(error)
         } catch {
-            storeMessage = .unexpected
+            cleanupResumeMessage = .unexpected
         }
     }
 

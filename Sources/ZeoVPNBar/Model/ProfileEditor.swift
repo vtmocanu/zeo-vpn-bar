@@ -35,6 +35,10 @@ final class ProfileEditor {
     func removeEndpoint(at index: Int) {
         guard draft.endpoints.indices.contains(index) else { return }
         draft.endpoints.remove(at: index)
+        // Row errors are keyed by index, so shown errors are recomputed.
+        if !fieldErrors.isEmpty {
+            fieldErrors = ProfileDraftValidator.validate(draft).errors
+        }
     }
 
     /// Validates, then saves. Returns true only when the profile was saved.
