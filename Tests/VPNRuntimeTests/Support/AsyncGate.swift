@@ -5,8 +5,10 @@ import Testing
 /// callers are waiting so a test can wait until a fake is actually parked.
 ///
 /// Bounded: a gate still closed ``bound`` after it was created records an
-/// issue and opens itself, so a test that forgets to open it (or stalls
-/// before doing so) ends as a failure instead of stalling the run. This is
+/// issue and opens itself. The bound runs from creation, not from when a
+/// caller parks, so a gate created long before its wait gets less time. A
+/// test that forgets to open it (or stalls before doing so) ends as a
+/// failure instead of stalling the run. This is
 /// what ends such a test: `.timeLimit` cannot, because a fake usually waits
 /// in a task the runtime spawned, which the test's cancellation never reaches.
 final class AsyncGate: @unchecked Sendable {

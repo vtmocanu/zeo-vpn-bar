@@ -187,7 +187,7 @@ func aNeverOpenedGateEndsTheTestWithARecordedFailure() async throws {
 
     let clock = ContinuousClock()
     let started = clock.now
-    await withKnownIssue("the gate is deliberately never opened") {
+    try await withKnownIssue("the gate is deliberately never opened") {
         let gate = AsyncGate(bound: .seconds(1))
         h.adapter.gateStops(gate)
         // Stop is gated only for sessions made from now on, so reconnect.
@@ -201,6 +201,11 @@ func aNeverOpenedGateEndsTheTestWithARecordedFailure() async throws {
         let stalled = Task { await h.coordinator.disconnect(profileID: a.id) }
         #expect(await eventually { gate.arrivedCount == 1 })
         await stalled.value
+        // The stop really parked on this gate (a failure here is not matched
+        // as the known issue below, so it fails the test).
+        #expect(gate.arrivedCount == 1)
+    } matching: { issue in
+        issue.comments.contains { $0.rawValue.contains("AsyncGate was still closed") }
     }
     #expect(clock.now - started < .seconds(4))
     #expect(await h.coordinator.state(of: a.id) == .disconnected)
