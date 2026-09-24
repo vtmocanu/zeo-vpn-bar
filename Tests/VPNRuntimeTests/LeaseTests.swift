@@ -123,6 +123,30 @@ func aConnectTimeoutDuringCreateRecoversTheOperation() async throws {
     #expect(await eventually { (try? await h.profileStore.leaseIntents().isEmpty) == true })
 }
 
+/// W8: a create the helper never answers must not pin its operation ID for
+/// the life of the process; an explicit retry recovers it by ID.
+@Test
+func aHungCreateCanBeRecoveredByExplicitRetryAfterCancel() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let gate = AsyncGate()
+    h.helper.scriptCreate(.gated(gate))
+
+    let connecting = Task { try await h.coordinator.connect(profileID: a.id) }
+    #expect(await eventually { gate.arrivedCount == 1 })
+    let operation = try #require(createdOperations(h.helper.calls).first)
+    await h.coordinator.disconnect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .failed(.userCancelled))
+
+    try await h.coordinator.retryCleanup(profileID: a.id)
+    #expect(h.helper.calls.contains(.recover(a.id, operation)))
+    #expect(try await h.profileStore.leaseIntents().isEmpty)
+
+    gate.open()
+    _ = try await connecting.value
+}
+
 @Test
 func quiescingOnReleaseIsRetryableCleanupPending() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)

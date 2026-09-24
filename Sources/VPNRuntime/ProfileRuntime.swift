@@ -640,7 +640,14 @@ actor ProfileRuntime {
         case .creating(let operationID):
             // The pending create's continuation compensates when it returns. A
             // connect timeout treats the create as a lost reply and recovers now.
-            guard recoverInFlightCreate else { return nil }
+            guard recoverInFlightCreate else {
+                // The create was sent, so the operation no longer needs guarding
+                // from recover-by-ID: if the helper never replies, explicit
+                // retry, startup, or the next connect can still recover it. A
+                // late reply stays safe because a recovered ID answers conflict.
+                activeOperations.remove(operationID)
+                return nil
+            }
             outcome = await recover(operationID)
         case .held(let held):
             if let capability = held.takeCapability() {
