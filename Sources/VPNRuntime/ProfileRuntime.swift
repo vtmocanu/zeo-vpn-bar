@@ -71,8 +71,11 @@ actor ProfileRuntime {
         var consumer: Task<Void, Never>?
         var timer: Task<Void, Never>?
         var timerGeneration = 0
-        /// Set when a recover for this attempt's own lease operation did not
-        /// confirm it gone: the attempt ends owing cleanup, not merely failed.
+        /// Set when this attempt's own release or recover did not confirm its
+        /// operation gone; the attempt then reports cleanupPending, not failed.
+        /// An intent of a still-unanswered create is not recorded here: it is
+        /// owned by the create's compensation, or by explicit retry, startup,
+        /// or the next connect, and the attempt reports its failure cause.
         var owedCleanup: CleanupFailureCode?
         /// True while the engine holds the borrowed credentials view. The box
         /// is wiped when `start` returns, never underneath it.
@@ -467,7 +470,9 @@ actor ProfileRuntime {
     // MARK: Attempt end
 
     /// Ends an attempt: stop the engine, discard every staged candidate, drop
-    /// secrets, release the lease. No automatic reconnect.
+    /// secrets (unless a start is in flight: the post-start wipe then empties
+    /// the box when `start` returns, so a start that never returns keeps it),
+    /// release the lease. No automatic reconnect.
     private func end(_ attempt: Attempt, _ reason: EndReason) async {
         guard current === attempt else { return }
         current = nil

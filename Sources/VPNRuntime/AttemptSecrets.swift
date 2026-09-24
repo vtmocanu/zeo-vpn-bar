@@ -12,8 +12,10 @@ private final class SecretCell {
 }
 
 /// The per-attempt secret box inside a ``ProfileRuntime``. Secrets never enter
-/// state, events, errors, or cleanup summaries; the box is emptied after the
-/// engine start returns and on every attempt end.
+/// state, events, errors, or cleanup summaries. The box is emptied when the
+/// engine start returns, or on attempt end when no start is in flight (an end
+/// during `start` leaves the wipe to the post-start step). A start that never
+/// returns therefore keeps the box resident until it does.
 final class AttemptSecrets: @unchecked Sendable {
     private var cells: [CredentialSlotID: SecretCell] = [:]
 
