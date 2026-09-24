@@ -12,8 +12,8 @@
 - reviewer: dispatched (design wave) at `14d447a` — 4 blocking (brief defects, all folded below), 9 non-blocking.
 - auditor: dispatched (design wave) at `14d447a` — controls folded below; one conflict escalated to user (U1).
 - fact-checker: dispatched (design wave) at `14d447a` — Base line REFUTED (fixed), codec attribution fixed, `/var/run` boot-clearing UNVERIFIABLE (moot: not used).
-- coder-m5: dispatched at `69a6a37`; round 1 done at `97137d0` (gates green, 244 tests). Round 1 fixes: see Amendments 2026-09-24 R1.
-- tester-m5: dispatched at `97137d0` — no production defect; 3 test gaps (G1–G3).
+- coder-m5: dispatched at `69a6a37`; `97137d0` (R0), `8c00943` (R1), `68bd45f` (R2, final: 257 tests, all gates green).
+- tester-m5: dispatched at `97137d0` (no production defect; G1–G3 gaps) and `8c00943` (G1–G3 closed).
 - review wave at `97137d0`: reviewer-m5 (1 blocking), auditor-m5 (2 Low), factchecker-m5 (1 real defect + false comments). architect-m5: closed after design wave — no boundary moved beyond D1–D9.
 - documenter: closed — no CHANGELOG exists; docs are M9-owned (PRD M9 row).
 
@@ -176,3 +176,13 @@ R1 verified: reviewer-m5, auditor-m5 and tester-m5 each re-ran gates (256 tests)
 Follow-ups recorded (not M5): recover returns `conflict` for both "op ID bound to another profile" and "ownership mismatch", so M6 cannot tell them apart; both are non-retryable and need a human (reviewer-m5 N1 → M6). The post-rename directory sync failure is silent (`try?`); add a secret-free diagnostic when unified logging lands (reviewer-m5).
 
 Gate for R2: the full Quality gate; X1 red under its mutation.
+
+### 2026-09-24 R3 — closing review at `68bd45f`
+
+reviewer-m5 (sole validator, small diff): no blocking findings. Gates re-run at `68bd45f`: both builds, `swift test` 257 passed, `build-unsigned-app.sh`, `verify-app-bundle.sh`, public-content scan. X1 red under its mutation. X2 re-derived at every writer. X3: the unsigned app executables do not link ServiceManagement (`otool -L`), and `verify-app-bundle.sh` guards against that.
+
+Recorded, not actioned (M6 follow-ups, together with the R2 notes):
+- The `leases/` non-lease entry (X1/W2) and the degraded-root case both return `internalFailure`, which is `retryable: true`, for a condition that needs manual intervention. M6 must cap `beginUnregister` retries, or a later change should move these to `conflict`.
+- X3's safety depends on the linker dropping unreferenced autolinked frameworks. Add a one-line comment in HelperUnregistration.swift the next time that file is touched.
+
+M5 status: CI-testable scope complete. The "signed local lease run" stays BLOCKED with the live daemon lane (PRD :434), so M5 is marked `[!]`.
