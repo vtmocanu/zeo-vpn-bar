@@ -146,61 +146,49 @@ func runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion() throws {
     try #require(!files.isEmpty)
 
     let forbidden = ["String(decoding", "print(", "Logger", "os_log", "ProcessInfo", "getenv", "CommandLine", "NSLog"]
-    var copySites: [String] = []
+    var byteAccessSites: [String] = []
     for file in files {
         let text = try String(contentsOf: file, encoding: .utf8)
         for token in forbidden {
             #expect(!text.contains(token), "\(token) in \(file.lastPathComponent)")
         }
-        copySites += Array(repeating: file.lastPathComponent, count: copyingByteAccesses(in: text))
+        byteAccessSites += byteAccesses(in: text).map { "\(file.lastPathComponent): \($0)" }
     }
-    // The single allowlisted staging duplicate (AttemptSecrets.stagingDuplicate).
-    #expect(copySites == ["AttemptSecrets.swift"])
+    // Allowlist, not a pattern match: any access to secret or capability bytes
+    // in the runtime is a new site that fails here and needs review. The only
+    // sites are the staging duplicate in AttemptSecrets.stagingDuplicate: the
+    // copy it makes and the wipe of that copy.
+    #expect(byteAccessSites.sorted() == [
+        "AttemptSecrets.swift: staging.withUnsafeMutableBytes { buffer in",
+        "AttemptSecrets.swift: var staging = secret.withUnsafeBytes { [UInt8]($0) }",
+    ])
 }
 
-/// Counts `withUnsafeBytes` calls whose closure (or function argument) builds a
-/// copyable value from the bytes: `Array`, `[UInt8]`, `Data`, or `String`,
-/// called directly or passed as `.init`.
-private func copyingByteAccesses(in text: String) -> Int {
-    let copyMakers = ["Array(", "[UInt8](", "Data(", "String(", "Array.init", "[UInt8].init", "Data.init", "String.init"]
-    let characters = Array(text)
-    let needle = Array("withUnsafeBytes")
-    var count = 0
-    var index = 0
-    while index + needle.count <= characters.count {
-        guard Array(characters[index..<(index + needle.count)]) == needle else {
-            index += 1
-            continue
-        }
-        var cursor = index + needle.count
-        while cursor < characters.count, characters[cursor] == " " { cursor += 1 }
-        guard cursor < characters.count, let close = ["{": Character("}"), "(": Character(")")][characters[cursor]] else {
-            index = cursor
-            continue
-        }
-        let open = characters[cursor]
-        var depth = 0
-        var end = cursor
-        while end < characters.count {
-            if characters[end] == open { depth += 1 }
-            if characters[end] == close {
-                depth -= 1
-                if depth == 0 { break }
-            }
-            end += 1
-        }
-        let body = String(characters[cursor..<min(end + 1, characters.count)])
-        if copyMakers.contains(where: body.contains) { count += 1 }
-        index = end
-    }
-    return count
+/// Every line that reaches raw bytes through `withUnsafeBytes` or
+/// `withUnsafeMutableBytes`, on any receiver, trimmed. `SecretBytes` and
+/// `LeaseCapability` expose their bytes only through these, so this finds
+/// every copy regardless of how the closure builds it.
+private func byteAccesses(in text: String) -> [String] {
+    text.split(separator: "\n", omittingEmptySubsequences: false)
+        .filter { $0.contains("withUnsafeBytes") || $0.contains("withUnsafeMutableBytes") }
+        .map { $0.trimmingCharacters(in: .whitespaces) }
 }
 
 @Test(.timeLimit(.minutes(1)))
-func theByteCopyScanFlagsRetainedCopies() {
-    // Positive controls for the scan: each shape of a copied-out secret counts.
-    #expect(copyingByteAccesses(in: "let debugCopy = secret.withUnsafeBytes { Array($0) }") == 1)
-    #expect(copyingByteAccesses(in: "x = s.withUnsafeBytes(Array.init)") == 1)
-    #expect(copyingByteAccesses(in: "s.withUnsafeBytes { bytes in\n let d = Data(bytes)\n }") == 1)
-    #expect(copyingByteAccesses(in: "s.withUnsafeBytes { $0.elementsEqual(expected) }") == 0)
+func theByteAccessScanFlagsEveryCopyShape() {
+    // Positive controls: every shape of copying bytes out is a byte access,
+    // including the three a token scan missed.
+    let shapes = [
+        "let debugCopy = secret.withUnsafeBytes { Array($0) }",
+        "x = s.withUnsafeBytes(Array.init)",
+        "s.withUnsafeBytes { bytes in\n let d = Data(bytes)\n }",
+        "attempt.debugCopy = secret.withUnsafeBytes { $0.map { $0 } }",
+        "secret.withUnsafeBytes { copy.append(contentsOf: $0) }",
+        "secret.withUnsafeBytes { $0.copyBytes(to: buffer) }",
+        "let c = secret.withUnsafeBytes { Array<UInt8>($0) }",
+    ]
+    for shape in shapes {
+        #expect(byteAccesses(in: shape).count == 1, "\(shape)")
+    }
+    #expect(byteAccesses(in: "let label = descriptor.label").isEmpty)
 }
