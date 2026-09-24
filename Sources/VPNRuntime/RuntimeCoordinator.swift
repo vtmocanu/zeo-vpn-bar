@@ -155,17 +155,19 @@ public actor RuntimeCoordinator {
         try await requireManifestReady()
         if let entry = try await cleanupEntry(for: profileID) {
             await finish(entry, runtime: runtime(for: profileID))
-            return
         }
-        let intents = try await ledger().filter { $0.profileID == profileID }
+        let intents = try await unreferencedIntents().filter { $0.profileID == profileID }
+        guard !intents.isEmpty || runtimes[profileID] != nil else { return }
         _ = await runtime(for: profileID).recoverOrphanedIntents(intents)
         await dropIfIdle(profileID)
     }
 
     /// Startup resume: drives every cleanup entry (pending and retryable-failed
     /// steps; resuming from `cleanupEntries()`, never `pendingCleanups()`, so a
-    /// retryable failure is retried) and recovers every lease intent not owned
-    /// by a deletion step or an active attempt.
+    /// retryable failure is retried), then recovers every lease intent that no
+    /// remaining entry's `helperLeaseRecover` step references and no active
+    /// attempt owns. That includes a stray intent of a tombstoned profile that
+    /// its entry does not list.
     public func resumeCleanup() async throws {
         try await requireManifestReady()
         let entries: [CleanupEntry]
@@ -178,8 +180,7 @@ public actor RuntimeCoordinator {
             await finish(entry, runtime: runtime(for: entry.profileID))
         }
 
-        let tombstoned = Set(try await profileStore.cleanupEntries().map(\.profileID))
-        let orphans = try await ledger().filter { !tombstoned.contains($0.profileID) }
+        let orphans = try await unreferencedIntents()
         var seen: [ProfileID] = []
         for intent in orphans where !seen.contains(intent.profileID) {
             seen.append(intent.profileID)
@@ -231,6 +232,25 @@ public actor RuntimeCoordinator {
         } catch {
             throw Self.mapStore(error)
         }
+    }
+
+    /// Ledger intents not referenced by a remaining entry's recover step (those
+    /// are owned by the step). Active-attempt ownership is checked by the
+    /// profile's runtime.
+    private func unreferencedIntents() async throws -> [LeaseIntent] {
+        let entries: [CleanupEntry]
+        do {
+            entries = try await profileStore.cleanupEntries()
+        } catch {
+            throw Self.mapStore(error)
+        }
+        var referenced: Set<OperationReference> = []
+        for entry in entries {
+            for step in entry.steps {
+                if case .helperLeaseRecover(let operation, _) = step { referenced.insert(operation) }
+            }
+        }
+        return try await ledger().filter { !referenced.contains($0.operation) }
     }
 
     private func ledger() async throws -> [LeaseIntent] {

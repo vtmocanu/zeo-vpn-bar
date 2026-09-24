@@ -124,6 +124,29 @@ func restartResumesARetryableFailedStep() async throws {
     #expect(try await next.profileStore.cleanupEntries().isEmpty)
 }
 
+/// W9: an intent of a tombstoned profile that its entry's steps do not list
+/// is recovered at startup rather than skipped by both paths.
+@Test
+func restartRecoversAStrayIntentOfATombstonedProfile() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let stray = OperationID()
+    try await h.profileStore.recordLeaseIntent(
+        profileID: a.id,
+        operation: try #require(OperationReference(rawValue: stray.rawValue))
+    )
+    try await h.profileStore.deleteProfile(id: a.id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+    // Keep the entry alive across the resume so the profile stays tombstoned.
+    h.backend.setDeleteFailure(-25308)
+
+    let next = try await h.restarted()
+    try await next.coordinator.resumeCleanup()
+    #expect(next.helper.calls.contains(.recover(a.id, stray)))
+    #expect(try await next.profileStore.leaseIntents().isEmpty)
+    #expect(try await next.profileStore.cleanupEntries().count == 1)
+}
+
 @Test
 func restartFinishesAnEntryWhoseStepsAllCompleted() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
