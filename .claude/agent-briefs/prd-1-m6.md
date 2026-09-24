@@ -12,8 +12,8 @@
 - reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded.
 - auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed.
 - fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports).
-- coder-m6: not spawned (spawns at the freeze commit)
-- tester-m6: not spawned (after the coder's contracts commit)
+- coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2).
+- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 tasks at `48d132e`.
 - documenter: closed — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
 
 ## Scope (HARD boundary, frozen)
@@ -193,4 +193,13 @@ Deps-only edit, nothing else:
 
 ## Amendments
 
-(none yet)
+### A1 (2026-09-24, after contracts commit `a81f7a1`)
+- coder-m6 refinements ACCEPTED as within the frozen design: (1) `HelperDenial = .helper(HelperFailure) | .leaseIntentNotRecorded` for the D5.3 record-write failure; (2) `connect(profileID:promptingFor:)` so the Replace journey can prompt instead of reloading a rejected saved credential; (3) `HelperLeaseService` methods named `leaseCreate` / `leaseRemove` / `leaseRecover` so `PrivilegedHelperClient` conforms without return-type overloading.
+- coder-m6 gap (4), OPEN for the review wave, not a coder action: the D7.6 `upsert` tombstone guard reads the in-memory manifest, so while the manifest is in recovery tombstones are unknown and unenforced. Blocking `upsert` in that state would change existing behaviour (needs the user).
+- **Tester lane:** tester-m6 works in its OWN worktree `../zeo-vpn-bar-m6-tester` on branch `feature/prd-1-m6-tester` (from `a81f7a1`) and writes ONLY under `Tests/VPNRuntimeTests/Acceptance/**`. coder-m6 must not create or edit anything under that path. The lead merges the tester branch after the coder's implementation lands.
+
+### A2 (2026-09-24, after implementation commit `48d132e`)
+- Implementation tip `48d132e` (coder-m6: 307 tests, all gates green; folds F1, F2, F4–F7 bind).
+- **OPEN: T3 deletion-gate control does not bind.** coder-m6: "F3 T3 (remove the deletion gate): stays GREEN … The gate is the only guard in one small window: a connect that lands between teardown finishing and the deleteProfile write. I found no deterministic way to force that window with the current fakes." Lead's read: the gate is implemented but untested; either a test construction that forces the window exists (tester-m6 to try; e.g. park the `deleteProfile` manifest write or the catalog write), or the gate is redundant and should be justified or removed. Resolve before merge.
+- **tester-m6 tasks at `48d132e`:** (1) merge `48d132e` into `feature/prd-1-m6-tester` in its own worktree and run the full `swift test`; classify every acceptance failure as implementation defect vs. test defect, reading each failing line; (2) attempt a deterministic T3 construction (above) and report whether the gate fold turns it red; (3) the T1 blind-spot mutation it proposed (remove the attempt check, confirm T1 reds) in a detached throwaway worktree.
+- coder-m6 settled-in-design points (report of `48d132e`) are recorded there; the review wave checks them against D1–D12.
