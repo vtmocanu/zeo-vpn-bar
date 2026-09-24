@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3 and M6 complete; M4 and M5 implementation-complete, live daemon lane blocked)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4 and M5 implementation-complete, live daemon lane blocked)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -163,8 +163,8 @@ A test-only engine starts two profiles concurrently. Each advances through its o
 | `CredentialStore` | `CredentialStore` | `Sources/CredentialStore/**` | `VPNCore` | M3 |
 | `HelperClient` | `HelperClient` | `Sources/HelperClient/**` | `VPNCore`, `PrivilegedIPC`, `PrivilegedIPCCodec` | M4 |
 | `ZeoVPNHelperCore` | `ZeoVPNHelperCore` | `Sources/ZeoVPNHelper/**` | `VPNCore`, `PrivilegedIPC`, `PrivilegedIPCCodec` | M4 and M5 sequentially |
-| `VPNRuntime` | `VPNRuntime` | `Sources/VPNRuntime/**` | `VPNCore`, `ProfileStore`, `CredentialStore`, `HelperClient` | M6 |
-| `ZeoVPNBarUI` | `ZeoVPNBarUI` | `Sources/ZeoVPNBar/**` | `VPNCore`, `ProfileStore`, `CredentialStore`, `VPNRuntime` | M7 |
+| `VPNRuntime` | `VPNRuntime` | `Sources/VPNRuntime/**` | `VPNCore`, `PrivilegedIPC`, `ProfileStore`, `CredentialStore`, `HelperClient` | M6 |
+| `ZeoVPNBarUI` | `ZeoVPNBarUI` | `Sources/ZeoVPNBar/**` | `VPNCore`, `PrivilegedIPC`, `ProfileStore`, `CredentialStore`, `HelperClient`, `VPNRuntime` | M7 |
 
 Create one matching test target and directory per package target under `Tests/<TargetName>Tests/**` in M1. Empty later-milestone targets contain only a documented placeholder so M2-M7 never need to edit `Package.swift`.
 
@@ -405,8 +405,8 @@ M2, M3, and M4 can run concurrently because M1 creates their exact target bounda
 |---|---|---|---|---|
 | M5 | [!] Implement profile-scoped helper leases, journal, recovery, and safe unregister (CI lease, journal, recovery, and unregister-gate implementation complete 2026-09-24; completion blocked on the live daemon lane per "Required live daemon integration") | M4 | `Sources/ZeoVPNHelper/**`, lease-specific helper-client files, helper lease tests | Create/query/remove tuple and capability checks, traversal rejection, active and stale recovery, cross-profile isolation, helper restart, and unregister success/refusal cases pass; signed local lease run is recorded |
 | M6 | [x] Add profile-scoped runtime coordination with a test-only fake engine (complete 2026-09-24; scope widened by user decision to the ProfileStore lease-intent ledger and dependency-only `Package.swift` edits, see the 2026-09-24 decision log) | M2, M3, M5 | `Sources/VPNRuntime/**`, `Tests/VPNRuntimeTests/**`, ledger parts of `Sources/ProfileStore/**` and `Tests/ProfileStoreTests/**`, `Package.swift` dependency lines | Two fake profiles run concurrently; attempt IDs reject stale events; runtime advances ProfileStore cleanup manifests from CredentialStore and helper outcomes; locked credential, persistence warning, deletion, independent failure, and cleanup cases pass |
-| M7 | [ ] Add foundation profile and helper-status UI plus development credential harness | M2, M3, M4, M6 | `Sources/ZeoVPNBar/**`, focused UI tests | Profile CRUD, endpoint validation, corrupt-store recovery, helper denial/version states, and cleanup status are testable; credential fields exist only for adapter-declared slots; production UI does not imply a real backend exists |
-| M8 | [ ] Complete security and integration verification | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow | Credential and lease-capability sentinels are absent from copyable adapters, profile files, journals, logs, errors, envelopes, explicit diagnostics, and process arguments; move-only wrappers expose only constant `redactedSummary` and no standard diagnostic conformance; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI, Apple Development fixture, or notarized live daemon lane |
+| M7 | [x] Add foundation profile and helper-status UI plus development credential harness (complete 2026-09-24; scope widened by user decision to the `Package.swift` dependency lines, ProfileStore manifest quarantine and failed-unlink reporting, VPNRuntime retry including permanent failures, and VPNCore separator rejection, see the 2026-09-24 decision log; Manual UX checks remain for M9) | M2, M3, M4, M6 | `Sources/ZeoVPNBar/**`, focused UI tests | Profile CRUD, endpoint validation, corrupt-store recovery, helper denial/version states, and cleanup status are testable; credential fields exist only for adapter-declared slots; production UI does not imply a real backend exists |
+| M8 | [ ] Complete security and integration verification, plus helper quiesce, retry-capped `beginUnregister`, `cancelUnregister`, and gated unregister (moved from M7 by the 2026-09-24 decision) | M6, M7 | security and integration tests, bundle-verification scripts, CI workflow, helper unregister orchestration | Credential and lease-capability sentinels are absent from copyable adapters, profile files, journals, logs, errors, envelopes, explicit diagnostics, and process arguments; move-only wrappers expose only constant `redactedSummary` and no standard diagnostic conformance; malformed-client, lease-isolation, app/helper skew, crash recovery, and cleanup controls pass in their declared CI, Apple Development fixture, or notarized live daemon lane |
 | M9 | [ ] Complete documentation and foundation completion gate | M8 | `README.md`, `docs/**`, `CONTRIBUTING.md`, build documentation | Canonical local build is reproducible; required CI and signed local integration checklists are distinct and complete; docs describe only implemented behavior; eventual-public hygiene scan passes without private deployment data |
 
 ### Phase 3: Cross-repository work
