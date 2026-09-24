@@ -117,7 +117,7 @@ extension AppModel {
 
     /// Submits a prompted secret for the profile's current attempt. The secret
     /// is moved into the returned task; with no matching prompt it is dropped
-    /// unread and nil is returned.
+    /// unread, a message says so, and nil is returned.
     @discardableResult
     func submitCredential(
         profileID: ProfileID,
@@ -128,6 +128,8 @@ extension AppModel {
         guard case .waitingForAuthentication(let attemptID, .credentials(let slots))? = runtimeStates[profileID],
               slots.contains(slotID)
         else {
+            _ = consume secret
+            profileMessages[profileID] = .promptNoLongerActive
             return nil
         }
         let handoff = SecretHandoff(secret)
@@ -161,6 +163,11 @@ extension AppModel {
         } catch {
             profileMessages[profileID] = .unexpected
         }
+    }
+
+    /// Reports an entry refused by ``SecretEntry/take(_:)``.
+    func secretTooLong(_ profileID: ProfileID) {
+        profileMessages[profileID] = .secretTooLong
     }
 
     // MARK: Keychain access and persistence

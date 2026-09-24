@@ -223,6 +223,14 @@ extension AppModel {
         }
     }
 
+    /// A live profile's unreleased lease. Retry cleanup is offered whether or
+    /// not the failure is retryable: the plain retry re-runs lease recovery
+    /// for a live profile. Retry anyway applies only to pending deletions.
+    func leaseReleaseCleanup(_ id: ProfileID) -> CleanupSummary? {
+        guard case .cleanupPending(let summary)? = runtimeStates[id], summary.scope == .leaseRelease else { return nil }
+        return summary
+    }
+
     /// True only when the cleanup records were read and neither they nor the
     /// catalog list the profile.
     private func isConfirmedGone(_ id: ProfileID) -> Bool {

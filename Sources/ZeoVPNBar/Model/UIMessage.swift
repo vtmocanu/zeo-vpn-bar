@@ -10,6 +10,9 @@ enum UIMessage: Equatable, Sendable {
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
     case helperRegistrationFailed
+    /// A secret was submitted for a prompt that is no longer showing.
+    case promptNoLongerActive
+    case secretTooLong
     case profileEditingBlocked(ProfileEditingBlock)
     case unexpected
 
@@ -19,6 +22,8 @@ enum UIMessage: Equatable, Sendable {
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
+        case .promptNoLongerActive: return "That credential request has ended. Nothing was sent."
+        case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .profileEditingBlocked(let block): return block.text
         case .unexpected: return "The action failed unexpectedly."
         }

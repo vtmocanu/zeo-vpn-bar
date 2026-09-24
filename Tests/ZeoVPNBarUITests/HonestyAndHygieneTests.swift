@@ -210,7 +210,10 @@ struct HonestyAndHygieneTests {
         for (slot, text, remember) in sentinels {
             #expect(await h.awaitState(a.id) { $0.promptedSlots.first == slot })
             var entry = text
-            let secret = SecretEntry.take(&entry)
+            guard let secret = SecretEntry.take(&entry) else {
+                Issue.record("entry refused")
+                return
+            }
             await h.model.submitCredential(profileID: a.id, slotID: slot, secret: secret, remember: remember)?.value
         }
         let attemptID = try #require(h.state(a.id)?.attemptID)

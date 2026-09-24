@@ -14,6 +14,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     private let policy: CredentialPersistencePolicy
     private let lock = NSLock()
     private var sessionsByAttempt: [AttemptID: FakeEngineSession] = [:]
+    private var expected: [ProfileID: [CredentialSlotID: [UInt8]]] = [:]
 
     init(backend: VPNBackend = .openConnect, policy: CredentialPersistencePolicy = .allowed) {
         self.backend = backend
@@ -28,9 +29,17 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         ]
     }
 
+    /// The bytes a later session should receive for this (profile, slot).
+    func expect(_ text: String, profileID: ProfileID, slot: CredentialSlotID) {
+        lock.withLock { expected[profileID, default: [:]][slot] = Array(text.utf8) }
+    }
+
     func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
-        let session = FakeEngineSession(attemptID: attemptID)
-        lock.withLock { sessionsByAttempt[attemptID] = session }
+        let session = lock.withLock {
+            let made = FakeEngineSession(attemptID: attemptID, expected: expected[profile.id] ?? [:])
+            sessionsByAttempt[attemptID] = made
+            return made
+        }
         return session
     }
 
@@ -59,12 +68,21 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     let events: AsyncStream<EngineEvent>
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let lock = NSLock()
+    private let expected: [CredentialSlotID: [UInt8]]
     private var receivedSlots: Set<CredentialSlotID> = []
+    private var matched: [CredentialSlotID: Bool] = [:]
     private var stops = 0
 
-    init(attemptID: AttemptID) {
+    init(attemptID: AttemptID, expected: [CredentialSlotID: [UInt8]]) {
         self.attemptID = attemptID
+        self.expected = expected
         (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
+    }
+
+    /// Per expected slot, whether the received bytes equalled the expected
+    /// ones. Compared inside the borrow; no copy of a secret is kept.
+    var matches: [CredentialSlotID: Bool] {
+        lock.withLock { matched }
     }
 
     /// The slots that held a value when the engine started.
@@ -82,7 +100,16 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
 
     func start(credentials: borrowing AttemptCredentials) async {
         let slots = credentials.slots
-        lock.withLock { receivedSlots = slots }
+        var results: [CredentialSlotID: Bool] = [:]
+        for (slot, bytes) in expected {
+            results[slot] = credentials.withSecret(slot) { secret in
+                secret.withUnsafeBytes { $0.elementsEqual(bytes) }
+            } ?? false
+        }
+        lock.withLock {
+            receivedSlots = slots
+            matched = results
+        }
     }
 
     func stop() async {

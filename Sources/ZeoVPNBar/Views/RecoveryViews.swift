@@ -13,9 +13,13 @@ struct RecoveryView: View {
             if let version = model.newerStoreVersion {
                 Text(verbatim: "Your profiles were saved by a newer version of Zeo VPN Bar (format \(version)). Update the app to use them. The file has not been changed.")
             } else {
-                Text("Profile storage could not be read. The file has not been changed, and profiles cannot be edited until it is recovered.")
+                Text("Profile storage could not be read. The file has not been changed, and profiles cannot be edited meanwhile.")
                 Text(verbatim: UIText.recoveryReason(report.reason))
                     .foregroundStyle(.secondary)
+                if !report.backupAvailable {
+                    Text("No valid backup is available to restore. Export a diagnostic to get help.")
+                        .foregroundStyle(.secondary)
+                }
             }
             if model.manifestInRecovery {
                 CleanupRecordsBanner(model: model)

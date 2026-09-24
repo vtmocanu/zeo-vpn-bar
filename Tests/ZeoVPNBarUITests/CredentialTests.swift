@@ -15,7 +15,10 @@ struct CredentialTests {
     private static func submit(_ h: UIHarness, _ id: ProfileID, _ slot: CredentialSlotID, _ text: String, remember: Bool) async {
         #expect(await h.awaitState(id) { $0.promptedSlots.first == slot })
         var entry = text
-        let secret = SecretEntry.take(&entry)
+        guard let secret = SecretEntry.take(&entry) else {
+            Issue.record("entry refused")
+            return
+        }
         let task = h.model.submitCredential(profileID: id, slotID: slot, secret: secret, remember: remember)
         #expect(task != nil)
         await task?.value
@@ -149,6 +152,25 @@ struct CredentialTests {
         #expect(h.model.remembersByDefault(a.id, slot))
         let certificate = try #require(h.model.credentialSlots[a.id]?.first { $0.id == FakeEngineAdapter.certificatePassphrase })
         #expect(!h.model.remembersByDefault(a.id, certificate))
+    }
+
+    @Test("Forget during an attempt withdraws a staged Remember: sign-in then saves nothing")
+    func forgetWithdrawsStagedCandidate() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        await h.model.connect(a.id)
+        await Self.submit(h, a.id, Self.login, UIFixtures.loginSentinel, remember: true)
+        await h.model.refreshCredentialStates(a.id)
+        #expect(h.model.slotDisplay(a.id, Self.login) == .state(.pendingReplacement))
+
+        await h.model.forget(a.id, Self.login)
+        await Self.submit(h, a.id, FakeEngineAdapter.certificatePassphrase, UIFixtures.certificateSentinel, remember: false)
+        await Self.submit(h, a.id, FakeEngineAdapter.privateKeyPassphrase, UIFixtures.passphraseSentinel, remember: false)
+        _ = try await Self.connectAndAuthenticate(h, a.id)
+        #expect(await h.awaitState(a.id) { $0.isConnected })
+
+        #expect(h.model.slotDisplay(a.id, Self.login) == .state(.absent))
+        #expect(h.backend.itemCount == 0)
     }
 
     @Test("Forget shows gone only when confirmed; a failure stays visible with its status and can be retried")

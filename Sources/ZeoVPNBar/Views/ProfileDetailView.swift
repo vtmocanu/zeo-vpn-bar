@@ -119,7 +119,7 @@ struct LeaseCleanupSection: View {
     let state: ProfileRuntimeState
 
     var body: some View {
-        if case .cleanupPending(let summary) = state, summary.scope == .leaseRelease {
+        if let summary = model.leaseReleaseCleanup(profileID) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("The helper lease of the last connection was not released.")
                 ForEach(Array(summary.failures.enumerated()), id: \.offset) { _, failure in
@@ -205,14 +205,14 @@ struct SecretSlotEntryView: View {
             SecureField(text: $entry) {
                 Text(verbatim: DisplayText.sanitize(slot.label))
             }
-            .onChange(of: entry) {
-                SecretEntry.enforceLimit(&entry)
-            }
             if slot.persistencePolicy == .allowed {
                 Toggle("Remember", isOn: $remember)
             }
             Button("Submit") {
-                let secret = SecretEntry.take(&entry)
+                guard let secret = SecretEntry.take(&entry) else {
+                    model.secretTooLong(profileID)
+                    return
+                }
                 model.submitCredential(
                     profileID: profileID,
                     slotID: slot.id,

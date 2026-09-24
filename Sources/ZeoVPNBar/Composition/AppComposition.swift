@@ -42,11 +42,10 @@ enum AppComposition {
 
     private static func transport() -> any PrivilegedIPCTransport {
         #if ZEOVPN_LIVE_XPC
-        if let requirement = try? ClientPeerTrust.authorizedHelperRequirement() {
-            return LiveXPCTransport(helperRequirement: requirement)
-        }
-        #endif
+        return LazyLiveTransport()
+        #else
         return UnavailableHelperTransport()
+        #endif
     }
 
     private static func statusSource(client: PrivilegedHelperClient?) -> any HelperStatusSource {
@@ -66,6 +65,34 @@ struct UnavailableHelperTransport: PrivilegedIPCTransport {
         throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
     }
 }
+
+#if ZEOVPN_LIVE_XPC
+/// Opens the live connection on the first send, so building the graph opens
+/// nothing. Without a valid helper requirement every send fails as a missing
+/// helper.
+final class LazyLiveTransport: PrivilegedIPCTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var resolved: (any PrivilegedIPCTransport)?
+
+    func send(_ request: Data) async throws -> Data {
+        try await transport().send(request)
+    }
+
+    private func transport() -> any PrivilegedIPCTransport {
+        lock.withLock {
+            if let resolved { return resolved }
+            let made: any PrivilegedIPCTransport
+            if let requirement = try? ClientPeerTrust.authorizedHelperRequirement() {
+                made = LiveXPCTransport(helperRequirement: requirement)
+            } else {
+                made = UnavailableHelperTransport()
+            }
+            resolved = made
+            return made
+        }
+    }
+}
+#endif
 
 /// Used only if the helper client cannot be constructed: every lease call
 /// fails as unavailable.

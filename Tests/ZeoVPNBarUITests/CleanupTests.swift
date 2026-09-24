@@ -127,4 +127,35 @@ struct CleanupTests {
         #expect(await h.awaitState(a.id) { $0 == .disconnected })
         #expect(try await h.model.profileStore.leaseIntents().isEmpty)
     }
+
+    @Test("a non-retryable unreleased lease still offers Retry cleanup, which re-runs recovery; Retry anyway does not apply")
+    func nonRetryableLeaseReleaseOffersRetry() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        for slot in FakeEngineAdapter.allSlots {
+            try await h.saveCredential(UIFixtures.loginSentinel, profileID: a.id, slot: slot)
+        }
+        await h.model.connect(a.id)
+        #expect(await h.awaitState(a.id) { if case .connecting = $0 { return true } else { return false } })
+        let attemptID = try #require(h.state(a.id)?.attemptID)
+        #expect(await eventually { h.engine.session(attemptID) != nil })
+        h.engine.send(.authenticated, to: attemptID)
+        h.engine.send(.connected, to: attemptID)
+        #expect(await h.awaitState(a.id) { $0.isConnected })
+
+        h.helper.replyToRemove(.failed(.protocolError(.conflict)))
+        await h.model.disconnect(a.id)
+        #expect(await eventually { h.model.leaseReleaseCleanup(a.id)?.retryable == false })
+
+        // Retry anyway is only for pending deletions: refused here.
+        let before = h.helper.calls.count
+        await h.model.retryCleanup(a.id, includingPermanentFailures: true)
+        #expect(h.helper.calls.count == before)
+
+        await h.model.retryCleanup(a.id)
+        #expect(h.helper.calls.count == before + 1)
+        #expect(h.helper.calls.last.map { if case .recover(a.id, _) = $0 { return true } else { return false } } == true)
+        #expect(await h.awaitState(a.id) { $0 == .disconnected })
+        #expect(h.model.leaseReleaseCleanup(a.id) == nil)
+    }
 }
