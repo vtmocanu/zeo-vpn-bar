@@ -178,8 +178,20 @@ func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
 
 /// W7: two concurrent remembered submits for one slot must not leave the
 /// attempt with no candidate; exactly one submitted value is committed.
+///
+/// Probabilistic control: whether the second submit reaches its staging await
+/// before the first resumes depends on scheduling, so one iteration catches a
+/// regression most but not all of the time (reviewer: red 19 of 20 folded).
+/// It repeats the race to make a miss unlikely; the acceptance suite's race
+/// test is the binding control.
 @Test(.timeLimit(.minutes(1)))
 func concurrentRememberedSubmitsForOneSlotStillCommitAValue() async throws {
+    for _ in 0..<20 {
+        try await rememberedSubmitRace()
+    }
+}
+
+private func rememberedSubmitRace() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
     let attempt = try await h.coordinator.connect(profileID: a.id)
