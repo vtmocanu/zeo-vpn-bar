@@ -10,10 +10,9 @@ import PrivilegedIPCCodec
 /// envelope, including unknown operations and payload errors, becomes a bounded
 /// response envelope with a nil `NSError`.
 ///
-/// Only `negotiate` and `health` are serviced natively in M4. Lease and
-/// lifecycle operations are recognized (so they are never `unknownOperation`),
-/// gated on negotiation and protocol version, then routed to the M5 coordinator
-/// seam.
+/// Only `negotiate` and `health` are serviced natively. Lease and lifecycle
+/// operations are recognized (so they are never `unknownOperation`), gated on
+/// negotiation and protocol version, then routed to the coordinator seam.
 public final class HelperRequestRouter: @unchecked Sendable {
     private let helperVersions: SupportedProtocolVersions
     private let healthProvider: HelperHealthProviding
@@ -138,7 +137,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
         guard let coordinator else {
-            // M4 ships no lease coordinator; lease behaviour is M5.
+            // A router built without a coordinator cannot service leases.
             return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
         }
         let body = coordinator.handle(

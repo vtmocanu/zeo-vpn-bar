@@ -1,0 +1,210 @@
+import Darwin
+import Foundation
+import PrivilegedIPC
+
+/// The helper's on-disk lease state beneath one compiled-in root.
+///
+/// The root is opened once with `O_NOFOLLOW_ANY` and every later operation is
+/// relative to the kept descriptors, so a path string is resolved exactly once.
+/// Opening verifies ownership and permissions of the root and `leases/` and
+/// never repairs them: a pre-existing entry with the wrong owner or mode fails
+/// closed. Missing directories are created owner-only.
+final class LeaseStore {
+    static let journalName = "journal.json"
+    static let journalTemporaryName = "journal.json.tmp"
+    static let leasesDirectoryName = "leases"
+    static let directoryMode: mode_t = 0o700
+    static let fileMode: mode_t = 0o600
+
+    enum OpenError: Error, Equatable {
+        case unverifiableRoot
+        case unverifiableLeasesDirectory
+    }
+
+    /// The result of reading `journal.json`.
+    enum JournalRead: Equatable {
+        case missing
+        case bytes(Data)
+        case oversized
+        case notRegularFile
+    }
+
+    /// What the ownership check found for a lease directory.
+    enum DirectoryState: Equatable {
+        case owned
+        case absent
+        case foreign
+    }
+
+    let fileSystem: LeaseFileSystem
+    let expectedOwnerUID: uid_t
+    private let rootFD: Int32
+    private let leasesFD: Int32
+
+    private init(fileSystem: LeaseFileSystem, expectedOwnerUID: uid_t, rootFD: Int32, leasesFD: Int32) {
+        self.fileSystem = fileSystem
+        self.expectedOwnerUID = expectedOwnerUID
+        self.rootFD = rootFD
+        self.leasesFD = leasesFD
+    }
+
+    deinit {
+        fileSystem.close(leasesFD)
+        fileSystem.close(rootFD)
+    }
+
+    /// Opens, creating if missing, and verifies the root and `leases/`.
+    static func open(root: String, expectedOwnerUID: uid_t, fileSystem: LeaseFileSystem) throws -> LeaseStore {
+        let rootFD = try openRoot(root, fileSystem: fileSystem)
+        guard isPrivateDirectory(try? fileSystem.status(of: rootFD), owner: expectedOwnerUID) else {
+            fileSystem.close(rootFD)
+            throw OpenError.unverifiableRoot
+        }
+        let leasesFD: Int32
+        do {
+            leasesFD = try openLeases(in: rootFD, fileSystem: fileSystem)
+        } catch {
+            fileSystem.close(rootFD)
+            throw OpenError.unverifiableLeasesDirectory
+        }
+        guard isPrivateDirectory(try? fileSystem.status(of: leasesFD), owner: expectedOwnerUID) else {
+            fileSystem.close(leasesFD)
+            fileSystem.close(rootFD)
+            throw OpenError.unverifiableLeasesDirectory
+        }
+        return LeaseStore(fileSystem: fileSystem, expectedOwnerUID: expectedOwnerUID, rootFD: rootFD, leasesFD: leasesFD)
+    }
+
+    private static func openRoot(_ root: String, fileSystem: LeaseFileSystem) throws -> Int32 {
+        do {
+            return try fileSystem.openRoot(path: root)
+        } catch let error as LeaseFileSystemError where error.code == ENOENT {
+            // Create only the final component; its parent must already exist and
+            // is itself opened without following any symlink.
+            let url = URL(fileURLWithPath: root)
+            let name = url.lastPathComponent
+            let parent = url.deletingLastPathComponent().path
+            guard !name.isEmpty, name != "/", let parentFD = try? fileSystem.openRoot(path: parent) else {
+                throw OpenError.unverifiableRoot
+            }
+            defer { fileSystem.close(parentFD) }
+            do {
+                try fileSystem.makeDirectory(in: parentFD, name: name, mode: directoryMode)
+            } catch let error as LeaseFileSystemError where error.code == EEXIST {
+                // Lost a race with another creator; verification below decides.
+            } catch {
+                throw OpenError.unverifiableRoot
+            }
+            guard let rootFD = try? fileSystem.openRoot(path: root) else {
+                throw OpenError.unverifiableRoot
+            }
+            return rootFD
+        } catch {
+            throw OpenError.unverifiableRoot
+        }
+    }
+
+    private static func openLeases(in rootFD: Int32, fileSystem: LeaseFileSystem) throws -> Int32 {
+        if try fileSystem.status(in: rootFD, name: leasesDirectoryName) == nil {
+            do {
+                try fileSystem.makeDirectory(in: rootFD, name: leasesDirectoryName, mode: directoryMode)
+            } catch let error as LeaseFileSystemError where error.code == EEXIST {
+                // Verified below.
+            }
+        }
+        return try fileSystem.openDirectory(in: rootFD, name: leasesDirectoryName)
+    }
+
+    private static func isPrivateDirectory(_ status: LeaseFileStatus?, owner: uid_t) -> Bool {
+        guard let status else { return false }
+        return status.isDirectory && status.ownerUID == owner && status.permissions & 0o077 == 0
+    }
+
+    // MARK: Journal
+
+    /// Reads the journal with a bounded loop that counts the bytes actually
+    /// read, never trusting the reported size.
+    func readJournal() throws -> JournalRead {
+        guard let fd = try fileSystem.openFileForReading(in: rootFD, name: Self.journalName) else {
+            return .missing
+        }
+        defer { fileSystem.close(fd) }
+        guard try fileSystem.status(of: fd).isRegularFile else { return .notRegularFile }
+
+        let limit = LeaseJournalSnapshot.maximumByteCount
+        var collected = Data()
+        var chunk = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = try chunk.withUnsafeMutableBytes { try fileSystem.read(fd, into: $0) }
+            if count == 0 { break }
+            collected.append(contentsOf: chunk[0..<count])
+            if collected.count > limit { return .oversized }
+        }
+        return .bytes(collected)
+    }
+
+    /// Replaces the journal atomically: exclusive temp file, full sync, rename,
+    /// then sync the root directory so the rename is durable.
+    func writeJournal(_ data: Data) throws {
+        removeStaleTemporaryJournal()
+        let fd = try fileSystem.createFile(in: rootFD, name: Self.journalTemporaryName, mode: Self.fileMode)
+        do {
+            try data.withUnsafeBytes { try fileSystem.write(fd, bytes: $0) }
+            try fileSystem.synchronize(fd)
+        } catch {
+            fileSystem.close(fd)
+            try? fileSystem.removeFile(in: rootFD, name: Self.journalTemporaryName)
+            throw error
+        }
+        fileSystem.close(fd)
+        do {
+            try fileSystem.rename(in: rootFD, from: Self.journalTemporaryName, to: Self.journalName)
+        } catch {
+            try? fileSystem.removeFile(in: rootFD, name: Self.journalTemporaryName)
+            throw error
+        }
+        try fileSystem.synchronize(rootFD)
+    }
+
+    /// Deletes a temp journal left by an interrupted write. Its absence is fine.
+    func removeStaleTemporaryJournal() {
+        try? fileSystem.removeFile(in: rootFD, name: Self.journalTemporaryName)
+    }
+
+    // MARK: Lease directories
+
+    func makeLeaseDirectory(_ leaseID: LeaseID) throws {
+        try fileSystem.makeDirectory(in: leasesFD, name: leaseID.rawValue, mode: Self.directoryMode)
+    }
+
+    /// Ownership check: a real directory, owned by the expected UID, mode exactly
+    /// 0700. The name comes from a parsed `LeaseID`, so it cannot traverse.
+    func directoryState(_ leaseID: LeaseID) throws -> DirectoryState {
+        guard let status = try fileSystem.status(in: leasesFD, name: leaseID.rawValue) else {
+            return .absent
+        }
+        guard status.isDirectory,
+              status.ownerUID == expectedOwnerUID,
+              status.permissions == Self.directoryMode
+        else {
+            return .foreign
+        }
+        return .owned
+    }
+
+    /// Non-recursive removal; a non-empty directory fails.
+    func removeLeaseDirectory(_ leaseID: LeaseID) throws {
+        try fileSystem.removeDirectory(in: leasesFD, name: leaseID.rawValue)
+    }
+
+    /// Entries of `leases/` whose names parse as canonical lease IDs, sorted.
+    func leaseDirectoryEntries() throws -> [LeaseID] {
+        try fileSystem.entries(in: leasesFD)
+            .compactMap(LeaseID.init(rawValue:))
+            .sorted { $0.rawValue < $1.rawValue }
+    }
+
+    func hasLeaseDirectoryEntries() throws -> Bool {
+        try !fileSystem.entries(in: leasesFD).isEmpty
+    }
+}

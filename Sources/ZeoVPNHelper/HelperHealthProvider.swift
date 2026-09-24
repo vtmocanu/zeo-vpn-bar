@@ -10,9 +10,7 @@ public protocol HelperHealthProviding: Sendable {
     func currentHealth() -> HealthResult
 }
 
-/// The foundation build string reported by `health`. The foundation helper owns
-/// no leases, so a freshly constructed router reports zero active leases and an
-/// active mode.
+/// The build string reported by `health`.
 public enum HelperBuildMetadata {
     public static let buildVersionString = "0.0.1+foundation"
 
@@ -22,8 +20,9 @@ public enum HelperBuildMetadata {
     }
 }
 
-/// The default provider for the foundation helper: active mode, compiled-in
-/// build version, and no active leases (lease ownership arrives in M5).
+/// The default provider for a router built without a lease coordinator: active
+/// mode, compiled-in build version, and no leases. The live helper reports
+/// health from its shared `LeaseCoordinator` instead.
 public struct FoundationHealthProvider: HelperHealthProviding {
     public init() {}
 

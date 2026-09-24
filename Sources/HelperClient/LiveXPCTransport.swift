@@ -22,8 +22,31 @@ public enum HelperRegistration {
         try service().register()
     }
 
-    public static func unregister() throws {
-        try service().unregister()
+    /// Unregisters the bundled launch daemon, but only with the helper's proof
+    /// that cleanup finished: a `.complete` begin-unregister result and a later
+    /// health reply showing quiescing mode with zero leases. An already
+    /// unregistered job counts as success.
+    public static func unregister(after result: BeginUnregisterResult, health: HealthResult) throws {
+        try HelperUnregistration.requirePermission(result: result, health: health)
+        do {
+            try service().unregister()
+        } catch let error as NSError where HelperUnregistration.isAlreadyUnregistered(
+            error,
+            jobNotFoundDomains: jobNotFoundDomains,
+            jobNotFoundCode: Int(kSMErrorJobNotFound)
+        ) {
+            return
+        }
+    }
+
+    // The SDK exports the SMAppService error domain from macOS 15. On macOS 14
+    // no domain is recognized, so an already-unregistered job surfaces as an
+    // error rather than being assumed away.
+    private static var jobNotFoundDomains: Set<String> {
+        if #available(macOS 15.0, *) {
+            return [SMAppServiceErrorDomain]
+        }
+        return []
     }
 
     public static var status: SMAppService.Status {
