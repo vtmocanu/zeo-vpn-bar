@@ -1,0 +1,212 @@
+import CredentialStore
+import Foundation
+import PrivilegedIPC
+import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+// Neutral example names and hosts only: no real hosts, orgs, or secrets.
+enum UIFixtures {
+    static let nameA = "Profile A"
+    static let nameB = "Profile B"
+
+    /// Distinct sentinels so a leak of any one is visible.
+    static let loginSentinel = "sentinel-login-4f1d"
+    static let certificateSentinel = "sentinel-certificate-8b27"
+    static let passphraseSentinel = "sentinel-passphrase-c3e9"
+
+    static func profile(_ name: String, backend: VPNBackend = .openConnect) throws -> VPNProfile {
+        try VPNProfile(displayName: name, backend: backend, endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)])
+    }
+
+    static func makeBase() -> URL {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeovpnbar-ui-tests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
+
+    static func storeDirectory(_ base: URL) -> URL {
+        base.appendingPathComponent("ProfileStore", isDirectory: true)
+    }
+}
+
+/// A helper status source that returns a fixed observation and counts actions.
+final class FixedHelperStatusSource: HelperStatusSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var observation: HelperObservation
+    private var registrations = 0
+    private var settingsOpens = 0
+    private var observations = 0
+
+    init(_ observation: HelperObservation) {
+        self.observation = observation
+    }
+
+    static let ready = HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 0))
+
+    func set(_ next: HelperObservation) {
+        lock.withLock { observation = next }
+    }
+
+    var registerCount: Int { lock.withLock { registrations } }
+    var openSettingsCount: Int { lock.withLock { settingsOpens } }
+    var observeCount: Int { lock.withLock { observations } }
+
+    func observe() async -> HelperObservation {
+        lock.withLock {
+            observations += 1
+            return observation
+        }
+    }
+
+    func register() async -> HelperRegistrationResult {
+        lock.withLock { registrations += 1 }
+        return .submitted
+    }
+
+    @MainActor func openSystemSettings() {
+        lock.withLock { settingsOpens += 1 }
+    }
+}
+
+/// Builds an ``AppModel`` over a temporary profile store, the in-memory
+/// credential backend, the scripted helper, and (optionally) the fake engine.
+@MainActor
+struct UIHarness {
+    let base: URL
+    let paths: ProfileStorePaths
+    let backend: InMemoryCredentialBackend
+    let credentialStore: CredentialStore
+    let helper: ScriptedHelperLeaseService
+    let engine: FakeEngineAdapter
+    let status: FixedHelperStatusSource
+    let installEngine: Bool
+    let model: AppModel
+
+    /// Seeds `profiles`, runs `beforeLoad` against the store directory, then
+    /// builds and starts the model.
+    static func make(
+        profiles: [VPNProfile] = [],
+        installEngine: Bool = true,
+        policy: CredentialPersistencePolicy = .allowed,
+        helperObservation: HelperObservation = FixedHelperStatusSource.ready,
+        beforeLoad: ((URL) throws -> Void)? = nil,
+        start: Bool = true
+    ) async throws -> UIHarness {
+        let base = UIFixtures.makeBase()
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let seed = ProfileStore(paths: paths)
+        try await seed.load()
+        for profile in profiles { try await seed.upsert(profile) }
+        try beforeLoad?(UIFixtures.storeDirectory(base))
+        let backend = InMemoryCredentialBackend()
+        let harness = build(
+            base: base,
+            backend: backend,
+            helper: ScriptedHelperLeaseService(),
+            engine: FakeEngineAdapter(policy: policy),
+            status: FixedHelperStatusSource(helperObservation),
+            installEngine: installEngine
+        )
+        if start { await harness.model.start() }
+        return harness
+    }
+
+    /// A new model over the same files, Keychain double, and helper: an app
+    /// restart.
+    func restarted() async -> UIHarness {
+        let next = Self.build(
+            base: base,
+            backend: backend,
+            helper: helper,
+            engine: engine,
+            status: status,
+            installEngine: installEngine
+        )
+        await next.model.start()
+        return next
+    }
+
+    private static func build(
+        base: URL,
+        backend: InMemoryCredentialBackend,
+        helper: ScriptedHelperLeaseService,
+        engine: FakeEngineAdapter,
+        status: FixedHelperStatusSource,
+        installEngine: Bool
+    ) -> UIHarness {
+        let paths = ProfileStorePaths(baseDirectory: base)
+        let credentialStore = CredentialStore(backend: backend)
+        let dependencies = AppDependencies(
+            profileStore: ProfileStore(paths: paths),
+            credentialStore: credentialStore,
+            helperLeaseService: helper,
+            helperStatusSource: status,
+            adapters: installEngine ? EngineAdapterRegistry(adapters: [engine]) : .none,
+            clock: ContinuousClock(),
+            timeouts: .default
+        )
+        return UIHarness(
+            base: base,
+            paths: paths,
+            backend: backend,
+            credentialStore: credentialStore,
+            helper: helper,
+            engine: engine,
+            status: status,
+            installEngine: installEngine,
+            model: AppModel(dependencies: dependencies)
+        )
+    }
+
+    var storeDirectory: URL { UIFixtures.storeDirectory(base) }
+
+    /// Saves a remembered secret straight into the Keychain double.
+    func saveCredential(_ text: String, profileID: ProfileID, slot: CredentialSlotID) async throws {
+        let descriptor = try CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")
+        try await credentialStore.save(profileID: profileID, descriptor: descriptor, secret: SecretBytes(copying: Array(text.utf8)))
+    }
+
+    /// The model's mirrored state for a profile.
+    func state(_ id: ProfileID) -> ProfileRuntimeState? {
+        model.runtimeStates[id]
+    }
+
+    /// Waits until the model mirrors a state matching `match`.
+    @discardableResult
+    func awaitState(_ id: ProfileID, _ match: (ProfileRuntimeState) -> Bool) async -> Bool {
+        await eventually { state(id).map(match) ?? false }
+    }
+}
+
+/// Polls `condition` on the main actor until it holds or the bound passes.
+@MainActor
+func eventually(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: timeout)
+    while clock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return condition()
+}
+
+extension ProfileRuntimeState {
+    var isPrompting: Bool {
+        if case .waitingForAuthentication(_, .credentials) = self { return true }
+        return false
+    }
+
+    var promptedSlots: [CredentialSlotID] {
+        if case .waitingForAuthentication(_, .credentials(let slots)) = self { return slots }
+        return []
+    }
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
