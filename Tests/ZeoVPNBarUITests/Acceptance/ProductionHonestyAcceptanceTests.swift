@@ -28,7 +28,7 @@ struct ProductionHonestyAcceptanceTests {
         return AppModel(dependencies: observed)
     }
 
-    @Test("every backend reports not installed, declares no slots, and a direct connect touches neither helper nor Keychain")
+    @Test("every backend shows a noninteractive not-installed control, declares no slots, and neither the menu action nor a direct connect touches helper or Keychain")
     func everyBackendIsNotInstalled() async throws {
         let paths = AccFixtures.temporaryPaths()
         let profiles = try VPNBackend.allCases.map { try AccFixtures.profile("Profile \($0.rawValue)", backend: $0) }
@@ -37,24 +37,30 @@ struct ProductionHonestyAcceptanceTests {
         let backend = InMemoryCredentialBackend()
         let model = observedProduction(paths, helper: helper, backend: backend)
         await model.start()
-        #expect(model.startupMessage == nil)
+        #expect(model.storeStatus == .ready)
+        #expect(model.helperStatus == .notIncludedInThisBuild)
+        #expect(Set(model.profiles.map(\.id)) == Set(profiles.map(\.id)))
 
         #expect(!VPNBackend.allCases.isEmpty)
         for profile in profiles {
+            #expect(model.connectControl(for: profile) == .notInstalled(profile.backend))
+            #expect(model.credentialSlots[profile.id] == [])
+            #expect(model.promptedSlots(profile.id).isEmpty)
             #expect(try await model.coordinator.availability(profileID: profile.id) == .backendNotInstalled(profile.backend))
-            #expect(try await model.coordinator.credentialSlots(profileID: profile.id).isEmpty)
 
             await model.connect(profile.id)
-
-            #expect(model.profileMessages[profile.id] == .runtime(.backendNotInstalled(profile.backend)))
+            #expect(model.profileMessages[profile.id] == nil)
+            await #expect(throws: RuntimeError.backendNotInstalled(profile.backend)) {
+                try await model.coordinator.connect(profileID: profile.id)
+            }
             #expect(await model.coordinator.state(of: profile.id) == .disconnected)
-            #expect(model.runtimeStates[profile.id] == nil)
+            #expect(model.runtimeStates[profile.id] == .disconnected)
         }
         #expect(helper.calls.isEmpty)
         #expect(backend.operations.isEmpty)
     }
 
-    @Test("the unmodified production graph refuses a connect as backend not installed")
+    @Test("the unmodified production graph shows not installed and refuses a direct connect with that text")
     func unmodifiedProductionGraphRefusesConnect() async throws {
         let paths = AccFixtures.temporaryPaths()
         let profile = try AccFixtures.profile()
@@ -62,11 +68,14 @@ struct ProductionHonestyAcceptanceTests {
         let model = AppModel(dependencies: AppComposition.make(profileStorePaths: paths))
         await model.start()
 
-        await model.connect(profile.id)
-
-        let message = try #require(model.profileMessages[profile.id])
-        #expect(message == .runtime(.backendNotInstalled(profile.backend)))
-        #expect(message.text.contains("not installed"))
+        #expect(model.connectControl(for: profile) == .notInstalled(profile.backend))
+        do {
+            try await model.coordinator.connect(profileID: profile.id)
+            Issue.record("connect succeeded")
+        } catch let error as RuntimeError {
+            #expect(error == .backendNotInstalled(profile.backend))
+            #expect(UIMessage.runtime(error).text.contains("not installed"))
+        }
         #expect(await model.coordinator.state(of: profile.id) == .disconnected)
     }
 
@@ -81,6 +90,8 @@ struct ProductionHonestyAcceptanceTests {
         let rig = AccRig.make(paths: paths, helper: AccHelper())
         await rig.model.start()
 
+        #expect(rig.model.connectControl(for: profile) == .connect)
+        #expect(rig.model.credentialSlots[profile.id]?.count == 3)
         #expect(try await rig.model.coordinator.availability(profileID: profile.id) == .available)
         #expect(try await rig.model.coordinator.credentialSlots(profileID: profile.id).count == 3)
         await rig.model.connect(profile.id)

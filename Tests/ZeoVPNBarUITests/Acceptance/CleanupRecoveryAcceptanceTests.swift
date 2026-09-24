@@ -136,11 +136,14 @@ struct CleanupRecoveryAcceptanceTests {
         let rig = AccRig.make(paths: paths, backend: backend, helper: helper)
         await rig.model.start()
         let coordinator = rig.model.coordinator
-        let recover = AccHelper.Call.recover(doomed.id)
+        // start() already resumed once (the intent was then a live profile's).
+        let startup = helper.count(.recover(doomed.id))
+        #expect(startup == 1)
+        let recovers = { helper.count(.recover(doomed.id)) - startup }
         let sweeps = { backend.operations.filter { if case .deleteAll = $0 { return true } else { return false } }.count }
 
         try await coordinator.deleteProfile(id: doomed.id)
-        #expect(helper.count(recover) == 1)
+        #expect(recovers() == 1)
         #expect(sweeps() == 1)
         let mixed = ProfileRuntimeState.cleanupPending(CleanupSummary(scope: .profileDeletion, retryable: false, failures: [.credential(status: -25_293), .helper(.conflict)]))
         #expect(await rig.wait(doomed.id) { $0 == mixed })
@@ -150,12 +153,12 @@ struct CleanupRecoveryAcceptanceTests {
         try await coordinator.retryCleanup(profileID: doomed.id, includingPermanentFailures: false)
         try await coordinator.resumeCleanup()
         #expect(sweeps() == 4)
-        #expect(helper.count(recover) == 1)
+        #expect(recovers() == 1)
 
         backend.setDeleteFailure(nil)
         try await coordinator.retryCleanup(profileID: doomed.id)
         #expect(sweeps() == 5)
-        #expect(helper.count(recover) == 1)
+        #expect(recovers() == 1)
         let permanentOnly = ProfileRuntimeState.cleanupPending(CleanupSummary(scope: .profileDeletion, retryable: false, failures: [.helper(.conflict)]))
         #expect(await rig.wait(doomed.id) { $0 == permanentOnly })
 
@@ -163,12 +166,12 @@ struct CleanupRecoveryAcceptanceTests {
         let restarted = AccRig.make(paths: paths, backend: backend, helper: helper)
         await restarted.model.start()
         try await restarted.model.coordinator.resumeCleanup()
-        #expect(helper.count(recover) == 1)
+        #expect(recovers() == 1)
         #expect(await restarted.wait(doomed.id) { $0 == permanentOnly })
 
         // Confirmed retry: exactly one more attempt; a still-failing step stays.
         try await restarted.model.coordinator.retryCleanup(profileID: doomed.id, includingPermanentFailures: true)
-        #expect(helper.count(recover) == 2)
+        #expect(recovers() == 2)
         #expect(sweeps() == 5)
         let entry = try #require(try await restarted.model.profileStore.cleanupEntries().first)
         #expect(entry.steps.last?.status == .failed(retryable: false, code: CleanupFailureCode.conflict.rawValue))
@@ -177,7 +180,7 @@ struct CleanupRecoveryAcceptanceTests {
         // The helper now reports it gone: the confirmed retry finishes the entry.
         helper.setReleaseReply(.alreadyAbsent)
         try await restarted.model.coordinator.retryCleanup(profileID: doomed.id, includingPermanentFailures: true)
-        #expect(helper.count(recover) == 3)
+        #expect(recovers() == 3)
         #expect(sweeps() == 5)
         #expect(try await restarted.model.profileStore.cleanupEntries().isEmpty)
         #expect(try await restarted.model.profileStore.leaseIntents().isEmpty)
@@ -196,7 +199,7 @@ struct CleanupRecoveryAcceptanceTests {
         await rig.model.start()
         let recover = AccHelper.Call.recover(live.id)
 
-        try await rig.model.coordinator.resumeCleanup()
+        // start() resumed cleanup (D1 start order): that is the first recover.
         let blocked = ProfileRuntimeState.cleanupPending(CleanupSummary(scope: .leaseRelease, retryable: false, failures: [.helper(.conflict)]))
         #expect(await rig.wait(live.id) { $0 == blocked })
         #expect(helper.count(recover) == 1)

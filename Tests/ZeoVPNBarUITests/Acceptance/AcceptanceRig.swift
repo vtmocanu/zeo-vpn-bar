@@ -114,19 +114,20 @@ final class AccEngine: EngineAdapter, @unchecked Sendable {
         .map { CredentialSlotID(rawValue: $0)! }
 
     let backend: VPNBackend
+    /// Slots declared with a forbidden persistence policy.
+    let forbidden: Set<CredentialSlotID>
     private let lock = NSLock()
     private var sessions: [AttemptID: AccSession] = [:]
 
-    init(backend: VPNBackend = .openConnect) {
+    init(backend: VPNBackend = .openConnect, forbidden: Set<CredentialSlotID> = []) {
         self.backend = backend
+        self.forbidden = forbidden
     }
 
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] {
-        [
-            try! CredentialSlotDescriptor(id: Self.slots[0], kind: .password, persistencePolicy: .allowed, label: "Password"),
-            try! CredentialSlotDescriptor(id: Self.slots[1], kind: .passphrase, persistencePolicy: .allowed, label: "Certificate"),
-            try! CredentialSlotDescriptor(id: Self.slots[2], kind: .passphrase, persistencePolicy: .allowed, label: "Key"),
-        ]
+        zip(Self.slots, [(CredentialSlotKind.password, "Password"), (.passphrase, "Certificate"), (.passphrase, "Key")]).map { slot, shape in
+            try! CredentialSlotDescriptor(id: slot, kind: shape.0, persistencePolicy: forbidden.contains(slot) ? .forbidden : .allowed, label: shape.1)
+        }
     }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
@@ -166,6 +167,54 @@ final class AccSession: EngineSession, @unchecked Sendable {
     }
 }
 
+/// A helper status source with a settable observation that records every
+/// action it is asked to perform.
+final class AccStatusSource: HelperStatusSource, @unchecked Sendable {
+    static let ready = HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 0))
+
+    private let lock = NSLock()
+    private var current: HelperObservation
+    private var log: [String] = []
+
+    init(_ observation: HelperObservation = AccStatusSource.ready) {
+        current = observation
+    }
+
+    var actions: [String] { lock.withLock { log } }
+
+    func set(_ observation: HelperObservation) {
+        lock.withLock { current = observation }
+    }
+
+    func observe() async -> HelperObservation {
+        lock.withLock {
+            log.append("observe")
+            return current
+        }
+    }
+
+    func register() async -> HelperRegistrationResult {
+        lock.withLock { log.append("register") }
+        return .submitted
+    }
+
+    @MainActor func openSystemSettings() {
+        lock.withLock { log.append("settings") }
+    }
+}
+
+/// Moves `text` through the production entry point into a secret.
+func accSecret(_ text: String) -> SecretBytes {
+    var entry = text
+    switch SecretEntry.take(&entry) {
+    case .some(let secret):
+        precondition(entry.isEmpty)
+        return secret
+    case .none:
+        preconditionFailure("fixture secret over the entry cap")
+    }
+}
+
 /// An app model over temporary files and injected doubles. `production` swaps
 /// in nothing but what the test names, starting from `AppComposition.make`.
 @MainActor
@@ -174,6 +223,7 @@ struct AccRig {
     let backend: InMemoryCredentialBackend
     let helper: AccHelper
     let engine: AccEngine
+    let status: AccStatusSource
     let dependencies: AppDependencies
     let model: AppModel
 
@@ -183,18 +233,19 @@ struct AccRig {
         helper: AccHelper = AccHelper(createsSucceed: true, releaseReply: .removed),
         engine: AccEngine = AccEngine(),
         adapters: EngineAdapterRegistry? = nil,
-        credentialStore: CredentialStore? = nil
+        credentialStore: CredentialStore? = nil,
+        status: AccStatusSource = AccStatusSource()
     ) -> AccRig {
         let dependencies = AppDependencies(
             profileStore: ProfileStore(paths: paths),
             credentialStore: credentialStore ?? CredentialStore(backend: backend),
             helperLeaseService: helper,
-            helperStatusSource: HelperNotIncludedSource(),
+            helperStatusSource: status,
             adapters: adapters ?? EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
             timeouts: .default
         )
-        return AccRig(paths: paths, backend: backend, helper: helper, engine: engine, dependencies: dependencies, model: AppModel(dependencies: dependencies))
+        return AccRig(paths: paths, backend: backend, helper: helper, engine: engine, status: status, dependencies: dependencies, model: AppModel(dependencies: dependencies))
     }
 
     func state(_ id: ProfileID) -> ProfileRuntimeState? {
@@ -203,6 +254,53 @@ struct AccRig {
 
     func wait(_ id: ProfileID, _ match: (ProfileRuntimeState) -> Bool) async -> Bool {
         await accEventually { state(id).map(match) ?? false }
+    }
+
+    /// The same files, Keychain double, helper, engine, and status source
+    /// under a new model: an app relaunch. Not started.
+    func relaunched() -> AccRig {
+        AccRig.make(paths: paths, backend: backend, helper: helper, engine: engine, status: status)
+    }
+
+    /// Submits one typed secret for the current prompt and waits for it.
+    func type(_ text: String, into slot: CredentialSlotID, of id: ProfileID, remember: Bool) async {
+        let task = model.submitCredential(profileID: id, slotID: slot, secret: accSecret(text), remember: remember)
+        precondition(task != nil, "no prompt for the slot")
+        await task?.value
+    }
+
+    /// Connects through the model and answers every prompt with the fixture
+    /// sentinels, remembering the slots in `remember`. Returns the attempt.
+    func connectAnswering(_ id: ProfileID, remember: Set<CredentialSlotID> = []) async -> AttemptID? {
+        await model.connect(id)
+        guard await wait(id, { $0.accPromptSlots != nil }), let attemptID = state(id)?.attemptID else { return nil }
+        while let slot = state(id)?.accPromptSlots?.first {
+            let index = AccEngine.slots.firstIndex(of: slot)!
+            await type(AccFixtures.sentinels[index], into: slot, of: id, remember: remember.contains(slot))
+            _ = await accEventually { state(id)?.accPromptSlots?.first != slot }
+        }
+        return attemptID
+    }
+
+    /// Drives the engine to connected for the attempt.
+    func signIn(_ id: ProfileID, _ attemptID: AttemptID) async -> Bool {
+        guard await accEventually(.seconds(5), { engine.session(attemptID)?.startedSlots != nil }) else { return false }
+        engine.drive(.authenticated, attemptID)
+        engine.drive(.connected, attemptID)
+        return await wait(id) { state in
+            switch state {
+            case .connected(attemptID), .connectedWithPersistenceWarning(attemptID, _): return true
+            default: return false
+            }
+        }
+    }
+}
+
+extension InMemoryCredentialBackend {
+    /// Recorded calls that read, write, or delete an item; existence checks
+    /// (the model's state queries) are excluded.
+    var secretOperations: [Operation] {
+        operations.filter { if case .exists = $0 { return false } else { return true } }
     }
 }
 
