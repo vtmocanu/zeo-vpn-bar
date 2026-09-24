@@ -266,7 +266,7 @@ extension AppModel {
         guard canRestoreProfiles else { return }
         do {
             try await profileStore.restoreFromValidatedBackup()
-            retainedProfilesCopy = true
+            retainedProfilesCopy = await profileStore.hasRetainedCorruptProfiles
             storeMessage = nil
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)
@@ -313,7 +313,7 @@ extension AppModel {
         guard manifestInRecovery else { return }
         do {
             try await profileStore.restoreManifestFromBackup()
-            retainedManifestCopy = true
+            retainedManifestCopy = await profileStore.hasRetainedCorruptManifest
             storeMessage = nil
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)

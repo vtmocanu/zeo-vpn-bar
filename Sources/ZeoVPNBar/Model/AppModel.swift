@@ -55,7 +55,8 @@ final class AppModel {
     // MARK: Store
 
     var storeStatus: StoreStatus = .loading
-    var manifestInRecovery = false
+    /// Fail-closed until the store has been read.
+    var manifestInRecovery = true
     var profiles: [VPNProfile] = []
     var pendingDeletions: [PendingDeletion] = []
     /// Live profiles with helper lease records still outstanding.
@@ -157,12 +158,16 @@ final class AppModel {
         await reloadLists()
     }
 
+    /// Reads both states before publishing either, so no gate opens on a
+    /// half-read store.
     func readStoreState() async {
-        switch await profileStore.state {
+        let state = await profileStore.state
+        let manifest = await profileStore.manifestState
+        manifestInRecovery = manifest == .recovery
+        switch state {
         case .ready: storeStatus = .ready
         case .recovery(let report): storeStatus = .recovery(report)
         }
-        manifestInRecovery = await profileStore.manifestState == .recovery
     }
 
     func resumeCleanupIfReady() async {

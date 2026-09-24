@@ -143,6 +143,22 @@ struct RecoveryTests {
         #expect(try await h.model.profileStore.profiles().map(\.displayName) == [UIFixtures.nameA])
     }
 
+    @Test("a restore that found no damaged file to keep offers no removal")
+    func restoreWithoutRetainedCopy() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile(UIFixtures.nameA)], beforeLoad: { directory in
+            try Data(contentsOf: directory.appendingPathComponent("profiles.json"))
+                .write(to: directory.appendingPathComponent("profiles.backup.json"))
+            try Self.corruptProfiles.write(to: Self.profilesFile(directory))
+        })
+        #expect(h.model.canRestoreProfiles)
+        try FileManager.default.removeItem(at: Self.profilesFile(h.storeDirectory))
+
+        await h.model.restoreProfilesFromBackup()
+
+        #expect(h.model.storeStatus == .ready)
+        #expect(!h.model.retainedProfilesCopy)
+    }
+
     @Test("without a backup, recovery offers export only and nothing replaces the damaged file")
     func noBackupNoEmptyStore() async throws {
         let h = try await UIHarness.make(beforeLoad: { directory in
