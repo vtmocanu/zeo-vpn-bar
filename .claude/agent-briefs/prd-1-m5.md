@@ -12,8 +12,9 @@
 - reviewer: dispatched (design wave) at `14d447a` — 4 blocking (brief defects, all folded below), 9 non-blocking.
 - auditor: dispatched (design wave) at `14d447a` — controls folded below; one conflict escalated to user (U1).
 - fact-checker: dispatched (design wave) at `14d447a` — Base line REFUTED (fixed), codec attribution fixed, `/var/run` boot-clearing UNVERIFIABLE (moot: not used).
-- coder: pending — spawns against this frozen brief.
-- tester: pending — spawns after the coder's first commit.
+- coder-m5: dispatched at `69a6a37`; round 1 done at `97137d0` (gates green, 244 tests). Round 1 fixes: see Amendments 2026-09-24 R1.
+- tester-m5: dispatched at `97137d0` — no production defect; 3 test gaps (G1–G3).
+- review wave at `97137d0`: reviewer-m5 (1 blocking), auditor-m5 (2 Low), factchecker-m5 (1 real defect + false comments). architect-m5: closed after design wave — no boundary moved beyond D1–D9.
 - documenter: closed — no CHANGELOG exists; docs are M9-owned (PRD M9 row).
 
 ## Scope (HARD boundary)
@@ -131,4 +132,33 @@ User decisions (AskUserQuestion, 2026-09-24): **U1** verifiers memory-only; **ro
 
 ## Amendments
 
-(none yet)
+### 2026-09-24 R1 — review round 1 at `97137d0` (worklist for coder-m5)
+
+Land as follow-up commits on top of `97137d0` (no amends). Each item quotes its finding's author; the lead's read is on its own line.
+
+**D5 correction (supersedes the D5 bullet "`cleanupFailed`: rmdir error, journal-intent I/O failure, …"):** in-memory state mirrors only what the journal has COMMITTED. A journal write that fails before `renameat` changes nothing in memory or on disk; a write whose `renameat` succeeded is committed even if the following directory sync fails.
+
+- **W1 [blocking] unregister on macOS 14 / unknown codes.** reviewer-m5: "`jobNotFoundDomains` returns `[]` when not `#available(macOS 15.0, *)`, so `isAlreadyUnregistered` is always false there and an already-unregistered job throws." factchecker-m5: third-party reports show macOS returning code 1 or 113, not `kSMErrorJobNotFound` (6), for an unknown job — primary source UNVERIFIABLE.
+  lead's read: stop matching error domains/codes. After ANY `SMAppService.unregister()` error, re-read `status`; `.notRegistered` → success, otherwise rethrow the original error. Put the decision in a pure function (inputs: the thrown error, the status read afterwards) tested in CI; keep only the SMAppService calls behind `ZEOVPN_LIVE_XPC`.
+- **W2 [blocking] degraded helper can approve unregister.** factchecker-m5 probe: no journal + `leases/` holding one non-UUID entry → "`mode=quiescing count=0 outcome=complete leases=0`, and `HelperUnregistration.permitsServiceUnregistration` = true." tester-m5 O1 found the same.
+  lead's read (clarifies D6): the degrade trigger and the unregister report must examine the SAME entry set. In degraded mode, if `leases/` contains ANY entry that does not parse as a `LeaseID`, `beginUnregister` returns `internalFailure` (never `complete`). UUID entries stay `failed(journalInvalid)`. `complete` is allowed only when `leases/` is verifiably empty. Rename `corruptJournalWithNoLeasesStillRefusesService` (LeaseJournalRecoveryTests.swift ~:175) to match what it asserts, and add the non-UUID-entry fixture.
+- **W3 [Low] post-rename rollback.** auditor-m5 L1 probe: directory-sync failure after `renameat` on create → "internalFailure, memory count 0, journal leases 1 … Restarting from disk gives activeLeaseCount 1".
+  lead's read: per the D5 correction, treat a write as committed once `renameat` succeeds; do not roll memory back. Apply at every caller (create, recover, remove final write, cancel). Test with the fault injected on the post-rename sync.
+- **W4 [Low] failed remove intent mutates memory.** auditor-m5 L2 probe: remove-intent write failure → "internalFailure; query now reports cleanupPending; journal phase is still active".
+  lead's read: per the D5 correction, revert `phase` when the intent write fails; the lease stays `active`. In `beginUnregister`, a lease whose intent write fails is reported `failed(cleanupFailed)` and stays `active` (retry re-attempts it). Test both.
+- **W5 single-lease ownership mismatch is permanent.** reviewer-m5 N1: returns `internalFailure`, which "CodecErrorCatalog marks `retryable: true`, for a permanent condition … M6 would retry forever." factchecker-m5: comment at LeaseCoordinator.swift:427 is false for this path (lease stays `active`).
+  lead's read: single `lease.remove`/`lease.recover` hitting `ownershipMismatch` → `conflict` (non-retryable); lease stays `active`, directory untouched. Other single-lease cleanup failures stay `internalFailure` + `cleanupPending`. Fix the :427 comment.
+- **W6 test gaps.** tester-m5 (each mutant survived all 244 tests; its probe tests at `<scratchpad>/TesterProbeTests.swift` catch them — ideas only, write your own):
+  - G1: startup discarding tombstones (`tombstones = []` at LeaseCoordinator.swift:125) survives. Add restart cases: create op1 → remove → restart → create op1 = `conflict`; recover(unknown op9) → restart → create op9 = `conflict`.
+  - G2: capacity counting only active leases (:223) survives. Add a cleanup-pending lease to `capacityIsEnforcedAt128TrackedLeases`.
+  - G3: the coordinator dump in `capabilityAndVerifierNeverLeaveTheCreateReply` runs after every lease is removed, so it pins nothing. Dump while a lease is live.
+- **W7 lease dir mode.** reviewer-m5 N4: `mkdirat(0700)` has no `fchmod`, and ownership requires exactly 0700, so a non-default umask makes every lease `.foreign`. lead's read: set 0700 explicitly after `mkdirat` (fd-relative, no-follow).
+- **W8 FIFO at journal path.** auditor-m5 + reviewer-m5 N7: journal open has no `O_NONBLOCK`; a FIFO blocks startup. lead's read: open with `O_NONBLOCK`, `fstat`, require `S_ISREG`, otherwise degraded (`journalInvalid`).
+- **W9 comments that are false or overstate** (factchecker-m5, reviewer-m5, auditor-m5): LeaseCoordinator.swift:19-22 (degraded never reports complete — true only after W2), :427 (W5), :337-338 (burned op ID holds only while the tombstone survives the 1,024 FIFO); LeaseStore.swift:7-8 ("resolved exactly once" — not on the create-if-missing branch); LeaseJournal.swift:15 (read bound can overshoot by one chunk — fix the comment or the loop) and :92 ("strictly validates" — decoding tolerates unknown keys); LiveXPCTransport.swift:25-28 ("proof" → "evidence"; the inputs are constructible by any caller); the sentinel test's "reaches every stored verifier"; the stale M5 label on `perform` in PrivilegedHelperClient.swift (lead ruling: in scope, the file is already being edited). HelperUnregistration: say the caller must supply a health reply obtained after the begin result.
+- **W10 dead code** (reviewer-m5 N5): remove `LeaseJournalError.oversized` handling in `LeaseJournalCodec.decode` if it is unreachable from production (the store rejects oversized reads first). Keep `CapabilityVerifier.init?(digestBytes:)` (internal, known-vector test).
+
+Accepted without change: coder deviations 2, 3 (as corrected above), 5 (decode ignores unknown keys: only root can write the root; lead ruling), 6. Remove's lease-ID existence signal stays by design (Rulings, D2). Not actioned: reviewer N3 (unregister fsync cost; perf follow-up with F4), N8/N9 (redundant tests, harmless).
+
+Report correction: coder-m5 reported "60 new tests"; factchecker-m5 counted 70 (`@Test` 174 → 244). Its four mutation counts did not reproduce (every guard was still caught). In the R1 report, give counts from the tool output, and quote the exact mutation diff for any mutation claim.
+
+Gate for R1: the full Quality gate below, plus each W item's new test shown red under the matching mutation.
