@@ -175,3 +175,33 @@ func cancellingDuringEngineStartDoesNotWipeTheCredentialsUnderneathIt() async th
     let session = try #require(h.adapter.session(for: attempt))
     #expect(session.receivedMatches == [login: true])
 }
+
+/// X2: the real stall shape (a stop-gated fake parked in a runtime-spawned
+/// task, the test awaiting a Task that never finishes) must END with a
+/// recorded failure once the gate's bound passes, not stall the run.
+@Test(.timeLimit(.minutes(1)))
+func aNeverOpenedGateEndsTheTestWithARecordedFailure() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    _ = try await h.connectToConnected(a.id, saved: RuntimeFixtures.secretA)
+
+    let clock = ContinuousClock()
+    let started = clock.now
+    await withKnownIssue("the gate is deliberately never opened") {
+        let gate = AsyncGate(bound: .seconds(1))
+        h.adapter.gateStops(gate)
+        // Stop is gated only for sessions made from now on, so reconnect.
+        await h.coordinator.disconnect(profileID: a.id)
+        let attempt = try await h.coordinator.connect(profileID: a.id)
+        let session = try #require(h.adapter.session(for: attempt))
+        session.emit(.authenticated)
+        session.emit(.connected)
+        #expect(await h.awaitState(a.id) { $0 == .connected(attempt) })
+
+        let stalled = Task { await h.coordinator.disconnect(profileID: a.id) }
+        #expect(await eventually { gate.arrivedCount == 1 })
+        await stalled.value
+    }
+    #expect(clock.now - started < .seconds(4))
+    #expect(await h.coordinator.state(of: a.id) == .disconnected)
+}
