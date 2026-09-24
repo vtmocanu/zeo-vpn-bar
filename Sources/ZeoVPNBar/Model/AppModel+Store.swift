@@ -290,8 +290,9 @@ extension AppModel {
 
     /// Removes the damaged profiles file kept by this session's restore.
     func removeRetainedProfilesCopy() async {
-        // The store call would remove the primary file if the store were in
-        // recovery, so it is made only when the store reports ready.
+        // If the flag and the store disagree and the store is in recovery,
+        // the store call would remove the primary file, so it is made only
+        // when the store reports ready.
         guard retainedProfilesCopy, storeStatus == .ready, await profileStore.state == .ready else { return }
         do {
             try await profileStore.discardCorruptOriginal()

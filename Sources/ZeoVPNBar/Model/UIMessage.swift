@@ -59,7 +59,7 @@ enum UIText {
     static func keychain(status: Int32) -> String {
         switch status {
         case -34018:
-            return "Keychain requires a signed build (status -34018)."
+            return "Keychain access is not entitled in this build (status -34018)."
         case -25308:
             return "The Keychain is locked (status -25308)."
         default:

@@ -1,8 +1,9 @@
 /// The render boundary for stored text such as profile names and slot labels.
 enum DisplayText {
     /// Replaces line and paragraph separators, controls, and format characters
-    /// with U+FFFD, so a stored value can never draw a second line or reorder
-    /// the text around it.
+    /// with U+FFFD, so a stored value cannot insert a line break or an explicit
+    /// direction control. Strongly right-to-left letters pass through and
+    /// still follow the bidirectional algorithm.
     static func sanitize(_ text: String) -> String {
         var scalars = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {

@@ -192,7 +192,7 @@ struct HonestyAndHygieneTests {
         return files
     }
 
-    @Test("UI sources contain no fake, debug gate, logging, defaults, manifest writes, or stray secret conversion")
+    @Test("UI sources contain no fake, debug gate, logging, defaults, cleanup-step or lease-intent writers, or stray secret conversion")
     func sourceScan() throws {
         let files = try Self.uiSources()
         #expect(files.count > 10)
