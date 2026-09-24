@@ -7,10 +7,10 @@ import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
 
-/// Tester findings at ab2f54b, one test each, recorded as known issues so the
-/// gate stays green. When a fix lands, T1 and T2 report "known issue was not
-/// recorded" and the wrapper must go; R2-4 is intermittent (19/20 red run
-/// alone at ab2f54b), so its wrapper must be removed by hand after A4.
+/// Tester findings at ab2f54b, one test each. T1 and T2 are recorded as known
+/// issues so the gate stays green; when a fix lands they report "known issue
+/// was not recorded" and the wrapper must go. R2-4 was red 19/20 run alone at
+/// ab2f54b and 0/20 at c1c0070 (fixed in ca5ff5c); it is now a plain assertion.
 @Suite("Acceptance: UI defect probes", .timeLimit(.minutes(1)))
 @MainActor
 struct UIDefectProbeAcceptanceTests {
@@ -96,8 +96,6 @@ struct UIDefectProbeAcceptanceTests {
         await starting.value
         #expect(model.profileEditingBlock == .cleanupRecordsNeedRecovery)
         #expect(samples > 1)
-        withKnownIssue("A4 R2-4 at ab2f54b: readStoreState publishes .ready before reading the manifest state", isIntermittent: true) {
-            #expect(!observedOpen, "editing was reported allowed before the cleanup records were read (\(samples) samples)")
-        }
+        #expect(!observedOpen, "editing was reported allowed before the cleanup records were read (\(samples) samples)")
     }
 }
