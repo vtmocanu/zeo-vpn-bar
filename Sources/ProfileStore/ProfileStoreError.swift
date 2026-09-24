@@ -32,4 +32,13 @@ public enum ProfileStoreError: Error, Equatable, Sendable {
     case writeVerificationFailed
     /// The cleanup manifest on disk could not be decoded or validated.
     case manifestCorrupt
+    /// The profile is tombstoned (deletion pending), so it cannot be re-added
+    /// or gain a new lease intent until its cleanup entry is removed. Only
+    /// thrown while the manifest is readable: in manifest recovery tombstones
+    /// are unknown and `upsert` cannot detect one.
+    case profileDeletionPending
+    /// Recording another lease intent would exceed the ledger bound.
+    case leaseIntentLimitExceeded
+    /// The operation ID is already recorded for a different profile.
+    case leaseIntentConflict
 }

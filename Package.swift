@@ -26,7 +26,7 @@ let package = Package(
         ),
         .target(
             name: "PrivilegedIPCCodec",
-            dependencies: ["PrivilegedIPC"]
+            dependencies: ["VPNCore", "PrivilegedIPC"]
         ),
         .target(
             name: "ProfileStore",
@@ -47,7 +47,7 @@ let package = Package(
         ),
         .target(
             name: "VPNRuntime",
-            dependencies: ["VPNCore", "ProfileStore", "CredentialStore", "HelperClient"]
+            dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient"]
         ),
         .target(
             name: "ZeoVPNBarUI",
@@ -84,7 +84,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VPNRuntimeTests",
-            dependencies: ["VPNRuntime"]
+            dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "HelperClient", "PrivilegedIPC"]
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",

@@ -203,9 +203,18 @@ public actor ProfileStore {
 
     /// Inserts a new profile or replaces one with the same identity, persisting
     /// atomically. Threads the profile's own identity through unchanged.
+    ///
+    /// A tombstoned ID is refused: completing its cleanup would otherwise remove
+    /// the re-added profile and purge its credentials. The check reads the
+    /// in-memory manifest, so it is NOT enforced while the manifest is in
+    /// recovery (tombstones are unknown until restore): a re-add then, followed
+    /// by restoring the manifest, lets that cleanup remove the re-added profile.
+    /// Callers must not re-add or reuse a profile ID in that state (an M7
+    /// constraint; nothing in M6 re-adds an ID).
     public func upsert(_ profile: VPNProfile) throws {
         try requireLoaded()
         try requireReady()
+        guard !manifest.isTombstoned(profile.id) else { throw ProfileStoreError.profileDeletionPending }
         var next = catalog
         try next.upsert(profile)
         try persistProfiles(next)
@@ -276,6 +285,51 @@ public actor ProfileStore {
         try requireLoaded()
         try requireManifestReady()
         return manifest.entries
+    }
+
+    // MARK: Live-lease ledger (M6 write-ahead)
+
+    /// Durably records a helper lease create intent BEFORE the create is sent.
+    ///
+    /// Requires the profile to exist and not be tombstoned. Idempotent for an
+    /// identical pair; an operation ID already recorded for another profile is
+    /// refused, as is exceeding the ledger bound.
+    public func recordLeaseIntent(profileID: ProfileID, operation: OperationReference) throws {
+        try requireLoaded()
+        try requireReady()
+        try requireManifestReady()
+        guard !manifest.isTombstoned(profileID) else { throw ProfileStoreError.profileDeletionPending }
+        guard catalog.contains(profileID) else { throw ProfileStoreError.profileNotFound }
+        let intent = LeaseIntent(profileID: profileID, operation: operation)
+        if manifest.leaseIntents.contains(intent) { return }
+        guard manifest.leaseIntents.count < ManifestContract.maximumLeaseIntents else {
+            throw ProfileStoreError.leaseIntentLimitExceeded
+        }
+        var next = manifest
+        guard next.recordIntent(intent) else { throw ProfileStoreError.leaseIntentConflict }
+        try persistManifest(next)
+        manifest = next
+    }
+
+    /// Clears a lease intent after the runtime confirmed the lease is gone.
+    /// Idempotent, and allowed for a tombstoned profile so its intents stay
+    /// recoverable until their cleanup steps complete.
+    public func clearLeaseIntent(profileID: ProfileID, operation: OperationReference) throws {
+        try requireLoaded()
+        try requireManifestReady()
+        let intent = LeaseIntent(profileID: profileID, operation: operation)
+        guard manifest.leaseIntents.contains(intent) else { return }
+        var next = manifest
+        next.clearIntent(intent)
+        try persistManifest(next)
+        manifest = next
+    }
+
+    /// Every outstanding lease intent, for live and tombstoned profiles alike.
+    public func leaseIntents() throws -> [LeaseIntent] {
+        try requireLoaded()
+        try requireManifestReady()
+        return manifest.leaseIntents
     }
 
     // MARK: Manifest recovery
