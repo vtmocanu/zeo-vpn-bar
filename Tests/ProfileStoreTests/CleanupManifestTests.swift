@@ -138,6 +138,78 @@ func corruptManifestLeavesProfilesUsableAndIsRestorable() async throws {
 }
 
 @Test
+func manifestRestoreRetainsTheCorruptOriginalByteForByte() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Doomed"))
+    try await seed.deleteProfile(
+        id: try profileID(Fixtures.idA),
+        cleanupSteps: [.credentialSweep(slot: nil, status: .pending)]
+    )
+    let corrupt = Data("{\"sentinel\":\"corrupt-manifest-7c31\",".utf8)
+    try files.writeManifest(corrupt)
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+    #expect(await store.manifestState == .recovery)
+    try await store.restoreManifestFromBackup()
+    #expect(await store.manifestState == .ready)
+
+    let installed = try Data(contentsOf: files.paths.manifestFile)
+    #expect(installed != corrupt)
+    let retained = try FileManager.default
+        .contentsOfDirectory(at: files.paths.storeDirectory, includingPropertiesForKeys: nil)
+        .filter { $0.lastPathComponent != files.paths.manifestFile.lastPathComponent }
+        .filter { (try? Data(contentsOf: $0)) == corrupt }
+    #expect(retained.count == 1)
+}
+
+@Test
+func retainedCorruptManifestCanBeRemovedInTheSameSessionOnly() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Doomed"))
+    try await seed.deleteProfile(
+        id: try profileID(Fixtures.idA),
+        cleanupSteps: [.credentialSweep(slot: nil, status: .pending)]
+    )
+    let corrupt = Data("{\"sentinel\":\"corrupt-manifest-2a96\",".utf8)
+    try files.writeManifest(corrupt)
+
+    func retainedCopies() throws -> [URL] {
+        try FileManager.default
+            .contentsOfDirectory(at: files.paths.storeDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent != files.paths.manifestFile.lastPathComponent }
+            .filter { (try? Data(contentsOf: $0)) == corrupt }
+    }
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+    await #expect(throws: ProfileStoreError.notInRecovery) { try await store.discardRetainedCorruptManifest() }
+
+    try await store.restoreManifestFromBackup()
+    #expect(try retainedCopies().count == 1)
+
+    // A relaunched store has no handle to the copy (U11).
+    let relaunched = ProfileStore(paths: files.paths)
+    try await relaunched.load()
+    await #expect(throws: ProfileStoreError.notInRecovery) { try await relaunched.discardRetainedCorruptManifest() }
+    #expect(try retainedCopies().count == 1)
+
+    try await store.discardRetainedCorruptManifest()
+    #expect(try retainedCopies().isEmpty)
+    #expect(await store.manifestState == .ready)
+    #expect(try await store.cleanupEntries().map(\.profileID.rawValue) == [Fixtures.idA])
+    await #expect(throws: ProfileStoreError.notInRecovery) { try await store.discardRetainedCorruptManifest() }
+}
+
+@Test
 func corruptManifestCanBeDiscardedToEmpty() async throws {
     let base = Fixtures.makeBase()
     let files = StoreFiles(base: base)
