@@ -100,6 +100,29 @@ func cancelDuringCreateRemovesTheLeaseAsSoonAsTheReplyArrives() async throws {
     #expect(await h.coordinator.state(of: a.id) == .failed(.userCancelled))
 }
 
+/// D8: a connect timeout while the create is unanswered treats it as a lost
+/// reply and recovers the operation at once.
+@Test
+func aConnectTimeoutDuringCreateRecoversTheOperation() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let gate = AsyncGate()
+    h.helper.scriptCreate(.gated(gate))
+
+    let connecting = Task { try await h.coordinator.connect(profileID: a.id) }
+    #expect(await eventually { gate.arrivedCount == 1 && h.clock.pendingSleepers == 1 })
+    let operation = try #require(createdOperations(h.helper.calls).first)
+
+    h.clock.advance(by: RuntimeTimeouts.default.connect)
+    #expect(await h.awaitState(a.id) { $0 == .failed(.timedOut(.connecting)) })
+    #expect(h.helper.calls.contains(.recover(a.id, operation)))
+
+    gate.open()
+    _ = try await connecting.value
+    #expect(await eventually { (try? await h.profileStore.leaseIntents().isEmpty) == true })
+}
+
 @Test
 func quiescingOnReleaseIsRetryableCleanupPending() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
