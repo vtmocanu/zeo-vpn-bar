@@ -60,6 +60,22 @@ public enum CleanupStep: Equatable, Sendable {
     }
 }
 
+/// A write-ahead record of a helper lease create the runtime is about to send.
+///
+/// Persisted BEFORE `lease.create` so a lost reply or an app crash leaves a
+/// durable operation ID that `lease.recover` can clean up. Secret-free by
+/// construction: only the owning profile UUID and the create operation ID, never
+/// a capability, lease ID, display name, or endpoint.
+public struct LeaseIntent: Hashable, Sendable {
+    public let profileID: ProfileID
+    public let operation: OperationReference
+
+    public init(profileID: ProfileID, operation: OperationReference) {
+        self.profileID = profileID
+        self.operation = operation
+    }
+}
+
 /// A tombstone plus the ordered cleanup steps for one deleted profile.
 public struct CleanupEntry: Equatable, Sendable {
     public let profileID: ProfileID
@@ -71,9 +87,11 @@ public struct CleanupEntry: Equatable, Sendable {
     }
 }
 
-/// The in-memory cleanup manifest: an ordered set of per-profile tombstones.
+/// The in-memory cleanup manifest: an ordered set of per-profile tombstones plus
+/// the live-lease ledger of outstanding create intents.
 struct CleanupManifest: Equatable {
     private(set) var entries: [CleanupEntry] = []
+    private(set) var leaseIntents: [LeaseIntent] = []
 
     mutating func record(profileID: ProfileID, steps: [CleanupStep]) {
         if let index = entries.firstIndex(where: { $0.profileID == profileID }) {
@@ -101,6 +119,24 @@ struct CleanupManifest: Equatable {
     var pending: [CleanupEntry] {
         entries.filter { entry in entry.steps.contains(where: \.isPending) }
     }
+
+    func isTombstoned(_ profileID: ProfileID) -> Bool {
+        entries.contains { $0.profileID == profileID }
+    }
+
+    /// Appends an intent. Returns false when the operation ID is already
+    /// recorded for a different profile; an identical pair is a no-op.
+    mutating func recordIntent(_ intent: LeaseIntent) -> Bool {
+        if let existing = leaseIntents.first(where: { $0.operation == intent.operation }) {
+            return existing == intent
+        }
+        leaseIntents.append(intent)
+        return true
+    }
+
+    mutating func clearIntent(_ intent: LeaseIntent) {
+        leaseIntents.removeAll { $0 == intent }
+    }
 }
 
 /// The frozen, closed key grammar of the cleanup-manifest file.
@@ -108,9 +144,16 @@ struct CleanupManifest: Equatable {
 /// The full set of object keys is pinned so a test can assert the serialized
 /// manifest contains only these keys and thus no secret-bearing field.
 enum ManifestContract {
-    static let schemaVersion = 1
-    static let rootKeys = ["entries", "schemaVersion"]
+    static let schemaVersion = 2
+    /// The one known older version: v1 has no lease ledger and migrates to v2
+    /// with `leaseIntents = []`. Writers only ever emit ``schemaVersion``.
+    static let legacySchemaVersion = 1
+    static let rootKeys = ["entries", "leaseIntents", "schemaVersion"]
+    static let legacyRootKeys = ["entries", "schemaVersion"]
     static let entryKeys = ["profileID", "steps"]
+    static let leaseIntentKeys = ["operationID", "profileID"]
+    /// Matches the helper's lease capacity; a larger decoded ledger is invalid.
+    static let maximumLeaseIntents = 128
     static let credentialSweepKeys = ["kind", "slotID", "status"]
     static let helperLeaseRecoverKeys = ["kind", "operationID", "status"]
     static let terminalStatusKeys = ["state"]
@@ -125,7 +168,7 @@ enum ManifestContract {
 
     /// Every object key the grammar permits, at any nesting level.
     static let allObjectKeys: Set<String> = [
-        "entries", "schemaVersion",
+        "entries", "leaseIntents", "schemaVersion",
         "profileID", "steps",
         "kind", "slotID", "operationID", "status",
         "code", "retryable", "state",
@@ -155,15 +198,35 @@ enum CleanupManifestCodec {
     private struct ManifestRoot: Encodable {
         let schemaVersion: Int
         let entries: [ManifestEntry]
+        let leaseIntents: [ManifestLeaseIntent]
 
         init(_ manifest: CleanupManifest) {
             schemaVersion = ManifestContract.schemaVersion
             entries = manifest.entries.map(ManifestEntry.init)
+            leaseIntents = manifest.leaseIntents.map(ManifestLeaseIntent.init)
         }
 
         enum CodingKeys: String, CodingKey {
             case schemaVersion
             case entries
+            case leaseIntents
+        }
+    }
+
+    private struct ManifestLeaseIntent: Encodable {
+        let intent: LeaseIntent
+
+        init(_ intent: LeaseIntent) { self.intent = intent }
+
+        enum CodingKeys: String, CodingKey {
+            case profileID
+            case operationID
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(intent.profileID, forKey: .profileID)
+            try container.encode(intent.operation.rawValue, forKey: .operationID)
         }
     }
 
@@ -243,13 +306,35 @@ enum CleanupManifestCodec {
 
     // MARK: Decoding
 
+    /// Maps a v2 root, or migrates the one known older version (v1, no ledger)
+    /// in memory. Any other version, including a future one, is corrupt; load
+    /// never writes, so the original stays byte-identical.
     private static func mapManifest(_ value: JSONValue) throws -> CleanupManifest {
         guard case .object(let root) = value,
-              Set(root.keys) == Set(ManifestContract.rootKeys),
               case .number(let versionToken)? = root["schemaVersion"],
-              integerValue(from: versionToken) == ManifestContract.schemaVersion,
+              let version = integerValue(from: versionToken),
               case .array(let rawEntries)? = root["entries"]
         else {
+            throw ProfileStoreError.manifestCorrupt
+        }
+        let rawIntents: [JSONValue]
+        switch version {
+        case ManifestContract.schemaVersion:
+            guard Set(root.keys) == Set(ManifestContract.rootKeys),
+                  case .array(let intents)? = root["leaseIntents"]
+            else {
+                throw ProfileStoreError.manifestCorrupt
+            }
+            rawIntents = intents
+        case ManifestContract.legacySchemaVersion:
+            guard Set(root.keys) == Set(ManifestContract.legacyRootKeys) else {
+                throw ProfileStoreError.manifestCorrupt
+            }
+            rawIntents = []
+        default:
+            throw ProfileStoreError.manifestCorrupt
+        }
+        guard rawIntents.count <= ManifestContract.maximumLeaseIntents else {
             throw ProfileStoreError.manifestCorrupt
         }
 
@@ -262,7 +347,27 @@ enum CleanupManifestCodec {
             }
             manifest.record(profileID: entry.profileID, steps: entry.steps)
         }
+        var seenOperations: Set<OperationReference> = []
+        for rawIntent in rawIntents {
+            let intent = try mapLeaseIntent(rawIntent)
+            guard seenOperations.insert(intent.operation).inserted, manifest.recordIntent(intent) else {
+                throw ProfileStoreError.manifestCorrupt
+            }
+        }
         return manifest
+    }
+
+    private static func mapLeaseIntent(_ value: JSONValue) throws -> LeaseIntent {
+        guard case .object(let object) = value,
+              Set(object.keys) == Set(ManifestContract.leaseIntentKeys),
+              case .string(let idString)? = object["profileID"],
+              let profileID = ProfileID(rawValue: idString),
+              case .string(let operationString)? = object["operationID"],
+              let operation = OperationReference(rawValue: operationString)
+        else {
+            throw ProfileStoreError.manifestCorrupt
+        }
+        return LeaseIntent(profileID: profileID, operation: operation)
     }
 
     private static func mapEntry(_ value: JSONValue) throws -> CleanupEntry {

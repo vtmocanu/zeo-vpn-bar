@@ -1,0 +1,37 @@
+import ProfileStore
+import VPNCore
+
+/// Why cleanup cannot run right now.
+public enum CleanupUnavailableReason: Equatable, Sendable {
+    /// The cleanup manifest is corrupt on disk; the user must restore or discard
+    /// it first. Never treated as "nothing to clean".
+    case manifestRecovery
+    /// The profile store has not loaded or is in recovery.
+    case profileStoreUnavailable
+}
+
+/// Typed, secret-free errors from ``RuntimeCoordinator`` calls. Closed values
+/// only: no text, no underlying `Error`, no display names.
+public enum RuntimeError: Error, Equatable, Sendable {
+    /// No adapter is installed for the profile's backend. Returned before any
+    /// credential or helper call.
+    case backendNotInstalled(VPNBackend)
+    case profileNotFound
+    /// The profile is being deleted; connect, submit, and staging are refused.
+    case profileDeletionInProgress
+    /// The profile already has an active attempt or teardown.
+    case attemptInProgress
+    /// The named attempt is not the profile's current attempt.
+    case staleAttempt
+    /// The request does not apply to the attempt's current phase.
+    case invalidPhase
+    /// The slot is not one the current prompt asks for.
+    case unexpectedSlot
+    /// The slot's persistence policy forbids remembering it.
+    case persistenceForbidden
+    case cleanupUnavailable(CleanupUnavailableReason)
+    /// A ProfileStore call failed with this typed error.
+    case profileStore(ProfileStoreError)
+    /// A CredentialStore call failed with this `OSStatus`.
+    case credentialStore(status: Int32)
+}

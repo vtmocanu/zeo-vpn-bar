@@ -1,0 +1,149 @@
+import PrivilegedIPC
+import VPNCore
+
+/// Why an attempt paused for authentication input.
+public enum AuthenticationPrompt: Equatable, Sendable {
+    /// The listed adapter-declared slots have no usable value for this attempt.
+    case credentials([CredentialSlotID])
+    /// The engine raised an interactive challenge it resolves itself.
+    case engineChallenge
+}
+
+/// The phase whose deadline expired.
+public enum TimedPhase: Equatable, Sendable {
+    case connecting
+    case disconnecting
+}
+
+/// Why the helper refused or could not serve a lease request. Closed values only.
+public enum HelperDenial: Equatable, Sendable {
+    /// The helper request could not be completed.
+    case helper(HelperFailure)
+    /// The write-ahead lease intent could not be persisted, so the helper was
+    /// never called.
+    case leaseIntentNotRecorded
+}
+
+/// Separate failure causes (PRD "Runtime coordination"). Locked credential access
+/// and a persistence warning are states, never failures.
+public enum RuntimeFailureCause: Equatable, Sendable {
+    case userCancelled
+    case authenticationRejected
+    case helperDenied(HelperDenial)
+    case timedOut(TimedPhase)
+    case processExited(status: Int32?)
+    case cleanupFailed
+    case credentialStoreFailure(status: Int32)
+}
+
+/// A fixed, positive code table for helper cleanup failures, persisted in the
+/// cleanup manifest's `failed(retryable:code:)`. Credential failures store the
+/// raw (negative) `OSStatus` instead, so the two ranges never collide.
+public enum CleanupFailureCode: Int, CaseIterable, Sendable {
+    case unavailable = 1
+    case malformedResponse = 2
+    case requestIDMismatch = 3
+    case internalFailure = 4
+    case quiescing = 5
+    case conflict = 6
+    case notFound = 7
+    case notNegotiated = 8
+    case invalidRequest = 9
+    case invalidArgument = 10
+    case protocolVersionMismatch = 11
+    case noCommonProtocolVersion = 12
+    case unknownOperation = 13
+
+    /// Whether an explicit later retry may succeed. `conflict` cannot tell a
+    /// cross-profile binding from an ownership mismatch and needs a human.
+    /// Retryable never means "eventually succeeds"; the runtime never loops.
+    public var isRetryable: Bool {
+        switch self {
+        case .unavailable, .malformedResponse, .requestIDMismatch, .internalFailure, .quiescing:
+            return true
+        case .conflict, .notFound, .notNegotiated, .invalidRequest, .invalidArgument,
+             .protocolVersionMismatch, .noCommonProtocolVersion, .unknownOperation:
+            return false
+        }
+    }
+
+    public init(_ failure: HelperFailure) {
+        switch failure {
+        case .unavailable: self = .unavailable
+        case .malformedResponse: self = .malformedResponse
+        case .requestIDMismatch: self = .requestIDMismatch
+        case .protocolError(let code):
+            switch code {
+            case .internalFailure: self = .internalFailure
+            case .quiescing: self = .quiescing
+            case .conflict: self = .conflict
+            case .notFound: self = .notFound
+            case .notNegotiated: self = .notNegotiated
+            case .invalidRequest: self = .invalidRequest
+            case .invalidArgument: self = .invalidArgument
+            case .protocolVersionMismatch: self = .protocolVersionMismatch
+            case .noCommonProtocolVersion: self = .noCommonProtocolVersion
+            case .unknownOperation: self = .unknownOperation
+            }
+        }
+    }
+}
+
+/// One outstanding cleanup failure. Closed values only.
+public enum CleanupFailure: Equatable, Sendable {
+    /// A CredentialStore deletion failed with this `OSStatus`.
+    case credential(status: Int32)
+    /// A helper lease release or recovery failed.
+    case helper(CleanupFailureCode)
+    /// The cleanup outcome could not be recorded in ProfileStore.
+    case recordFailed
+}
+
+/// A secret-free summary of cleanup that is still owed for one profile.
+public struct CleanupSummary: Equatable, Sendable {
+    public enum Scope: Equatable, Sendable {
+        /// A live profile's lease could not be released after an attempt ended.
+        case leaseRelease
+        /// A deleted profile's cleanup manifest entry is not finished.
+        case profileDeletion
+    }
+
+    public let scope: Scope
+    /// Whether every outstanding failure may be retried explicitly.
+    public let retryable: Bool
+    public let failures: [CleanupFailure]
+
+    public init(scope: Scope, retryable: Bool, failures: [CleanupFailure]) {
+        self.scope = scope
+        self.retryable = retryable
+        self.failures = failures
+    }
+}
+
+/// The explicit per-profile lifecycle (PRD "Runtime coordination"). Associated
+/// values are closed enums, IDs, or status codes: never text, errors, secrets,
+/// or display names.
+public enum ProfileRuntimeState: Equatable, Sendable {
+    case disconnected
+    case connecting(AttemptID)
+    case waitingForAuthentication(AttemptID, AuthenticationPrompt)
+    case waitingForCredentialAccess(AttemptID)
+    case finalizingCredentials(AttemptID)
+    case connected(AttemptID)
+    case connectedWithPersistenceWarning(AttemptID, slots: [CredentialSlotID])
+    case disconnecting(AttemptID)
+    case cleanupPending(CleanupSummary)
+    case failed(RuntimeFailureCause)
+
+    /// The attempt this state belongs to, if any.
+    public var attemptID: AttemptID? {
+        switch self {
+        case .connecting(let id), .waitingForAuthentication(let id, _), .waitingForCredentialAccess(let id),
+             .finalizingCredentials(let id), .connected(let id), .connectedWithPersistenceWarning(let id, _),
+             .disconnecting(let id):
+            return id
+        case .disconnected, .cleanupPending, .failed:
+            return nil
+        }
+    }
+}
