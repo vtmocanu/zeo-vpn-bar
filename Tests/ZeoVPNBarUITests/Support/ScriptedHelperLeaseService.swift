@@ -3,8 +3,8 @@ import PrivilegedIPC
 import VPNCore
 import VPNRuntime
 
-/// A helper lease double for the UI suite: logs every call and answers each
-/// call kind (create, remove, recover) from a settable reply.
+/// A helper lease double for the UI suite: logs every call, answers remove
+/// and recover from a settable reply, and always succeeds on create.
 final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable {
     enum Call: Equatable, Sendable {
         case create(ProfileID)

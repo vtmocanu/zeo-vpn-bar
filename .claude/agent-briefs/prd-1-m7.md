@@ -243,6 +243,10 @@ All before-close; they are FALSE statements. Follow-up commit(s), no amends. Fac
 - **F-6 (before-close if it reproduces)** tester T1: after a failed "Remove retained corrupt copy" (store dir 0500) and a successful retry, "`(rig.model.storeMessage → .profileStore(ioFailure(code: 13))) == nil`" fails: the banner shows "A file operation failed (error 13)." next to "The damaged copy was removed." (both remove actions). Lead: a successful remove clears the stale failure (R2-11's `reloadLists` clearing may already cover it; confirm with a test).
 - **F-7 (before-close)** tester T2: "Replace Saved Credential…" is shown whenever `replaceableSlots` is non-empty, but `replaceSavedCredential` returns silently when `connectControl != .connect`. Lead: show the button only when Connect is available (preferred; no dead control), else set a message. Test both states.
 - tester R2-4 window probe ("red 19/20 at ab2f54b") is the fix landed in `ca5ff5c`; the tester re-checks it on the new tip.
+
+### A7 (2026-09-24, lead) — integration and the last false line
+- **I-1** Merge the tester's acceptance branch: `git merge --no-ff 78cf7e6` (feature/prd-1-m7-tester; lead-verified it contains `e5a9d86` and changes only `Tests/ZeoVPNBarUITests/Acceptance/**`, 16 files). Then run the FULL gate on the merged tree.
+- **I-2** fact-checker-m7 at `e5a9d86`: ScriptedHelperLeaseService.swift:6-7 says the double "answers each call kind (create, remove, recover) from a settable reply". "Create is not settable: `leaseCreate` always returns `.created` ... only `replyToRemove`/`replyToRecover` exist (:24-31)." Lead: reword to "answers remove and recover from a settable reply; create always succeeds".
 ### Roster log
 - coder-m7: dispatched at `5dd33e6`; first commit `13f05c5` (D2, D1 skeleton, R1 proof, 6 UI tests; full gate green, 397 tests).
 - reviewer-m7: round 1 at `13f05c5`: 2 blocking (false doc comments), 7 non-blocking → A2. auditor-m7: round 1 at `13f05c5`: 0 blocking, 5 non-blocking → A2; round 1b dispatched on `13f05c5..bef3c18`.
@@ -264,3 +268,6 @@ All before-close; they are FALSE statements. Follow-up commit(s), no amends. Fac
 - tester-m7 at `ab2f54b` (merged `5902630`, tip `a9330bf`): 507 pass; PRD journeys end to end; 16 folds red; defects T1, T2 (+ R2-4 window, fixed later) → A6 F-6, F-7; Connect in store recovery unreachable (R2-14 closed).
 - coder-m7: A5 at `c1c0070`, A6 F-1..F-5 at `5bb05b2` (461 tests, UI 62).
 - crossed: coder-m7 — A6 F-6/F-7 (tester defects; brief text is in `5bb05b2` but `ProfileDetailView.swift:106` still shows Replace whenever `replaceableSlots` is non-empty) — recovered by standalone re-send.
+- coder-m7: A6 F-6/F-7 at `e5a9d86` (463 tests, UI 64).
+- tester-m7 final at `e5a9d86`: branch tip `78cf7e6` (522 pass, only M6 X2 known issue; T1/T2 pins flipped by self-report). Closed.
+- fact-checker-m7 A6 confirmation at `e5a9d86`: all fixes VERIFIED (R3-1 mutation red, 3 issues); 1 new false line → A7 I-2. Closed.
