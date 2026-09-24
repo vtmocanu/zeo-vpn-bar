@@ -6,7 +6,7 @@ import VPNRuntime
 
 /// PRD journeys "Wait for Keychain access", "Replace an expired credential",
 /// and "Remember a credential", driven through the runtime.
-@Suite("Acceptance: credential journeys")
+@Suite("Acceptance: credential journeys", .timeLimit(.minutes(1)))
 struct CredentialJourneyAcceptanceTests {
     private func submit(
         _ world: Acceptance.World,

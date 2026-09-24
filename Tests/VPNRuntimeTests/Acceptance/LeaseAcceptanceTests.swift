@@ -8,7 +8,7 @@ import VPNRuntime
 
 /// Brief D5 (lease per attempt, write-ahead intent, recovery by operation ID)
 /// and D3 (no adapter installed).
-@Suite("Acceptance: helper leases")
+@Suite("Acceptance: helper leases", .timeLimit(.minutes(1)))
 struct LeaseAcceptanceTests {
     private static func ref(_ op: OperationID) -> OperationReference {
         OperationReference(rawValue: op.rawValue)!
@@ -154,7 +154,9 @@ struct LeaseAcceptanceTests {
         #expect(world.engine.sessions.allSatisfy { $0.startCount == 0 })
     }
 
-    @Test("an intent that cannot be recorded fails the attempt and the helper is never called")
+    // With the ledger itself unreadable there is nothing of the profile's own
+    // to recover first, so this fixture makes no helper call at all.
+    @Test("an intent that cannot be recorded (ledger unreadable) fails the attempt with no helper call")
     func unrecordableIntentNeverCallsHelper() async throws {
         let world = try await Acceptance.World.make(beforeLoad: { directory in
             try Data("{ not a manifest".utf8).write(to: directory.appendingPathComponent("cleanup-manifest.json"))
@@ -167,6 +169,21 @@ struct LeaseAcceptanceTests {
         #expect(world.helper.calls.isEmpty)
         #expect(world.engine.sessions.allSatisfy { $0.startCount == 0 })
         #expect(try Data(contentsOf: world.manifestFile) == before)
+    }
+
+    @Test("an intent that cannot be recorded fails before any create; only the profile's own leftover is recovered")
+    func unrecordableIntentSendsNoCreate() async throws {
+        let world = try await Acceptance.World.make()
+        try await world.seed(Acceptance.savedA, Acceptance.idA)
+        let leftover = OperationID()
+        try await world.store.recordLeaseIntent(profileID: Acceptance.idA, operation: Self.ref(leftover))
+        try world.blockWrites(to: "cleanup-manifest.json")
+
+        _ = try await world.coordinator.connect(profileID: Acceptance.idA)
+        #expect(await world.reach(Acceptance.idA) { $0 == .failed(.helperDenied(.leaseIntentNotRecorded)) })
+        #expect(world.helper.calls == [.recover(Acceptance.idA, leftover)])
+        #expect(world.engine.sessions.allSatisfy { $0.startCount == 0 })
+        try world.unblockWrites(to: "cleanup-manifest.json")
     }
 
     @Test("cancelling during the create await removes the just-created lease immediately")

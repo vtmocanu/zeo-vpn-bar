@@ -9,7 +9,7 @@ import VPNRuntime
 /// PRD "Secret handling limits" and "Validation strategy: secret sentinel scan
 /// over serialized state, logs, errors, and diagnostic descriptions"; brief D2
 /// closed values, D3 fake confinement, D12 hygiene.
-@Suite("Acceptance: secret and content hygiene")
+@Suite("Acceptance: secret and content hygiene", .timeLimit(.minutes(1)))
 struct HygieneAcceptanceTests {
     private static let renamedA = "Profile A Renamed"
     private static let forged = "\u{1b}[2J\nFORGED"
