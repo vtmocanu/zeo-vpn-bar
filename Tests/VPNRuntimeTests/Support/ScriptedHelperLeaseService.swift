@@ -45,6 +45,8 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     /// Operation IDs whose create was applied, for tests that model a lease
     /// that exists in the helper.
     private var appliedOperations: [OperationID: LeaseID] = [:]
+    /// Profiles whose creates and recovers always fail, ahead of any queue.
+    private var failingProfiles: [ProfileID: HelperFailure] = [:]
 
     var calls: [Call] {
         lock.withLock { log }
@@ -52,6 +54,12 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
 
     var applied: [OperationID: LeaseID] {
         lock.withLock { appliedOperations }
+    }
+
+    /// Every create and recover for `profileID` fails with `failure` until
+    /// cleared with nil.
+    func failAlways(_ profileID: ProfileID, with failure: HelperFailure?) {
+        lock.withLock { failingProfiles[profileID] = failure }
     }
 
     func scriptCreate(_ replies: CreateReply...) {
@@ -71,6 +79,7 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
         let reply: CreateReply = lock.withLock {
             log.append(.create(profileID, operationID))
+            if let failure = failingProfiles[profileID] { return .failed(failure) }
             return createReplies.isEmpty ? .created : createReplies.removeFirst()
         }
         switch reply {
@@ -113,6 +122,7 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
     func leaseRecover(profileID: ProfileID, operationID: OperationID) async -> LeaseReleaseOutcome {
         let reply: ReleaseReply? = lock.withLock {
             log.append(.recover(profileID, operationID))
+            if let failure = failingProfiles[profileID] { return .failed(failure) }
             return recoverReplies.isEmpty ? nil : recoverReplies.removeFirst()
         }
         guard let reply else {

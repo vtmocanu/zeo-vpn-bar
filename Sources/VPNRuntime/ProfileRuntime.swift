@@ -64,6 +64,9 @@ actor ProfileRuntime {
         var consumer: Task<Void, Never>?
         var timer: Task<Void, Never>?
         var timerGeneration = 0
+        /// Set when a recover for this attempt's own lease operation did not
+        /// confirm it gone: the attempt ends owing cleanup, not merely failed.
+        var owedCleanup: CleanupFailureCode?
 
         init(profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
             self.profile = profile
@@ -84,6 +87,9 @@ actor ProfileRuntime {
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
     /// Set first by deletion; refuses connect, submit, and staging for this ID.
     private(set) var deleting = false
+    /// The final state of an attempt that ended while deletion held the gate.
+    /// Published if the deletion is abandoned, so the profile is usable again.
+    private var deferredFinalState: ProfileRuntimeState?
     /// Lease operations owned by an attempt or an in-flight compensation. Their
     /// intents must not be recovered by startup or explicit cleanup retries.
     private(set) var activeOperations: Set<OperationID> = []
@@ -463,17 +469,26 @@ actor ProfileRuntime {
         attempt.warnings.removeAll()
         attempt.secrets.wipe()
 
-        let pending = await releaseLease(attempt, recoverInFlightCreate: cause == .timedOut(.connecting))
+        var pending = await releaseLease(attempt, recoverInFlightCreate: cause == .timedOut(.connecting))
+        if pending == nil, let owed = attempt.owedCleanup {
+            pending = CleanupSummary(scope: .leaseRelease, retryable: owed.isRetryable, failures: [.helper(owed)])
+        }
 
+        // Owed cleanup outranks the failure cause (PRD "cleanup pending").
+        let final: ProfileRuntimeState
+        if let pending {
+            final = .cleanupPending(pending)
+        } else if let cause {
+            final = .failed(cause)
+        } else {
+            final = .disconnected
+        }
         tearingDown = false
         if deleting {
-            // Deletion owns the next state.
-        } else if let pending {
-            publish(.cleanupPending(pending))
-        } else if let cause {
-            publish(.failed(cause))
+            // Deletion owns the next state unless it is abandoned.
+            deferredFinalState = final
         } else {
-            publish(.disconnected)
+            publish(final)
         }
         let waiters = teardownWaiters
         teardownWaiters.removeAll()
@@ -491,6 +506,17 @@ actor ProfileRuntime {
     /// the capability held in memory; otherwise the attempt has ended or is no
     /// longer current.
     private func acquireLease(_ attempt: Attempt) async -> Bool {
+        // One failing profile must not exhaust the shared intent ledger: its
+        // own outstanding intents are recovered first, and a new intent is
+        // recorded only when they are confirmed gone.
+        if let failure = await recoverOwnOutstandingIntents() {
+            guard isCurrent(attempt) else { return false }
+            attempt.owedCleanup = CleanupFailureCode(failure)
+            await end(attempt, .failure(.helperDenied(.helper(failure))))
+            return false
+        }
+        guard isCurrent(attempt), attempt.phase == .connecting else { return false }
+
         var lastFailure = HelperFailure.unavailable
         for _ in 0..<2 {
             // A fresh operation ID per create TRY: a reused ID after remove or
@@ -531,8 +557,11 @@ actor ProfileRuntime {
                     // A refused create holds no lease; recover only to clear the
                     // intent under the "clear after confirmed gone" rule.
                     attempt.lease = .none
-                    _ = await recover(operationID)
+                    let recovered = await recover(operationID)
                     guard isCurrent(attempt) else { return false }
+                    if case .failed(let recoverFailure) = recovered {
+                        attempt.owedCleanup = CleanupFailureCode(recoverFailure)
+                    }
                     await end(attempt, .failure(.helperDenied(.helper(failure))))
                     return false
                 }
@@ -546,6 +575,7 @@ actor ProfileRuntime {
             }
             attempt.lease = .none
             if case .failed(let failure) = recovered {
+                attempt.owedCleanup = CleanupFailureCode(failure)
                 await end(attempt, .failure(.helperDenied(.helper(failure))))
                 return false
             }
@@ -621,6 +651,30 @@ actor ProfileRuntime {
         return outcome
     }
 
+    /// Recovers this profile's ledger intents that no active attempt owns.
+    /// Returns the first failure, or nil when every one is confirmed gone. A
+    /// ledger that cannot be read returns nil: the write-ahead record then
+    /// fails the same way and reports it.
+    private func recoverOwnOutstandingIntents() async -> HelperFailure? {
+        let intents: [LeaseIntent]
+        do {
+            intents = try await profileStore.leaseIntents()
+        } catch {
+            return nil
+        }
+        var firstFailure: HelperFailure?
+        for intent in intents where intent.profileID == profileID {
+            guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
+                continue
+            }
+            activeOperations.insert(operationID)
+            if case .failed(let failure) = await recover(operationID), firstFailure == nil {
+                firstFailure = failure
+            }
+        }
+        return firstFailure
+    }
+
     private func clearIntent(_ operationID: OperationID) async {
         activeOperations.remove(operationID)
         guard let reference = operationID.reference else { return }
@@ -671,14 +725,20 @@ actor ProfileRuntime {
         }
     }
 
-    /// Lifts the gate when deletion could not be recorded; the profile stays.
+    /// Lifts the gate when deletion could not be recorded; the profile stays
+    /// and shows the final state of the attempt the deletion ended.
     func abandonDeletion() {
         deleting = false
+        if let final = deferredFinalState {
+            deferredFinalState = nil
+            publish(final)
+        }
     }
 
     /// Drives the profile's cleanup entry. Returns true when it finished.
     func driveDeletion(_ entry: CleanupEntry) async -> Bool {
         deleting = true
+        deferredFinalState = nil
         if let summary = await cleanupDriver.drive(entry) {
             publish(.cleanupPending(summary))
             return false

@@ -136,17 +136,47 @@ func conflictOnReleaseIsNonRetryableCleanupPending() async throws {
 @Test
 func anUnrecordableIntentFailsTheAttemptWithoutCallingTheHelper() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
-    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
+    let h = try await RuntimeHarness.make(profiles: [a, b], slots: [login])
     try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
-    // Fill the ledger to its bound so the write-ahead record is refused.
+    // Fill the shared ledger with another profile's intents so A's
+    // write-ahead record is refused (A has none of its own to recover).
     for _ in 0..<128 {
         let operation = try #require(OperationID().reference)
-        try await h.profileStore.recordLeaseIntent(profileID: a.id, operation: operation)
+        try await h.profileStore.recordLeaseIntent(profileID: b.id, operation: operation)
     }
 
     try await h.coordinator.connect(profileID: a.id)
     #expect(await h.coordinator.state(of: a.id) == .failed(.helperDenied(.leaseIntentNotRecorded)))
     #expect(h.helper.calls.isEmpty)
+}
+
+/// PRD :330: one profile whose leases cannot be cleaned up must not exhaust
+/// the shared ledger and deny another profile.
+@Test(arguments: [HelperFailure.unavailable, .protocolError(.quiescing)])
+func aProfileWhoseCleanupKeepsFailingCannotStarveAnother(failure: HelperFailure) async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
+    let h = try await RuntimeHarness.make(profiles: [a, b], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    h.helper.failAlways(a.id, with: failure)
+
+    let owed = CleanupSummary(scope: .leaseRelease, retryable: true, failures: [.helper(CleanupFailureCode(failure))])
+    for _ in 0..<130 {
+        try await h.coordinator.connect(profileID: a.id)
+        #expect(await h.coordinator.state(of: a.id) == .cleanupPending(owed))
+    }
+    let intentsA = try await h.profileStore.leaseIntents().filter { $0.profileID == a.id }
+    #expect(intentsA.count <= 2)
+
+    let (attemptB, _) = try await h.connectToConnected(b.id, saved: RuntimeFixtures.secretB)
+    #expect(await h.coordinator.state(of: b.id) == .connected(attemptB))
+
+    // Once the helper recovers, A's next connect clears its debt first.
+    h.helper.failAlways(a.id, with: nil)
+    let attemptA = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .connecting(attemptA))
+    #expect(try await h.profileStore.leaseIntents().filter { $0.profileID == a.id }.count == 1)
 }
 
 /// Auditor B1: the create operation ID is durable before the create is sent,

@@ -205,6 +205,33 @@ func aCatalogWriteFailureDuringDeleteProceedsFromTheRecordedEntry() async throws
     #expect(try await reloaded.profileStore.profiles().isEmpty)
 }
 
+/// W1: a deletion that cannot be recorded is abandoned; the attempt it ended
+/// must still publish its final state so the profile can connect again.
+@Test
+func anAbandonedDeletionLeavesTheProfileConnectable() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let fault = WriteFault()
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login]) { paths in
+        ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == .beforeRename { try fault.check() }
+        }))
+    }
+    let first = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(first, .credentials([login])))
+
+    // The first write after arming is deleteProfile's manifest write.
+    fault.arm(failingWrite: 1)
+    await #expect(throws: RuntimeError.profileStore(.ioFailure(code: -1))) {
+        try await h.coordinator.deleteProfile(id: a.id)
+    }
+    #expect(try await h.profileStore.cleanupEntries().isEmpty)
+    #expect(await h.coordinator.state(of: a.id) == .failed(.userCancelled))
+    #expect(h.recorder.states(for: a.id).last == .failed(.userCancelled))
+
+    let second = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(second, .credentials([login])))
+}
+
 @Test
 func deletingOneProfileLeavesTheOtherUntouched() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
