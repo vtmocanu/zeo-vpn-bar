@@ -43,11 +43,13 @@ private final class HelperConnectionExport: NSObject, PrivilegedIPCService {
 }
 
 private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
-    // The only stored state is an immutable listener; each accepted connection
-    // gets its own router, so there is no shared mutable state to protect.
+    // Stored state is an immutable listener and the one lease coordinator, which
+    // serializes its own state; each accepted connection gets its own router.
     static let shared = LiveHelperListener()
 
     private let listener = NSXPCListener(machServiceName: PeerCodeSigningRequirements.machServiceName)
+    // Built, and its journal reconciled, before the listener resumes.
+    private let coordinator = HelperServiceFactory.makeLeaseCoordinator()
 
     func start() {
         // Validate the accepted-client requirement before activation. The setter
@@ -69,7 +71,7 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
     ) -> Bool {
         let interface = NSXPCInterface(with: PrivilegedIPCService.self)
         connection.exportedInterface = interface
-        connection.exportedObject = HelperConnectionExport(router: HelperRequestRouter())
+        connection.exportedObject = HelperConnectionExport(router: HelperServiceFactory.makeRouter(sharing: coordinator))
         connection.resume()
         return true
     }

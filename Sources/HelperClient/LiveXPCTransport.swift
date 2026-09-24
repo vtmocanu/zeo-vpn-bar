@@ -22,8 +22,21 @@ public enum HelperRegistration {
         try service().register()
     }
 
-    public static func unregister() throws {
-        try service().unregister()
+    /// Unregisters the bundled launch daemon, but only with evidence from the
+    /// helper that cleanup finished: a `.complete` begin-unregister result and
+    /// a health reply, obtained after it, showing quiescing mode with zero
+    /// leases. The caller supplies both values, so this is a guard against
+    /// misuse by the app, not a proof. If unregistering throws, the service
+    /// status is read again and a service that is no longer registered counts
+    /// as success.
+    public static func unregister(after result: BeginUnregisterResult, health: HealthResult) throws {
+        try HelperUnregistration.requirePermission(result: result, health: health)
+        let service = service()
+        do {
+            try service.unregister()
+        } catch {
+            try HelperUnregistration.resolveUnregisterError(error, statusAfterwards: service.status)
+        }
     }
 
     public static var status: SMAppService.Status {

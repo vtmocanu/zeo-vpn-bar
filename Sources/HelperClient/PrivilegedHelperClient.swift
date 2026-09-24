@@ -6,9 +6,7 @@ import PrivilegedIPCCodec
 ///
 /// It owns the negotiated protocol version, builds canonical request frames,
 /// correlates replies by request ID, and maps replies to typed results or the
-/// bounded error set. `negotiate` and `health` are live in M4; lease and
-/// lifecycle calls are built on `perform` and their live behaviour arrives with
-/// the M5 coordinator.
+/// bounded error set. Typed lease and lifecycle calls are built on `perform`.
 public actor PrivilegedHelperClient {
     private let transport: PrivilegedIPCTransport
     private let clientVersions: SupportedProtocolVersions
@@ -68,7 +66,7 @@ public actor PrivilegedHelperClient {
     }
 
     /// Sends a post-negotiation operation and returns its bounded response body.
-    /// M5 lease/lifecycle calls build their typed requests and results on this.
+    /// The typed lease/lifecycle calls build their requests and results on this.
     public func perform(operation: PrivilegedIPCOperation, payload: JSONValue) async throws -> ResponseBody {
         let frame = try await roundTrip(
             protocolVersion: negotiatedVersion,
