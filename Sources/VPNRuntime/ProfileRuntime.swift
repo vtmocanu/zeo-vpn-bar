@@ -1,0 +1,754 @@
+import CredentialStore
+import Foundation
+import PrivilegedIPC
+import ProfileStore
+import Security
+import VPNCore
+
+/// The shared collaborators every profile runtime uses. The coordinator owns
+/// them; a runtime only borrows references.
+struct RuntimeDependencies: Sendable {
+    let profileStore: ProfileStore
+    let credentialStore: CredentialStore
+    let helper: any HelperLeaseService
+    let clock: any Clock<Duration>
+    let timeouts: RuntimeTimeouts
+    let observer: RuntimeStateObserver?
+}
+
+/// One profile's independent lifecycle, keyed by ``VPNCore/ProfileID``.
+///
+/// Reentrancy rule: every method captures its attempt before the first `await`
+/// and re-checks that the attempt is still current (and in the expected phase)
+/// after EVERY `await`, before any CredentialStore, helper, or ProfileStore call
+/// or state mutation. A stale continuation returns without effect, compensating
+/// only for a lease it may have created.
+actor ProfileRuntime {
+    private enum Phase: Equatable {
+        case connecting
+        case waitingForAuthentication(AuthenticationPrompt)
+        case waitingForCredentialAccess
+        case finalizingCredentials
+        case connected
+        case connectedWithPersistenceWarning
+    }
+
+    private enum LeaseSlot {
+        case none
+        case creating(OperationID)
+        case held(HeldLease)
+    }
+
+    private enum EndReason: Equatable {
+        case userDisconnect
+        case failure(RuntimeFailureCause)
+    }
+
+    /// Per-attempt record. Only this actor touches it.
+    private final class Attempt {
+        let id = AttemptID()
+        /// Snapshot taken at attempt start; only handed to the adapter. The
+        /// display name is never read from it.
+        let profile: VPNProfile
+        let adapter: any EngineAdapter
+        let descriptors: [CredentialSlotDescriptor]
+        let secrets = AttemptSecrets()
+        var phase: Phase = .connecting
+        var unresolved: [CredentialSlotID]
+        var prompt: [CredentialSlotID]
+        var staged: Set<CredentialSlotID> = []
+        var warnings: [CredentialSlotID] = []
+        var credentialsFinalized = false
+        var lease: LeaseSlot = .none
+        var session: (any EngineSession)?
+        var consumer: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+        var timerGeneration = 0
+
+        init(profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
+            self.profile = profile
+            self.adapter = adapter
+            descriptors = adapter.credentialSlots(for: profile)
+            unresolved = descriptors.map(\.id).filter { !prompting.contains($0) }
+            prompt = descriptors.map(\.id).filter { prompting.contains($0) }
+        }
+    }
+
+    let profileID: ProfileID
+    private let dependencies: RuntimeDependencies
+    private let cleanupDriver: ProfileCleanupDriver
+
+    private(set) var state: ProfileRuntimeState = .disconnected
+    private var current: Attempt?
+    private var tearingDown = false
+    private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Set first by deletion; refuses connect, submit, and staging for this ID.
+    private(set) var deleting = false
+    /// Lease operations owned by an attempt or an in-flight compensation. Their
+    /// intents must not be recovered by startup or explicit cleanup retries.
+    private(set) var activeOperations: Set<OperationID> = []
+
+    init(profileID: ProfileID, dependencies: RuntimeDependencies) {
+        self.profileID = profileID
+        self.dependencies = dependencies
+        cleanupDriver = ProfileCleanupDriver(
+            profileStore: dependencies.profileStore,
+            credentialStore: dependencies.credentialStore,
+            helper: dependencies.helper
+        )
+    }
+
+    private var credentialStore: CredentialStore { dependencies.credentialStore }
+    private var profileStore: ProfileStore { dependencies.profileStore }
+    private var helper: any HelperLeaseService { dependencies.helper }
+
+    var isIdle: Bool {
+        current == nil && !tearingDown && !deleting && activeOperations.isEmpty
+    }
+
+    // MARK: Connect
+
+    func connect(
+        profile: VPNProfile,
+        adapter: any EngineAdapter,
+        promptingFor prompting: Set<CredentialSlotID>
+    ) async throws -> AttemptID {
+        guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard current == nil, !tearingDown else { throw RuntimeError.attemptInProgress }
+        switch state {
+        case .disconnected, .failed:
+            break
+        case .cleanupPending(let summary) where summary.scope == .leaseRelease:
+            // An unreleased earlier lease stays in the ledger for explicit
+            // retry, startup, or deletion; it does not block a new attempt.
+            break
+        default:
+            throw RuntimeError.attemptInProgress
+        }
+
+        let attempt = Attempt(profile: profile, adapter: adapter, prompting: prompting)
+        current = attempt
+        publish(.connecting(attempt.id))
+        startConnectTimer(attempt)
+        await advance(attempt)
+        return attempt.id
+    }
+
+    /// Supplies a prompted slot's secret for the current attempt.
+    func submitCredential(
+        attemptID: AttemptID,
+        slotID: CredentialSlotID,
+        secret: consuming SecretBytes,
+        remember: Bool
+    ) async throws {
+        guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        guard case .waitingForAuthentication(.credentials(let slots)) = attempt.phase else {
+            throw RuntimeError.invalidPhase
+        }
+        guard slots.contains(slotID), let descriptor = attempt.descriptors.first(where: { $0.id == slotID }) else {
+            throw RuntimeError.unexpectedSlot
+        }
+
+        if remember {
+            guard descriptor.persistencePolicy == .allowed else { throw RuntimeError.persistenceForbidden }
+            let duplicate = AttemptSecrets.stagingDuplicate(of: secret)
+            do {
+                try await credentialStore.stageCandidate(
+                    profileID: profileID,
+                    descriptor: descriptor,
+                    attemptID: attemptID,
+                    secret: duplicate,
+                    remember: true
+                )
+            } catch {
+                throw Self.stagingError(error)
+            }
+            // Staging overwrites any candidate for the key, so a stale stage is
+            // withdrawn immediately (discard only removes this attempt's own).
+            guard isCurrent(attempt), attempt.prompt.contains(slotID) else {
+                await credentialStore.discardCandidate(profileID: profileID, slotID: slotID, attemptID: attemptID)
+                throw deleting ? RuntimeError.profileDeletionInProgress : RuntimeError.staleAttempt
+            }
+            attempt.staged.insert(slotID)
+        }
+
+        attempt.secrets.store(secret, for: slotID)
+        attempt.prompt.removeAll { $0 == slotID }
+        if attempt.prompt.isEmpty {
+            attempt.phase = .connecting
+            publish(.connecting(attempt.id))
+            startConnectTimer(attempt)
+            await advance(attempt)
+        } else {
+            attempt.phase = .waitingForAuthentication(.credentials(attempt.prompt))
+            publish(.waitingForAuthentication(attempt.id, .credentials(attempt.prompt)))
+        }
+    }
+
+    /// Re-reads saved credentials after the Keychain unlocks. No polling: M7
+    /// calls this from the unlock notification.
+    func retryCredentialAccess(attemptID: AttemptID) async throws {
+        guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        guard attempt.phase == .waitingForCredentialAccess else { throw RuntimeError.invalidPhase }
+        attempt.phase = .connecting
+        publish(.connecting(attempt.id))
+        startConnectTimer(attempt)
+        await advance(attempt)
+    }
+
+    /// Retries persisting candidates whose commit hit a persistence warning.
+    func retryCredentialPersistence(attemptID: AttemptID) async throws {
+        guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        guard attempt.phase == .connectedWithPersistenceWarning else { throw RuntimeError.invalidPhase }
+
+        for slot in attempt.warnings {
+            guard isCurrent(attempt), attempt.phase == .connectedWithPersistenceWarning else { return }
+            let outcome = await credentialStore.retryPersistence(
+                profileID: profileID,
+                slotID: slot,
+                attemptID: attempt.id
+            )
+            guard isCurrent(attempt), attempt.phase == .connectedWithPersistenceWarning else { return }
+            switch outcome {
+            case .persistenceWarning:
+                continue
+            case .saved, .notPersistedMemoryOnly, .ignoredStaleAttempt, .noCandidate:
+                attempt.warnings.removeAll { $0 == slot }
+                attempt.staged.remove(slot)
+            }
+        }
+        publishConnected(attempt)
+    }
+
+    /// Cancels an in-progress attempt or disconnects a connected one, returning
+    /// once the attempt has fully ended.
+    func disconnect() async {
+        if let attempt = current {
+            switch attempt.phase {
+            case .connected, .connectedWithPersistenceWarning:
+                await end(attempt, .userDisconnect)
+            default:
+                await end(attempt, .failure(.userCancelled))
+            }
+        } else if tearingDown {
+            await waitForTeardown()
+        }
+    }
+
+    // MARK: Attempt driver
+
+    /// Resolves saved credentials, pauses for the user or the Keychain, then
+    /// creates the lease and starts the engine.
+    private func advance(_ attempt: Attempt) async {
+        guard isCurrent(attempt), attempt.phase == .connecting else { return }
+
+        while let slot = attempt.unresolved.first {
+            let outcome: CredentialReadOutcome
+            do {
+                outcome = try await credentialStore.loadSecret(profileID: profileID, slotID: slot)
+            } catch let error as CredentialStoreError {
+                guard isCurrent(attempt), attempt.phase == .connecting else { return }
+                switch error {
+                case .interactionNotAllowed:
+                    enterWaitingForCredentialAccess(attempt)
+                case .keychainFailure, .itemNotFound, .duplicateItem, .persistenceForbidden:
+                    await end(attempt, .failure(.credentialStoreFailure(status: Self.status(error))))
+                }
+                return
+            } catch {
+                guard isCurrent(attempt), attempt.phase == .connecting else { return }
+                await end(attempt, .failure(.credentialStoreFailure(status: errSecInternalError)))
+                return
+            }
+            guard isCurrent(attempt), attempt.phase == .connecting else { return }
+            switch consume outcome {
+            case .found(let secret):
+                attempt.secrets.store(secret, for: slot)
+                attempt.unresolved.removeFirst()
+            case .absent:
+                attempt.prompt.append(slot)
+                attempt.unresolved.removeFirst()
+            case .waitingForCredentialAccess:
+                enterWaitingForCredentialAccess(attempt)
+                return
+            }
+        }
+
+        if !attempt.prompt.isEmpty {
+            cancelConnectTimer(attempt)
+            attempt.phase = .waitingForAuthentication(.credentials(attempt.prompt))
+            publish(.waitingForAuthentication(attempt.id, .credentials(attempt.prompt)))
+            return
+        }
+
+        guard await acquireLease(attempt) else { return }
+        guard isCurrent(attempt), attempt.phase == .connecting else { return }
+
+        let session = attempt.adapter.makeSession(profile: attempt.profile, attemptID: attempt.id)
+        attempt.session = session
+        let attemptID = attempt.id
+        // The consumer reads ONLY this session's stream and hands each event to
+        // this runtime tagged with the attempt it was started for.
+        attempt.consumer = Task { [weak self] in
+            for await event in session.events {
+                await self?.handle(event, sessionAttempt: attemptID)
+            }
+        }
+        let credentials = AttemptCredentials(box: attempt.secrets)
+        await session.start(credentials: credentials)
+        attempt.secrets.wipe()
+    }
+
+    private func enterWaitingForCredentialAccess(_ attempt: Attempt) {
+        cancelConnectTimer(attempt)
+        attempt.phase = .waitingForCredentialAccess
+        publish(.waitingForCredentialAccess(attempt.id))
+    }
+
+    // MARK: Engine events
+
+    private func handle(_ event: EngineEvent, sessionAttempt: AttemptID) async {
+        guard !deleting, let attempt = current, attempt.id == sessionAttempt, event.attemptID == attempt.id else {
+            return
+        }
+        switch event.kind {
+        case .authenticationChallenge:
+            guard attempt.phase == .connecting else { return }
+            cancelConnectTimer(attempt)
+            attempt.phase = .waitingForAuthentication(.engineChallenge)
+            publish(.waitingForAuthentication(attempt.id, .engineChallenge))
+
+        case .authenticated:
+            switch attempt.phase {
+            case .connecting:
+                break
+            case .waitingForAuthentication(.engineChallenge):
+                startConnectTimer(attempt)
+            default:
+                return
+            }
+            attempt.phase = .finalizingCredentials
+            publish(.finalizingCredentials(attempt.id))
+            for slot in attempt.staged.sorted(by: { $0.rawValue < $1.rawValue }) {
+                guard !deleting, isCurrent(attempt), attempt.phase == .finalizingCredentials else { return }
+                let outcome = await credentialStore.commitOnAuthenticationSuccess(
+                    profileID: profileID,
+                    slotID: slot,
+                    attemptID: attempt.id
+                )
+                guard isCurrent(attempt) else { return }
+                switch outcome {
+                case .persistenceWarning:
+                    attempt.warnings.append(slot)
+                case .saved, .notPersistedMemoryOnly, .ignoredStaleAttempt, .noCandidate:
+                    attempt.staged.remove(slot)
+                }
+            }
+            guard isCurrent(attempt), attempt.phase == .finalizingCredentials else { return }
+            attempt.credentialsFinalized = true
+
+        case .connected:
+            guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
+            cancelConnectTimer(attempt)
+            publishConnected(attempt)
+
+        case .authenticationRejected:
+            switch attempt.phase {
+            case .connecting, .waitingForAuthentication(.engineChallenge), .finalizingCredentials:
+                await end(attempt, .failure(.authenticationRejected))
+            default:
+                return
+            }
+
+        case .exited(let status):
+            await end(attempt, .failure(.processExited(status: status)))
+        }
+    }
+
+    private func publishConnected(_ attempt: Attempt) {
+        if attempt.warnings.isEmpty {
+            attempt.phase = .connected
+            publish(.connected(attempt.id))
+        } else {
+            attempt.phase = .connectedWithPersistenceWarning
+            publish(.connectedWithPersistenceWarning(attempt.id, slots: attempt.warnings))
+        }
+    }
+
+    // MARK: Timeouts
+
+    private func startConnectTimer(_ attempt: Attempt) {
+        attempt.timer?.cancel()
+        attempt.timerGeneration += 1
+        let generation = attempt.timerGeneration
+        let attemptID = attempt.id
+        let clock = dependencies.clock
+        let timeout = dependencies.timeouts.connect
+        attempt.timer = Task { [weak self] in
+            do {
+                try await clock.sleep(for: timeout)
+            } catch {
+                return
+            }
+            await self?.connectDeadlinePassed(attemptID: attemptID, generation: generation)
+        }
+    }
+
+    private func cancelConnectTimer(_ attempt: Attempt) {
+        attempt.timerGeneration += 1
+        attempt.timer?.cancel()
+        attempt.timer = nil
+    }
+
+    private func connectDeadlinePassed(attemptID: AttemptID, generation: Int) async {
+        guard let attempt = current, attempt.id == attemptID, attempt.timerGeneration == generation else { return }
+        switch attempt.phase {
+        case .connecting, .finalizingCredentials:
+            await end(attempt, .failure(.timedOut(.connecting)))
+        case .waitingForAuthentication, .waitingForCredentialAccess, .connected, .connectedWithPersistenceWarning:
+            return
+        }
+    }
+
+    /// Stops the session, bounded by the disconnect timeout. Returns false when
+    /// the deadline passed first.
+    private func stopWithinDeadline(_ session: any EngineSession) async -> Bool {
+        let clock = dependencies.clock
+        let timeout = dependencies.timeouts.disconnect
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            let once = ResumeOnce(continuation)
+            let deadline = Task {
+                do {
+                    try await clock.sleep(for: timeout)
+                } catch {
+                    return
+                }
+                once.resume(false)
+            }
+            once.onResume { deadline.cancel() }
+            Task {
+                await session.stop()
+                once.resume(true)
+            }
+        }
+    }
+
+    // MARK: Attempt end
+
+    /// Ends an attempt: stop the engine, discard every staged candidate, drop
+    /// secrets, release the lease. No automatic reconnect.
+    private func end(_ attempt: Attempt, _ reason: EndReason) async {
+        guard current === attempt else { return }
+        current = nil
+        tearingDown = true
+        cancelConnectTimer(attempt)
+        publish(.disconnecting(attempt.id))
+
+        var cause: RuntimeFailureCause?
+        if case .failure(let failure) = reason { cause = failure }
+
+        if let session = attempt.session {
+            let stopped = await stopWithinDeadline(session)
+            if !stopped, cause == nil { cause = .timedOut(.disconnecting) }
+        }
+        attempt.consumer?.cancel()
+
+        for slot in attempt.staged.sorted(by: { $0.rawValue < $1.rawValue }) {
+            await credentialStore.discardCandidate(profileID: profileID, slotID: slot, attemptID: attempt.id)
+        }
+        attempt.staged.removeAll()
+        attempt.warnings.removeAll()
+        attempt.secrets.wipe()
+
+        let pending = await releaseLease(attempt, recoverInFlightCreate: cause == .timedOut(.connecting))
+
+        tearingDown = false
+        if deleting {
+            // Deletion owns the next state.
+        } else if let pending {
+            publish(.cleanupPending(pending))
+        } else if let cause {
+            publish(.failed(cause))
+        } else {
+            publish(.disconnected)
+        }
+        let waiters = teardownWaiters
+        teardownWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+
+    private func waitForTeardown() async {
+        guard tearingDown else { return }
+        await withCheckedContinuation { teardownWaiters.append($0) }
+    }
+
+    // MARK: Leases
+
+    /// Creates the attempt's lease with a write-ahead intent. Returns true with
+    /// the capability held in memory; otherwise the attempt has ended or is no
+    /// longer current.
+    private func acquireLease(_ attempt: Attempt) async -> Bool {
+        var lastFailure = HelperFailure.unavailable
+        for _ in 0..<2 {
+            // A fresh operation ID per create TRY: a reused ID after remove or
+            // recover returns `conflict`.
+            let operationID = OperationID()
+            guard let reference = operationID.reference else { continue }
+            activeOperations.insert(operationID)
+            do {
+                try await profileStore.recordLeaseIntent(profileID: profileID, operation: reference)
+            } catch {
+                activeOperations.remove(operationID)
+                guard isCurrent(attempt) else { return false }
+                await end(attempt, .failure(.helperDenied(.leaseIntentNotRecorded)))
+                return false
+            }
+            guard isCurrent(attempt), attempt.phase == .connecting else {
+                await clearIntent(operationID)
+                return false
+            }
+
+            attempt.lease = .creating(operationID)
+            let outcome = await helper.leaseCreate(profileID: profileID, operationID: operationID)
+            guard isCurrent(attempt), case .creating(let pendingID) = attempt.lease, pendingID == operationID else {
+                await compensate(outcome, operationID: operationID)
+                return false
+            }
+
+            switch consume outcome {
+            case .created(let leaseID, let capability):
+                attempt.lease = .held(HeldLease(leaseID: leaseID, operationID: operationID, capability: capability))
+                return true
+            case .alreadyCreated:
+                // The operation was applied but its capability is gone.
+                lastFailure = .protocolError(.conflict)
+            case .failed(let failure):
+                lastFailure = failure
+                if !failure.mayHaveBeenApplied {
+                    // A refused create holds no lease; recover only to clear the
+                    // intent under the "clear after confirmed gone" rule.
+                    attempt.lease = .none
+                    _ = await recover(operationID)
+                    guard isCurrent(attempt) else { return false }
+                    await end(attempt, .failure(.helperDenied(.helper(failure))))
+                    return false
+                }
+            }
+
+            // Possibly a lost reply: recover by operation ID, then retry once
+            // with a new operation ID.
+            let recovered = await recover(operationID)
+            guard isCurrent(attempt), case .creating(let stillPending) = attempt.lease, stillPending == operationID else {
+                return false
+            }
+            attempt.lease = .none
+            if case .failed(let failure) = recovered {
+                await end(attempt, .failure(.helperDenied(.helper(failure))))
+                return false
+            }
+        }
+        guard isCurrent(attempt) else { return false }
+        await end(attempt, .failure(.helperDenied(.helper(lastFailure))))
+        return false
+    }
+
+    /// A create reply that arrived after its attempt ended: release what it made.
+    private func compensate(_ outcome: consuming LeaseCreateOutcome, operationID: OperationID) async {
+        let result: LeaseReleaseOutcome
+        switch consume outcome {
+        case .created(let leaseID, let capability):
+            var removed = await helper.leaseRemove(profileID: profileID, leaseID: leaseID, capability: capability)
+            if removed == .failed(.protocolError(.notFound)) {
+                removed = await helper.leaseRecover(profileID: profileID, operationID: operationID)
+            }
+            result = removed
+            if removed.isConfirmedGone { await clearIntent(operationID) }
+            activeOperations.remove(operationID)
+        case .alreadyCreated:
+            result = await recover(operationID)
+        case .failed:
+            result = await recover(operationID)
+        }
+        if case .failed(let failure) = result, current == nil, !tearingDown, !deleting {
+            let code = CleanupFailureCode(failure)
+            publish(.cleanupPending(CleanupSummary(scope: .leaseRelease, retryable: code.isRetryable, failures: [.helper(code)])))
+        }
+    }
+
+    /// Releases the attempt's lease (D5.7). Returns a summary when cleanup is
+    /// still owed; the intent stays in the ledger until confirmed gone.
+    private func releaseLease(_ attempt: Attempt, recoverInFlightCreate: Bool) async -> CleanupSummary? {
+        let slot = attempt.lease
+        attempt.lease = .none
+        let outcome: LeaseReleaseOutcome
+        switch slot {
+        case .none:
+            return nil
+        case .creating(let operationID):
+            // The pending create's continuation compensates when it returns. A
+            // connect timeout treats the create as a lost reply and recovers now.
+            guard recoverInFlightCreate else { return nil }
+            outcome = await recover(operationID)
+        case .held(let held):
+            if let capability = held.takeCapability() {
+                var removed = await helper.leaseRemove(profileID: profileID, leaseID: held.leaseID, capability: capability)
+                if removed == .failed(.protocolError(.notFound)) {
+                    // After a helper restart every capability is unknown.
+                    removed = await helper.leaseRecover(profileID: profileID, operationID: held.operationID)
+                }
+                outcome = removed
+                if removed.isConfirmedGone { await clearIntent(held.operationID) }
+                activeOperations.remove(held.operationID)
+            } else {
+                outcome = await recover(held.operationID)
+            }
+        }
+        guard case .failed(let failure) = outcome else { return nil }
+        let code = CleanupFailureCode(failure)
+        return CleanupSummary(scope: .leaseRelease, retryable: code.isRetryable, failures: [.helper(code)])
+    }
+
+    /// Recovers one operation by ID, clearing its intent when confirmed gone.
+    /// The operation stops being active either way: its intent, if kept, is
+    /// now owned by explicit retry and startup recovery.
+    private func recover(_ operationID: OperationID) async -> LeaseReleaseOutcome {
+        let outcome = await helper.leaseRecover(profileID: profileID, operationID: operationID)
+        if outcome.isConfirmedGone { await clearIntent(operationID) }
+        activeOperations.remove(operationID)
+        return outcome
+    }
+
+    private func clearIntent(_ operationID: OperationID) async {
+        activeOperations.remove(operationID)
+        guard let reference = operationID.reference else { return }
+        // A failed clear leaves an intent whose later recover is idempotent.
+        try? await profileStore.clearLeaseIntent(profileID: profileID, operation: reference)
+    }
+
+    // MARK: Cleanup
+
+    /// Recovers ledger intents this runtime does not own (orphans from a crash
+    /// or a failed release). Returns the still-owed summary, if any.
+    func recoverOrphanedIntents(_ intents: [LeaseIntent]) async -> CleanupSummary? {
+        var failures: [CleanupFailure] = []
+        var retryable = true
+        for intent in intents where intent.profileID == profileID {
+            guard let operationID = intent.operation.operationID, !activeOperations.contains(operationID) else {
+                continue
+            }
+            let outcome = await helper.leaseRecover(profileID: profileID, operationID: operationID)
+            switch outcome {
+            case .removed, .alreadyAbsent:
+                try? await profileStore.clearLeaseIntent(profileID: profileID, operation: intent.operation)
+            case .failed(let failure):
+                let code = CleanupFailureCode(failure)
+                if !code.isRetryable { retryable = false }
+                failures.append(.helper(code))
+            }
+        }
+        let summary = failures.isEmpty ? nil : CleanupSummary(scope: .leaseRelease, retryable: retryable, failures: failures)
+        if current == nil, !tearingDown, !deleting {
+            if let summary {
+                publish(.cleanupPending(summary))
+            } else if case .cleanupPending = state {
+                publish(.disconnected)
+            }
+        }
+        return summary
+    }
+
+    /// Sets the deletion gate and ends any active attempt, awaiting its full
+    /// teardown including the owned lease release.
+    func beginDeletion() async {
+        deleting = true
+        if let attempt = current {
+            await end(attempt, .failure(.userCancelled))
+        } else {
+            await waitForTeardown()
+        }
+    }
+
+    /// Lifts the gate when deletion could not be recorded; the profile stays.
+    func abandonDeletion() {
+        deleting = false
+    }
+
+    /// Drives the profile's cleanup entry. Returns true when it finished.
+    func driveDeletion(_ entry: CleanupEntry) async -> Bool {
+        deleting = true
+        if let summary = await cleanupDriver.drive(entry) {
+            publish(.cleanupPending(summary))
+            return false
+        }
+        publish(.disconnected)
+        return true
+    }
+
+    // MARK: Helpers
+
+    private func isCurrent(_ attempt: Attempt) -> Bool {
+        current === attempt
+    }
+
+    private func publish(_ next: ProfileRuntimeState) {
+        state = next
+        dependencies.observer?(profileID, next)
+    }
+
+    private static func status(_ error: CredentialStoreError) -> Int32 {
+        switch error {
+        case .keychainFailure(let status): return status
+        case .interactionNotAllowed: return errSecInteractionNotAllowed
+        case .itemNotFound: return errSecItemNotFound
+        case .duplicateItem: return errSecDuplicateItem
+        case .persistenceForbidden: return errSecParam
+        }
+    }
+
+    private static func stagingError(_ error: any Error) -> RuntimeError {
+        guard let error = error as? CredentialStoreError else {
+            return .credentialStore(status: errSecInternalError)
+        }
+        switch error {
+        case .persistenceForbidden: return .persistenceForbidden
+        case .keychainFailure, .interactionNotAllowed, .itemNotFound, .duplicateItem:
+            return .credentialStore(status: status(error))
+        }
+    }
+}
+
+/// Resumes a continuation exactly once from whichever racer finishes first.
+private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var onResumeAction: (@Sendable () -> Void)?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func onResume(_ action: @escaping @Sendable () -> Void) {
+        let runNow: Bool = lock.withLock {
+            if continuation == nil { return true }
+            onResumeAction = action
+            return false
+        }
+        if runNow { action() }
+    }
+
+    func resume(_ value: Value) {
+        let (pending, action) = lock.withLock {
+            defer {
+                continuation = nil
+                onResumeAction = nil
+            }
+            return (continuation, onResumeAction)
+        }
+        guard let pending else { return }
+        action?()
+        pending.resume(returning: value)
+    }
+}

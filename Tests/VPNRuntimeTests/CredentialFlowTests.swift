@@ -1,0 +1,177 @@
+import CredentialStore
+import Foundation
+import Testing
+import VPNCore
+import VPNRuntime
+
+@Test
+func lockedKeychainWaitsForAccessWithoutPromptingOrWriting() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let writesBefore = h.writeOperations()
+    h.backend.setReadLocked(true)
+
+    let attempt = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .waitingForCredentialAccess(attempt))
+    #expect(h.writeOperations() == writesBefore)
+    #expect(h.helper.calls.isEmpty)
+    #expect(h.adapter.sessions.isEmpty)
+    // No timeout while waiting for the Keychain.
+    #expect(h.clock.pendingSleepers == 0)
+
+    h.backend.setReadLocked(false)
+    h.adapter.expect(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    try await h.coordinator.retryCredentialAccess(profileID: a.id, attemptID: attempt)
+    let session = try #require(h.adapter.session(for: attempt))
+    #expect(session.receivedMatches == [login: true])
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connected(attempt) })
+    #expect(h.writeOperations() == writesBefore)
+}
+
+@Test
+func cancellingWhileLockedIsUserCancelled() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    h.backend.setReadLocked(true)
+
+    let attempt = try await h.coordinator.connect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .waitingForCredentialAccess(attempt))
+    await h.coordinator.disconnect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .failed(.userCancelled))
+    #expect(h.helper.calls.isEmpty)
+    #expect(h.backend.itemCount == 1)
+}
+
+@Test
+func persistenceFailureAfterSuccessShowsAWarningAndKeepsTheOldValue() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+
+    let attempt = try await h.coordinator.connect(profileID: a.id, promptingFor: [login])
+    try await h.coordinator.submitCredential(
+        profileID: a.id,
+        attemptID: attempt,
+        slotID: login,
+        secret: SecretBytes(copying: RuntimeFixtures.replacementA),
+        remember: true
+    )
+    let session = try #require(h.adapter.session(for: attempt))
+    h.backend.setWriteFailure(-25308)
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login]) })
+    #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
+
+    h.backend.setWriteFailure(nil)
+    try await h.coordinator.retryCredentialPersistence(profileID: a.id, attemptID: attempt)
+    #expect(await h.coordinator.state(of: a.id) == .connected(attempt))
+    #expect(try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login))
+}
+
+@Test
+func disconnectWithAPersistenceWarningDiscardsTheCandidate() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+
+    let attempt = try await h.coordinator.connect(profileID: a.id, promptingFor: [login])
+    try await h.coordinator.submitCredential(
+        profileID: a.id,
+        attemptID: attempt,
+        slotID: login,
+        secret: SecretBytes(copying: RuntimeFixtures.replacementA),
+        remember: true
+    )
+    let session = try #require(h.adapter.session(for: attempt))
+    h.backend.setWriteFailure(-25308)
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connectedWithPersistenceWarning(attempt, slots: [login]) })
+
+    await h.coordinator.disconnect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .disconnected)
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
+    #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
+}
+
+@Test
+func rejectionEndsTheAttemptAndTheNextAttemptsReplacementCommitsOnItsOwnSuccess() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+
+    let first = try await h.coordinator.connect(profileID: a.id)
+    try #require(h.adapter.session(for: first)).emit(.authenticationRejected)
+    #expect(await h.awaitState(a.id) { $0 == .failed(.authenticationRejected) })
+    // Rejection never deletes or overwrites the saved item.
+    #expect(!h.writeOperations().contains { if case .delete = $0 { return true } else { return false } })
+    #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
+
+    let second = try await h.coordinator.connect(profileID: a.id, promptingFor: [login])
+    #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(second, .credentials([login])))
+    try await h.coordinator.submitCredential(
+        profileID: a.id,
+        attemptID: second,
+        slotID: login,
+        secret: SecretBytes(copying: RuntimeFixtures.replacementA),
+        remember: true
+    )
+    let session = try #require(h.adapter.session(for: second))
+    // Still the old value until this attempt authenticates.
+    #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connected(second) })
+    #expect(try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login))
+}
+
+@Test
+func memoryOnlyEntryIsNeverPersisted() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a])
+    h.adapter.expect(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+
+    let attempt = try await h.coordinator.connect(profileID: a.id)
+    let all = [login, FakeEngineAdapter.certificatePassphrase, FakeEngineAdapter.privateKeyPassphrase]
+    #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(attempt, .credentials(all)))
+    for slot in all {
+        try await h.coordinator.submitCredential(
+            profileID: a.id,
+            attemptID: attempt,
+            slotID: slot,
+            secret: SecretBytes(copying: slot == login ? RuntimeFixtures.secretA : RuntimeFixtures.secretB),
+            remember: false
+        )
+    }
+    let session = try #require(h.adapter.session(for: attempt))
+    #expect(session.receivedMatches[login] == true)
+    session.emit(.authenticated)
+    session.emit(.connected)
+    #expect(await h.awaitState(a.id) { $0 == .connected(attempt) })
+    #expect(h.backend.itemCount == 0)
+    #expect(h.writeOperations().isEmpty)
+}
+
+@Test
+func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let attempt = try await h.coordinator.connect(profileID: a.id)
+
+    await #expect(throws: RuntimeError.invalidPhase) {
+        try await h.coordinator.submitCredential(
+            profileID: a.id,
+            attemptID: attempt,
+            slotID: login,
+            secret: SecretBytes(copying: RuntimeFixtures.replacementA),
+            remember: true
+        )
+    }
+    #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .saved)
+}

@@ -21,6 +21,9 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
         case appliedReplyLost
         /// Suspends until the gate opens, then replies `created`.
         case gated(AsyncGate)
+        /// Applies the create immediately, then suspends until the gate opens
+        /// and loses the reply (models an app crash mid-create).
+        case appliedThenHang(AsyncGate)
     }
 
     enum ReleaseReply: Sendable {
@@ -84,6 +87,10 @@ final class ScriptedHelperLeaseService: HelperLeaseService, @unchecked Sendable 
         case .gated(let gate):
             await gate.wait()
             return makeCreated(operationID)
+        case .appliedThenHang(let gate):
+            lock.withLock { appliedOperations[operationID] = LeaseID() }
+            await gate.wait()
+            return .failed(.unavailable)
         }
     }
 
