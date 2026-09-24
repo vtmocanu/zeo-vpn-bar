@@ -54,4 +54,10 @@ public struct ProfileStorePaths: Sendable {
     func quarantineURL(timestamp: String) -> URL {
         storeDirectory.appendingPathComponent("profiles.corrupt-\(timestamp).json")
     }
+
+    /// A timestamped quarantine location for a corrupt cleanup manifest
+    /// preserved by a manifest restore.
+    func manifestQuarantineURL(timestamp: String) -> URL {
+        storeDirectory.appendingPathComponent("cleanup-manifest.corrupt-\(timestamp).json")
+    }
 }

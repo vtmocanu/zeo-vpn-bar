@@ -334,8 +334,10 @@ public actor ProfileStore {
 
     // MARK: Manifest recovery
 
-    /// Restores the cleanup manifest from its validated backup, atomically
-    /// installing it and clearing manifest recovery.
+    /// Restores the cleanup manifest from its validated backup: quarantines the
+    /// corrupt manifest by copy (never move), then atomically installs the
+    /// backup and clears manifest recovery. The quarantined copy is retained;
+    /// no API removes it.
     public func restoreManifestFromBackup() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
@@ -345,13 +347,32 @@ public actor ProfileStore {
         ), let restored = try? CleanupManifestCodec.decode(backupData) else {
             throw ProfileStoreError.backupUnavailable
         }
+
+        switch try POSIXFile.read(at: paths.manifestFile, cap: ProfileStoreLimits.maximumManifestFileBytes) {
+        case .data(let corrupt):
+            let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
+            try POSIXFile.ensureDirectory(paths.storeDirectory)
+            try POSIXFile.writeNewFile(corrupt, to: quarantine)
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+        case .oversize:
+            let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
+            try POSIXFile.ensureDirectory(paths.storeDirectory)
+            try POSIXFile.copyFile(from: paths.manifestFile, to: quarantine)
+            try POSIXFile.fsyncDirectory(paths.storeDirectory)
+        case .notRegularFile:
+            throw ProfileStoreError.corruptOriginalUnretainable
+        case .missing:
+            break
+        }
+
         try persistManifest(restored)
         manifest = restored
         manifestCorrupt = false
     }
 
-    /// Discards a corrupt cleanup manifest, resetting it to empty. The manifest
-    /// is secret-free, so discard is low-risk.
+    /// Discards a corrupt cleanup manifest, resetting it to empty. This is
+    /// destructive: every pending deletion's remaining cleanup steps (including
+    /// credential sweeps) and every live-lease intent recorded in it are lost.
     public func discardCorruptManifest() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
