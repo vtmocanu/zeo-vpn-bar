@@ -67,6 +67,9 @@ actor ProfileRuntime {
         /// Set when a recover for this attempt's own lease operation did not
         /// confirm it gone: the attempt ends owing cleanup, not merely failed.
         var owedCleanup: CleanupFailureCode?
+        /// True while the engine holds the borrowed credentials view. The box
+        /// is wiped when `start` returns, never underneath it.
+        var starting = false
 
         init(profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
             self.profile = profile
@@ -304,7 +307,11 @@ actor ProfileRuntime {
             }
         }
         let credentials = AttemptCredentials(box: attempt.secrets)
+        attempt.starting = true
         await session.start(credentials: credentials)
+        attempt.starting = false
+        // Unconditional: this wipe also covers an attempt that ended while the
+        // engine was starting, whose end skipped the wipe.
         attempt.secrets.wipe()
     }
 
@@ -467,7 +474,11 @@ actor ProfileRuntime {
         }
         attempt.staged.removeAll()
         attempt.warnings.removeAll()
-        attempt.secrets.wipe()
+        // The engine reads the box off this actor during `start`; wiping here
+        // would race it. The post-start wipe in `advance` runs when it returns.
+        if !attempt.starting {
+            attempt.secrets.wipe()
+        }
 
         var pending = await releaseLease(attempt, recoverInFlightCreate: cause == .timedOut(.connecting))
         if pending == nil, let owed = attempt.owedCleanup {

@@ -20,6 +20,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     /// against these INSIDE the borrow and records only a Bool.
     private var expected: [ProfileID: [CredentialSlotID: [UInt8]]] = [:]
     private var stopGate: AsyncGate?
+    private var startGate: AsyncGate?
 
     init(backend: VPNBackend = .openConnect, slots: [CredentialSlotID]? = nil) {
         self.backend = backend
@@ -37,6 +38,12 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     /// Future sessions park in `stop()` until the gate opens.
     func gateStops(_ gate: AsyncGate?) {
         lock.withLock { stopGate = gate }
+    }
+
+    /// Future sessions park in `start()` BEFORE reading their credentials
+    /// until the gate opens.
+    func gateStarts(_ gate: AsyncGate?) {
+        lock.withLock { startGate = gate }
     }
 
     func session(for attemptID: AttemptID) -> FakeEngineSession? {
@@ -59,12 +66,13 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     }
 
     func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
-        let (expectedForProfile, gate) = lock.withLock { (expected[profile.id] ?? [:], stopGate) }
+        let (expectedForProfile, gate, beforeStart) = lock.withLock { (expected[profile.id] ?? [:], stopGate, startGate) }
         let session = FakeEngineSession(
             profileID: profile.id,
             attemptID: attemptID,
             expected: expectedForProfile,
-            stopGate: gate
+            stopGate: gate,
+            startGate: beforeStart
         )
         lock.withLock {
             sessionsByAttempt[attemptID] = session
@@ -82,16 +90,24 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     private let continuation: AsyncStream<EngineEvent>.Continuation
     private let expected: [CredentialSlotID: [UInt8]]
     private let stopGate: AsyncGate?
+    private let startGate: AsyncGate?
     private let lock = NSLock()
     private var starts = 0
     private var stops = 0
     private var received: [CredentialSlotID: Bool] = [:]
 
-    init(profileID: ProfileID, attemptID: AttemptID, expected: [CredentialSlotID: [UInt8]], stopGate: AsyncGate?) {
+    init(
+        profileID: ProfileID,
+        attemptID: AttemptID,
+        expected: [CredentialSlotID: [UInt8]],
+        stopGate: AsyncGate?,
+        startGate: AsyncGate? = nil
+    ) {
         self.profileID = profileID
         self.attemptID = attemptID
         self.expected = expected
         self.stopGate = stopGate
+        self.startGate = startGate
         (events, continuation) = AsyncStream.makeStream(of: EngineEvent.self)
     }
 
@@ -114,6 +130,7 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     }
 
     func start(credentials: borrowing AttemptCredentials) async {
+        if let startGate { await startGate.wait() }
         var matches: [CredentialSlotID: Bool] = [:]
         for slot in credentials.slots {
             let want = expected[slot]

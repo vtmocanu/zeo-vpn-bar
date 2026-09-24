@@ -153,3 +153,25 @@ func renamingAProfileMidAttemptAffectsNeitherProfile() async throws {
     #expect(await h.coordinator.state(of: b.id) == .connected(attemptB))
     #expect(try await h.profileStore.leaseIntents().count == 2)
 }
+
+/// W3 (auditor, TSan): an attempt ended while the engine is still starting must
+/// not wipe the credentials underneath it; the post-start wipe does it.
+@Test
+func cancellingDuringEngineStartDoesNotWipeTheCredentialsUnderneathIt() async throws {
+    let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
+    let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
+    try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    h.adapter.expect(RuntimeFixtures.secretA, profileID: a.id, slot: login)
+    let gate = AsyncGate()
+    h.adapter.gateStarts(gate)
+
+    let connecting = Task { try await h.coordinator.connect(profileID: a.id) }
+    #expect(await eventually { gate.arrivedCount == 1 })
+    await h.coordinator.disconnect(profileID: a.id)
+    #expect(await h.coordinator.state(of: a.id) == .failed(.userCancelled))
+
+    gate.open()
+    let attempt = try await connecting.value
+    let session = try #require(h.adapter.session(for: attempt))
+    #expect(session.receivedMatches == [login: true])
+}
