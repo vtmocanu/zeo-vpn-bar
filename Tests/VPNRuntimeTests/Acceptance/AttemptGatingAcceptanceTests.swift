@@ -158,6 +158,73 @@ struct AttemptGatingAcceptanceTests {
         #expect(afterDelete == .runtime(.profileNotFound))
     }
 
+    /// T3b: a connect issued after `deleteProfile` was called, while the
+    /// profile is still in the catalog (no tombstone yet), must be refused.
+    /// The profile runtime is pinned in its observer on the last publish of the
+    /// previous attempt's teardown, so the deletion's begin queues on it before
+    /// anything the connect sends there; the connect's catalog read then still
+    /// sees a live profile. Only a deletion gate can refuse it.
+    @Test("T3b: a connect issued after deletion began, before the tombstone, is refused")
+    func connectAfterDeletionBeganIsRefused() async throws {
+        let world = try await Acceptance.World.make()
+        try await world.seed(Acceptance.savedA, Acceptance.idA)
+        let a = try await world.coordinator.connect(profileID: Acceptance.idA)
+        _ = try #require(await world.startedSession(a))
+
+        let release = world.log.holdOnce(Acceptance.idA, at: .failed(.userCancelled))
+        let cancelling = Task { await world.coordinator.disconnect(profileID: Acceptance.idA) }
+        #expect(await Acceptance.eventually { world.log.holdReached })
+
+        let deleting = Task { try await world.coordinator.deleteProfile(id: Acceptance.idA) }
+        try await Task.sleep(for: .milliseconds(100))
+        let racing = Task {
+            await Acceptance.runtimeError { _ = try await world.coordinator.connect(profileID: Acceptance.idA) }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        release.signal()
+
+        await cancelling.value
+        try await deleting.value
+        #expect(await racing.value == .runtime(.profileDeletionInProgress))
+        #expect(await Acceptance.holds {
+            world.engine.sessions(for: Acceptance.idA).count == 1 && world.helper.liveLeases.isEmpty
+        })
+        #expect(try await world.store.leaseIntents().isEmpty)
+        #expect(try await world.store.cleanupEntries().isEmpty)
+        #expect(world.backend.itemCount == 0)
+    }
+
+    /// T3c: connect racing the deletion of an idle profile, repeated. Either
+    /// outcome of the race is allowed; what may never happen is anything of the
+    /// profile outliving its deletion. This holds on every run of a correct
+    /// implementation, and a missing runtime deletion gate leaks an engine,
+    /// lease, and intent in a few percent of iterations (measured ~1-5%).
+    @Test("T3c: connect racing deletion never leaves an engine, lease, intent, or credential behind")
+    func connectRacingDeletionLeavesNothing() async throws {
+        var leaks: [String] = []
+        for iteration in 0..<300 {
+            let world = try await Acceptance.World.make()
+            try await world.seed(Acceptance.savedA, Acceptance.idA)
+            async let deleted: Void = world.coordinator.deleteProfile(id: Acceptance.idA)
+            async let raced = Acceptance.runtimeError { _ = try await world.coordinator.connect(profileID: Acceptance.idA) }
+            try await deleted
+            let result = await raced
+            try await Task.sleep(for: .milliseconds(5))
+            for session in world.engine.sessions(for: Acceptance.idA) {
+                session.emit(.authenticated)
+                session.emit(.connected)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+            let intents = try await world.store.leaseIntents().count
+            let live = world.helper.liveLeases.count
+            let running = world.engine.sessions(for: Acceptance.idA).filter { $0.startCount > $0.stopCount }.count
+            if intents + live + running + world.backend.itemCount > 0 {
+                leaks.append("#\(iteration) connect=\(result) intents=\(intents) leases=\(live) engines=\(running)")
+            }
+        }
+        #expect(leaks.isEmpty, "\(leaks.count) of 300 races leaked: \(leaks.prefix(3))")
+    }
+
     @Test("an event carrying A's attempt pushed through B's session changes neither profile")
     func crossProfileEventIsNotRouted() async throws {
         let world = try await Acceptance.World.make()

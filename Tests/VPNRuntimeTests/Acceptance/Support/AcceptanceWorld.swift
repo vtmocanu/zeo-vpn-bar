@@ -35,10 +35,33 @@ extension Acceptance {
     final class StateLog: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [(ProfileID, ProfileRuntimeState)] = []
+        private var hold: (id: ProfileID, state: ProfileRuntimeState, release: DispatchSemaphore)?
+        private var held = false
 
+        /// The observer runs synchronously on the publishing runtime, so holding
+        /// it pins that runtime mid-job: work sent to it queues in order until
+        /// ``releaseHold()``.
         var observer: RuntimeStateObserver {
-            { [self] id, state in lock.withLock { entries.append((id, state)) } }
+            { [self] id, state in
+                let release: DispatchSemaphore? = lock.withLock {
+                    entries.append((id, state))
+                    guard let hold, hold.id == id, hold.state == state else { return nil }
+                    self.hold = nil
+                    held = true
+                    return hold.release
+                }
+                release?.wait()
+            }
         }
+
+        /// Arms a one-shot hold on the next publish of `state` for `id`.
+        func holdOnce(_ id: ProfileID, at state: ProfileRuntimeState) -> DispatchSemaphore {
+            let release = DispatchSemaphore(value: 0)
+            lock.withLock { hold = (id, state, release) }
+            return release
+        }
+
+        var holdReached: Bool { lock.withLock { held } }
 
         var all: [(ProfileID, ProfileRuntimeState)] { lock.withLock { entries } }
         var count: Int { lock.withLock { entries.count } }
