@@ -3,7 +3,7 @@ import VPNCore
 import VPNRuntime
 
 @Test(.timeLimit(.minutes(1)))
-func withNoAdapterConnectReportsBackendNotInstalledBeforeAnyStoreOrHelperCall() async throws {
+func withNoAdapterConnectReportsBackendNotInstalledBeforeAnyCredentialStoreOrHelperCall() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], installFake: false)
     try await h.saveCredential(RuntimeFixtures.secretA, profileID: a.id, slot: login)

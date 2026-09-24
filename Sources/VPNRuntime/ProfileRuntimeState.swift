@@ -19,8 +19,10 @@ public enum TimedPhase: Equatable, Sendable {
 public enum HelperDenial: Equatable, Sendable {
     /// The helper request could not be completed.
     case helper(HelperFailure)
-    /// The write-ahead lease intent could not be persisted, so the helper was
-    /// never called.
+    /// The write-ahead lease intent could not be persisted, so this create
+    /// try was not sent. The helper may still have been called earlier in the
+    /// attempt: by an earlier create try or by recovering the profile's own
+    /// outstanding intents.
     case leaseIntentNotRecorded
 }
 
@@ -38,7 +40,9 @@ public enum RuntimeFailureCause: Equatable, Sendable {
 
 /// A fixed, positive code table for helper cleanup failures, persisted in the
 /// cleanup manifest's `failed(retryable:code:)`. Credential failures store the
-/// raw (negative) `OSStatus` instead, so the two ranges never collide.
+/// raw `OSStatus` instead. The two are never confused because a stored code is
+/// interpreted by its step kind (`credentialSweep` vs. `helperLeaseRecover`),
+/// not by its sign or range.
 public enum CleanupFailureCode: Int, CaseIterable, Sendable {
     case unavailable = 1
     case malformedResponse = 2

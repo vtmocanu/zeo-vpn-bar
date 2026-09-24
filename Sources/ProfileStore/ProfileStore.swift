@@ -205,7 +205,12 @@ public actor ProfileStore {
     /// atomically. Threads the profile's own identity through unchanged.
     ///
     /// A tombstoned ID is refused: completing its cleanup would otherwise remove
-    /// the re-added profile and purge its credentials.
+    /// the re-added profile and purge its credentials. The check reads the
+    /// in-memory manifest, so it is NOT enforced while the manifest is in
+    /// recovery (tombstones are unknown until restore): a re-add then, followed
+    /// by restoring the manifest, lets that cleanup remove the re-added profile.
+    /// Callers must not re-add or reuse a profile ID in that state (an M7
+    /// constraint; nothing in M6 re-adds an ID).
     public func upsert(_ profile: VPNProfile) throws {
         try requireLoaded()
         try requireReady()

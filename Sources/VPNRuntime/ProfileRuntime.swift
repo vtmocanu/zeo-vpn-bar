@@ -21,8 +21,11 @@ struct RuntimeDependencies: Sendable {
 /// Reentrancy rule: every method captures its attempt before the first `await`
 /// and re-checks that the attempt is still current (and in the expected phase)
 /// after EVERY `await`, before any CredentialStore, helper, or ProfileStore call
-/// or state mutation. A stale continuation returns without effect, compensating
-/// only for a lease it may have created.
+/// or state mutation. A stale continuation returns without further effect,
+/// compensating for work it already started: a lease its create produced, an
+/// intent it recorded, or a candidate it staged. One deliberate exception: the
+/// post-start secrets wipe in `advance` runs without the re-check, because an
+/// attempt that ended during `start` skipped its own wipe and relies on it.
 actor ProfileRuntime {
     private enum Phase: Equatable {
         case connecting
@@ -234,6 +237,9 @@ actor ProfileRuntime {
             case .persistenceWarning:
                 continue
             case .saved, .notPersistedMemoryOnly, .ignoredStaleAttempt, .noCandidate:
+                // `.noCandidate` / `.ignoredStaleAttempt`: the candidate is gone
+                // (for example Forget removed it), so there is nothing left to
+                // retry and the warning no longer applies.
                 attempt.warnings.removeAll { $0 == slot }
                 attempt.staged.remove(slot)
             }

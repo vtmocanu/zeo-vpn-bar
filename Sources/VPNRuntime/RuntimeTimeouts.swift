@@ -1,8 +1,9 @@
 /// Deadlines for the phases the runtime bounds. Waiting for the user or for
 /// Keychain access is never bounded (PRD "Wait for Keychain access").
 ///
-/// Timeouts fail closed: a zero or negative value clamps to ``minimum`` rather
-/// than meaning "no timeout".
+/// Timeouts fail closed: any value below ``minimum`` (one second), including
+/// zero or a negative value, clamps to ``minimum`` rather than meaning "no
+/// timeout".
 public struct RuntimeTimeouts: Equatable, Sendable {
     public static let minimum: Duration = .seconds(1)
     public static let `default` = RuntimeTimeouts(connect: .seconds(60), disconnect: .seconds(15))
