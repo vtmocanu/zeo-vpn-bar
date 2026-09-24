@@ -8,12 +8,12 @@
 ## Roster
 
 - units: 1 — state machine, per-profile actor, lease box, cleanup driver and adapter contract share one contract (architect Q10, reviewer R9 agree). ProfileStore ledger (D7) is in the same unit: the runtime is its only consumer and the two must land together.
-- architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design).
-- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded.
-- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed.
-- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports).
+- architect-m6: dispatched (design wave) at `38b9ee6` — Q1–Q10 answered, U1–U9 raised, file map + test plan (folded into Frozen design). Shut down (protocol-confirmed) after freeze.
+- reviewer-m6: dispatched (design wave) at `38b9ee6` — citations all CONFIRMED; 2 blocking (B1 `pendingCleanups()`, B2 PRD :379 Package.swift rule), both folded. Round 1 at `48d132e`: 2 blocking (W1, W2).
+- auditor-m6: dispatched (design wave) at `38b9ee6` — 4 blocking controls (durable op ID, cleanup resume, attempt gating, fake confinement), all folded; N1–N11 folded or routed. Round 1 at `48d132e`: 1 blocking (W3, TSan).
+- fact-checker-m6: dispatched (design wave) at `38b9ee6` — nothing REFUTED; qualifications folded (quiescing branch, `#if DEBUG` transport, transitive imports). Round 1 at `48d132e`: 3 REFUTED (W1, W11, W12).
 - coder-m6: dispatched at `cc5b26e`; `a81f7a1` (contracts), `48d132e` (implementation, 307 tests, T3 fold unbound — A2).
-- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 tasks at `48d132e`.
+- tester-m6: dispatched at `a81f7a1` (own worktree, A1); suite `c13b3c7`; A2 at `48d132e` → `7e7596e` (364 pass; T3b/T3c bind; T1 mutation reds).
 - documenter: closed — docs are M9-owned (PRD M9 row); no CHANGELOG exists.
 
 ## Scope (HARD boundary, frozen)
@@ -203,3 +203,43 @@ Deps-only edit, nothing else:
 - **OPEN: T3 deletion-gate control does not bind.** coder-m6: "F3 T3 (remove the deletion gate): stays GREEN … The gate is the only guard in one small window: a connect that lands between teardown finishing and the deleteProfile write. I found no deterministic way to force that window with the current fakes." Lead's read: the gate is implemented but untested; either a test construction that forces the window exists (tester-m6 to try; e.g. park the `deleteProfile` manifest write or the catalog write), or the gate is redundant and should be justified or removed. Resolve before merge.
 - **tester-m6 tasks at `48d132e`:** (1) merge `48d132e` into `feature/prd-1-m6-tester` in its own worktree and run the full `swift test`; classify every acceptance failure as implementation defect vs. test defect, reading each failing line; (2) attempt a deterministic T3 construction (above) and report whether the gate fold turns it red; (3) the T1 blind-spot mutation it proposed (remove the attempt check, confirm T1 reds) in a detached throwaway worktree.
 - coder-m6 settled-in-design points (report of `48d132e`) are recorded there; the review wave checks them against D1–D12.
+
+### A3 (2026-09-24) Round-1 worklist for coder-m6 (review of `48d132e`)
+
+Round-1 inputs: reviewer-m6, auditor-m6, factchecker-m6 at `48d132e`; tester-m6 at `7e7596e` (merge of `48d132e` + acceptance suite: 364 tests pass, no implementation defect from the acceptance suite). User decision 2026-09-24 (AskUserQuestion): **B2 fix = "recover own IDs first"**.
+
+**Step 0 (first):** merge `feature/prd-1-m6-tester` at `7e7596e` into `feature/prd-1-m6-runtime` (verify `git rev-parse feature/prd-1-m6-tester` == `7e7596e` first). It touches only `Tests/VPNRuntimeTests/Acceptance/**`. The acceptance suite is tester-owned: do not edit it; if one of your fixes turns an acceptance test red, report it rather than change the test.
+
+Blocking (each a demonstrated defect; each fix ships with a test that is red on `48d132e` and a fold you ran):
+
+- **W1 Abandoned deletion leaves the profile unconnectable.** reviewer: "`deleteProfile` … throws, `cleanupEntries()` is empty, … observer's last state is `disconnecting(562251af-…)` … reconnect gives … `attemptInProgress`". factchecker (same probe): "`abandonDeletion` (:675-677) lifts the gate but never republishes a state." Lead's read: when deletion is abandoned, publish the ended attempt's final state (`failed(.userCancelled)`, or `cleanupPending(.leaseRelease)` when a release is owed) so the profile is connectable again. Test: reviewer's probe (failureHook fails the first manifest `.beforeRename`).
+- **W2 One failing profile exhausts the shared 128-intent ledger (PRD :330).** reviewer: "After 128 connects of A, connecting B gives `stateB=failed(...helperDenied(...leaseIntentNotRecorded))`" (probe P4 with `.unavailable`; P3 with `.protocolError(.quiescing)`). User chose the reviewer's option (a): before recording a new intent, recover the profile's own outstanding intents that no active attempt owns; if that recover does not confirm them gone, fail the attempt WITHOUT recording a new intent. When an attempt ends still owing an intent, surface `cleanupPending(.leaseRelease)` (retryable), not `failed` (PRD :455). Tests: P4 and P3 shapes, asserting B still connects and A's intent count stays bounded (≤2).
+- **W3 Data race on `AttemptSecrets` (engine start vs. attempt end).** auditor (TSan, executed): "`WARNING: ThreadSanitizer: Swift access race` … `AttemptSecrets.slots.getter AttemptSecrets.swift:20 … SlowStartSession.start` vs. `AttemptSecrets.wipe() … ProfileRuntime.end(_:_:) ProfileRuntime.swift:464`". Auditor's preferred fix (a): `end()` must not wipe while a start is in flight; the post-start wipe (`:302`) does it after `start` returns. "Wipe on every end" still holds. Test: the auditor's slow-start probe as a regular test; add `swift test --sanitize=thread --filter VPNRuntimeTests` to your gate and report its result.
+
+Required test controls (each red on `48d132e` or under the named fold):
+
+- **W4 T3 binds at the runtime.** reviewer + auditor (executed): with `@testable import VPNRuntime`, `ProfileRuntime` + `await runtime.beginDeletion()` on an IDLE profile, then `connect` → `profileDeletionInProgress`; fold = remove `guard !deleting` in `ProfileRuntime.connect` (`:116`) → auditor saw "`PROCEEDED state=connecting(...) intents=1 creates=1`". Add analogous runtime-level cases for `submitCredential` (`:144`) and `retryCredentialAccess` (`:192`). Keep the coordinator pre-check (`RuntimeCoordinator.swift:66`) with a comment that it is defence in depth and returns the typed error early; the runtime gate is the load-bearing one (tester T3c: removing it leaks 3–8 of 300 races). Retitle/re-comment the existing T3 so it no longer claims to pin the gate.
+- **W5 Timeout during `createLease` is a lost reply (D8).** reviewer: "replaced `recoverInFlightCreate: cause == .timedOut(.connecting)` with `false`, and all 307 tests still passed." Test: gated create, advance the clock past the connect timeout, assert `recover(op)` is logged.
+- **W6 Hygiene scan misses a retained copyable secret.** auditor (executed): adding `attempt.debugCopy = secret.withUnsafeBytes { Array($0) }` passes all 307 tests. Strengthen the source scan to flag any `withUnsafeBytes` closure building `Array(`, `[UInt8](`, `Data(` or `String(` in `Sources/VPNRuntime`, allowlisting exactly the one staging-duplicate site; show the mutation now reds.
+- **W7 Double submit for one slot drops a remembered value.** reviewer (reasoning, NOT executed): two concurrent `submitCredential(remember: true)` for the same slot; the second's re-check fails and `discardCandidate` removes the survivor, so commit returns `.noCandidate`. First write the test; fix only if it reds (mark the slot in flight before the await).
+
+Non-blocking fixes (in scope, small):
+
+- **W8 Hung create pins its op ID.** auditor NB2: if the helper never replies, the op ID stays in `activeOperations` for the process lifetime and `retryCleanup` cannot clear it. On attempt end, once the create is known sent, release the op ID from `activeOperations` so recover-by-op-ID can run (helper recover-then-conflict semantics make a late reply safe).
+- **W9 Resume gap for a tombstoned profile's stray intent.** factchecker note 2: `resumeCleanup` skips all intents of tombstoned profiles, so an intent not referenced by that entry's steps is recovered by neither path. Recover any intent not referenced by a step and not owned by an active attempt. Fix the `:162-165` doc to match.
+- **W10 Suite time limit.** tester: a hung test stalls the whole run silently. Add a `.timeLimit` trait to the `VPNRuntimeTests` suites you own (not Acceptance; tester-m6 will add its own).
+
+Comment/doc corrections (factchecker REFUTED/AMBIGUOUS; each must state the mechanism, not just drop the false clause):
+
+- **W11** `ProfileStore.upsert` docstring, `ProfileStoreError.profileDeletionPending` doc: the refusal is not enforced while the manifest is in recovery (factchecker R2 demonstrated re-add → restore → removal). State that and point at the M7 constraint below. No behaviour change (reviewer + auditor: Non-blocking; nothing in M6 re-adds an ID).
+- **W12** `ProfileRuntime.swift:21-25`: a stale continuation compensates for "work it started: a lease, an intent, or a staged candidate" (factchecker R3); reconcile with the unchecked post-start wipe (after W3).
+- **W13** `HelperDenial.leaseIntentNotRecorded` doc (helper may have been called on an earlier try); test name `withNoAdapterConnectReportsBackendNotInstalledBeforeAnyStoreOrHelperCall` (connect reads ProfileStore first: say CredentialStore); `RuntimeTimeouts` doc (anything under 1s clamps); `CleanupFailureCode` "ranges never collide" comment (decoding keys on step kind, say that); `retryCredentialPersistence` treating `.noCandidate`/`.ignoredStaleAttempt` as resolved (reviewer N5, auditor NB3): comment why (Forget removed the candidate).
+
+Routed, not M6 (lead records in the PRD decision log at milestone close):
+- M7: while `manifestState == .recovery`, no path may re-add or reuse a profile ID; surface "may be pending deletion" (reviewer + auditor ruling on A1 gap 4). M7 must read memory-only status from the runtime, not CredentialStore (reviewer N4). A permanently failed cleanup step leaves the profile ID blocked forever; M7 needs a user action for it (factchecker note 3; U7).
+- Engine PRDs: `stopWithinDeadline` can time out while the engine still runs, and `end()` then releases the lease; real engines must not release routing leases before the process is confirmed gone (reviewer N3).
+- Release notes: an older build reads a v2 manifest as corrupt (reviewer N7).
+- CI: a `--sanitize=thread` lane (auditor) needs a `.github/**` edit → M8.
+- Not actioned: concurrent `deleteProfile(A)` (reviewer N6, idempotent at the store); fake sentinels held as `[UInt8]` fixtures (auditor NB4, fixtures not received bytes).
+
+Report: tip SHA first; per W-item the commit, the test, and the fold you ran with its red line; full gate incl. the TSan run.
