@@ -26,3 +26,10 @@ Each item quotes the fact-checker's demonstration; "lead's read" is the lead's p
 - **W11** docs/credentials.md:7 ("sections below define required future behavior"), its "Planned replacement" (:37-45) and "Planned forgetting and deletion" (:47-51), and docs/architecture.md:44 "Planned credentials": fact-checker: "describe behaviour now implemented in CredentialStore and ProfileStore ... conflicts with the new :5 and :21." Lead's read: reframe as implemented library behaviour (still not used by the app), keeping the policy text.
 
 Re-derive each fix from the code at `0365ea0`; no em dashes; `Scripts/check-public-content.sh` and `gitleaks git --staged --no-banner --redact` before committing; stage by explicit path, including this brief.
+
+## Worklist W, amendment (2026-09-24, lead)
+
+- **W12** README.md:38. documenter-docs (report at `86d4f69`): "still reads 'the runtime coordinator only ever drives a deterministic fake engine reserved for tests,' which now both understates the adapter count ... and implies the coordinator runs 'underneath' the app the way README.md:13 ... now explicitly denies." Lead: in scope; it is the W7 governing fact. Fix it, and sweep all 7 files once more for any other sentence implying the library modules run in the app.
+
+## Roster log
+- documenter-docs: follow-up `86d4f69` (W1-W11).

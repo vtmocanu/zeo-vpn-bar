@@ -35,7 +35,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Profile persistence, Keychain-backed credential storage, and privileged-helper lease bookkeeping are implemented; see [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed, so the runtime coordinator only ever drives a deterministic fake engine reserved for tests.
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Profile persistence, Keychain-backed credential storage, and privileged-helper lease bookkeeping are implemented as library modules that the shipped app does not construct or call yet; see [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed: the test target defines three fake `EngineAdapter` conformances for its own use, and none of them reaches a shipped build.
 
 ## Development
 
