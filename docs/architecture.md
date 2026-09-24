@@ -2,7 +2,7 @@
 
 ## Current foundation status
 
-The current foundation provides a universal app and embedded-helper product skeleton; stable `VPNCore` and `PrivilegedIPC` contracts; atomic, versioned profile persistence (`ProfileStore`); Keychain-backed credential storage (`SystemKeychainBackend`); a privileged-helper lease coordinator with a write-ahead journal (`LeaseCoordinator`); and a profile-scoped runtime coordinator (`RuntimeCoordinator`) that drives connection attempts through an engine-adapter abstraction. Production installs no engine adapter: only a deterministic fake engine exists, and only in the test target. It does not implement routes, DNS, a signed and notarized live daemon, or an OpenConnect/OpenVPN engine.
+The current foundation provides a universal app and embedded-helper product skeleton; stable `VPNCore` and `PrivilegedIPC` contracts; atomic, versioned profile persistence (`ProfileStore`); Keychain-backed credential storage (`SystemKeychainBackend`); a privileged-helper lease coordinator with a write-ahead journal (`LeaseCoordinator`); and a profile-scoped runtime coordinator (`RuntimeCoordinator`) that drives connection attempts through an engine-adapter abstraction. Production installs no engine adapter: the test target defines three fake `EngineAdapter` conformances for its own use, and none of them reaches a shipped build. It does not implement routes, DNS, a signed and notarized live daemon, or an OpenConnect/OpenVPN engine.
 
 The sections below describe required future architecture beyond what is implemented today. Where a foundation already exists, it is noted inline; the rest are not statements of current behavior.
 
@@ -37,15 +37,15 @@ The application must eventually manage domain-scoped resolver state directly so 
 
 Network mutations must be journaled before they are applied. Recovery must remove only resources whose ownership can be verified. A failed or interrupted profile must not remove another profile's routes, DNS state, interface, or process.
 
-This pattern already exists for privileged-helper leases and for profile deletion: `LeaseCoordinator` journals a lease-removal intent before touching its lease directory, refuses to remove a directory it does not recognize as owned, and resumes an interrupted removal from the journal. `ProfileStore` records a deletion's cleanup manifest entry, fsynced, before removing the profile from the catalog, and `RuntimeCoordinator` drives that manifest to completion on demand and at startup. Routes, DNS state, interfaces, and processes are not implemented, so ownership-scoped recovery for them remains future.
+This pattern already exists for privileged-helper leases and for profile deletion: `LeaseCoordinator` journals a lease-removal intent before touching its lease directory, refuses to remove a directory it does not recognize as owned, and resumes an interrupted removal from the journal. `ProfileStore` records a deletion's cleanup manifest entry, fsynced, before removing the profile from the catalog, and `RuntimeCoordinator` exposes an on-demand retry (`retryCleanup`) and a startup-resume entry point (`resumeCleanup`) to drive that manifest, though the shipped app does not call either one yet. Routes, DNS state, interfaces, and processes are not implemented, so ownership-scoped recovery for them remains future.
 
 ## Planned credentials
 
-The unprivileged application will own all Keychain interaction. Remembering each password or passphrase will be an explicit per-field choice. Saved credentials must use device-local, non-synchronizing Keychain items keyed by an opaque profile identifier and validated credential-slot ID.
+`CredentialStore` and `SystemKeychainBackend` already implement Keychain interaction as a library: device-local, non-synchronizing items keyed by an opaque profile identifier and validated credential-slot ID, an explicit per-call remember choice, attempt-scoped replacement, and a persistence-warning state distinct from authentication failure. The shipped app does not construct or call `CredentialStore` yet, so none of this runs today.
 
-One-time codes and interactive approval responses must never be persisted. A replacement for an expired saved credential may be committed to Keychain only after successful authentication. The privileged helper will receive secrets in memory and must never store them.
+The future settings UI must default Remember to off. One-time codes and interactive approval responses must never be persisted. A replacement for an expired saved credential may be committed to Keychain only after successful authentication. The privileged helper will receive secrets in memory and must never store them.
 
-`CredentialStore` and `SystemKeychainBackend` already implement this Keychain policy, along with attempt-scoped replacement and a persistence-warning state distinct from authentication failure. The opt-in remember controls and Touch ID policy are UI work that does not exist yet, since the application has no profile-editing UI. See [Credential Storage](credentials.md) for the full lifecycle and user experience.
+The opt-in remember controls and Touch ID policy are UI work that does not exist yet, since the application has no profile-editing UI. See [Credential Storage](credentials.md) for the full lifecycle and user experience.
 
 ## Planned privileged helper
 
@@ -55,7 +55,7 @@ The future app and daemon will communicate through the narrow XPC contract. Befo
 
 The fake in-process transport is implemented, gated by `#if DEBUG` rather than a milestone-specific compilation condition. Live transport and daemon registration are implemented behind `ZEOVPN_LIVE_XPC`, which no configuration currently defines, so the running helper binary is a no-op and the live lane stays blocked. Release enables neither condition and fails closed the same way.
 
-Apple Development signing can validate requirement construction and a future non-daemon XPC fixture. It is insufficient to claim live `SMAppService` LaunchDaemon registration. Live registration additionally requires an appropriately signed and notarized app, administrator approval, and a dedicated test account.
+Apple Development signing can validate requirement construction and a future non-daemon XPC fixture. It is insufficient to claim live `SMAppService` LaunchDaemon registration. Live registration additionally requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account.
 
 Credentials and session cookies must travel in memory and be supplied to VPN processes through standard input or another non-command-line channel. They must never appear in process arguments, configuration files, journals, or logs.
 

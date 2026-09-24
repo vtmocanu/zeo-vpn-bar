@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-Zeo VPN Bar currently provides profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination against a deterministic test-only VPN engine. No OpenConnect or OpenVPN engine is installed, and the privileged-helper daemon remains a no-op skeleton until the live XPC lane is signed, notarized, and approved.
+Zeo VPN Bar's library modules implement profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination against test-only fake engine adapters, but the shipped app does not construct or call any of them yet. No OpenConnect or OpenVPN engine is installed, and the privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -19,7 +19,7 @@ Scripts/build-unsigned-app.sh
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it cannot register or contact the daemon: the live transport sits behind a compilation condition no configuration defines, and the helper binary itself is a no-op without it. Only the debug-only fake in-process transport is reachable from this build.
+The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it cannot register or contact the daemon: the live transport sits behind a compilation condition no build configuration defines, and the helper binary itself is a no-op without it. The debug-only fake in-process transport compiles into this build, but the app does not construct or use it.
 
 ## Foundation contracts
 
@@ -48,7 +48,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires an appropriately signed and notarized app, administrator approval, and a dedicated test account, none of which are available yet. See [Signing configurations](Configurations/README.md).
+The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for current availability.
 
 ## Documentation
 

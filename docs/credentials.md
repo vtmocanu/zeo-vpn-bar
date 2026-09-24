@@ -2,9 +2,9 @@
 
 ## Current foundation status
 
-`CredentialStore` and `SystemKeychainBackend` implement macOS Keychain access and credential persistence: attempt-scoped replacement, update-in-place, a persistence-warning state distinct from authentication failure, and wait-for-unlock reads, all against Data Protection Keychain items keyed by profile UUID and credential-slot ID. It does not implement profile forms, biometric protection, a remember-toggle UI, VPN engine authentication, or a live privileged-helper connection.
+`CredentialStore` and `SystemKeychainBackend` implement macOS Keychain access and credential persistence: attempt-scoped replacement, update-in-place, a persistence-warning state distinct from authentication failure, and a locked-Keychain read that reports a waiting state rather than failing (resumed only by an explicit retry), all against Data Protection Keychain items keyed by profile UUID and credential-slot ID. It does not implement profile forms, biometric protection, a remember-toggle UI, VPN engine authentication, or a live privileged-helper connection.
 
-The sections below define required future behavior. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
+The sections below define the required behavior. `CredentialStore` already implements most of it as a library, but the shipped app does not construct or call it yet, so none of it runs today. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
 
 ## Planned remembering behavior
 
@@ -18,7 +18,7 @@ Remember must default to off. When it is disabled, the value may remain in memor
 
 Remembered values must be separate generic-password items. Each item must be keyed by a constant service plus an opaque profile UUID and credential-slot ID rather than a profile name. Renaming a profile must not change its Keychain identity.
 
-Items already use the Data Protection Keychain with:
+`SystemKeychainBackend` already applies this fixed Data Protection Keychain policy:
 
 - `kSecAttrSynchronizable: false`
 - `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
@@ -44,11 +44,15 @@ Replacement must use `SecItemUpdate`; `SecItemAdd` may be used only when no matc
 
 If authentication succeeds but Keychain persistence fails, connection and persistence results must remain distinct. The app must report a visible save warning, retain the previous item, and offer retry.
 
+`CredentialStore` already implements this replacement flow, including the attempt-scoped commit, update-in-place persistence, and the persistence-warning outcome; the shipped app does not call any of it yet.
+
 ## Planned forgetting and deletion
 
 Turning Remember off or selecting **Forget saved credential** must request deletion of only that profile and slot item. The UI must not claim success when deletion fails.
 
 Deleting a profile must first stop its active attempt and owned resources. The profile must remain as a cleanup tombstone until every saved credential and privileged resource has been removed. Cleanup must resume after restart when necessary.
+
+`CredentialStore`'s `forget`/`purge` and `ProfileStore`'s tombstone-first deletion already implement this flow, including `RuntimeCoordinator.resumeCleanup` for restart; the shipped app does not call any of it yet.
 
 ## Biometrics
 
