@@ -63,6 +63,9 @@ public actor RuntimeCoordinator {
     /// any CredentialStore or helper call.
     @discardableResult
     public func connect(profileID: ProfileID, promptingFor: Set<CredentialSlotID> = []) async throws -> AttemptID {
+        // Defence in depth that returns the typed error before any store read.
+        // The load-bearing gate is ProfileRuntime.connect's own check, which
+        // also covers a connect that reaches the runtime mid-deletion.
         if let runtime = runtimes[profileID], await runtime.deleting {
             throw RuntimeError.profileDeletionInProgress
         }

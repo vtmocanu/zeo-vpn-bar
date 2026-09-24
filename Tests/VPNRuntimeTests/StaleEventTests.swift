@@ -128,8 +128,10 @@ func cancelDiscardsTheStagedCandidate() async throws {
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 }
 
-/// T3: deleting during authentication, then a late success from the fake,
-/// leaves no credential behind and finishes the cleanup entry.
+/// Deleting during authentication, then a late success from the fake, leaves
+/// no credential behind and finishes the cleanup entry. This end-to-end case is
+/// held by the ended-attempt check (deletion ends the attempt first), not by
+/// the deletion gate; `DeletionGateTests` pins the gate itself (T3).
 @Test
 func deleteDuringAuthenticationThenLateSuccessLeavesNothing() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
