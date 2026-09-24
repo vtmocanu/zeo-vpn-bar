@@ -9,8 +9,10 @@ enum UIMessage: Equatable, Sendable {
     case runtime(RuntimeError)
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
-    case credentialDeletionFailed(status: Int32)
     case helperRegistrationFailed
+    /// A secret was submitted for a prompt that is no longer showing.
+    case promptNoLongerActive
+    case secretTooLong
     case profileEditingBlocked(ProfileEditingBlock)
     case unexpected
 
@@ -19,8 +21,9 @@ enum UIMessage: Equatable, Sendable {
         case .runtime(let error): return UIText.runtime(error)
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
-        case .credentialDeletionFailed(let status): return "Forget failed. " + UIText.keychain(status: status)
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
+        case .promptNoLongerActive: return "That credential request has ended. Nothing was sent."
+        case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .profileEditingBlocked(let block): return block.text
         case .unexpected: return "The action failed unexpectedly."
         }
@@ -121,6 +124,31 @@ enum UIText {
         case .itemNotFound: return "The Keychain item was not found."
         case .interactionNotAllowed: return "The Keychain is locked."
         case .keychainFailure(let status): return keychain(status: status)
+        }
+    }
+
+    static func recoveryReason(_ reason: RecoveryReport.Reason) -> String {
+        switch reason {
+        case .unreadable: return "The file could not be read."
+        case .malformedJSON: return "The file is not valid."
+        case .schemaMismatch(let found): return "The file uses an unsupported format (version \(found))."
+        case .validationFailed: return "The file contains a value that is not allowed."
+        case .unknownKeys: return "The file contains unexpected fields."
+        case .duplicateKeys: return "The file repeats a field."
+        case .duplicateID: return "The file lists the same profile twice."
+        case .tooManyProfiles: return "The file lists too many profiles."
+        case .oversizeInput: return "The file is too large."
+        }
+    }
+
+    static func notice(_ notice: UINotice) -> String {
+        switch notice {
+        case .profileDeleted(let name):
+            return name.map { "Deleted " + DisplayText.sanitize($0) + "." } ?? "Profile deleted."
+        case .cleanupCompleted(let name):
+            return name.map { "Cleanup finished for " + DisplayText.sanitize($0) + "." } ?? "Cleanup finished."
+        case .retainedCopyRemoved:
+            return "The damaged copy was removed."
         }
     }
 

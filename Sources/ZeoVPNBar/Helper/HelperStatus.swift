@@ -40,6 +40,14 @@ enum HelperAction: Equatable, Sendable {
     case installHelper
     case openSystemSettings
     case checkAgain
+
+    var title: String {
+        switch self {
+        case .installHelper: return "Install Helper…"
+        case .openSystemSettings: return "Open System Settings"
+        case .checkAgain: return "Check Again"
+        }
+    }
 }
 
 /// The one actionable helper status the UI shows (PRD "Approve or deny the
@@ -103,6 +111,21 @@ enum HelperStatus: Equatable, Sendable {
             return [.openSystemSettings, .checkAgain]
         case .unavailable:
             return [.checkAgain]
+        }
+    }
+
+    /// A short form for the menu.
+    var title: String {
+        switch self {
+        case .notIncludedInThisBuild: return "Helper: not included in this build"
+        case .notInstalled: return "Helper: not installed"
+        case .approvalRequired: return "Helper: approval required"
+        case .missingFromApp: return "Helper: missing from the app"
+        case .unreachableOrUntrusted: return "Helper: unreachable or untrusted"
+        case .incompatible: return "Helper: incompatible version"
+        case .unavailable: return "Helper: unavailable"
+        case .paused: return "Helper: paused"
+        case .ready: return "Helper: ready"
         }
     }
 

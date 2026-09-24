@@ -10,8 +10,11 @@ enum SecretEntry {
     /// Upper bound on a typed secret, in UTF-8 bytes.
     static let maximumBytes = 4096
 
-    /// Moves the typed text into a secret and empties the entry.
-    static func take(_ entry: inout String) -> SecretBytes {
+    /// Moves the typed text into a secret and empties the entry. An entry
+    /// over ``maximumBytes`` is refused: nil is returned and the entry is left
+    /// for the user to shorten.
+    static func take(_ entry: inout String) -> SecretBytes? {
+        guard entry.utf8.count <= maximumBytes else { return nil }
         var bytes = Array(entry.utf8)
         let secret = SecretBytes(copying: bytes)
         bytes.withUnsafeMutableBytes { buffer in
@@ -25,18 +28,11 @@ enum SecretEntry {
     static func clear(_ entry: inout String) {
         entry = ""
     }
-
-    /// Drops trailing characters until the entry fits ``maximumBytes``.
-    static func enforceLimit(_ entry: inout String) {
-        while entry.utf8.count > maximumBytes {
-            entry.removeLast()
-        }
-    }
 }
 
 /// Carries one secret from the main actor into the task that submits it. A
 /// move-only value cannot be consumed when captured by an escaping closure, so
-/// it travels in this box and is taken out exactly once.
+/// it travels in this box. It is taken once, by the submitting task only.
 final class SecretHandoff: @unchecked Sendable {
     private var secret: SecretBytes?
 

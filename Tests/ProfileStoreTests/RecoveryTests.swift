@@ -187,3 +187,44 @@ private extension Result where Success == ProfileCatalog, Failure == RecoveryRep
         return false
     }
 }
+
+/// Makes the store directory read-only for the duration of `body`.
+private func withReadOnlyDirectory(_ directory: URL, _ body: () async throws -> Void) async throws {
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+    try await body()
+}
+
+@Test
+func failedRemovalOfRetainedCopiesThrowsAndKeepsTheHandle() async throws {
+    let base = Fixtures.makeBase()
+    let files = StoreFiles(base: base)
+    let seed = ProfileStore(paths: files.paths)
+    try await seed.load()
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idA, name: "Keep me"))
+    try await seed.deleteProfile(id: try #require(ProfileID(rawValue: Fixtures.idA)), cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+    try await seed.upsert(Fixtures.profile(id: Fixtures.idB, name: "Keep me too"))
+    try files.writeProfiles(Data("not json".utf8))
+    try files.writeManifest(Data("not a manifest".utf8))
+
+    let store = ProfileStore(paths: files.paths)
+    try await store.load()
+    try await store.restoreManifestFromBackup()
+    try await store.restoreFromValidatedBackup()
+    func retained() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: files.paths.storeDirectory.path)
+            .filter { $0.contains(".corrupt-") }
+    }
+    #expect(try retained().count == 2)
+
+    try await withReadOnlyDirectory(files.paths.storeDirectory) {
+        await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await store.discardRetainedCorruptManifest() }
+        await #expect(throws: ProfileStoreError.ioFailure(code: EACCES)) { try await store.discardCorruptOriginal() }
+    }
+    #expect(try retained().count == 2)
+
+    // The handles survived, so a later removal succeeds.
+    try await store.discardRetainedCorruptManifest()
+    try await store.discardCorruptOriginal()
+    #expect(try retained().isEmpty)
+}

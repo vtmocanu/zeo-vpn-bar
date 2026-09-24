@@ -160,6 +160,13 @@ public actor RuntimeCoordinator {
     /// `includingPermanentFailures`, steps that failed non-retryably are also
     /// run once more; this is only for a user who confirmed the retry. Never
     /// loops.
+    ///
+    /// Re-running a permanent failure is harmless because every step is an
+    /// idempotent purge, forget, or recover-by-operation-ID call, and the
+    /// helper itself refuses a recover whose operation belongs to another
+    /// profile with `conflict`. That helper-side refusal, not the app's
+    /// confirmation, is what keeps a re-run from touching another profile's
+    /// lease.
     public func retryCleanup(profileID: ProfileID, includingPermanentFailures: Bool) async throws {
         try await requireManifestReady()
         if let entry = try await cleanupEntry(for: profileID) {

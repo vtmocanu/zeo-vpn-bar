@@ -15,7 +15,7 @@ struct ProfileCleanupDriver: Sendable {
     /// finished and removed, otherwise a summary of what is still owed. A step
     /// that failed non-retryably is left as-is unless
     /// `includingPermanentFailures` is set by an explicit user retry.
-    func drive(_ entry: CleanupEntry, includingPermanentFailures: Bool = false) async -> CleanupSummary? {
+    func drive(_ entry: CleanupEntry, includingPermanentFailures: Bool) async -> CleanupSummary? {
         let profileID = entry.profileID
         var failures: [CleanupFailure] = []
         var allCompleted = true

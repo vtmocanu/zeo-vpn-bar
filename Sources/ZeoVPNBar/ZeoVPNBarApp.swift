@@ -33,4 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Task { await model.start() }
     }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await model.refreshHelperStatus() }
+    }
 }

@@ -776,7 +776,7 @@ actor ProfileRuntime {
     }
 
     /// Drives the profile's cleanup entry. Returns true when it finished.
-    func driveDeletion(_ entry: CleanupEntry, includingPermanentFailures: Bool = false) async -> Bool {
+    func driveDeletion(_ entry: CleanupEntry, includingPermanentFailures: Bool) async -> Bool {
         deleting = true
         deferredFinalState = nil
         if let summary = await cleanupDriver.drive(entry, includingPermanentFailures: includingPermanentFailures) {
