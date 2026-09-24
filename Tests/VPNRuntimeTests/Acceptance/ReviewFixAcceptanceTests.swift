@@ -359,19 +359,31 @@ struct ReviewFixAcceptanceTests {
 
     // MARK: W9 stray intents of tombstoned profiles
 
-    @Test("W9: restart recovers a tombstoned profile's intent that its entry does not list")
+    /// The entry must survive resume (a non-retryable step) so the profile is
+    /// still tombstoned when stray intents are considered; an entry that
+    /// finishes first makes the profile look live and hides the gap.
+    @Test("W9: restart recovers a still-tombstoned profile's intent that its entry does not list")
     func strayTombstonedIntentIsRecovered() async throws {
         let world = try await Acceptance.World.make()
         let stray = OperationID()
+        let listed = OperationID()
         try await world.store.recordLeaseIntent(profileID: Acceptance.idA, operation: Self.ref(stray))
-        try await world.store.deleteProfile(id: Acceptance.idA, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+        try await world.store.recordLeaseIntent(profileID: Acceptance.idA, operation: Self.ref(listed))
+        let steps: [CleanupStep] = [
+            .credentialSweep(slot: nil, status: .pending),
+            .helperLeaseRecover(
+                operation: Self.ref(listed),
+                status: .failed(retryable: false, code: CleanupFailureCode.conflict.rawValue)
+            ),
+        ]
+        try await world.store.deleteProfile(id: Acceptance.idA, cleanupSteps: steps)
 
         let next = try await world.restarted()
-        try await next.coordinator.resumeCleanup()
+        _ = await Acceptance.runtimeError { try await next.coordinator.resumeCleanup() }
 
-        #expect(next.helper.calls.contains(.recover(Acceptance.idA, stray)))
-        #expect(try await next.store.leaseIntents().isEmpty)
-        #expect(try await next.store.cleanupEntries().isEmpty)
+        #expect(next.helper.calls == [.recover(Acceptance.idA, stray)])
+        #expect(try await next.store.leaseIntents() == [LeaseIntent(profileID: Acceptance.idA, operation: Self.ref(listed))])
+        #expect(try await next.store.cleanupEntries().map(\.profileID) == [Acceptance.idA])
     }
 
     @Test("W9: a listed intent is recovered once, by its step, not a second time as a stray")
