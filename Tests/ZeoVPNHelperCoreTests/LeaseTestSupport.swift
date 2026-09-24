@@ -71,7 +71,7 @@ final class FailingRandomSource: CapabilityRandomSource, @unchecked Sendable {
 /// Delegates to the real POSIX primitives and fails a chosen call.
 final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
     enum Primitive: Hashable {
-        case openRoot, openDirectory, makeDirectory, statusAt, statusOf
+        case openRoot, openDirectory, makeDirectory, setDirectoryMode, statusAt, statusOf
         case openFileForReading, createFile, read, write, synchronize
         case rename, removeDirectory, removeFile, entries
     }
@@ -85,6 +85,15 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
     private let lock = NSLock()
     private let real = POSIXLeaseFileSystem()
     private var faults: [Primitive: Fault] = [:]
+    private var creationMask: mode_t = 0
+
+    /// Strips these bits from every created directory's mode, as a process
+    /// umask would, without changing the real umask of the test process.
+    func simulateCreationMask(_ mask: mode_t) {
+        lock.lock()
+        defer { lock.unlock() }
+        creationMask = mask
+    }
 
     /// Fails `times` calls of `primitive` with `code`, after letting `skip`
     /// calls through. `times: .max` fails every later call.
@@ -126,7 +135,15 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
 
     func makeDirectory(in directory: Int32, name: String, mode: mode_t) throws {
         try check(.makeDirectory)
-        try real.makeDirectory(in: directory, name: name, mode: mode)
+        lock.lock()
+        let mask = creationMask
+        lock.unlock()
+        try real.makeDirectory(in: directory, name: name, mode: mode & ~mask)
+    }
+
+    func setDirectoryMode(in directory: Int32, name: String, mode: mode_t) throws {
+        try check(.setDirectoryMode)
+        try real.setDirectoryMode(in: directory, name: name, mode: mode)
     }
 
     func status(in directory: Int32, name: String) throws -> LeaseFileStatus? {

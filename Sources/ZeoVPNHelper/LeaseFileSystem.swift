@@ -40,11 +40,15 @@ protocol LeaseFileSystem: Sendable {
     func openDirectory(in directory: Int32, name: String) throws -> Int32
     /// `mkdirat` with the given mode. Throws `EEXIST` for an existing entry.
     func makeDirectory(in directory: Int32, name: String, mode: mode_t) throws
+    /// Sets the mode of the directory `name` inside `directory`, opened without
+    /// following a symlink, so the result does not depend on the umask.
+    func setDirectoryMode(in directory: Int32, name: String, mode: mode_t) throws
     /// `fstatat(AT_SYMLINK_NOFOLLOW)`; `nil` when the entry does not exist.
     func status(in directory: Int32, name: String) throws -> LeaseFileStatus?
     func status(of descriptor: Int32) throws -> LeaseFileStatus
-    /// Opens a regular file for reading without following a symlink; `nil` when
-    /// it does not exist.
+    /// Opens a file for reading without following a symlink and without
+    /// blocking on a FIFO; `nil` when it does not exist. The caller checks the
+    /// file type.
     func openFileForReading(in directory: Int32, name: String) throws -> Int32?
     /// Creates a brand-new file (`O_EXCL`) with the given mode for writing.
     func createFile(in directory: Int32, name: String, mode: mode_t) throws -> Int32
@@ -77,6 +81,12 @@ struct POSIXLeaseFileSystem: LeaseFileSystem {
         try check(mkdirat(directory, name, mode))
     }
 
+    func setDirectoryMode(in directory: Int32, name: String, mode: mode_t) throws {
+        let fd = try openDirectory(in: directory, name: name)
+        defer { Darwin.close(fd) }
+        try check(fchmod(fd, mode))
+    }
+
     func status(in directory: Int32, name: String) throws -> LeaseFileStatus? {
         var raw = stat()
         if fstatat(directory, name, &raw, AT_SYMLINK_NOFOLLOW) != 0 {
@@ -94,7 +104,7 @@ struct POSIXLeaseFileSystem: LeaseFileSystem {
     }
 
     func openFileForReading(in directory: Int32, name: String) throws -> Int32? {
-        let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             let code = errno
             if code == ENOENT { return nil }

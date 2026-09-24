@@ -221,3 +221,23 @@ private final class ResponseCollector: @unchecked Sendable {
         return storage
     }
 }
+
+@Test
+func unregisterIntentFailureLeavesLeaseActiveAndReportsCleanupFailed() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    let lease = try createLease(coordinator, profileA, operationID(1))
+
+    // The first write (quiescing) succeeds; the lease's intent write fails.
+    sandbox.fileSystem.inject(.createFile, skip: 1)
+    let partial = try beginResult(coordinator)
+    #expect(partial.outcome == .partial)
+    #expect(partial.leases == [LeaseCleanupResult(leaseID: lease.leaseID, outcome: .failed(.cleanupFailed))])
+    #expect(try queryState(coordinator, profileA, lease) == .active)
+    #expect(try journalSnapshot(sandbox).leases.first?.phase == .active)
+    #expect(sandbox.leaseDirectoryExists(lease.leaseID))
+
+    // The retry re-attempts it.
+    #expect(try beginResult(coordinator).outcome == .complete)
+    #expect(!sandbox.leaseDirectoryExists(lease.leaseID))
+}

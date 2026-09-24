@@ -124,6 +124,7 @@ func quiescingModeSurvivesRestart() throws {
 private func expectDegraded(
     _ sandbox: LeaseStoreSandbox,
     reportedLeases: [LeaseID],
+    unregisterRefused: Bool = false,
     sourceLocation: SourceLocation = #_sourceLocation
 ) throws {
     let before = sandbox.journalBytes()
@@ -140,10 +141,15 @@ private func expectDegraded(
     #expect(errorCode(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .quiescing, sourceLocation: sourceLocation)
     #expect(errorCode(send(coordinator, .lifecycleCancelUnregister, cancelPayload())) == .quiescing, sourceLocation: sourceLocation)
 
-    let result = try beginResult(coordinator)
-    let expected = reportedLeases.prefix(128).map { LeaseCleanupResult(leaseID: $0, outcome: .failed(.journalInvalid)) }
-    #expect(result.leases == Array(expected), sourceLocation: sourceLocation)
-    #expect(result.outcome == (expected.isEmpty ? .complete : .partial), sourceLocation: sourceLocation)
+    if unregisterRefused {
+        // Unaccounted state is never reported as a complete cleanup.
+        #expect(errorCode(send(coordinator, .lifecycleBeginUnregister, beginPayload())) == .internalFailure, sourceLocation: sourceLocation)
+    } else {
+        let result = try beginResult(coordinator)
+        let expected = reportedLeases.prefix(128).map { LeaseCleanupResult(leaseID: $0, outcome: .failed(.journalInvalid)) }
+        #expect(result.leases == Array(expected), sourceLocation: sourceLocation)
+        #expect(result.outcome == (expected.isEmpty ? .complete : .partial), sourceLocation: sourceLocation)
+    }
 
     // Manual recovery only: the journal is byte-identical and no lease
     // directory was removed.
@@ -172,11 +178,64 @@ func corruptJournalDegrades() throws {
 }
 
 @Test
-func corruptJournalWithNoLeasesStillRefusesService() throws {
+func corruptJournalWithEmptyLeasesRefusesLeaseOperationsButCompletesUnregister() throws {
+    // `leases/` is verifiably empty, so `complete` is the true answer.
     let sandbox = try LeaseStoreSandbox()
     try sandbox.prepareRoot()
     try sandbox.writeJournal("not json")
     try expectDegraded(sandbox, reportedLeases: [])
+}
+
+@Test
+func missingJournalWithNonLeaseEntryRefusesUnregister() throws {
+    let sandbox = try LeaseStoreSandbox()
+    try sandbox.prepareRoot()
+    try sandbox.makePrivateDirectory(sandbox.leasesPath + "/not-a-lease")
+    try expectDegraded(sandbox, reportedLeases: [], unregisterRefused: true)
+    #expect(sandbox.leaseDirectoryNames() == ["not-a-lease"])
+}
+
+@Test
+func corruptJournalWithLeaseAndNonLeaseEntriesRefusesUnregister() throws {
+    let sandbox = try LeaseStoreSandbox()
+    try sandbox.prepareRoot()
+    try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + leaseOne.rawValue)
+    try Data("x".utf8).write(to: URL(fileURLWithPath: sandbox.leasesPath + "/stray"))
+    try sandbox.writeJournal("not json")
+    try expectDegraded(sandbox, reportedLeases: [leaseOne], unregisterRefused: true)
+}
+
+@Test
+func fifoAtJournalPathDegradesWithoutBlocking() throws {
+    let sandbox = try LeaseStoreSandbox()
+    try sandbox.prepareRoot()
+    #expect(mkfifo(sandbox.journalPath, 0o600) == 0)
+
+    // Construct on another thread so a blocking open shows up as a failure
+    // instead of hanging the run.
+    let done = DispatchSemaphore(value: 0)
+    let box = CoordinatorBox()
+    let fileSystem = sandbox.fileSystem
+    let root = sandbox.root
+    Thread.detachNewThread {
+        box.value = LeaseCoordinator(root: root, expectedOwnerUID: getuid(), random: SequenceRandomSource(), fileSystem: fileSystem)
+        done.signal()
+    }
+    if done.wait(timeout: .now() + 5) == .timedOut {
+        Issue.record("opening a FIFO journal blocked")
+        // Release the blocked reader so the thread can finish.
+        let writer = open(sandbox.journalPath, O_WRONLY | O_NONBLOCK)
+        if writer >= 0 { close(writer) }
+        done.wait()
+        return
+    }
+    let coordinator = try #require(box.value)
+    #expect(coordinator.currentHealth().mode == .quiescing)
+    #expect(errorCode(send(coordinator, .leaseCreate, createPayload(profileA, operationID(1)))) == .quiescing)
+}
+
+private final class CoordinatorBox: @unchecked Sendable {
+    var value: LeaseCoordinator?
 }
 
 @Test

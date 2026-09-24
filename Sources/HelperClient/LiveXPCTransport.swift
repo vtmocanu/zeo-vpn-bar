@@ -22,31 +22,24 @@ public enum HelperRegistration {
         try service().register()
     }
 
-    /// Unregisters the bundled launch daemon, but only with the helper's proof
-    /// that cleanup finished: a `.complete` begin-unregister result and a later
-    /// health reply showing quiescing mode with zero leases. An already
-    /// unregistered job counts as success.
+    /// Unregisters the bundled launch daemon, but only with evidence from the
+    /// helper that cleanup finished: a `.complete` begin-unregister result and
+    /// a health reply, obtained after it, showing quiescing mode with zero
+    /// leases. The caller supplies both values, so this is a guard against
+    /// misuse by the app, not a proof. If unregistering throws, the service
+    /// status is read again and a service that is no longer registered counts
+    /// as success.
     public static func unregister(after result: BeginUnregisterResult, health: HealthResult) throws {
         try HelperUnregistration.requirePermission(result: result, health: health)
+        let service = service()
         do {
-            try service().unregister()
-        } catch let error as NSError where HelperUnregistration.isAlreadyUnregistered(
-            error,
-            jobNotFoundDomains: jobNotFoundDomains,
-            jobNotFoundCode: Int(kSMErrorJobNotFound)
-        ) {
-            return
+            try service.unregister()
+        } catch {
+            try HelperUnregistration.resolveUnregisterError(
+                error,
+                serviceIsNotRegistered: service.status == .notRegistered
+            )
         }
-    }
-
-    // The SDK exports the SMAppService error domain from macOS 15. On macOS 14
-    // no domain is recognized, so an already-unregistered job surfaces as an
-    // error rather than being assumed away.
-    private static var jobNotFoundDomains: Set<String> {
-        if #available(macOS 15.0, *) {
-            return [SMAppServiceErrorDomain]
-        }
-        return []
     }
 
     public static var status: SMAppService.Status {

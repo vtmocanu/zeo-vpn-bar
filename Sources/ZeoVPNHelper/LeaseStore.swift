@@ -5,7 +5,8 @@ import PrivilegedIPC
 /// The helper's on-disk lease state beneath one compiled-in root.
 ///
 /// The root is opened once with `O_NOFOLLOW_ANY` and every later operation is
-/// relative to the kept descriptors, so a path string is resolved exactly once.
+/// relative to the kept descriptors. The path string is resolved only while
+/// opening: the root itself, and, when it is missing, its parent to create it.
 /// Opening verifies ownership and permissions of the root and `leases/` and
 /// never repairs them: a pre-existing entry with the wrong owner or mode fails
 /// closed. Missing directories are created owner-only.
@@ -90,6 +91,7 @@ final class LeaseStore {
             defer { fileSystem.close(parentFD) }
             do {
                 try fileSystem.makeDirectory(in: parentFD, name: name, mode: directoryMode)
+                try fileSystem.setDirectoryMode(in: parentFD, name: name, mode: directoryMode)
             } catch let error as LeaseFileSystemError where error.code == EEXIST {
                 // Lost a race with another creator; verification below decides.
             } catch {
@@ -108,6 +110,7 @@ final class LeaseStore {
         if try fileSystem.status(in: rootFD, name: leasesDirectoryName) == nil {
             do {
                 try fileSystem.makeDirectory(in: rootFD, name: leasesDirectoryName, mode: directoryMode)
+                try fileSystem.setDirectoryMode(in: rootFD, name: leasesDirectoryName, mode: directoryMode)
             } catch let error as LeaseFileSystemError where error.code == EEXIST {
                 // Verified below.
             }
@@ -123,7 +126,9 @@ final class LeaseStore {
     // MARK: Journal
 
     /// Reads the journal with a bounded loop that counts the bytes actually
-    /// read, never trusting the reported size.
+    /// read, never trusting the reported size, and never reads more than one
+    /// byte past the limit. A non-regular file (a FIFO, a device) is refused
+    /// without blocking.
     func readJournal() throws -> JournalRead {
         guard let fd = try fileSystem.openFileForReading(in: rootFD, name: Self.journalName) else {
             return .missing
@@ -135,7 +140,10 @@ final class LeaseStore {
         var collected = Data()
         var chunk = [UInt8](repeating: 0, count: 65_536)
         while true {
-            let count = try chunk.withUnsafeMutableBytes { try fileSystem.read(fd, into: $0) }
+            let wanted = min(chunk.count, limit + 1 - collected.count)
+            let count = try chunk.withUnsafeMutableBytes {
+                try fileSystem.read(fd, into: UnsafeMutableRawBufferPointer(rebasing: $0[0..<wanted]))
+            }
             if count == 0 { break }
             collected.append(contentsOf: chunk[0..<count])
             if collected.count > limit { return .oversized }
@@ -144,7 +152,9 @@ final class LeaseStore {
     }
 
     /// Replaces the journal atomically: exclusive temp file, full sync, rename,
-    /// then sync the root directory so the rename is durable.
+    /// then sync the root directory. Throws only when the write is not
+    /// committed; once the rename succeeds the new journal is in place, so a
+    /// failed directory sync afterwards does not undo it.
     func writeJournal(_ data: Data) throws {
         removeStaleTemporaryJournal()
         let fd = try fileSystem.createFile(in: rootFD, name: Self.journalTemporaryName, mode: Self.fileMode)
@@ -163,7 +173,7 @@ final class LeaseStore {
             try? fileSystem.removeFile(in: rootFD, name: Self.journalTemporaryName)
             throw error
         }
-        try fileSystem.synchronize(rootFD)
+        try? fileSystem.synchronize(rootFD)
     }
 
     /// Deletes a temp journal left by an interrupted write. Its absence is fine.
@@ -173,8 +183,16 @@ final class LeaseStore {
 
     // MARK: Lease directories
 
+    /// Creates the lease directory with mode exactly 0700, independent of the
+    /// process umask. If the mode cannot be set the directory is removed again.
     func makeLeaseDirectory(_ leaseID: LeaseID) throws {
         try fileSystem.makeDirectory(in: leasesFD, name: leaseID.rawValue, mode: Self.directoryMode)
+        do {
+            try fileSystem.setDirectoryMode(in: leasesFD, name: leaseID.rawValue, mode: Self.directoryMode)
+        } catch {
+            try? fileSystem.removeDirectory(in: leasesFD, name: leaseID.rawValue)
+            throw error
+        }
     }
 
     /// Ownership check: a real directory, owned by the expected UID, mode exactly
@@ -197,11 +215,12 @@ final class LeaseStore {
         try fileSystem.removeDirectory(in: leasesFD, name: leaseID.rawValue)
     }
 
-    /// Entries of `leases/` whose names parse as canonical lease IDs, sorted.
-    func leaseDirectoryEntries() throws -> [LeaseID] {
-        try fileSystem.entries(in: leasesFD)
-            .compactMap(LeaseID.init(rawValue:))
-            .sorted { $0.rawValue < $1.rawValue }
+    /// The entries of `leases/`: names that parse as canonical lease IDs,
+    /// sorted, and a count of every other entry.
+    func leaseDirectoryListing() throws -> (leaseIDs: [LeaseID], otherEntryCount: Int) {
+        let names = try fileSystem.entries(in: leasesFD)
+        let leaseIDs = names.compactMap(LeaseID.init(rawValue:)).sorted { $0.rawValue < $1.rawValue }
+        return (leaseIDs, names.count - leaseIDs.count)
     }
 
     func hasLeaseDirectoryEntries() throws -> Bool {

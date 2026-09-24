@@ -12,14 +12,16 @@ import VPNCore
 /// router (lock order: router, then coordinator).
 ///
 /// Durable state is one journal snapshot written before each mutation is
-/// applied to disk. Capability verifiers are memory-only: after a helper
+/// applied to disk. Memory mirrors only what the journal has committed: a
+/// write that fails before its rename changes nothing, and a write whose
+/// rename succeeded is committed. Capability verifiers are memory-only: after a helper
 /// restart a restored lease can no longer be queried or removed by capability
 /// and is cleaned up through `lease.recover` or `lifecycle.beginUnregister`.
 ///
 /// A journal or store that cannot be trusted puts the coordinator into a
 /// degraded mode that needs manual recovery: it reports `quiescing`, refuses
-/// every lease operation and cancel, never rewrites the journal, and never
-/// reports a complete unregister while lease state is unknown.
+/// every lease operation and cancel, and never rewrites the journal. Its
+/// unregister reports `complete` only when `leases/` is verifiably empty.
 public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHealthProviding, @unchecked Sendable {
     /// The single compiled-in storage root.
     static let productionRoot = "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper"
@@ -154,7 +156,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         case .none:
             count = leases.count
         case .invalidJournal(let store):
-            count = (try? store.leaseDirectoryEntries().count) ?? 0
+            count = (try? store.leaseDirectoryListing().leaseIDs.count) ?? 0
         case .unverifiableStore:
             count = 0
         }
@@ -298,8 +300,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             return success(PayloadEncoders.leaseRemoveResultPayload(LeaseRemoveResult(outcome: .removed)))
         case .alreadyAbsent:
             return success(PayloadEncoders.leaseRemoveResultPayload(LeaseRemoveResult(outcome: .alreadyAbsent)))
-        case .failed:
-            return failure(.internalFailure)
+        case .failed(let code):
+            return singleLeaseFailure(code)
         }
     }
 
@@ -326,8 +328,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 return success(PayloadEncoders.leaseRecoverResultPayload(LeaseRecoverResult(outcome: .removed)))
             case .alreadyAbsent:
                 return success(PayloadEncoders.leaseRecoverResultPayload(LeaseRecoverResult(outcome: .alreadyAbsent)))
-            case .failed:
-                return failure(.internalFailure)
+            case .failed(let code):
+                return singleLeaseFailure(code)
             }
         }
         if let tombstone = tombstones.first(where: { $0.createOperationID == request.operationID }) {
@@ -335,7 +337,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             return success(PayloadEncoders.leaseRecoverResultPayload(LeaseRecoverResult(outcome: .alreadyAbsent)))
         }
         // Unknown: burn the operation ID so a delayed create with it cannot
-        // produce a lease nobody will clean up.
+        // produce a lease nobody will clean up. The burn lasts while the
+        // tombstone survives the FIFO bound.
         let evicted = appendTombstone(.init(createOperationID: request.operationID, profileID: request.profileID))
         guard persist(store) else {
             tombstones.removeLast()
@@ -354,11 +357,14 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             return failure(.internalFailure)
         case .invalidJournal(let degradedStore):
             // No journal to trust: report every lease-named entry for manual
-            // recovery and touch nothing.
-            guard let entries = try? degradedStore.leaseDirectoryEntries() else {
+            // recovery and touch nothing. Any other entry is state nobody can
+            // account for, so the outcome is unknown rather than complete.
+            guard let listing = try? degradedStore.leaseDirectoryListing(),
+                  listing.otherEntryCount == 0
+            else {
                 return failure(.internalFailure)
             }
-            let results = entries.prefix(Self.maximumLeases).map {
+            let results = listing.leaseIDs.prefix(Self.maximumLeases).map {
                 LeaseCleanupResult(leaseID: $0, outcome: .failed(.journalInvalid))
             }
             return unregisterResult(Array(results))
@@ -372,7 +378,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         mode = .quiescing
         guard persist(store) else { return failure(.internalFailure) }
 
-        guard let entries = try? store.leaseDirectoryEntries() else {
+        guard let entries = try? store.leaseDirectoryListing().leaseIDs else {
             return failure(.internalFailure)
         }
         let trackedIDs = Set(leases.map(\.leaseID))
@@ -424,7 +430,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
 
     /// Removes one tracked lease: verify ownership, journal the intent, remove
     /// the empty directory, then drop the record and tombstone its operation ID.
-    /// On failure the lease stays cleanup-pending for a retry.
+    /// An ownership mismatch or an uncommitted intent leaves the lease in its
+    /// previous phase and its directory untouched; a failure after the intent
+    /// is committed leaves it cleanup-pending for a retry.
     private func remove(leaseID: LeaseID, in store: LeaseStore) -> RemovalOutcome {
         guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else {
             return .alreadyAbsent
@@ -437,8 +445,12 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         }
         if state == .foreign { return .failed(.ownershipMismatch) }
 
+        let previousPhase = leases[index].phase
         leases[index].phase = .removing
-        guard persist(store) else { return .failed(.cleanupFailed) }
+        guard persist(store) else {
+            leases[index].phase = previousPhase
+            return .failed(.cleanupFailed)
+        }
 
         var outcome = RemovalOutcome.alreadyAbsent
         if state == .owned {
@@ -498,6 +510,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         )
     }
 
+    /// Writes the snapshot. `true` means committed (the rename succeeded).
     private func persist(_ store: LeaseStore) -> Bool {
         guard let data = try? LeaseJournalCodec.encode(snapshot()) else { return false }
         do {
@@ -506,6 +519,13 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         } catch {
             return false
         }
+    }
+
+    /// A single-lease cleanup failure. An ownership mismatch is permanent, so it
+    /// is a non-retryable `conflict`; anything else is a retryable
+    /// `internalFailure`.
+    private func singleLeaseFailure(_ code: LeaseCleanupErrorCode) -> ResponseBody {
+        code == .ownershipMismatch ? failure(.conflict) : failure(.internalFailure)
     }
 
     private func success(_ result: JSONValue) -> ResponseBody {

@@ -12,7 +12,7 @@ struct LeaseJournalSnapshot: Codable, Equatable {
     static let currentSchemaVersion = 1
     static let maximumLeases = Int(PrivilegedIPCWireContract.maximumActiveLeases)
     static let maximumTombstones = 1_024
-    /// Reads stop after this many bytes; anything larger is invalid.
+    /// A journal larger than this is invalid; reads stop one byte past it.
     static let maximumByteCount = 1_048_576
 
     enum Mode: String, Codable {
@@ -70,9 +70,9 @@ struct LeaseJournalSnapshot: Codable, Equatable {
 }
 
 /// Why a stored journal was refused. Any of these puts the helper into
-/// degraded, manual-recovery mode; the journal bytes are never rewritten.
+/// degraded, manual-recovery mode; the journal bytes are never rewritten. The
+/// size bound is enforced by the store's bounded read, before decoding.
 enum LeaseJournalError: Error, Equatable {
-    case oversized
     case malformed
     case unsupportedSchemaVersion
     case invalidContents
@@ -89,12 +89,11 @@ enum LeaseJournalCodec {
         return try encoder.encode(snapshot)
     }
 
-    /// Decodes and strictly validates a snapshot. The schema version is checked
-    /// before the body is interpreted, so a future format is refused as such.
+    /// Decodes a snapshot and validates its contents: canonical identifiers,
+    /// bounds, and uniqueness. Unknown keys are ignored. The schema version is
+    /// checked before the body is interpreted, so a future format is refused as
+    /// such.
     static func decode(_ data: Data) throws -> LeaseJournalSnapshot {
-        guard data.count <= LeaseJournalSnapshot.maximumByteCount else {
-            throw LeaseJournalError.oversized
-        }
         let decoder = JSONDecoder()
         let probe: VersionProbe
         do {

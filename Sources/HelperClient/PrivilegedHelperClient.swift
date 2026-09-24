@@ -66,7 +66,7 @@ public actor PrivilegedHelperClient {
     }
 
     /// Sends a post-negotiation operation and returns its bounded response body.
-    /// M5 lease/lifecycle calls build their typed requests and results on this.
+    /// The typed lease/lifecycle calls build their requests and results on this.
     public func perform(operation: PrivilegedIPCOperation, payload: JSONValue) async throws -> ResponseBody {
         let frame = try await roundTrip(
             protocolVersion: negotiatedVersion,

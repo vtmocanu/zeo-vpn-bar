@@ -3,16 +3,19 @@ import PrivilegedIPC
 
 /// Refusal to unregister the helper service.
 public enum HelperUnregistrationError: Error, Equatable, Sendable {
-    /// The helper has not proven that it is quiesced with no remaining leases.
+    /// The supplied evidence does not show a quiesced helper with no remaining
+    /// leases.
     case cleanupIncomplete
 }
 
 /// The gate in front of `SMAppService` unregistration.
 ///
 /// The service may be unregistered only after `lifecycle.beginUnregister`
-/// reports a complete cleanup and a later `health` reply shows the helper still
-/// quiescing with zero tracked leases (cleanup-pending leases count). Anything
-/// else would strand root-owned lease state with no helper left to remove it.
+/// reports a complete cleanup and a `health` reply shows the helper still
+/// quiescing with zero tracked leases (cleanup-pending leases count). The
+/// caller must supply a health reply obtained after the begin result; an older
+/// one proves nothing about the cleanup. Anything else would strand root-owned
+/// lease state with no helper left to remove it.
 public enum HelperUnregistration {
     public static func permitsServiceUnregistration(
         result: BeginUnregisterResult,
@@ -30,14 +33,11 @@ public enum HelperUnregistration {
         }
     }
 
-    /// Whether an unregister error means the job is already gone, which counts
-    /// as success. `jobNotFoundDomains` names the error domains in which
-    /// `jobNotFoundCode` carries that meaning.
-    public static func isAlreadyUnregistered(
-        _ error: NSError,
-        jobNotFoundDomains: Set<String>,
-        jobNotFoundCode: Int
-    ) -> Bool {
-        jobNotFoundDomains.contains(error.domain) && error.code == jobNotFoundCode
+    /// Decides the result of a failed unregister call from the service status
+    /// read after it, never from the error's domain or code (which vary across
+    /// macOS releases). A service that is no longer registered counts as
+    /// success; otherwise the original error is rethrown.
+    public static func resolveUnregisterError(_ error: any Error, serviceIsNotRegistered: Bool) throws {
+        guard serviceIsNotRegistered else { throw error }
     }
 }

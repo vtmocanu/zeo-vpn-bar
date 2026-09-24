@@ -124,8 +124,15 @@ func capacityIsEnforcedAt128TrackedLeases() throws {
     #expect(errorCode(send(coordinator, .leaseCreate, createPayload(profileA, operationID(500)))) == .conflict)
     #expect(sandbox.leaseDirectoryNames().count == 128)
 
-    // Removing one frees exactly one slot.
+    // A cleanup-pending lease still occupies its slot.
     let first = created[0]
+    sandbox.fileSystem.inject(.removeDirectory)
+    #expect(errorCode(send(coordinator, .leaseRemove, removePayload(profileA, first.leaseID, first.capabilityBytes))) == .internalFailure)
+    #expect(try queryState(coordinator, profileA, first) == .cleanupPending)
+    #expect(coordinator.currentHealth().activeLeaseCount == 128)
+    #expect(errorCode(send(coordinator, .leaseCreate, createPayload(profileA, operationID(500)))) == .conflict)
+
+    // Finishing the removal frees exactly one slot.
     #expect(try removeOutcome(send(coordinator, .leaseRemove, removePayload(profileA, first.leaseID, first.capabilityBytes))) == .removed)
     _ = try createLease(coordinator, profileA, operationID(500))
 }
@@ -246,11 +253,15 @@ func removeIntentIsJournaledBeforeTheDirectoryIsRemoved() throws {
     let coordinator = sandbox.coordinator()
     let lease = try createLease(coordinator, profileA, operationID(1))
 
-    // Fail the intent write: nothing on disk may change.
+    // Fail the intent write: nothing on disk or in memory may change.
     sandbox.fileSystem.inject(.createFile)
     #expect(errorCode(send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .internalFailure)
     #expect(sandbox.leaseDirectoryExists(lease.leaseID))
     #expect(try journalSnapshot(sandbox).leases.first?.phase == .active)
+    #expect(try queryState(coordinator, profileA, lease) == .active)
+
+    // Positive control: the retry removes.
+    #expect(try removeOutcome(send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .removed)
 }
 
 @Test
@@ -260,7 +271,13 @@ func foreignLeaseDirectoryIsNeverRemoved() throws {
     let lease = try createLease(coordinator, profileA, operationID(1))
     #expect(chmod(sandbox.leasesPath + "/" + lease.leaseID.rawValue, 0o755) == 0)
 
-    #expect(errorCode(send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .internalFailure)
+    // A permanent condition: non-retryable, lease still active, directory kept.
+    let removeBody = send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
+    #expect(errorCode(removeBody) == .conflict)
+    if case .failure(let error) = removeBody { #expect(!error.retryable) }
+    #expect(try queryState(coordinator, profileA, lease) == .active)
+    #expect(errorCode(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .conflict)
+    #expect(try queryState(coordinator, profileA, lease) == .active)
     #expect(sandbox.leaseDirectoryExists(lease.leaseID))
 
     let result = try beginResult(coordinator)
@@ -393,4 +410,102 @@ func malformedPayloadsAreRejectedBeforeAnyState() throws {
 
     // Positive control.
     _ = try createLease(coordinator, profileA, operationID(1))
+}
+
+// MARK: Tombstones across restart
+
+@Test
+func removedCreateOperationIDStaysBurnedAcrossRestart() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let first = sandbox.coordinator()
+    let lease = try createLease(first, profileA, operationID(1))
+    #expect(try removeOutcome(send(first, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .removed)
+
+    let restarted = sandbox.coordinator()
+    #expect(errorCode(send(restarted, .leaseCreate, createPayload(profileA, operationID(1)))) == .conflict)
+    #expect(sandbox.leaseDirectoryNames().isEmpty)
+    // Positive control: a fresh operation ID creates after the restart.
+    _ = try createLease(restarted, profileA, operationID(2))
+}
+
+@Test
+func burnedRecoverOperationIDStaysBurnedAcrossRestart() throws {
+    let sandbox = try LeaseStoreSandbox()
+    #expect(try recoverOutcome(send(sandbox.coordinator(), .leaseRecover, recoverPayload(profileA, operationID(9)))) == .alreadyAbsent)
+
+    let restarted = sandbox.coordinator()
+    #expect(errorCode(send(restarted, .leaseCreate, createPayload(profileA, operationID(9)))) == .conflict)
+    #expect(errorCode(send(restarted, .leaseRecover, recoverPayload(profileB, operationID(9)))) == .conflict)
+    #expect(sandbox.leaseDirectoryNames().isEmpty)
+}
+
+// MARK: Commit point
+
+/// The directory sync after a successful rename fails: the write is committed,
+/// so memory must follow the journal, and a restart must agree.
+@Test
+func createIsCommittedWhenOnlyTheDirectorySyncFails() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    // First sync is the temp file (let through), second is the root directory.
+    sandbox.fileSystem.inject(.synchronize, skip: 1)
+    let lease = try createLease(coordinator, profileA, operationID(1))
+    #expect(coordinator.currentHealth().activeLeaseCount == 1)
+    #expect(try journalSnapshot(sandbox).leases.map(\.leaseID) == [lease.leaseID])
+    #expect(sandbox.coordinator().currentHealth().activeLeaseCount == 1)
+}
+
+@Test
+func recoverTombstoneIsCommittedWhenOnlyTheDirectorySyncFails() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    sandbox.fileSystem.inject(.synchronize, skip: 1)
+    #expect(try recoverOutcome(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(9)))) == .alreadyAbsent)
+    #expect(errorCode(send(coordinator, .leaseCreate, createPayload(profileA, operationID(9)))) == .conflict)
+    #expect(try journalSnapshot(sandbox).tombstones.map(\.createOperationID) == [operationID(9)])
+}
+
+@Test
+func removeIsCommittedWhenOnlyTheFinalDirectorySyncFails() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    let lease = try createLease(coordinator, profileA, operationID(1))
+    // Intent write: file sync, directory sync. Final write: file sync, then
+    // the failing directory sync.
+    sandbox.fileSystem.inject(.synchronize, skip: 3)
+    #expect(try removeOutcome(send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .removed)
+    #expect(coordinator.currentHealth().activeLeaseCount == 0)
+    #expect(try journalSnapshot(sandbox).leases.isEmpty)
+    #expect(sandbox.coordinator().currentHealth().activeLeaseCount == 0)
+}
+
+@Test
+func cancelIsCommittedWhenOnlyTheDirectorySyncFails() throws {
+    let sandbox = try LeaseStoreSandbox()
+    let coordinator = sandbox.coordinator()
+    _ = try beginResult(coordinator)
+    sandbox.fileSystem.inject(.synchronize, skip: 1)
+    #expect(try cancelOutcome(coordinator) == .active)
+    #expect(coordinator.currentHealth().mode == .active)
+    #expect(try journalSnapshot(sandbox).mode == .active)
+}
+
+// MARK: Directory modes
+
+@Test
+func leaseDirectoryIsExactly0700UnderARestrictiveUmask() throws {
+    let sandbox = try LeaseStoreSandbox()
+    // A umask that strips the owner-execute bit would leave mkdir at 0600.
+    sandbox.fileSystem.simulateCreationMask(0o100)
+    let coordinator = sandbox.coordinator()
+    let lease = try createLease(coordinator, profileA, operationID(1))
+
+    for path in [sandbox.root, sandbox.leasesPath, sandbox.leasesPath + "/" + lease.leaseID.rawValue] {
+        var status = stat()
+        #expect(lstat(path, &status) == 0)
+        #expect(status.st_mode & 0o7777 == 0o700, "\(path)")
+    }
+    // The helper still recognizes its own directory as owned.
+    #expect(try removeOutcome(send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))) == .removed)
+    #expect(!sandbox.leaseDirectoryExists(lease.leaseID))
 }

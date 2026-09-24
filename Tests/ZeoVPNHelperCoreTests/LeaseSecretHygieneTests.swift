@@ -17,6 +17,34 @@ private final class SentinelRandomSource: CapabilityRandomSource, @unchecked Sen
     }
 }
 
+private let sentinelVerifierBytes = Array(
+    SHA256.hash(data: Data(LeaseCapability.verifierDomain.utf8) + Data(SentinelRandomSource.bytes))
+)
+
+/// Whether `dump` output lists `bytes` as consecutive element lines, which is
+/// how a byte array reached by reflection is printed.
+private func dumpContainsBytes(_ text: String, _ bytes: [UInt8]) -> Bool {
+    let values = text.split(separator: "\n").compactMap { line -> Int? in
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("- ") else { return nil }
+        return Int(trimmed.dropFirst(2))
+    }
+    let target = bytes.map(Int.init)
+    guard values.count >= target.count else { return false }
+    return (0...(values.count - target.count)).contains { Array(values[$0..<($0 + target.count)]) == target }
+}
+
+@Test
+func dumpByteDetectorFindsAReflectedArray() {
+    // Positive control for `dumpContainsBytes`: a plainly reflected byte array
+    // is detected, so a verifier that lost its empty mirror would be too.
+    struct Leaky { let bytes: [UInt8] }
+    var text = ""
+    dump(Leaky(bytes: sentinelVerifierBytes), to: &text)
+    #expect(dumpContainsBytes(text, sentinelVerifierBytes))
+    #expect(!dumpContainsBytes(text, SentinelRandomSource.bytes))
+}
+
 private func hex(_ bytes: [UInt8]) -> String {
     bytes.map { String(format: "%02x", $0) }.joined()
 }
@@ -83,6 +111,16 @@ func capabilityAndVerifierNeverLeaveTheCreateReply() throws {
     responses.append((.leaseQuery, send(coordinator, .leaseQuery, queryPayload(profileA, leaseID, bytes))))
     responses.append((.leaseQuery, send(coordinator, .leaseQuery, queryPayload(profileB, leaseID, bytes))))
     responses.append((.leaseRemove, send(coordinator, .leaseRemove, removePayload(profileB, leaseID, bytes))))
+
+    // The coordinator's reflection while the lease, and so its verifier, is
+    // live: neither a textual nor a dumped-byte form may appear.
+    var liveDump = ""
+    dump(coordinator, to: &liveDump)
+    expectClean(liveDump, "coordinator dump")
+    #expect(!dumpContainsBytes(liveDump, sentinelVerifierBytes), "verifier bytes in coordinator dump")
+    #expect(!dumpContainsBytes(liveDump, SentinelRandomSource.bytes), "capability bytes in coordinator dump")
+    expectClean(String(describing: coordinator), "coordinator description")
+
     sandbox.fileSystem.inject(.removeDirectory)
     responses.append((.leaseRemove, send(coordinator, .leaseRemove, removePayload(profileA, leaseID, bytes))))
     responses.append((.leaseRecover, send(coordinator, .leaseRecover, recoverPayload(profileB, operationID(1)))))
@@ -102,11 +140,10 @@ func capabilityAndVerifierNeverLeaveTheCreateReply() throws {
         expectClean(contents, "file \(path)")
     }
 
-    // The coordinator's own reflection, which reaches every stored verifier.
+    // And again after cleanup.
     var dumped = ""
     dump(coordinator, to: &dumped)
-    expectClean(dumped, "coordinator dump")
-    expectClean(String(describing: coordinator), "coordinator description")
+    expectClean(dumped, "coordinator dump after cleanup")
 }
 
 @Test

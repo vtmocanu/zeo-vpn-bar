@@ -200,27 +200,17 @@ func unregistrationPredicateTruthTable() throws {
     }
 }
 
-@Test
-func alreadyUnregisteredJobIsRecognizedOnlyInItsDomain() {
-    let domains: Set<String> = ["service.domain"]
-    #expect(HelperUnregistration.isAlreadyUnregistered(
-        NSError(domain: "service.domain", code: 6),
-        jobNotFoundDomains: domains,
-        jobNotFoundCode: 6
-    ))
-    #expect(!HelperUnregistration.isAlreadyUnregistered(
-        NSError(domain: NSPOSIXErrorDomain, code: 6),
-        jobNotFoundDomains: domains,
-        jobNotFoundCode: 6
-    ))
-    #expect(!HelperUnregistration.isAlreadyUnregistered(
-        NSError(domain: "service.domain", code: 7),
-        jobNotFoundDomains: domains,
-        jobNotFoundCode: 6
-    ))
-    #expect(!HelperUnregistration.isAlreadyUnregistered(
-        NSError(domain: "service.domain", code: 6),
-        jobNotFoundDomains: [],
-        jobNotFoundCode: 6
-    ))
+@Test(arguments: [
+    NSError(domain: "service.domain", code: 6),
+    NSError(domain: "service.domain", code: 1),
+    NSError(domain: NSPOSIXErrorDomain, code: 113),
+])
+func unregisterErrorIsResolvedByTheStatusReadAfterwards(error: NSError) throws {
+    // Whatever the domain or code, a service that is no longer registered is
+    // success.
+    try HelperUnregistration.resolveUnregisterError(error, serviceIsNotRegistered: true)
+    // Otherwise the original error surfaces unchanged.
+    #expect(throws: error) {
+        try HelperUnregistration.resolveUnregisterError(error, serviceIsNotRegistered: false)
+    }
 }
