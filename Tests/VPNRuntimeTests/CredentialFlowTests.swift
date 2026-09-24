@@ -4,7 +4,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func lockedKeychainWaitsForAccessWithoutPromptingOrWriting() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -31,7 +31,7 @@ func lockedKeychainWaitsForAccessWithoutPromptingOrWriting() async throws {
     #expect(h.writeOperations() == writesBefore)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func cancellingWhileLockedIsUserCancelled() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -46,7 +46,7 @@ func cancellingWhileLockedIsUserCancelled() async throws {
     #expect(h.backend.itemCount == 1)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func persistenceFailureAfterSuccessShowsAWarningAndKeepsTheOldValue() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -73,7 +73,7 @@ func persistenceFailureAfterSuccessShowsAWarningAndKeepsTheOldValue() async thro
     #expect(try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func disconnectWithAPersistenceWarningDiscardsTheCandidate() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -99,7 +99,7 @@ func disconnectWithAPersistenceWarningDiscardsTheCandidate() async throws {
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func rejectionEndsTheAttemptAndTheNextAttemptsReplacementCommitsOnItsOwnSuccess() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -130,7 +130,7 @@ func rejectionEndsTheAttemptAndTheNextAttemptsReplacementCommitsOnItsOwnSuccess(
     #expect(try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func memoryOnlyEntryIsNeverPersisted() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a])
@@ -157,7 +157,7 @@ func memoryOnlyEntryIsNeverPersisted() async throws {
     #expect(h.writeOperations().isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -178,7 +178,7 @@ func submitIsRefusedForAnUnpromptedSlotOrWrongPhase() async throws {
 
 /// W7: two concurrent remembered submits for one slot must not leave the
 /// attempt with no candidate; exactly one submitted value is committed.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func concurrentRememberedSubmitsForOneSlotStillCommitAValue() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])

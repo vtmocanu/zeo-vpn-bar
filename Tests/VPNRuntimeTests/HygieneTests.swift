@@ -56,7 +56,7 @@ private func deepDump<T>(_ value: T) -> String {
     return text
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theLeakDetectorFindsAPlantedCopy() {
     struct Leaky {
         let bytes: [UInt8]
@@ -68,7 +68,7 @@ func theLeakDetectorFindsAPlantedCopy() {
     #expect(leaks(in: deepDump(ProfileRuntimeState.disconnected), names: true).isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func emittedStatesErrorsAndFilesCarryNoSecretsOrNames() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -134,7 +134,7 @@ func emittedStatesErrorsAndFilesCarryNoSecretsOrNames() async throws {
     #expect(leaks(in: profiles, names: false).isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion() throws {
     let sources = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -196,7 +196,7 @@ private func copyingByteAccesses(in text: String) -> Int {
     return count
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theByteCopyScanFlagsRetainedCopies() {
     // Positive controls for the scan: each shape of a copied-out secret counts.
     #expect(copyingByteAccesses(in: "let debugCopy = secret.withUnsafeBytes { Array($0) }") == 1)

@@ -17,7 +17,7 @@ private func isRemove(_ call: ScriptedHelperLeaseService.Call) -> Bool {
     return false
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func notFoundOnRemoveFallsBackToRecover() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -32,7 +32,7 @@ func notFoundOnRemoveFallsBackToRecover() async throws {
     #expect(try await h.profileStore.leaseIntents().isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aLostCreateReplyIsRecoveredThenRetriedWithANewOperationID() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -50,7 +50,7 @@ func aLostCreateReplyIsRecoveredThenRetriedWithANewOperationID() async throws {
     #expect(try await h.intents() == [operations[1].rawValue])
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func twoLostCreateRepliesFailAsHelperDenied() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -64,7 +64,7 @@ func twoLostCreateRepliesFailAsHelperDenied() async throws {
     #expect(h.adapter.sessions.isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aRefusedCreateFailsAsHelperDeniedWithoutAnEngine() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -77,7 +77,7 @@ func aRefusedCreateFailsAsHelperDeniedWithoutAnEngine() async throws {
     #expect(try await h.profileStore.leaseIntents().isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func cancelDuringCreateRemovesTheLeaseAsSoonAsTheReplyArrives() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -102,7 +102,7 @@ func cancelDuringCreateRemovesTheLeaseAsSoonAsTheReplyArrives() async throws {
 
 /// D8: a connect timeout while the create is unanswered treats it as a lost
 /// reply and recovers the operation at once.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aConnectTimeoutDuringCreateRecoversTheOperation() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -125,7 +125,7 @@ func aConnectTimeoutDuringCreateRecoversTheOperation() async throws {
 
 /// W8: a create the helper never answers must not pin its operation ID for
 /// the life of the process; an explicit retry recovers it by ID.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aHungCreateCanBeRecoveredByExplicitRetryAfterCancel() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -147,7 +147,7 @@ func aHungCreateCanBeRecoveredByExplicitRetryAfterCancel() async throws {
     _ = try await connecting.value
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func quiescingOnReleaseIsRetryableCleanupPending() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -167,7 +167,7 @@ func quiescingOnReleaseIsRetryableCleanupPending() async throws {
     #expect(try await h.profileStore.leaseIntents().isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func conflictOnReleaseIsNonRetryableCleanupPending() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -180,7 +180,7 @@ func conflictOnReleaseIsNonRetryableCleanupPending() async throws {
     #expect(try await h.profileStore.leaseIntents().count == 1)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func anUnrecordableIntentFailsTheAttemptWithoutCallingTheHelper() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -200,7 +200,7 @@ func anUnrecordableIntentFailsTheAttemptWithoutCallingTheHelper() async throws {
 
 /// PRD :330: one profile whose leases cannot be cleaned up must not exhaust
 /// the shared ledger and deny another profile.
-@Test(arguments: [HelperFailure.unavailable, .protocolError(.quiescing)])
+@Test(.timeLimit(.minutes(1)), arguments: [HelperFailure.unavailable, .protocolError(.quiescing)])
 func aProfileWhoseCleanupKeepsFailingCannotStarveAnother(failure: HelperFailure) async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -229,7 +229,7 @@ func aProfileWhoseCleanupKeepsFailingCannotStarveAnother(failure: HelperFailure)
 /// Auditor B1: the create operation ID is durable before the create is sent,
 /// so a lease applied by a create whose reply never arrived is recovered by the
 /// next app run.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aLeaseFromACrashedCreateIsRecoveredAtStartup() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])

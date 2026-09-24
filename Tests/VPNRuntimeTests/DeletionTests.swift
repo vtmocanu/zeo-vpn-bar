@@ -12,7 +12,7 @@ private func onlyEntry(_ h: RuntimeHarness) async throws -> CleanupEntry {
     return entries[0]
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func deletingAConnectedProfileAdvancesTheManifestToCompletion() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -43,7 +43,7 @@ func deletingAConnectedProfileAdvancesTheManifestToCompletion() async throws {
     #expect(await h.coordinator.state(of: b.id) == .connected(attemptB))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func deletionRecordsSweepAndRecoverStepsForEveryOutstandingIntent() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -80,7 +80,7 @@ func deletionRecordsSweepAndRecoverStepsForEveryOutstandingIntent() async throws
     #expect(await h.coordinator.state(of: a.id) == .disconnected)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aHelperConflictDuringCleanupIsNonRetryable() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -105,7 +105,7 @@ func aHelperConflictDuringCleanupIsNonRetryable() async throws {
 }
 
 /// Auditor B2 fixture: a retryable failure is resumed after a restart.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func restartResumesARetryableFailedStep() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -126,7 +126,7 @@ func restartResumesARetryableFailedStep() async throws {
 
 /// W9: an intent of a tombstoned profile that its entry's steps do not list
 /// is recovered at startup rather than skipped by both paths.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func restartRecoversAStrayIntentOfATombstonedProfile() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -147,7 +147,7 @@ func restartRecoversAStrayIntentOfATombstonedProfile() async throws {
     #expect(try await next.profileStore.cleanupEntries().count == 1)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func restartFinishesAnEntryWhoseStepsAllCompleted() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -159,7 +159,7 @@ func restartFinishesAnEntryWhoseStepsAllCompleted() async throws {
     #expect(next.backend.operations.isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aCorruptManifestRefusesCleanupWithoutTouchingIt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -206,7 +206,7 @@ private final class WriteFault: @unchecked Sendable {
     }
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aCatalogWriteFailureDuringDeleteProceedsFromTheRecordedEntry() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let fault = WriteFault()
@@ -230,7 +230,7 @@ func aCatalogWriteFailureDuringDeleteProceedsFromTheRecordedEntry() async throws
 
 /// W1: a deletion that cannot be recorded is abandoned; the attempt it ended
 /// must still publish its final state so the profile can connect again.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func anAbandonedDeletionLeavesTheProfileConnectable() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let fault = WriteFault()
@@ -255,7 +255,7 @@ func anAbandonedDeletionLeavesTheProfileConnectable() async throws {
     #expect(await h.coordinator.state(of: a.id) == .waitingForAuthentication(second, .credentials([login])))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func deletingOneProfileLeavesTheOtherUntouched() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -275,7 +275,7 @@ func deletingOneProfileLeavesTheOtherUntouched() async throws {
     _ = attemptB
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func connectIsRefusedWhileADeletionIsPending() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])

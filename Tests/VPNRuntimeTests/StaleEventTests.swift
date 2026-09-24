@@ -25,7 +25,7 @@ private func startWithStagedReplacement(
     return (attempt, session)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func eventsFromAnEndedAttemptAreIgnoredByTheNextAttempt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -66,7 +66,7 @@ func eventsFromAnEndedAttemptAreIgnoredByTheNextAttempt() async throws {
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func phaseInvalidEventsAreIgnored() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -92,7 +92,7 @@ func phaseInvalidEventsAreIgnored() async throws {
 
 /// T1: an authentication success delivered after cancel but before the
 /// candidate is discarded must not commit it.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func successAfterCancelBeforeDiscardDoesNotCommit() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -115,7 +115,7 @@ func successAfterCancelBeforeDiscardDoesNotCommit() async throws {
 }
 
 /// T2: after cancel the staged candidate is discarded and the saved state shows.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func cancelDiscardsTheStagedCandidate() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -132,7 +132,7 @@ func cancelDiscardsTheStagedCandidate() async throws {
 /// no credential behind and finishes the cleanup entry. This end-to-end case is
 /// held by the ended-attempt check (deletion ends the attempt first), not by
 /// the deletion gate; `DeletionGateTests` pins the gate itself (T3).
-@Test
+@Test(.timeLimit(.minutes(1)))
 func deleteDuringAuthenticationThenLateSuccessLeavesNothing() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])

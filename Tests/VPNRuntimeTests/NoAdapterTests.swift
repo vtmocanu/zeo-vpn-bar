@@ -2,7 +2,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func withNoAdapterConnectReportsBackendNotInstalledBeforeAnyStoreOrHelperCall() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], installFake: false)
@@ -21,7 +21,7 @@ func withNoAdapterConnectReportsBackendNotInstalledBeforeAnyStoreOrHelperCall() 
     #expect(EngineAdapterRegistry.none.adapter(for: .openVPN) == nil)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theFakeDeclaresTheThreeFixedSlots() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a])

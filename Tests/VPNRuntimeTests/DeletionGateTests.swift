@@ -20,7 +20,7 @@ private func makeRuntime(_ h: RuntimeHarness, _ id: ProfileID) -> ProfileRuntime
     )
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theDeletionGateRefusesConnectOnAnIdleProfile() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -36,7 +36,7 @@ func theDeletionGateRefusesConnectOnAnIdleProfile() async throws {
     #expect(h.adapter.sessions.isEmpty)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theDeletionGateRefusesSubmitForTheEndedAttempt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -55,7 +55,7 @@ func theDeletionGateRefusesSubmitForTheEndedAttempt() async throws {
     #expect(try await h.credentialStore.currentState(profileID: a.id, slotID: login) == .absent)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func theDeletionGateRefusesKeychainRetryForTheEndedAttempt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])

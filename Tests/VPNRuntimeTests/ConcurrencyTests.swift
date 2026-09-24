@@ -3,7 +3,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func twoProfilesConnectConcurrentlyWithOnlyTheirOwnCredentials() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -40,7 +40,7 @@ func twoProfilesConnectConcurrentlyWithOnlyTheirOwnCredentials() async throws {
     #expect(try await h.profileStore.leaseIntents().count == 2)
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func anEventPushedThroughAnotherProfilesSessionChangesNothing() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -58,7 +58,7 @@ func anEventPushedThroughAnotherProfilesSessionChangesNothing() async throws {
     #expect(!h.helper.calls.contains { if case .remove = $0 { return true } else { return false } })
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func oneProfileExitingLeavesTheOtherConnectedWithItsLease() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -79,7 +79,7 @@ func oneProfileExitingLeavesTheOtherConnectedWithItsLease() async throws {
     #expect(remaining.map(\.profileID) == [b.id])
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func oneProfileTimingOutLeavesTheOtherConnected() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -100,7 +100,7 @@ func oneProfileTimingOutLeavesTheOtherConnected() async throws {
     #expect(await h.coordinator.state(of: b.id) == .connected(attemptB))
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aZeroTimeoutStillFailsAndNeverHangs() async throws {
     #expect(RuntimeTimeouts(connect: .zero, disconnect: .seconds(-5)).connect == RuntimeTimeouts.minimum)
     #expect(RuntimeTimeouts(connect: .zero, disconnect: .seconds(-5)).disconnect == RuntimeTimeouts.minimum)
@@ -118,7 +118,7 @@ func aZeroTimeoutStillFailsAndNeverHangs() async throws {
     #expect(await h.awaitState(a.id) { $0 == .failed(.timedOut(.connecting)) })
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func aStopThatNeverReturnsIsBoundedByTheDisconnectTimeout() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
@@ -135,7 +135,7 @@ func aStopThatNeverReturnsIsBoundedByTheDisconnectTimeout() async throws {
     gate.open()
 }
 
-@Test
+@Test(.timeLimit(.minutes(1)))
 func renamingAProfileMidAttemptAffectsNeitherProfile() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let b = try RuntimeFixtures.profile(RuntimeFixtures.idB, name: RuntimeFixtures.nameB)
@@ -156,7 +156,7 @@ func renamingAProfileMidAttemptAffectsNeitherProfile() async throws {
 
 /// W3 (auditor, TSan): an attempt ended while the engine is still starting must
 /// not wipe the credentials underneath it; the post-start wipe does it.
-@Test
+@Test(.timeLimit(.minutes(1)))
 func cancellingDuringEngineStartDoesNotWipeTheCredentialsUnderneathIt() async throws {
     let a = try RuntimeFixtures.profile(RuntimeFixtures.idA, name: RuntimeFixtures.nameA)
     let h = try await RuntimeHarness.make(profiles: [a], slots: [login])
