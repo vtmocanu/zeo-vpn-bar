@@ -33,7 +33,8 @@ struct LeaseAcceptanceTests {
         let parked = Acceptance.Latch()
         world.helper.scriptCreate(.parked(parked))
 
-        _ = try await world.coordinator.connect(profileID: Acceptance.idA)
+        // connect() returns only after the create does, so it runs detached.
+        _ = Task { try await world.coordinator.connect(profileID: Acceptance.idA) }
         #expect(await Acceptance.eventually { parked.arrived == 1 })
         let op = try #require(Self.creates(world.helper.calls).first)
 
@@ -49,7 +50,8 @@ struct LeaseAcceptanceTests {
         try await world.seed(Acceptance.savedA, Acceptance.idA)
         let parked = Acceptance.Latch()
         world.helper.scriptCreate(.parked(parked))
-        _ = try await world.coordinator.connect(profileID: Acceptance.idA)
+        // connect() returns only after the create does, so it runs detached.
+        _ = Task { try await world.coordinator.connect(profileID: Acceptance.idA) }
         #expect(await Acceptance.eventually { parked.arrived == 1 })
         let op = try #require(Self.creates(world.helper.calls).first)
 
@@ -174,11 +176,15 @@ struct LeaseAcceptanceTests {
         let parked = Acceptance.Latch()
         world.helper.scriptCreate(.parked(parked))
 
-        _ = try await world.coordinator.connect(profileID: Acceptance.idA)
+        // connect() returns only after the create does, so it runs detached.
+        let connecting = Task { try await world.coordinator.connect(profileID: Acceptance.idA) }
         #expect(await Acceptance.eventually { parked.arrived == 1 })
         let cancelling = Task { await world.coordinator.disconnect(profileID: Acceptance.idA) }
+        // The cancel must land while the create is still parked.
+        #expect(await world.reach(Acceptance.idA) { $0 == .failed(.userCancelled) })
         parked.open()
         await cancelling.value
+        _ = try? await connecting.value
 
         #expect(await Acceptance.eventually { world.helper.liveLeases.isEmpty })
         // D5.4: the returned capability is used for an immediate remove.
