@@ -44,6 +44,9 @@ public actor ProfileStore {
     private var pendingMigrationBackup = false
     /// A corrupt original preserved by a restore, retained until discarded.
     private var pendingQuarantine: URL?
+    /// A corrupt manifest preserved by a manifest restore, retained until
+    /// discarded.
+    private var pendingManifestQuarantine: URL?
 
     public init(paths: ProfileStorePaths, migrators: [ProfileMigrator] = []) {
         self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter())
@@ -336,8 +339,8 @@ public actor ProfileStore {
 
     /// Restores the cleanup manifest from its validated backup: quarantines the
     /// corrupt manifest by copy (never move), then atomically installs the
-    /// backup and clears manifest recovery. The quarantined copy is retained;
-    /// no API removes it.
+    /// backup and clears manifest recovery. The copy is retained until
+    /// ``discardRetainedCorruptManifest()`` in the same session.
     public func restoreManifestFromBackup() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
@@ -354,11 +357,13 @@ public actor ProfileStore {
             try POSIXFile.ensureDirectory(paths.storeDirectory)
             try POSIXFile.writeNewFile(corrupt, to: quarantine)
             try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            pendingManifestQuarantine = quarantine
         case .oversize:
             let quarantine = paths.manifestQuarantineURL(timestamp: timestamp())
             try POSIXFile.ensureDirectory(paths.storeDirectory)
             try POSIXFile.copyFile(from: paths.manifestFile, to: quarantine)
             try POSIXFile.fsyncDirectory(paths.storeDirectory)
+            pendingManifestQuarantine = quarantine
         case .notRegularFile:
             throw ProfileStoreError.corruptOriginalUnretainable
         case .missing:
@@ -368,6 +373,16 @@ public actor ProfileStore {
         try persistManifest(restored)
         manifest = restored
         manifestCorrupt = false
+    }
+
+    /// Removes the corrupt manifest copy retained by a restore in this
+    /// session. Throws `notInRecovery` when no copy is held; a copy left by an
+    /// earlier session has no handle here.
+    public func discardRetainedCorruptManifest() throws {
+        try requireLoaded()
+        guard let quarantine = pendingManifestQuarantine else { throw ProfileStoreError.notInRecovery }
+        POSIXFile.remove(quarantine)
+        pendingManifestQuarantine = nil
     }
 
     /// Discards a corrupt cleanup manifest, resetting it to empty. This is
