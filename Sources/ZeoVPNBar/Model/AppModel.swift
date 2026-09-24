@@ -1,3 +1,4 @@
+import AppKit
 import CredentialStore
 import Foundation
 import Observation
@@ -11,6 +12,35 @@ struct RuntimeEvent: Sendable {
     let state: ProfileRuntimeState
 }
 
+/// Whether the profile store could be loaded, and in which state.
+enum StoreStatus: Equatable, Sendable {
+    case loading
+    case ready
+    case recovery(RecoveryReport)
+    /// The store could not be read at all; nothing was modified.
+    case unreadable(UIMessage)
+}
+
+/// A short confirmation shown once an outcome is confirmed.
+enum UINotice: Equatable, Sendable {
+    case profileDeleted(name: String?)
+    case cleanupCompleted(name: String?)
+    case retainedCopyRemoved
+}
+
+/// One (profile, slot) credential.
+struct CredentialKey: Hashable, Sendable {
+    let profileID: ProfileID
+    let slotID: CredentialSlotID
+}
+
+/// A secret that was used for one attempt without being remembered.
+struct MemoryOnlyCredential: Hashable, Sendable {
+    let profileID: ProfileID
+    let attemptID: AttemptID
+    let slotID: CredentialSlotID
+}
+
 /// The app's single main-actor model. It owns the runtime coordinator built
 /// from ``AppDependencies`` and mirrors runtime, store, credential, and helper
 /// state for the views. Views never call a store or the runtime directly.
@@ -19,15 +49,52 @@ final class AppModel {
     @ObservationIgnored let dependencies: AppDependencies
     @ObservationIgnored let coordinator: RuntimeCoordinator
     @ObservationIgnored private var drain: Task<Void, Never>?
+    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var started = false
+
+    // MARK: Store
+
+    var storeStatus: StoreStatus = .loading
+    var manifestInRecovery = false
+    var profiles: [VPNProfile] = []
+    var pendingDeletions: [PendingDeletion] = []
+    /// Live profiles with helper lease records still outstanding.
+    var profilesWithLeaseRecords: Set<ProfileID> = []
+    /// A corrupt profiles file kept by a restore in this session.
+    var retainedProfilesCopy = false
+    /// A corrupt cleanup manifest kept by a restore in this session.
+    var retainedManifestCopy = false
+    /// The latest store-level action error (recovery, cleanup resume, lists).
+    var storeMessage: UIMessage?
+    var notice: UINotice?
+    /// Display names seen this session, so a pending deletion can still be
+    /// named after its profile left the catalog.
+    @ObservationIgnored var namesSeen: [ProfileID: String] = [:]
+
+    // MARK: Runtime
 
     /// The latest state per profile, in runtime order.
-    private(set) var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
-    /// Secrets submitted without Remember for the current attempt.
-    private(set) var memoryOnly: Set<MemoryOnlyCredential> = []
+    var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
     /// The latest action error per profile.
     var profileMessages: [ProfileID: UIMessage] = [:]
-    /// A startup failure that is not tied to one profile.
-    var startupMessage: UIMessage?
+
+    // MARK: Credentials
+
+    var credentialSlots: [ProfileID: [CredentialSlotDescriptor]] = [:]
+    var credentialStates: [CredentialKey: CredentialState] = [:]
+    var credentialReadFailures: [CredentialKey: UIMessage] = [:]
+    var forgetting: Set<CredentialKey> = []
+    /// The OSStatus of a Forget that did not confirm removal.
+    var forgetFailures: [CredentialKey: Int32] = [:]
+    /// Secrets submitted without Remember for the current attempt.
+    var memoryOnly: Set<MemoryOnlyCredential> = []
+    /// Slots whose Remember starts checked in the next prompt (replacement).
+    var rememberPresets: [ProfileID: Set<CredentialSlotID>] = [:]
+
+    // MARK: Helper
+
+    var helperStatus: HelperStatus = .unavailable
+    var helperMessage: UIMessage?
 
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
@@ -55,94 +122,90 @@ final class AppModel {
     var credentialStore: CredentialStore { dependencies.credentialStore }
     var profileStore: ProfileStore { dependencies.profileStore }
 
+    // MARK: Startup
+
+    /// Loads the stores, resumes owed cleanup, reads the helper status, and
+    /// listens for the unlock hint. Runs once.
+    func start() async {
+        guard !started else { return }
+        started = true
+        await loadStores()
+        await refreshHelperStatus()
+        unlockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.keychainMayHaveUnlocked() }
+        }
+    }
+
+    /// Loads both stores. Cleanup resumes only when the profiles and the
+    /// cleanup records are both readable.
+    func loadStores() async {
+        do {
+            try await profileStore.load()
+        } catch let error as ProfileStoreError {
+            storeStatus = .unreadable(.profileStore(error))
+            return
+        } catch {
+            storeStatus = .unreadable(.unexpected)
+            return
+        }
+        await readStoreState()
+        await resumeCleanupIfReady()
+        await reloadLists()
+    }
+
+    func readStoreState() async {
+        switch await profileStore.state {
+        case .ready: storeStatus = .ready
+        case .recovery(let report): storeStatus = .recovery(report)
+        }
+        manifestInRecovery = await profileStore.manifestState == .recovery
+    }
+
+    func resumeCleanupIfReady() async {
+        guard storeStatus == .ready, !manifestInRecovery else { return }
+        do {
+            try await coordinator.resumeCleanup()
+        } catch let error as RuntimeError {
+            storeMessage = .runtime(error)
+        } catch {
+            storeMessage = .unexpected
+        }
+    }
+
     // MARK: Runtime events
 
     private func receive(_ event: RuntimeEvent) async {
         apply(event)
+        switch event.state {
+        case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
+            await refreshCredentialStates(event.profileID)
+            await reloadCleanupLists()
+        case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials,
+             .disconnecting:
+            break
+        }
     }
 
     private func apply(_ event: RuntimeEvent) {
         runtimeStates[event.profileID] = event.state
         let current = event.state.attemptID
         memoryOnly = memoryOnly.filter { $0.profileID != event.profileID || $0.attemptID == current }
-    }
-
-    // MARK: Credentials
-
-    /// Submits a prompted secret for the profile's current attempt. The secret
-    /// is moved into the returned task; an absent prompt drops it unread.
-    @discardableResult
-    func submitCredential(
-        profileID: ProfileID,
-        slotID: CredentialSlotID,
-        secret: consuming SecretBytes,
-        remember: Bool
-    ) -> Task<Void, Never>? {
-        guard case .waitingForAuthentication(let attemptID, .credentials(let slots))? = runtimeStates[profileID],
-              slots.contains(slotID)
-        else {
-            return nil
-        }
-        let handoff = SecretHandoff(secret)
-        return Task {
-            await self.submit(handoff, profileID: profileID, attemptID: attemptID, slotID: slotID, remember: remember)
+        if current == nil {
+            rememberPresets[event.profileID] = nil
         }
     }
 
-    private func submit(
-        _ handoff: SecretHandoff,
-        profileID: ProfileID,
-        attemptID: AttemptID,
-        slotID: CredentialSlotID,
-        remember: Bool
-    ) async {
-        guard let secret = handoff.take() else { return }
-        do {
-            try await coordinator.submitCredential(
-                profileID: profileID,
-                attemptID: attemptID,
-                slotID: slotID,
-                secret: secret,
-                remember: remember
-            )
-            if !remember, runtimeStates[profileID]?.attemptID == attemptID {
-                memoryOnly.insert(MemoryOnlyCredential(profileID: profileID, attemptID: attemptID, slotID: slotID))
+    /// Seeds a state for profiles the runtime has not reported on yet.
+    func seedRuntimeStates() async {
+        for profile in profiles where runtimeStates[profile.id] == nil {
+            let state = await coordinator.state(of: profile.id)
+            if runtimeStates[profile.id] == nil {
+                runtimeStates[profile.id] = state
             }
-        } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
-        } catch {
-            profileMessages[profileID] = .unexpected
-        }
-    }
-}
-
-/// A secret that was used for one attempt without being remembered.
-struct MemoryOnlyCredential: Hashable, Sendable {
-    let profileID: ProfileID
-    let attemptID: AttemptID
-    let slotID: CredentialSlotID
-}
-
-extension AppModel {
-    /// Loads the stores and resumes owed cleanup. Called once after launch.
-    func start() async {
-        do {
-            try await profileStore.load()
-        } catch let error as ProfileStoreError {
-            startupMessage = .profileStore(error)
-        } catch {
-            startupMessage = .unexpected
-        }
-    }
-
-    /// Starts an attempt. Slots in `promptingFor` ask for a replacement.
-    func connect(_ profileID: ProfileID, promptingFor: Set<CredentialSlotID> = []) async {
-        do {
-            try await coordinator.connect(profileID: profileID, promptingFor: promptingFor)
-        } catch let error as RuntimeError {
-            profileMessages[profileID] = .runtime(error)
-        } catch {
-            profileMessages[profileID] = .unexpected
         }
     }
 }

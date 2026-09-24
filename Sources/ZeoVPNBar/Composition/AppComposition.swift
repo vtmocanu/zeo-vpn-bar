@@ -25,13 +25,9 @@ enum AppComposition {
         make(profileStorePaths: .production)
     }
 
-    /// The production graph over the given profile-store location. The helper
-    /// transport defaults to the build's own; tests pass a recording one.
-    static func make(
-        profileStorePaths: ProfileStorePaths,
-        transport: any PrivilegedIPCTransport = defaultTransport()
-    ) -> AppDependencies {
-        let client = try? PrivilegedHelperClient(transport: transport)
+    /// The production graph over the given profile-store location.
+    static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
+        let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
         return AppDependencies(
             profileStore: ProfileStore(paths: profileStorePaths),
@@ -44,7 +40,7 @@ enum AppComposition {
         )
     }
 
-    static func defaultTransport() -> any PrivilegedIPCTransport {
+    private static func transport() -> any PrivilegedIPCTransport {
         #if ZEOVPN_LIVE_XPC
         if let requirement = try? ClientPeerTrust.authorizedHelperRequirement() {
             return LiveXPCTransport(helperRequirement: requirement)

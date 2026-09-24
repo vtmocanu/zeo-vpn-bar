@@ -93,7 +93,7 @@ struct UIHarness {
         installEngine: Bool = true,
         policy: CredentialPersistencePolicy = .allowed,
         helperObservation: HelperObservation = FixedHelperStatusSource.ready,
-        beforeLoad: ((URL) throws -> Void)? = nil,
+        beforeLoad: ((URL) async throws -> Void)? = nil,
         start: Bool = true
     ) async throws -> UIHarness {
         let base = UIFixtures.makeBase()
@@ -101,7 +101,8 @@ struct UIHarness {
         let seed = ProfileStore(paths: paths)
         try await seed.load()
         for profile in profiles { try await seed.upsert(profile) }
-        try beforeLoad?(UIFixtures.storeDirectory(base))
+        try FileManager.default.createDirectory(at: UIFixtures.storeDirectory(base), withIntermediateDirectories: true)
+        try await beforeLoad?(UIFixtures.storeDirectory(base))
         let backend = InMemoryCredentialBackend()
         let harness = build(
             base: base,
