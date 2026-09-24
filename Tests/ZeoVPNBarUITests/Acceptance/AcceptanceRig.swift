@@ -41,6 +41,11 @@ enum AccFixtures {
         }
     }
 
+    /// The store's owned directory under a base (mirrors ProfileStorePaths).
+    static func storeDirectory(_ paths: ProfileStorePaths) -> URL {
+        paths.baseDirectory.appendingPathComponent("ProfileStore", isDirectory: true)
+    }
+
     static func newOperation() -> OperationReference {
         OperationReference(uuid: UUID())!
     }
@@ -67,6 +72,14 @@ final class AccHelper: HelperLeaseService, @unchecked Sendable {
     }
 
     var calls: [Call] { lock.withLock { log } }
+
+    func setReleaseReply(_ reply: LeaseReleaseOutcome) {
+        lock.withLock { releaseReply = reply }
+    }
+
+    func count(_ call: Call) -> Int {
+        calls.filter { $0 == call }.count
+    }
 
     func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
         let succeed = lock.withLock {
