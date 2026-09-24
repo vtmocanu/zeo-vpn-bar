@@ -42,6 +42,41 @@ struct RoundTwoTests {
         #expect(try await h.model.profileStore.profile(id: a.id) == nil)
     }
 
+    @Test("a cleanup retry is refused while the profile store is in recovery, so a later restore cannot resurrect")
+    func retryRefusedDuringProfileRecovery() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a], beforeLoad: { directory in
+            let catalog = try Data(contentsOf: directory.appendingPathComponent("profiles.json"))
+            let store = Self.storeAt(directory)
+            try await store.load()
+            try await store.deleteProfile(id: a.id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+            try catalog.write(to: directory.appendingPathComponent("profiles.backup.json"))
+            try Data("{".utf8).write(to: directory.appendingPathComponent("profiles.json"))
+        })
+        guard case .recovery = h.model.storeStatus else {
+            Issue.record("not in recovery")
+            return
+        }
+
+        await h.model.retryCleanup(a.id)
+        await h.model.retryCleanup(a.id, includingPermanentFailures: true)
+
+        #expect(h.model.profileMessages[a.id] == .profileEditingBlocked(.storeUnavailable))
+        #expect(try await h.model.profileStore.cleanupEntries().map(\.profileID) == [a.id])
+        await h.model.restoreProfilesFromBackup()
+        #expect(h.model.storeStatus == .ready)
+        #expect(try await h.model.profileStore.profile(id: a.id) == nil)
+    }
+
+    @Test("a model that has not started blocks editing and offers no Connect")
+    func unstartedModelIsClosed() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a], start: false)
+        #expect(h.model.manifestInRecovery)
+        #expect(h.model.profileEditingBlock != nil)
+        #expect(h.model.connectControl(for: a) != .connect)
+    }
+
     @Test("with damaged cleanup records, start does not try to resume: no refusal message and no helper call")
     func noResumeDuringManifestRecovery() async throws {
         let a = try UIFixtures.profile(UIFixtures.nameA)

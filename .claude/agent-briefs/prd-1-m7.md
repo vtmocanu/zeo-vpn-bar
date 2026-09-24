@@ -223,6 +223,13 @@ Follow-up commits, no amends. **before-close** as in A2.
 - **R2-12** reviewer N6: the display-name error text omits the 256-byte limit. Lead: add it.
 - **R2-13** reviewer N7: recompute `fieldErrors` on `removeEndpoint`; remove unused UI test support (`ScriptedHelperLeaseService.failCreates`, `FakeEngineSession.stopCount`, `UIHarness.make(installEngine:)` false branch) unless a new test uses it.
 - **R2-14** tester-m7 (read, not tested): a Connect during profile-store recovery would render "Profile storage is unavailable, so cleanup cannot run." Lead: the tester checks it at `ab2f54b`; if reachable, Connect must be blocked in recovery or get Connect-specific text.
+
+### A5 (2026-09-24, lead) — round-3 worklist at `e6057c9` (reviewer-m7, auditor-m7)
+Follow-up commits, no amends. Both items are before-close.
+
+- **R3-1** reviewer B1: the R2-10 doc on `isConfirmedGone` says "deletion and retry are already refused before they run in either recovery state". Probe `reviewerR3ProbeRetryCleanupDuringProfileRecovery` (R2-6 fixture; store `.recovery`, manifest ready; `await h.model.retryCleanup(a.id)`; `restoreProfilesFromBackup()`): "`R3PROBE entriesBefore=1 entriesAfter=0 message=nil` ... `afterRestore resurrected=true`". Unreachable from any view today (every `retryCleanup` caller renders only when `storeStatus == .ready`), but the sentence is false and the model entry point resurrects. Lead: in `AppModel.retryCleanup` (and the retry-anyway entry point), `guard storeStatus == .ready, !manifestInRecovery` with a fixed message, so the model enforces what the doc says; add the probe as the test; show it red without the guard.
+- **R3-2** auditor N1 + reviewer N1: R2-4's fail-closed start value is unpinned ("Mutation `var manifestInRecovery = true` → `false`: ✔ 60/60"). Lead: a test on an unstarted model (`UIHarness.make(start: false)` or equivalent): `profileEditingBlock != nil` and `connectControl(...) != .connect`; show the mutation red.
+- Not required (reviewer N2, N3): per-action message scoping; `cleanupResumeMessage` staleness. Leave as is.
 ### Roster log
 - coder-m7: dispatched at `5dd33e6`; first commit `13f05c5` (D2, D1 skeleton, R1 proof, 6 UI tests; full gate green, 397 tests).
 - reviewer-m7: round 1 at `13f05c5`: 2 blocking (false doc comments), 7 non-blocking → A2. auditor-m7: round 1 at `13f05c5`: 0 blocking, 5 non-blocking → A2; round 1b dispatched on `13f05c5..bef3c18`.
@@ -237,3 +244,6 @@ Follow-up commits, no amends. **before-close** as in A2.
 - reviewer-m7 round 2 at `46ac174`: 1 blocking (untested resume gate, demonstrated resurrection), 7 non-blocking; coder's 8 controls confirmed → A4 R2-6..R2-13. tester-m7: `19236ba` at `bef3c18` (433 pass; R1b-1 pinned), pointed at `ab2f54b`.
 - coder-m7: A4 auditor half (R2-1..R2-5) at `ca5ff5c`; 450 tests, UI 51. R2-5 added two read-only ProfileStore getters (`hasRetainedCorruptProfiles`, `hasRetainedCorruptManifest`) exposing the A1 handles: accepted by the lead as within the D8/A1 widening. Lead's earlier "R1b-1 not landed" probe was EARLY (taken at `46ac174`, before `7c4ce04`), not a coder miss.
 - crossed: coder-m7 — A4 reviewer items R2-6..R2-14 (brief text is in `ca5ff5c`, but no R2-6 test: `git grep resumeCleanupIfReady ca5ff5c -- Tests` empty) — recovered by standalone re-send.
+- coder-m7: A4 reviewer half R2-6..R2-14 at `e6057c9`; 459 tests, UI 60. (Lead's "not landed" re-send was STALE: probed at `ca5ff5c`, landed at `e6057c9`; also grepped for a symbol the tests reach only indirectly.)
+- auditor-m7 round 3 at `46ac174..e6057c9`: 0 blocking, all prior findings closed and bound except R2-4 (unpinned) → A5 R3-2. Auditor closed.
+- reviewer-m7 round 3 at `46ac174..e6057c9`: 1 blocking (R2-10 doc false for retry; resurrection via model retry, demonstrated) → A5 R3-1; scope invariant holds.
