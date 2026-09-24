@@ -377,11 +377,12 @@ public actor ProfileStore {
 
     /// Removes the corrupt manifest copy retained by a restore in this
     /// session. Throws `notInRecovery` when no copy is held; a copy left by an
-    /// earlier session has no handle here.
+    /// earlier session has no handle here. A failed unlink throws
+    /// `ioFailure` and keeps the handle so the removal can be retried.
     public func discardRetainedCorruptManifest() throws {
         try requireLoaded()
         guard let quarantine = pendingManifestQuarantine else { throw ProfileStoreError.notInRecovery }
-        POSIXFile.remove(quarantine)
+        try POSIXFile.removeIfPresent(quarantine)
         pendingManifestQuarantine = nil
     }
 
@@ -391,7 +392,7 @@ public actor ProfileStore {
     public func discardCorruptManifest() throws {
         try requireLoaded()
         guard manifestCorrupt else { throw ProfileStoreError.notInRecovery }
-        POSIXFile.remove(paths.manifestFile)
+        try POSIXFile.removeIfPresent(paths.manifestFile)
         manifest = CleanupManifest()
         manifestCorrupt = false
     }
@@ -454,16 +455,17 @@ public actor ProfileStore {
 
     /// Discards a retained corrupt original: the quarantine from a prior restore
     /// if present, otherwise the corrupt primary itself (transitioning to an
-    /// empty ready store as an explicit, user-driven data loss).
+    /// empty ready store as an explicit, user-driven data loss). A failed
+    /// unlink throws `ioFailure` and changes no state.
     public func discardCorruptOriginal() throws {
         try requireLoaded()
         if let quarantine = pendingQuarantine {
-            POSIXFile.remove(quarantine)
+            try POSIXFile.removeIfPresent(quarantine)
             pendingQuarantine = nil
             return
         }
         guard recovery != nil else { throw ProfileStoreError.notInRecovery }
-        POSIXFile.remove(paths.profilesFile)
+        try POSIXFile.removeIfPresent(paths.profilesFile)
         catalog = ProfileCatalog()
         recovery = nil
     }
