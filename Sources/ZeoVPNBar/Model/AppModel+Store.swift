@@ -297,6 +297,7 @@ extension AppModel {
         do {
             try await profileStore.discardCorruptOriginal()
             retainedProfilesCopy = false
+            storeMessage = nil
             notice = .retainedCopyRemoved
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)
@@ -356,6 +357,7 @@ extension AppModel {
         do {
             try await profileStore.discardRetainedCorruptManifest()
             retainedManifestCopy = false
+            storeMessage = nil
             notice = .retainedCopyRemoved
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)

@@ -220,14 +220,23 @@ extension AppModel {
         return Set(saved.map(\.id))
     }
 
+    /// Whether "Replace saved credential" is offered: after a rejection, with
+    /// a saved slot, and only while Connect is available.
+    func offersReplacement(_ profileID: ProfileID) -> Bool {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return false }
+        return !replaceableSlots(profileID).isEmpty && connectControl(for: profile) == .connect
+    }
+
     /// Starts a new attempt that prompts for the saved slots, with Remember
     /// checked for them, so the replacement is saved only if it signs in.
     func replaceSavedCredential(_ profileID: ProfileID) async {
         let slots = replaceableSlots(profileID)
-        guard !slots.isEmpty,
-              let profile = profiles.first(where: { $0.id == profileID }),
-              connectControl(for: profile) == .connect
-        else {
+        guard !slots.isEmpty, let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        let control = connectControl(for: profile)
+        guard control == .connect else {
+            if case .unavailable(let reason) = control {
+                profileMessages[profileID] = .connectUnavailable(reason)
+            }
             return
         }
         rememberPresets[profileID] = slots

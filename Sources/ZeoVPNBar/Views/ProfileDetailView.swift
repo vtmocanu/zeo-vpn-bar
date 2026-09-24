@@ -103,7 +103,7 @@ struct AttemptSection: View {
                 Button("Retry Save") { Task { await model.retryCredentialSave(profileID) } }
             }
         case .failed(.authenticationRejected):
-            if !model.replaceableSlots(profileID).isEmpty {
+            if model.offersReplacement(profileID) {
                 Button("Replace Saved Credential…") { Task { await model.replaceSavedCredential(profileID) } }
             }
         default:

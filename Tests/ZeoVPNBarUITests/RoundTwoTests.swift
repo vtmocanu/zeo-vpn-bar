@@ -207,4 +207,68 @@ struct RoundTwoTests {
         #expect(h.model.profileMessages[a.id] == nil)
         #expect(h.helper.calls.isEmpty)
     }
+
+    // MARK: A6 F-6, F-7
+
+    @Test("a successful retry of a failed copy removal clears the earlier failure message")
+    func removalRetryClearsFailure() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let doomed = try UIFixtures.profile("Doomed")
+        let h = try await UIHarness.make(profiles: [a, doomed], beforeLoad: { directory in
+            let store = Self.storeAt(directory)
+            try await store.load()
+            try await store.deleteProfile(id: doomed.id, cleanupSteps: [.credentialSweep(slot: nil, status: .pending)])
+            try Data(contentsOf: directory.appendingPathComponent("cleanup-manifest.json"))
+                .write(to: directory.appendingPathComponent("cleanup-manifest.backup.json"))
+            try Data(contentsOf: directory.appendingPathComponent("profiles.json"))
+                .write(to: directory.appendingPathComponent("profiles.backup.json"))
+            try Data("{".utf8).write(to: directory.appendingPathComponent("profiles.json"))
+            try Data("{".utf8).write(to: directory.appendingPathComponent("cleanup-manifest.json"))
+        })
+        await h.model.restoreCleanupRecords()
+        await h.model.restoreProfilesFromBackup()
+        #expect(h.model.retainedProfilesCopy && h.model.retainedManifestCopy)
+
+        let directory = h.storeDirectory.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+        await h.model.removeRetainedProfilesCopy()
+        #expect(h.model.storeMessage == .profileStore(.ioFailure(code: EACCES)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+        await h.model.removeRetainedProfilesCopy()
+        #expect(h.model.storeMessage == nil)
+        #expect(!h.model.retainedProfilesCopy)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory)
+        await h.model.removeRetainedManifestCopy()
+        #expect(h.model.storeMessage == .profileStore(.ioFailure(code: EACCES)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory)
+        await h.model.removeRetainedManifestCopy()
+        #expect(h.model.storeMessage == nil)
+        #expect(!h.model.retainedManifestCopy)
+    }
+
+    @Test("Replace saved credential is offered only while Connect is available; otherwise it explains why")
+    func replacementNeedsConnect() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        for slot in FakeEngineAdapter.allSlots {
+            try await h.saveCredential(UIFixtures.loginSentinel, profileID: a.id, slot: slot)
+        }
+        await h.model.connect(a.id)
+        let attempt = try #require(await h.model.coordinator.state(of: a.id).attemptID)
+        #expect(await eventually { h.engine.session(attempt) != nil })
+        h.engine.send(.authenticationRejected, to: attempt)
+        #expect(await h.awaitState(a.id) { $0 == .failed(.authenticationRejected) })
+        #expect(await eventually { !h.model.replaceableSlots(a.id).isEmpty })
+        #expect(h.model.offersReplacement(a.id))
+
+        h.status.set(HelperObservation(registration: .requiresApproval, probe: nil))
+        await h.model.refreshHelperStatus()
+        #expect(!h.model.offersReplacement(a.id))
+        let creates = h.helper.calls.count
+        await h.model.replaceSavedCredential(a.id)
+        #expect(h.model.profileMessages[a.id] == .connectUnavailable(.helperNotReady))
+        #expect(h.state(a.id) == .failed(.authenticationRejected))
+        #expect(h.helper.calls.count == creates)
+    }
 }

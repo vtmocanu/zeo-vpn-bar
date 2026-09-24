@@ -151,7 +151,7 @@ If a test genuinely needs another direct dependency, STOP and report; do not add
 - Locked Keychain: `.waitingForCredentialAccess` → "Waiting for Keychain" + "Try again" (`retryCredentialAccess`) + Cancel; NO secret fields in this state (test). Unlock hint (U10): the `com.apple.screenIsUnlocked` distributed notification triggers `retryCredentialAccess` only; it is a hint, never evidence (auditor N5).
 - Persistence warning: `.connectedWithPersistenceWarning(slots:)` → "Retry save" (`retryCredentialPersistence`).
 - Replace (U12): after `failed(.authenticationRejected)`, "Replace saved credential" = `connect(promptingFor:)` the slots whose state is `.saved`, with Remember pre-checked for those slots.
-- Forget / Remember-off: "Forgetting…" until `forget` returns; show gone only on `CredentialDeletionOutcome.isConfirmedGone`, else deletionPending with the OSStatus and Retry. OSStatus -34018 → "Keychain requires a signed build" (architect F8).
+- Forget / Remember-off: "Forgetting…" until `forget` returns; show gone only on `CredentialDeletionOutcome.isConfirmedGone`, else deletionPending with the OSStatus and Retry. OSStatus -34018 → "Keychain access is not entitled in this build" (architect F8; wording corrected by A6 F-1).
 - **Secret path (auditor N1):** SecureField binds view-local `@State var entry: String`, never a model property. One allowlisted helper `SecretEntry.take(&entry) -> SecretBytes`: `var b = Array(entry.utf8)`; `SecretBytes(copying: b)`; `memset_s` over `b`; `entry = ""`. Also clear on dismiss and `onDisappear`. No `.textContentType(.password)`. UI input cap 4 KiB for secrets. State best-effort only (PRD :235).
 
 ### D11 Rendering and hygiene (auditor B5, B6, N2; architect Q10, Q12)
@@ -262,3 +262,5 @@ All before-close; they are FALSE statements. Follow-up commit(s), no amends. Fac
 - reviewer-m7 round 3 at `46ac174..e6057c9`: 1 blocking (R2-10 doc false for retry; resurrection via model retry, demonstrated) → A5 R3-1; scope invariant holds.
 - fact-checker-m7 sweep of `5dd33e6..e6057c9`: 3 REFUTED (1 = R3-1), 4 over-claiming test names, 3 ambiguous → A6.
 - tester-m7 at `ab2f54b` (merged `5902630`, tip `a9330bf`): 507 pass; PRD journeys end to end; 16 folds red; defects T1, T2 (+ R2-4 window, fixed later) → A6 F-6, F-7; Connect in store recovery unreachable (R2-14 closed).
+- coder-m7: A5 at `c1c0070`, A6 F-1..F-5 at `5bb05b2` (461 tests, UI 62).
+- crossed: coder-m7 — A6 F-6/F-7 (tester defects; brief text is in `5bb05b2` but `ProfileDetailView.swift:106` still shows Replace whenever `replaceableSlots` is non-empty) — recovered by standalone re-send.
