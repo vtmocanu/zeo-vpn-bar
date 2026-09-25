@@ -11,7 +11,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state.
 - Privileged-helper status UI: install, remove, resume, and removal-recovery actions. The helper binary itself is a no-op unless a build defines `ZEOVPN_LIVE_XPC`.
 - Recovery UI for corrupt or future-version profile storage and cleanup records.
-<!-- TODO(unit C SHA): add the CI gitleaks scan and the local private-content scanner once that unit merges. -->
+- CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history on every push and pull request.
+- A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public.
 
 ### Changed
 

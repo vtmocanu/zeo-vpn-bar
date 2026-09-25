@@ -55,10 +55,11 @@ Run these commands from the repository root after staging the intended files. "C
 | `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Test bundle requirement controls") | Validation strategy, "Required in CI": bundle-layout and property-list inspection without daemon registration |
 | `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Verify app bundle") | Same bullet as `test-bundle-verifier.sh` |
 | `gitleaks git --staged --no-banner --redact` | Local only | Validation strategy, "Required in CI": repository secret scan (staged diff only; scans 0 commits on a clean tree) |
-<!-- TODO(unit C SHA): row for the CI `gitleaks` job once it merges (Validation strategy, "Required in CI": repository secret scan, full history). -->
-<!-- TODO(unit C SHA): row for `Scripts/check-private-content.sh` once it merges (local only; M9 eventual-public hygiene criterion, private organization names and hosts). -->
+| `gitleaks git --no-banner --redact --log-opts='--all -m' .` | `gitleaks` ("Scan full history for secrets") | Validation strategy, "Required in CI": repository secret scan (full history, on push and pull request) |
+| `Scripts/check-private-content.sh` | Local only | M9 eventual-public hygiene criterion: private organization names and hosts (not a "Required in CI" bullet; CI has no pattern file) |
+| `Scripts/test-private-content-check.sh` | Local only | Self-test for `check-private-content.sh`'s own planted-literal control |
 
-Install `gitleaks` locally to run the secret-scan row (for example `brew install gitleaks`); the evidence behind this table was produced with 8.30.1. To scan full history rather than the staged diff, run `gitleaks git --no-banner --redact --log-opts='--all -m' .`; `gitleaks` does not read commit messages or author/committer identities, so a private name there needs a separate check (see the TODO above).
+Install `gitleaks` locally to run the secret-scan rows (for example `brew install gitleaks`); the evidence behind this table was produced with 8.30.1, and the CI job pins the same version by a hard-coded sha256. `gitleaks` does not read commit messages or author/committer identities; `Scripts/check-private-content.sh` covers those, plus file contents and paths, against a pattern file of literal, case-insensitive organization names and hosts kept outside the repository at `${ZEOVPN_PRIVATE_PATTERNS:-$HOME/.config/zeo-vpn-bar/private-patterns.txt}` (one literal per line; `#`-prefixed and blank lines are skipped). It fails closed if that file is missing, empty, unreadable, or stored inside the repository, and it never prints a matched literal, only the pattern's index and the finding's location.
 
 The current M8 pass/blocked status for every control above lives in the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); this file does not duplicate it.
 
