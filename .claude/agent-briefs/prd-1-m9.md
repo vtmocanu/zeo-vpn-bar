@@ -12,9 +12,9 @@
 - fact-checker-m9: reported (design wave) at `840295f` — Q1 inventory: 24 items (17 REFUTED, 5 STALE, 2 AMBIGUOUS/UNVERIFIABLE) plus a preserve list; Q8 clean-worktree run of every documented gate exit 0 (628 tests), unstated-state items Q8a–Q8c.
 - auditor-m9: reported (design wave) at `9822e31` — HEAD and `main`/`origin/main` history clean of private strings (controlled scan); Hit A local-only m8 branches, Hit B `origin/renovate/configure` commit identity; Q4 recommend CI gitleaks in M9 (pinned binary + hard-coded sha256, `fetch-depth: 0`, `--redact --log-opts='--all -m'`); Q5 ship-as-is on hygiene grounds; Q6 name-free `Scripts/check-private-content.sh` reading an out-of-repo literal pattern file, fail closed, self-controlled, trees + messages + identities.
 - architect: closed — no new component, contract, or boundary; M9 documents what exists.
-- documenter: implementation unit D — not yet spawned (after freeze)
-- coder: implementation unit C — not yet spawned (after freeze; only if the wave keeps CI gitleaks in M9)
-- tester: after the first docs commit — clean-checkout reproduction of the canonical build strictly from the docs, plus the full local gate
+- documenter-docs (unit D): dispatched at `e32be7b`; reported `28f4007` (24 Q1 items + G2; new `docs/signed-verification.md`, `CHANGELOG.md`; CI rows for unit C left as TODO). Review wave dispatched at `28f4007`.
+- coder-ci (unit C): dispatched at `e32be7b` in `../zeo-vpn-bar-m9-ci` — pending
+- tester-m9: dispatched at `28f4007` — reproduce the build and gate strictly from the docs; run the runnable Manual UX recipes that need no GUI
 
 ## What M9 must deliver
 
@@ -106,3 +106,5 @@ Units (frozen):
 - **C** — coder-ci in `../zeo-vpn-bar-m9-ci`, branch `feature/prd-1-m9-ci` from `9ac1221`. Owns `.github/workflows/test.yml` and `Scripts/check-private-content.sh` (plus any `Scripts/` fixture it needs). Nothing else. Commits on its branch; reports SHAs.
 - **D** — documenter-docs in `../zeo-vpn-bar-m9`, branch `feature/prd-1-m9`. Owns `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` (new), `docs/**` except `docs/prd-plan.md`, `Configurations/README.md`, and a new signed-verification page under `docs/`. Writes the CI checklist rows for the gitleaks job and the private-content scanner only after the lead merges C and names that SHA.
 - **Lead** — `prds/**`, `docs/prd-plan.md`, this brief, merges.
+
+crossed: documenter-docs — GO pointing at the design-wave file (0c03481) — recovered by standalone re-send at bb9b2d1
