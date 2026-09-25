@@ -107,4 +107,4 @@ Units (frozen):
 - **D** — documenter-docs in `../zeo-vpn-bar-m9`, branch `feature/prd-1-m9`. Owns `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` (new), `docs/**` except `docs/prd-plan.md`, `Configurations/README.md`, and a new signed-verification page under `docs/`. Writes the CI checklist rows for the gitleaks job and the private-content scanner only after the lead merges C and names that SHA.
 - **Lead** — `prds/**`, `docs/prd-plan.md`, this brief, merges.
 
-crossed: documenter-docs — GO pointing at the design-wave file (0c03481) — recovered by standalone re-send at bb9b2d1
+not a crossing: documenter-docs's "waiting for paste" idle notice predated its absorption of the GO (0c03481); it had already committed 28f4007; the re-send at bb9b2d1 was redundant (EARLY, not stale).
