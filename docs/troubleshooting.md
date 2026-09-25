@@ -8,12 +8,14 @@ Confirm that the application is still running:
 pgrep -fl ZeoVPNBar
 ```
 
-Launch the canonical Development product from Terminal to see errors:
+Launch the canonical Development product:
 
 ```bash
 Scripts/build-unsigned-app.sh
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
+
+`open` hands launch to LaunchServices and does not attach to your terminal's stdio, and the app itself writes no console, stdio, or log output by design. If the icon still does not appear, check Console.app for a crash report instead.
 
 ## The package does not build
 
@@ -38,8 +40,8 @@ The Development product intentionally disables signing. The `ZeoVPNBar-SignedInt
 
 ## The helper does not run
 
-The current embedded helper is a product skeleton. Unsigned and ad hoc builds cannot register or contact it. This is expected and must not be bypassed by weakening code-signing requirements.
+The embedded helper binary exits immediately unless it was built with `ZEOVPN_LIVE_XPC`, and no build configuration defines that condition, so unsigned and ad hoc builds cannot register or contact it. This is expected and must not be bypassed by weakening code-signing requirements.
 
 ## VPN connections
 
-VPN connection management is not implemented yet. Connection failures cannot yet be diagnosed through the application.
+No VPN engine is installed. Every profile shows an engine-not-installed state and Connect is never offered, so connection failures cannot yet be diagnosed through the application.

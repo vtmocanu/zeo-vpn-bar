@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to Zeo VPN Bar are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). No version has been released yet.
+
+## [Unreleased]
+
+### Added
+
+- Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
+- Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
+- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state; no current build reaches it, since no shipped engine declares a credential slot.
+- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; every current build reports the helper as not included, since none defines `ZEOVPN_LIVE_XPC`.
+- Recovery UI for corrupt or future-version profile storage and cleanup records.
+- A `Taskfile.yml` is now the single source of truth for the quality gate (`task gate` runs everything CI runs); CI jobs and `CONTRIBUTING.md` both call its targets instead of restating commands, and `devbox.json` pins the local `go-task` and `gitleaks` versions to match CI.
+- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
+- CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
+- A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
+
+### Changed
+
+- The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
+- Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
+
+### Known limitations
+
+- No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
+- The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
+- Launching a second instance of the app is not prevented.
+- Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.

@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-Zeo VPN Bar's library modules implement profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination against test-only fake engine adapters, but the shipped app does not construct or call any of them yet. No OpenConnect or OpenVPN engine is installed, and the privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
+The app builds profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination at launch, but no OpenConnect or OpenVPN engine is installed: every profile reports an engine-not-installed state and cannot connect. The privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -35,7 +35,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Profile persistence, Keychain-backed credential storage, and privileged-helper lease bookkeeping are implemented as library modules that the shipped app does not construct or call yet; see [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed: the test target defines three fake `EngineAdapter` conformances for its own use, and none of them reaches a shipped build.
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
 
 ## Development
 
@@ -48,7 +48,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for current availability.
+The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for build mechanics, or the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24) for current availability.
 
 ## Documentation
 
@@ -58,6 +58,8 @@ The Apple Development fixture lane and live daemon lane remain blocked. Live `SM
 - [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Signed verification](docs/signed-verification.md)
+- [Changelog](CHANGELOG.md)
 
 ## Contributing
 

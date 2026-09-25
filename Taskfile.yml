@@ -1,0 +1,144 @@
+# The quality gate for this repository, and the single source of truth for
+# every gate recipe. CI jobs in .github/workflows/test.yml run `task <target>`,
+# and the docs name targets instead of restating command lines: a stale target
+# name fails loudly, while a stale pasted command still runs and reports green.
+#
+# Run `task` to list the targets and `task gate` for everything CI runs.
+# Tools come from PATH; devbox.json pins go-task and gitleaks at the CI
+# versions, and Xcode and Swift are system tools. Do not run targets under
+# `devbox run` or `devbox shell`: on macOS they export a Nix toolchain
+# (DEVELOPER_DIR and SDKROOT pointing at a Nix Apple SDK, a clang wrapper as
+# CC), and xcodebuild and swift then fail with "tool ... not found".
+# Put only the pinned binaries on PATH instead:
+#   devbox install
+#   PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
+#
+# Decisions:
+# - Self-contained: no includes, remote or local, so the gate is readable here
+#   and never fetches task definitions.
+# - No sources, generates, or status on any target. A fingerprinted target
+#   prints "up to date" and runs nothing, which reads like a pass.
+# - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
+#   a gate, and listing targets runs no shell. No variable is spliced into a
+#   command.
+# - Serial: composed targets call members through cmds, not deps. The Swift
+#   suites have 5-second waits that flake under CPU contention (see the
+#   thread-sanitizer note in the workflow), so running them concurrently would
+#   trade a trustworthy verdict for speed.
+# - output: prefixed streams each target's output as it runs, labelled by
+#   target.
+# - task exits 201 when a target fails, not with the command's own status;
+#   treat any nonzero exit as a failure.
+# - gate is fail-fast: it stops at the first failing member, so a red run
+#   names one failure and later members have not run. Fix it and rerun, or run
+#   the remaining targets by name. In CI the jobs run independently, so one
+#   failing job does not stop the others.
+# - scan:secrets run locally scans every local ref, including unpushed
+#   branches and branches checked out in other worktrees, so it is stricter
+#   than CI, which sees only the refs its checkout fetched.
+
+version: '3'
+
+output: prefixed
+
+tasks:
+  default:
+    desc: List the gate targets
+    cmds:
+      - task --list
+
+  gate:
+    desc: Run every check CI runs, serially, repository-wide checks first
+    preconditions:
+      - sh: 'case "${DEVELOPER_DIR:-}" in /nix/store/*) exit 1 ;; esac'
+        msg: DEVELOPER_DIR points into the Nix store; run the gate outside devbox run or devbox shell (see the Taskfile header)
+    cmds:
+      - task: check:public-content
+      - task: scan:secrets
+      - task: check:integration-settings
+      - task: check:signed-verifier-controls
+      - task: test:private-content-scanner
+      - task: build
+      - task: test
+      - task: check:move-only-secrets
+      - task: check:forged-removal
+      - task: build:live-xpc
+      - task: test:tsan
+      - task: app:build
+      - task: app:verifier-controls
+      - task: app:verify
+
+  build:
+    desc: Build the Swift package modules
+    cmds:
+      - swift build
+
+  test:
+    desc: Run the unit tests
+    cmds:
+      - swift test
+
+  test:tsan:
+    desc: Run the unit tests under Thread Sanitizer (about two minutes)
+    cmds:
+      - swift test --sanitize=thread
+
+  build:live-xpc:
+    desc: Build modules and tests with the live XPC lane compiled in
+    cmds:
+      - swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC
+
+  check:move-only-secrets:
+    desc: Prove the move-only secret wrappers stay unprintable and single-use
+    cmds:
+      - Scripts/check-noncopyable-secrets.sh
+
+  check:forged-removal:
+    desc: Prove the internal unregister and live seam are unreachable from another module
+    cmds:
+      - Scripts/check-forged-removal-evidence.sh
+
+  check:public-content:
+    desc: Scan tracked content for private-looking endpoints, routes, and local paths
+    cmds:
+      - Scripts/check-public-content.sh
+
+  check:integration-settings:
+    desc: Verify the Integration build settings
+    cmds:
+      - Scripts/verify-integration-build-settings.sh
+
+  check:signed-verifier-controls:
+    desc: Test the signed artifact verifier's entitlement controls
+    cmds:
+      - Scripts/test-signed-artifact-verifier.sh
+
+  app:build:
+    desc: Build the unsigned universal app into DerivedData
+    cmds:
+      - Scripts/build-unsigned-app.sh
+
+  app:verifier-controls:
+    desc: Test the bundle verifier's requirement controls (run app:build first)
+    cmds:
+      - Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+
+  app:verify:
+    desc: Verify the built app bundle (run app:build first)
+    cmds:
+      - Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+
+  scan:secrets:
+    desc: Scan every commit on every ref for secrets with gitleaks, with its own controls
+    cmds:
+      - Scripts/scan-secrets.sh
+
+  test:private-content-scanner:
+    desc: Self-test the private-content scanner with fake literals (no pattern file needed)
+    cmds:
+      - Scripts/test-private-content-check.sh
+
+  check:private-content:
+    desc: Scan all history for the private literals in your local pattern file (local only, not in gate)
+    cmds:
+      - Scripts/check-private-content.sh

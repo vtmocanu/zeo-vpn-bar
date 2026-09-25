@@ -222,12 +222,17 @@ Quality gates for this repository:
 |---|---|
 | format | `none (gap)` |
 | lint | `none (gap)` |
-| typecheck/build | `swift build` from repo root; CI is GitHub-hosted `macos-latest`, default runner Swift toolchain, no services |
-| test | `swift test` from repo root; Swift Testing, same CI environment |
+| typecheck/build | `task build`; `task build:live-xpc` (type check of the live lane) |
+| test | `task test`; `task test:tsan` (red with a TSan report = real race, never retry) |
+| product and bundle | `task app:build`, `task app:verify`, `task app:verifier-controls`, `task check:integration-settings`, `task check:signed-verifier-controls` |
+| secret-type proofs | `task check:move-only-secrets`, `task check:forged-removal` |
 | dead code | `none (gap)` |
 | coverage | `none (gap)` |
-| security scan | `gitleaks git --staged --no-banner --redact` (local only, not CI) |
+| security scan | `task scan:secrets`, `task check:public-content`, `task test:private-content-scanner`; `task check:private-content` is local only |
+| whole CI set | `task gate` (serial, fail-fast, ~16 min measured). CI: 8 GitHub `macos-latest`/`ubuntu-latest` jobs that together run every `gate` target; push and pull-request runs are skipped while the repository is private, so the local `task gate` is the evidence then |
 | pre-commit | `none (gap)` in the tracked repository; a machine-local hook is not portable evidence |
-| long-running | none currently |
+| long-running | `task gate` ~16 min; `task test:private-content-scanner` about 2-4 min, load-dependent |
+
+Run targets from `Taskfile.yml` outside devbox (`PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`; see `.claude/agent-team.md` Quality gates for why); never paste raw command lines from it.
 
 For app/helper work, add separately reported local integration checks for app-bundle layout, Service Management approval, XPC peer rejection, Keychain behavior, and profile-isolated cleanup; do not represent those as covered by the current CI unit suite.
