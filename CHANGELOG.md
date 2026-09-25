@@ -8,8 +8,8 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
 - Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
-- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state.
-- Privileged-helper status UI: install, remove, resume, and removal-recovery actions. The helper binary itself is a no-op unless a build defines `ZEOVPN_LIVE_XPC`.
+- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state; no current build reaches it, since no shipped engine declares a credential slot.
+- Privileged-helper status UI: install, remove, resume, and removal-recovery actions; every current build reports the helper as not included, since none defines `ZEOVPN_LIVE_XPC`.
 - Recovery UI for corrupt or future-version profile storage and cleanup records.
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history on every push and pull request.
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public.
@@ -23,3 +23,5 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 
 - No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
 - The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
+- Launching a second instance of the app is not prevented.
+- Removing a retained copy of a restored, previously damaged profile-storage or cleanup-records file works only in the same session; it does not resurface after a relaunch.

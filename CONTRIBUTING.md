@@ -4,10 +4,7 @@ Thank you for contributing to Zeo VPN Bar.
 
 ## Development setup
 
-Requirements:
-
-- macOS 14 or newer
-- Xcode with Swift 6 or newer
+See [Installation](docs/installation.md) for requirements, the tested toolchain, and the private-clone note.
 
 Clone the repository and run the reusable-module checks:
 
@@ -18,13 +15,7 @@ swift build
 swift test
 ```
 
-The committed Xcode project, not a SwiftPM executable, assembles the application and helper products. Build and inspect the unsigned universal bundle with:
-
-```bash
-Scripts/build-unsigned-app.sh
-Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
-Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
-```
+The committed Xcode project, not a SwiftPM executable, assembles the application and helper products; the full build and verification sequence is the quality gate below.
 
 ## Changes
 
@@ -42,20 +33,20 @@ Run these commands from the repository root after staging the intended files. "C
 
 | Command | CI job (step) | PRD requirement or ledger row |
 |---|---|---|
-| `swift build` | `swiftpm` ("Build modules") | Validation strategy, "Required in CI": SwiftPM build and unit tests |
-| `swift test` | `swiftpm` ("Run unit tests") | Validation strategy, "Required in CI": SwiftPM build and unit tests |
+| `swift build` | `swiftpm` ("Build modules") | Required in CI: SwiftPM build and unit tests |
+| `swift test` | `swiftpm` ("Run unit tests") | Required in CI: SwiftPM build and unit tests; profile endpoint, schema, migration, corrupt-store recovery, cleanup-manifest, and future-version fixtures; Keychain query and state-machine tests through a fake store; XPC envelope, size, field validation, and wire and protocol versioning; helper lease ID, CSPRNG failure, domain-separated verifier, constant-time comparison, traversal, cross-profile isolation, lost-capability recovery, and unregister tests in a non-root harness; runtime concurrency, stale-event, credential transaction, and independent cleanup tests. Also every "M8 lane ledger" secret-sentinel row (copyable adapters; profile files and diagnostic export; journals; logs and process arguments, via a repository-wide static API scan; errors and envelopes) |
 | `Scripts/check-public-content.sh` | `swiftpm` ("Check public content") | M9 eventual-public hygiene criterion (not a "Required in CI" bullet) |
-| `Scripts/check-noncopyable-secrets.sh` | `move-only-secrets` | Validation strategy, "Required in CI": secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions |
+| `Scripts/check-noncopyable-secrets.sh` | `move-only-secrets` | "M8 lane ledger": move-only wrappers carry a constant `redactedSummary` and no diagnostic conformance |
 | `Scripts/check-forged-removal-evidence.sh` | `forged-removal-evidence` | "M8 lane ledger": cleanup and gated unregister orchestration (the must-not-compile check for forged unregister evidence) |
 | `swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC` | `live-xpc-build` | "M8 lane ledger": the live daemon lane row. This job compiles the live lane as a type check only; it never runs it |
-| `swift test --sanitize=thread` (about 2 minutes) | `thread-sanitizer` | Validation strategy, "Required in CI": runtime concurrency, stale-event, credential transaction, and independent cleanup tests. A red run with a ThreadSanitizer report is a real race; a red run without one is the known 5-second wait-budget flake |
-| `Scripts/verify-integration-build-settings.sh` | `xcode-bundle` ("Verify Integration build settings") | Validation strategy, "Required in CI": requirement-string grammar, exact identifier/Team substitution, forbidden-entitlement clauses, and negative ad-hoc requirement evidence |
-| `Scripts/test-signed-artifact-verifier.sh` | `xcode-bundle` ("Test signed verifier entitlement controls") | Same bullet as `verify-integration-build-settings.sh` |
-| `Scripts/build-unsigned-app.sh` | `xcode-bundle` ("Build unsigned universal app") | Validation strategy, "Required in CI": Xcode app and helper build for the declared architectures |
-| `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Test bundle requirement controls") | Validation strategy, "Required in CI": bundle-layout and property-list inspection without daemon registration |
-| `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Verify app bundle") | Same bullet as `test-bundle-verifier.sh` |
-| `gitleaks git --staged --no-banner --redact` | Local only | Validation strategy, "Required in CI": repository secret scan (staged diff only; scans 0 commits on a clean tree) |
-| `gitleaks git --no-banner --redact --log-opts='--all -m' .` | `gitleaks` ("Scan full history for secrets") | Validation strategy, "Required in CI": repository secret scan (full history, on push and pull request) |
+| `swift test --sanitize=thread` (about 2 minutes) | `thread-sanitizer` | Required in CI: runtime concurrency, stale-event, credential transaction, and independent cleanup tests, confirmed race-free. A red run with a ThreadSanitizer report is a real race; a red run without one is the known 5-second wait-budget flake |
+| `Scripts/verify-integration-build-settings.sh` | `xcode-bundle` ("Verify Integration build settings") | Required Apple Development fixture: confirm the Integration build omits `get-task-allow` and every other debug trust weakening, checked structurally without needing a signing identity; also guards that Release never enables `ZEO_SIGNED_INTEGRATION` or `ZEO_FAKE_HELPER_TRANSPORT`, and that the signed scheme carries no LLDB launcher |
+| `Scripts/test-signed-artifact-verifier.sh` | `xcode-bundle` ("Test signed verifier entitlement controls") | Hostile control for the forbidden-entitlement check the Apple Development fixture's effective-entitlements verification uses |
+| `Scripts/build-unsigned-app.sh` | `xcode-bundle` ("Build unsigned universal app") | Required in CI: Xcode app and helper build for the declared architectures |
+| `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Test bundle requirement controls") | Required in CI: negative ad-hoc requirement evidence, a hostile control for the row below, plus daemon-plist and fake/double-absence hostile controls |
+| `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Verify app bundle") | Required in CI: bundle-layout and property-list inspection without daemon registration; requirement-string grammar, exact identifier/Team substitution, and forbidden-entitlement clauses |
+| `gitleaks git --staged --no-banner --redact` | Local only | Required in CI: repository secret scan (staged diff only; scans 0 commits on a clean tree) |
+| `gitleaks git --no-banner --redact --log-opts='--all -m' .` | `gitleaks` ("Scan full history for secrets") | Required in CI: repository secret scan (full history, on push and pull request) |
 | `Scripts/check-private-content.sh` | Local only | M9 eventual-public hygiene criterion: private organization names and hosts (not a "Required in CI" bullet; CI has no pattern file) |
 | `Scripts/test-private-content-check.sh` | Local only | Self-test for `check-private-content.sh`'s own planted-literal control |
 

@@ -45,7 +45,7 @@ This pattern already exists for privileged-helper leases and for profile deletio
 
 Remember defaults to off, except that a credential replacement pre-checks it for the slots being replaced. One-time codes and interactive approval responses must never be persisted. A replacement for an expired saved credential may be committed to Keychain only after successful authentication. The privileged helper will receive secrets in memory and must never store them.
 
-The profile editor and credential prompts already implement the opt-in remember controls. Touch ID policy is a later UX decision that does not exist yet. See [Credential Storage](credentials.md) for the full lifecycle and user experience.
+The credential prompt in the profile detail view already implements the opt-in remember control; the profile editor itself has no credential fields. Touch ID policy is a later UX decision that does not exist yet. See [Credential Storage](credentials.md) for the full lifecycle and user experience.
 
 ## Planned privileged helper
 

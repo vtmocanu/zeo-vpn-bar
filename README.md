@@ -35,7 +35,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. The app builds `ProfileStore`, `CredentialStore`, and the profile-scoped runtime coordinator at launch; only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed by the app. See [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed: test targets define fake `EngineAdapter` conformances for their own use, and none of them reaches a shipped build.
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Of the library stack the app builds at launch (above), only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
 
 ## Development
 
@@ -48,7 +48,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for current availability.
+The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for build mechanics, or the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24) for current availability.
 
 ## Documentation
 

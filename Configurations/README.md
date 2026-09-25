@@ -6,7 +6,7 @@ Integration derives from the hardened Release configuration. It fixes signing, h
 
 `verify-signed-artifacts.sh` delegates embedded app/helper requirement validation to the authoritative bundle verifier, which exact-matches both expanded templates and signature Team ID and compiles them with the system Security parser. CI runs hostile controls against a weakened embedded requirement and every forbidden top-level entitlement key through those same verifier paths. The signed scheme does not attach LLDB: build it first, verify the products, then launch the app separately.
 
-See [Signed verification](../docs/signed-verification.md) for what the Apple Development fixture and the live daemon lane each validate, their required evidence fields, and the current pass/blocked status, which is also tracked in the PRD's ["M8 lane ledger"](../prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24) and is not duplicated here.
+See [Signed verification](../docs/signed-verification.md) for what the Apple Development fixture and the live daemon lane each validate and their required evidence fields. Current pass/blocked status lives only in the PRD's ["M8 lane ledger"](../prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); neither this file nor the signed-verification page duplicates it.
 
 When an Apple Development fixture identity is available:
 
