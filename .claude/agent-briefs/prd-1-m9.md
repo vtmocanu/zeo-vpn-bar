@@ -195,3 +195,5 @@ Both validators: no blocking findings; C1-C9 and A7 verified by execution and mu
 - C17 (reviewer N3, optional): the self-test went from 27 s to 3:00, likely one `git grep --no-index` per path per pattern in `show_path`; batch it or note the cost.
 - C18 (lead, from `.logs/gate-log.rB6dQi`): `devbox run task gate` failed at `check:integration-settings` with "error: tool 'xcodebuild' not found" (exit 201). Diagnose; either make the devbox path work or document that the gate runs outside devbox with the pinned tools on `PATH`, and why.
 - Record, not a change: the C9 GitHub-docs quotes (reviewer's fetch): skipped jobs "report its status as 'Success'" and do not block a required check; whether skipped jobs consume billed minutes is UNVERIFIABLE from the docs.
+
+- 2026-09-25: user pushed `main` to `840295f`; the push-triggered run (36108206661) was refused for billing. Workflow `test` disabled on GitHub (`gh workflow disable test.yml`). RE-ENABLE after M9 merges: `gh workflow enable test.yml -R vtmocanu/zeo-vpn-bar`.
