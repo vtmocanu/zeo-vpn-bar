@@ -311,27 +311,32 @@ it once per repo, not per change" is unfollowable: a fresh teammate has no
 memory of prior sessions, so it either re-reports every wave or suppresses
 forever.
 
+Every command lives in `Taskfile.yml`; name targets here, never command lines. Run the gate on macOS OUTSIDE `devbox run`/`devbox shell` (devbox points `DEVELOPER_DIR`/`SDKROOT` at a Nix SDK, which breaks `xcodebuild` and `swift`; `gate` refuses to run under it): `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. CI: `.github/workflows/test.yml`, one job per target; every job is skipped while the repository is private unless dispatched manually, so while private the local `task gate` IS the CI evidence.
+
+- whole gate: `task gate` (serial, fail-fast: stops at the first failing member; about 13 min on an idle machine)
 - format: none (gap)
 - lint: none (gap)
-- typecheck: `swift build` (repo root; CI: GitHub-hosted `macos-latest`, default Swift toolchain, no services)
-- test: `swift test` (repo root; Swift Testing; same CI environment)
-- product build: `Scripts/build-unsigned-app.sh` (repo root; universal `arm64` and `x86_64` Development app and helper)
-- bundle contract: `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` (repo root; CI and local)
-- bundle-verifier control: `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` (repo root; weakened embedded requirement fixture)
-- Integration settings: `Scripts/verify-integration-build-settings.sh` (repo root; validates both native targets with a fixture Team ID and no identity use)
-- signed-verifier control: `Scripts/test-signed-artifact-verifier.sh` (repo root; hostile top-level entitlement fixtures)
-- live-lane compile: `swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC` (repo root; CI job `live-xpc-build`; type check only, never run)
-- move-only secrets: `Scripts/check-noncopyable-secrets.sh` (repo root; CI job `move-only-secrets`; must-not-compile fixtures plus a cross-module symbol-graph denylist)
-- forged removal evidence: `Scripts/check-forged-removal-evidence.sh` (repo root; CI job `forged-removal-evidence`; builds with the live flag into `.build/live-xpc`)
-- thread sanitizer: `swift test --sanitize=thread` (repo root; CI job `thread-sanitizer`; about 2 min; a red run with a ThreadSanitizer report is a real race: fix it, never retry; a red run without one is the known 5 s wait-budget flake)
-- public-content scan: `Scripts/check-public-content.sh` (repo root; tracked content, including absolute home and scratch paths)
+- typecheck: `task build`
+- test: `task test` (Swift Testing)
+- thread sanitizer: `task test:tsan` (red with a ThreadSanitizer report = real race: fix it, never retry; red without one = the known 5 s wait-budget flake)
+- live-lane compile: `task build:live-xpc` (type check only, never run)
+- move-only secrets: `task check:move-only-secrets`
+- forged removal evidence: `task check:forged-removal`
+- product build: `task app:build` (universal unsigned Development app)
+- bundle contract: `task app:verify` (after `app:build`)
+- bundle-verifier control: `task app:verifier-controls` (after `app:build`)
+- Integration settings: `task check:integration-settings`
+- signed-verifier control: `task check:signed-verifier-controls`
+- public-content scan: `task check:public-content`
+- security scan: `task scan:secrets` (gitleaks at the pinned version over every ref including merges, with its own planted controls; locally it also scans unpushed branches of other worktrees, so it is stricter than CI)
+- private-content scanner self-test: `task test:private-content-scanner`
+- private-content scan: `task check:private-content` (local only, not in `gate`; needs `~/.config/zeo-vpn-bar/private-patterns.txt` or `ZEOVPN_PRIVATE_PATTERNS`; fails closed without it)
 - dead code: none (gap)
 - coverage: none (gap)
-- security scan: `gitleaks git --staged --no-banner --redact` (local only; not CI)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
-- live daemon integration: blocked until an appropriately signed and notarized app, administrator approval, and dedicated test account are available (the transport exists since M4); never substitute ad hoc signing
+- live daemon integration: blocked until an appropriately signed and notarized app, administrator approval, and dedicated test account are available; never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
-- long-running: none currently
+- long-running: `task gate` (~13 min), `task test:private-content-scanner` (~100 s native)
 
 ## Project signals
 
