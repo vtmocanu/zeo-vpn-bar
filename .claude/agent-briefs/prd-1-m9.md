@@ -151,3 +151,12 @@ Unit C (coder-ci), follow-up commits on `feature/prd-1-m9-ci`. Sources: reviewer
 - Correction for the record (R): `--all` in the CI gitleaks `--log-opts` is load-bearing (supplying log-opts replaces gitleaks' default `--all`; `-m` alone scanned 112 of 219 commits). Keep it.
 
 Unit D addendum: after C lands, the CONTRIBUTING table gains the self-test CI job row (C7). Remove the untracked `DerivedData-dev-check/` if it is yours.
+
+### A5 (2026-09-25) — unit D review round 2 (fact-checker-m9 at `0d26733`)
+
+Bar armed: only demonstrated false statements or missing required items block. Round 2 fixes:
+- E1 (F-BL1) `docs/signed-verification.md:30,:66`: the credential half of row 4 is not "for the same reason as row 3". Fact-checker: "deletion's credential sweep uses `slotID: null` and calls `CredentialStore.purge` → `SystemKeychainBackend.deleteAll` (`ProfileCleanupDriver.swift:44`)"; a planted failed credentialSweep step "was retried and cleared by the launch-time `resumeCleanup` (`AppModel.swift:182`)". True reason: the purge runs and succeeds; a human cannot force it to fail, and a planted failure is cleared at launch.
+- E2 (F-BL2) Trigger wording in `CHANGELOG.md` and `CONTRIBUTING.md` must match the workflow's actual `on:` block at the SHA you work on (at `0d26733`: push to `main` only, plus pull_request). A pending user decision (U6) may change the triggers; re-derive after unit C's next merge.
+- E3 (F-AM1, lead ruling: blocking under D1) Name the "Secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions" bullet explicitly in the `swift test` row, as every other bullet is named.
+- E4 (F-N1) Drop "briefly" from the usage.md deletion sentence; a failed purge keeps the tombstone until a retry succeeds (`CredentialStore.swift:240-241`).
+- Optional: F-N2 (cite ad-hoc evidence on the `verify-app-bundle.sh` row), F-N3 (README "(above)").
