@@ -94,3 +94,15 @@ Accepted without a user decision:
 - G8 (fact-checker Q8a–c) Docs state the clone needs repository access while private; `gitleaks` install/version guidance; the Swift 6 / Xcode floor is stated as tested-on (Xcode 26.5, Swift 6.3.2) since no older toolchain was exercised.
 
 Pending user decisions: U1 CI gitleaks in M9; U2 private-content scan script in M9; U3 fixture "two fake lifecycles" + real-Keychain bullet → distribution PRD; U4 `.claude/**` and `prds/**` ship publicly.
+
+### A2 (2026-09-25) — user decisions; DESIGN FROZEN
+
+- U1 CI gitleaks: IN M9, pinned binary. auditor-m9: "download `gitleaks_8.30.1_…tar.gz`, verify it against a sha256 hard-coded in the workflow (taken from the release's checksums file, not fetched at run time next to the tarball)"; checkout pinned by SHA, `persist-credentials: false`, `fetch-depth: 0`; run `gitleaks git --no-banner --redact --log-opts='--all -m' .` on push and pull_request; no `${{ github.event.* }}` in `run:`; `permissions: contents: read` unchanged.
+- U2 Private-content scanner: IN M9. auditor-m9 Q6 design: committed name-free `Scripts/check-private-content.sh`; literal patterns, case-insensitive `-F -i`, from `${ZEOVPN_PRIVATE_PATTERNS:-$HOME/.config/zeo-vpn-bar/private-patterns.txt}`; fails closed when missing, empty or unreadable; builds its own positive control in a temp repo (each literal found in a committed-then-deleted file and in a commit message); scans every `git rev-list --all` tree plus `git log --all` messages and author/committer identities; prints only pattern index, SHA and path:line, never the match. Local-only; not a CI job. Lead's read: auditor's own instrument had two silent-no-op bugs (BSD grep has no `-P`; `xargs` placed revs after `--`), so the self-control is load-bearing.
+- U3 Apple Development "two fake profile lifecycles" and real-Keychain bullets move to the distribution PRD; a separate signed fixture app target is recorded as the later design (reviewer-m9 Q3 option c). Lead edits `prds/**` and `docs/prd-plan.md` scope line for the distribution PRD.
+- U4 `.claude/**` and `prds/**` ship publicly. Docs may link the PRD "M8 lane ledger" as the single pass/blocked status source.
+
+Units (frozen):
+- **C** — coder-ci in `../zeo-vpn-bar-m9-ci`, branch `feature/prd-1-m9-ci` from `9ac1221`. Owns `.github/workflows/test.yml` and `Scripts/check-private-content.sh` (plus any `Scripts/` fixture it needs). Nothing else. Commits on its branch; reports SHAs.
+- **D** — documenter-docs in `../zeo-vpn-bar-m9`, branch `feature/prd-1-m9`. Owns `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` (new), `docs/**` except `docs/prd-plan.md`, `Configurations/README.md`, and a new signed-verification page under `docs/`. Writes the CI checklist rows for the gitleaks job and the private-content scanner only after the lead merges C and names that SHA.
+- **Lead** — `prds/**`, `docs/prd-plan.md`, this brief, merges.
