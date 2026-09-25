@@ -5,7 +5,13 @@
 #
 # Run `task` to list the targets and `task gate` for everything CI runs.
 # Tools come from PATH; devbox.json pins go-task and gitleaks at the CI
-# versions, and Xcode and Swift are system tools.
+# versions, and Xcode and Swift are system tools. Do not run targets under
+# `devbox run` or `devbox shell`: on macOS they export a Nix toolchain
+# (DEVELOPER_DIR and SDKROOT pointing at a Nix Apple SDK, a clang wrapper as
+# CC), and xcodebuild and swift then fail with "tool ... not found".
+# Put only the pinned binaries on PATH instead:
+#   devbox install
+#   PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
 #
 # Decisions:
 # - Self-contained: no includes, remote or local, so the gate is readable here
@@ -36,6 +42,9 @@ tasks:
 
   gate:
     desc: Run every check CI runs, serially, repository-wide checks first
+    preconditions:
+      - sh: 'case "${DEVELOPER_DIR:-}" in /nix/store/*) exit 1 ;; esac'
+        msg: DEVELOPER_DIR points into the Nix store; run the gate outside devbox run or devbox shell (see the Taskfile header)
     cmds:
       - task: check:public-content
       - task: scan:secrets
