@@ -133,3 +133,21 @@ Non-blocking (fix unless you disagree, say which):
 - R nit / F-N3: fixture item 4 drops "retry behavior".
 - F-N2 `docs/usage.md`: engine is chosen at creation only (`ProfileEditorView.swift:22` `.disabled(editor.mode != .create)`).
 - F-N4 stale "unit C SHA" TODO comments in `CHANGELOG.md`/`CONTRIBUTING.md` if any survive `9caacb4`.
+
+### A4 (2026-09-25) — unit C review worklist (at `45d8a61`/`e904fdc`), user decision U5, tester result
+
+- U5 (user): run `Scripts/test-private-content-check.sh` as a CI job on `ubuntu-latest` (fake literals only, no pattern file). The real scan stays local-only.
+- tester-m9 at `28f4007`: every documented command reproduces on a cold tree (628 tests; TSan clean, 66 s; Release build 120 s). Its finding 1 duplicates A3 D11. Its finding 4: an untracked `DerivedData-dev-check/` in the m9 worktree is not ignored.
+
+Unit C (coder-ci), follow-up commits on `feature/prd-1-m9-ci`. Sources: reviewer-m9 (R), auditor-m9 (A).
+- C1 (A, Medium): "under `LC_ALL=C` the same scan prints 'private content check passed' and exits 0" for a non-ASCII literal whose case variant is present; the control plants only the original case. Fix both ways: exit 2 when any pattern is non-ASCII and the charmap is not UTF-8, and plant a case-swapped copy in the control and require it be found. Self-test gains a non-ASCII fixture (fake literal).
+- C2 (R, demonstrated mutant): dropping `--all` from the message `git log --grep` leaves the self-test and control green; a message on a non-HEAD branch then goes unreported. Plant a control message commit (and a self-test fixture) on a ref not reachable from HEAD.
+- C3 (A, Low): gitleaks auto-reads `.gitleaks.toml` / `.gitleaksignore` from the scanned tree; a committed allowlist silenced a planted key. Pass explicit `--config` (runner-temp file with only `[extend] useDefault = true`) and `--gitleaks-ignore-path` to a nonexistent path, or fail the step if either file exists.
+- C4 (R, N2): the job has no proof it scanned anything; a shallow checkout also prints "no leaks found". Add a commit-count floor and/or a run over a temp repo with a planted fake key expecting exit 1.
+- C5 (A, Low): printed paths are raw; a filename with ESC and newline forged a report row. Replace control characters or C-quote printed paths.
+- C6 (A, Low): a symlinked pattern file pointing into the repo passes the outside-the-repo rule; resolve the target or refuse symlinks.
+- C7 (U5): new CI job running the self-test on `ubuntu-latest`, same checkout pinning and permissions conventions; it must not need a pattern file.
+- C8 (R, N4, optional): the control writes real literals to a temp repo; note it in the header (mktemp -d is 0700).
+- Correction for the record (R): `--all` in the CI gitleaks `--log-opts` is load-bearing (supplying log-opts replaces gitleaks' default `--all`; `-m` alone scanned 112 of 219 commits). Keep it.
+
+Unit D addendum: after C lands, the CONTRIBUTING table gains the self-test CI job row (C7). Remove the untracked `DerivedData-dev-check/` if it is yours.
