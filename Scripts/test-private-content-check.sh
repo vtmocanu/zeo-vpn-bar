@@ -3,11 +3,15 @@
 # literal written to a temporary pattern file; no real pattern list is read.
 #
 # Covers: a missing, empty, comment-only, unreadable, or in-repository pattern
-# file fails closed; a clean repository passes; literals planted in a
-# committed-then-deleted file, a commit message, an author identity, a
-# committer identity, and a merge resolution are each found at the right SHA,
+# file fails closed, including one reached through a symlink; a non-ASCII
+# pattern without a UTF-8 locale fails closed; a clean repository passes;
+# literals planted in a committed-then-deleted file, a commit message, a
+# message on a branch HEAD cannot reach, an author identity, a committer
+# identity, a merge resolution, a file whose name holds control characters,
+# and a non-ASCII literal in its other case are each found at the right SHA,
 # including with one commit per git grep batch; the output never contains a
-# matched literal; and a scan whose git grep or grep silently matches nothing
+# matched literal or a control character; and a scan whose git grep or
+# message search silently matches nothing, or that stops ignoring case,
 # fails its own control instead of passing.
 set -euo pipefail
 
@@ -27,12 +31,31 @@ fail() {
     exit 1
 }
 
-literals=(zq-planted-alpha zq-planted-bravo zq-planted-charlie zq-planted-delta zq-planted-echo)
+# Non-ASCII case folding needs a UTF-8 locale; the scanner refuses to run a
+# non-ASCII pattern without one, which one test below checks.
+utf8_locale=''
+for candidate in C.UTF-8 en_US.UTF-8; do
+    if [ "$(LC_ALL="$candidate" locale charmap 2>/dev/null)" = UTF-8 ]; then
+        utf8_locale="$candidate"
+        break
+    fi
+done
+[ -n "$utf8_locale" ] || fail 'no UTF-8 locale is available'
+export LC_ALL="$utf8_locale"
+
+# The non-ASCII literal is built from escapes so this file stays ASCII:
+# lowercase a-umlaut in the pattern, uppercase A-umlaut in the fixture.
+non_ascii_lower="$(printf 'zq-pl\303\244nted-\303\244rger')"
+non_ascii_upper="$(printf 'ZQ-PL\303\204NTED-\303\204RGER')"
+literals=(zq-planted-alpha zq-planted-bravo zq-planted-charlie zq-planted-delta zq-planted-echo
+    zq-planted-foxtrot "$non_ascii_lower" zq-planted-golf)
 patterns="$temp_dir/patterns.txt"
 {
     printf '# fake literals for the self-test\n\n'
     printf '%s\n' "${literals[@]}"
 } >"$patterns"
+# Every form the output must never contain, the other case included.
+printf '%s\n' "${literals[@]}" "$non_ascii_upper" >"$temp_dir/forbidden.txt"
 
 fx() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
@@ -46,12 +69,21 @@ commit_file() {
     fx commit -q -m "$3"
 }
 
-# Runs the scanner; sets status and leaves its output in $temp_dir/out.
+# Runs the scanner; sets status and leaves its output in $temp_dir/out. git's
+# matcher checks for leaks because it folds non-ASCII case where BSD grep
+# does not.
 run_scan() {
+    local rc=0
     status=0
     "$@" >"$temp_dir/out" 2>&1 || status=$?
-    if grep -q -i -F -f <(printf '%s\n' "${literals[@]}") -- "$temp_dir/out"; then
-        fail "the scanner printed a matched literal"
+    git -C "$temp_dir" grep --no-index -q -i -F -f forbidden.txt -- out || rc=$?
+    case "$rc" in
+        0) fail 'the scanner printed a matched literal' ;;
+        1) ;;
+        *) fail "the leak check could not run (exit $rc)" ;;
+    esac
+    if LC_ALL=C grep -q "$(printf '[\001-\011\013-\037\177]')" "$temp_dir/out"; then
+        fail 'the scanner printed a control character'
     fi
 }
 
@@ -94,14 +126,26 @@ fi
 cp "$patterns" "$fixture/patterns.txt"
 expect_closed 'pattern file inside the repository' 'outside the scanned repository' \
     env ZEOVPN_PRIVATE_PATTERNS="$fixture/patterns.txt" "$scanner" "$fixture"
+# A relative symlink chain outside the repository that ends inside it.
+mkdir "$temp_dir/links"
+ln -s ../clean/patterns.txt "$temp_dir/links/inner.txt"
+ln -s links/inner.txt "$temp_dir/outer.txt"
+expect_closed 'symlinked pattern file inside the repository' 'outside the scanned repository' \
+    env ZEOVPN_PRIVATE_PATTERNS="$temp_dir/outer.txt" "$scanner" "$fixture"
 rm "$fixture/patterns.txt"
 expect_closed 'zero batch size' 'positive integer' \
     env ZEOVPN_PRIVATE_PATTERNS="$patterns" ZEOVPN_PRIVATE_SCAN_BATCH=0 "$scanner" "$fixture"
+expect_closed 'non-ASCII pattern without a UTF-8 locale' 'not UTF-8' \
+    env LC_ALL=C ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
 
 run_scan env ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
 [ "$status" -eq 0 ] || fail "clean repository: expected exit 0, got $status"
-grep -q -F -e 'private content check passed: 5 pattern(s), 2 commit(s)' -- "$temp_dir/out" \
+grep -q -F -e 'private content check passed: 8 pattern(s), 2 commit(s)' -- "$temp_dir/out" \
     || fail 'clean repository: missing the pass summary'
+# A symlink kept outside the repository to a list outside it is accepted.
+ln -s "$patterns" "$temp_dir/link-outside.txt"
+run_scan env ZEOVPN_PRIVATE_PATTERNS="$temp_dir/link-outside.txt" "$scanner" "$fixture"
+[ "$status" -eq 0 ] || fail "symlinked pattern file outside the repository: expected exit 0, got $status"
 
 # Planted fixture: each literal lives in exactly one place, and nowhere in the
 # final tree.
@@ -142,6 +186,28 @@ fx rm -q -- merged.txt
 fx commit -q -m 'Remove merged file'
 fx branch -q -D side
 
+# The other case of a non-ASCII literal.
+commit_file accented.txt "value $non_ascii_upper" 'Add an accented value'
+sha_non_ascii="$(fx rev-parse HEAD)"
+fx rm -q -- accented.txt
+fx commit -q -m 'Remove the accented value'
+
+# A file name with an escape sequence and a newline that would forge a line.
+forged_name="$(printf 'evil\033[2K\nforged.txt')"
+printf 'zq-planted-golf\n' >"$fixture/$forged_name"
+fx add -- "$forged_name"
+fx commit -q -m 'Add an oddly named file'
+sha_forged="$(fx rev-parse HEAD)"
+fx rm -q -- "$forged_name"
+fx commit -q -m 'Remove the oddly named file'
+
+# A message on a branch that HEAD cannot reach.
+fx checkout -q -b parked
+fx commit -q --allow-empty -m 'Parked work on zq-planted-foxtrot'
+sha_parked="$(fx rev-parse HEAD)"
+fx checkout -q main
+fx merge-base --is-ancestor "$sha_parked" HEAD && fail 'the parked commit is reachable from HEAD'
+
 for batch in 100 1; do
     run_scan env ZEOVPN_PRIVATE_PATTERNS="$patterns" ZEOVPN_PRIVATE_SCAN_BATCH="$batch" "$scanner" "$fixture"
     [ "$status" -eq 1 ] || fail "planted repository (batch $batch): expected exit 1, got $status"
@@ -150,29 +216,49 @@ for batch in 100 1; do
     expect_line "pattern 3: author $sha_author"
     expect_line "pattern 4: tree $sha_merge:merged.txt:1"
     expect_line "pattern 5: committer $sha_committer"
+    expect_line "pattern 6: message $sha_parked"
+    expect_line "pattern 7: tree $sha_non_ascii:accented.txt:1"
+    expect_line "pattern 8: tree $sha_forged:evil?[2K?forged.txt:1"
     grep -q -F -e 'pattern 3: committer' -- "$temp_dir/out" \
         && fail 'an author-only literal was reported as a committer'
-    [ "$(grep -c '^pattern ' "$temp_dir/out")" -eq 5 ] \
-        || fail "planted repository (batch $batch): expected exactly 5 findings"
+    [ "$(grep -c '^pattern ' "$temp_dir/out")" -eq 8 ] \
+        || fail "planted repository (batch $batch): expected exactly 8 findings"
 done
 
 # A scan that silently matches nothing must fail its control, never pass.
 real_git="$(command -v git)"
-mkdir "$temp_dir/git-shim" "$temp_dir/grep-shim"
-cat >"$temp_dir/git-shim/git" <<EOF
+mkdir "$temp_dir/grep-shim" "$temp_dir/message-shim" "$temp_dir/case-shim"
+cat >"$temp_dir/grep-shim/git" <<EOF
 #!/bin/bash
 for arg in "\$@"; do
     [ "\$arg" = grep ] && exit 1
 done
 exec "$real_git" "\$@"
 EOF
-printf '#!/bin/bash\nexit 1\n' >"$temp_dir/grep-shim/grep"
-chmod +x "$temp_dir/git-shim/git" "$temp_dir/grep-shim/grep"
+cat >"$temp_dir/message-shim/git" <<EOF
+#!/bin/bash
+for arg in "\$@"; do
+    case "\$arg" in --grep=*) exit 0 ;; esac
+done
+exec "$real_git" "\$@"
+EOF
+# Drops -i, so only the case-swapped plants can notice.
+cat >"$temp_dir/case-shim/git" <<EOF
+#!/bin/bash
+args=()
+for arg in "\$@"; do
+    [ "\$arg" = -i ] || args+=("\$arg")
+done
+exec "$real_git" "\${args[@]}"
+EOF
+chmod +x "$temp_dir/grep-shim/git" "$temp_dir/message-shim/git" "$temp_dir/case-shim/git"
 
 fixture="$temp_dir/clean"
 expect_closed 'git grep that matches nothing' 'control: the scan missed' \
-    env PATH="$temp_dir/git-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
-expect_closed 'grep that matches nothing' 'control: the scan missed' \
     env PATH="$temp_dir/grep-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
+expect_closed 'message search that matches nothing' 'control: the scan missed a planted message' \
+    env PATH="$temp_dir/message-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
+expect_closed 'case-sensitive matching' 'control: the scan missed' \
+    env PATH="$temp_dir/case-shim:$PATH" ZEOVPN_PRIVATE_PATTERNS="$patterns" "$scanner" "$fixture"
 
 printf 'private content self-test passed\n'
