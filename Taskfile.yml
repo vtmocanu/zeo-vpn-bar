@@ -29,6 +29,13 @@
 #   target.
 # - task exits 201 when a target fails, not with the command's own status;
 #   treat any nonzero exit as a failure.
+# - gate is fail-fast: it stops at the first failing member, so a red run
+#   names one failure and later members have not run. Fix it and rerun, or run
+#   the remaining targets by name. In CI the jobs run independently, so one
+#   failing job does not stop the others.
+# - scan:secrets run locally scans every local ref, including unpushed
+#   branches and branches checked out in other worktrees, so it is stricter
+#   than CI, which sees only the refs its checkout fetched.
 
 version: '3'
 
