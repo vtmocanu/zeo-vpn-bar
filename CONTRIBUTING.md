@@ -38,21 +38,31 @@ Prefer small changes with clear ownership boundaries. VPN engines, privileged op
 
 ## Quality gate
 
-Run these commands from the repository root after staging the intended files:
+Run these commands from the repository root after staging the intended files. "CI job" names the `.github/workflows/test.yml` job and step that runs the same check; "Local only" means no CI job runs it yet.
 
-```bash
-swift build
-swift test
-Scripts/build-unsigned-app.sh
-Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
-Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
-Scripts/verify-integration-build-settings.sh
-Scripts/test-signed-artifact-verifier.sh
-Scripts/check-public-content.sh
-gitleaks git --staged --no-banner --redact
-```
+| Command | CI job (step) | PRD requirement or ledger row |
+|---|---|---|
+| `swift build` | `swiftpm` ("Build modules") | Validation strategy, "Required in CI": SwiftPM build and unit tests |
+| `swift test` | `swiftpm` ("Run unit tests") | Validation strategy, "Required in CI": SwiftPM build and unit tests |
+| `Scripts/check-public-content.sh` | `swiftpm` ("Check public content") | M9 eventual-public hygiene criterion (not a "Required in CI" bullet) |
+| `Scripts/check-noncopyable-secrets.sh` | `move-only-secrets` | Validation strategy, "Required in CI": secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions |
+| `Scripts/check-forged-removal-evidence.sh` | `forged-removal-evidence` | "M8 lane ledger": cleanup and gated unregister orchestration (the must-not-compile check for forged unregister evidence) |
+| `swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC` | `live-xpc-build` | "M8 lane ledger": the live daemon lane row. This job compiles the live lane as a type check only; it never runs it |
+| `swift test --sanitize=thread` (about 2 minutes) | `thread-sanitizer` | Validation strategy, "Required in CI": runtime concurrency, stale-event, credential transaction, and independent cleanup tests. A red run with a ThreadSanitizer report is a real race; a red run without one is the known 5-second wait-budget flake |
+| `Scripts/verify-integration-build-settings.sh` | `xcode-bundle` ("Verify Integration build settings") | Validation strategy, "Required in CI": requirement-string grammar, exact identifier/Team substitution, forbidden-entitlement clauses, and negative ad-hoc requirement evidence |
+| `Scripts/test-signed-artifact-verifier.sh` | `xcode-bundle` ("Test signed verifier entitlement controls") | Same bullet as `verify-integration-build-settings.sh` |
+| `Scripts/build-unsigned-app.sh` | `xcode-bundle` ("Build unsigned universal app") | Validation strategy, "Required in CI": Xcode app and helper build for the declared architectures |
+| `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Test bundle requirement controls") | Validation strategy, "Required in CI": bundle-layout and property-list inspection without daemon registration |
+| `Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` | `xcode-bundle` ("Verify app bundle") | Same bullet as `test-bundle-verifier.sh` |
+| `gitleaks git --staged --no-banner --redact` | Local only | Validation strategy, "Required in CI": repository secret scan (staged diff only; scans 0 commits on a clean tree) |
+<!-- TODO(unit C SHA): row for the CI `gitleaks` job once it merges (Validation strategy, "Required in CI": repository secret scan, full history). -->
+<!-- TODO(unit C SHA): row for `Scripts/check-private-content.sh` once it merges (local only; M9 eventual-public hygiene criterion, private organization names and hosts). -->
 
-The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture lane does not prove daemon registration. Live `SMAppService` LaunchDaemon acceptance requires implemented helper transport, an appropriately signed and notarized app, administrator approval, and a dedicated test account. Never substitute ad hoc signing or weakened peer requirements. See [Configurations/README.md](Configurations/README.md).
+Install `gitleaks` locally to run the secret-scan row (for example `brew install gitleaks`); the evidence behind this table was produced with 8.30.1. To scan full history rather than the staged diff, run `gitleaks git --no-banner --redact --log-opts='--all -m' .`; `gitleaks` does not read commit messages or author/committer identities, so a private name there needs a separate check (see the TODO above).
+
+The current M8 pass/blocked status for every control above lives in the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); this file does not duplicate it.
+
+The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture lane does not prove daemon registration. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
 
 ## Security
 

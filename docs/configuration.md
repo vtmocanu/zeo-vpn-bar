@@ -1,6 +1,6 @@
 # Configuration
 
-Profile persistence is implemented by `ProfileStore` as atomic, versioned JSON with a separate cleanup manifest, but the shipped app does not construct or call `ProfileStore` yet. Full connection configuration, routes, and DNS policy are not implemented yet.
+Profile persistence is implemented by `ProfileStore` as atomic, versioned JSON with a separate cleanup manifest. The app constructs `ProfileStore` and loads it at launch, storing profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. Full connection configuration, routes, and DNS policy are not implemented yet.
 
 The frozen foundation profile contract contains only:
 

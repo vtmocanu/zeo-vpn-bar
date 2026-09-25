@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Zeo VPN Bar is under initial development. Security fixes are applied to the latest release only.
+Zeo VPN Bar is under initial development. No release exists yet, and the repository is currently private. Once a first release ships, security fixes will apply to the latest release only.
 
 | Version | Supported |
 |---|---|
-| Latest release | Yes |
+| Latest release | Yes, once one exists |
 | Older releases | No |
 
 ## Reporting a vulnerability

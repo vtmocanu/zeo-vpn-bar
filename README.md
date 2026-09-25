@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-Zeo VPN Bar's library modules implement profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination against test-only fake engine adapters, but the shipped app does not construct or call any of them yet. No OpenConnect or OpenVPN engine is installed, and the privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
+The app builds profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination at launch, but no OpenConnect or OpenVPN engine is installed: every profile reports an engine-not-installed state and cannot connect. The privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -35,7 +35,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Profile persistence, Keychain-backed credential storage, and privileged-helper lease bookkeeping are implemented as library modules that the shipped app does not construct or call yet; see [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed: the test target defines three fake `EngineAdapter` conformances for its own use, and none of them reaches a shipped build.
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. The app builds `ProfileStore`, `CredentialStore`, and the profile-scoped runtime coordinator at launch; only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed by the app. See [Architecture](docs/architecture.md). No OpenConnect or OpenVPN engine is installed: test targets define fake `EngineAdapter` conformances for their own use, and none of them reaches a shipped build.
 
 ## Development
 
@@ -58,6 +58,8 @@ The Apple Development fixture lane and live daemon lane remain blocked. Live `SM
 - [Credential storage](docs/credentials.md)
 - [Usage](docs/usage.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Signed verification](docs/signed-verification.md)
+- [Changelog](CHANGELOG.md)
 
 ## Contributing
 

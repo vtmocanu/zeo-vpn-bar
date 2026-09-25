@@ -1,0 +1,83 @@
+# Signed Verification
+
+This page is the signed local checklist: what the Apple Development fixture and the live daemon lane each validate, the evidence to record for a run, and the Manual UX checklist a human runs against a build. It does not repeat [Configurations/README.md](../Configurations/README.md)'s build mechanics or [CONTRIBUTING.md](../CONTRIBUTING.md)'s CI checklist. Current pass/blocked status for every control is tracked once, in the PRD's ["M8 lane ledger"](../prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); this page does not copy it.
+
+## Apple Development fixture
+
+This mandatory maintainer fixture validates signed build mechanics without claiming `SMAppService` LaunchDaemon registration. It must run without LLDB attachment; the `ZeoVPNBar-SignedIntegration` scheme does not attach one. For each run, record the test date, macOS version, app/helper build identity, code-signing identity class, effective flags and entitlements, and a sanitized result artifact.
+
+1. Confirm the Integration build omits `get-task-allow` and every other debug trust weakening.
+2. Compile both build-expanded requirement strings with the public Security parser.
+3. Exercise a non-daemon bilateral XPC fixture: a wrong app ID or signer never reaches the listener delegate, and a wrong service ID or signer invalidates the client connection before trusted traffic. Not runnable: no non-daemon XPC fixture exists yet.
+4. Real Keychain remember, locked access, update, forget, and profile-deletion behavior, plus two independently stopped or deleted fake profile lifecycles, moved to the distribution PRD's signed fixture app; they are not part of this fixture.
+
+Build and run it with the commands in [Configurations/README.md](../Configurations/README.md).
+
+## Live daemon lane
+
+This mandatory lane remains blocked until an appropriately signed and notarized app is available for a dedicated test account with administrator approval; Apple Development signing alone is insufficient. Milestones M4, M5, and M9 remain incomplete until it passes. For each run, record the test date, macOS version, notarized app/helper identities, approval state, and a sanitized result artifact.
+
+1. Register, approve, deny, query, replace, and unregister the launch daemon.
+2. Verify both public requirement setters against the registered daemon.
+3. Inspect process arguments, environment, journal, and log output for sentinels.
+4. Move or replace the app and verify stale registration and version-skew recovery.
+5. Exercise unregister with no leases, active leases, stale leases, and cleanup failure.
+
+Not runnable today: no build configuration defines `ZEOVPN_LIVE_XPC` for the package targets (Xcode compilation conditions do not reach SwiftPM package targets), and a `security find-identity -v -p codesigning` check found 0 valid signing identities.
+
+## Manual UX
+
+A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 through the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`); row 5 needs a Release build, since no script builds one; the rest need a lane that is currently blocked, and automated tests substitute for them today.
+
+| # | PRD bullet | Lane |
+|---|---|---|
+| 1 | Profile validation displays a field-specific error without losing edits | Unsigned Development |
+| 2 | Denied, missing, disabled, or incompatible helper leaves profile editing available and privileged controls disabled with one actionable status | Unsigned Development shows only the "not included" state; the four named states need the live helper lane (blocked) |
+| 3 | Locked Keychain waits without prompting for replacement | Not runnable in any current build; automated-only |
+| 4 | Failed credential or lease cleanup remains visible and retryable after restart | Lease half: unsigned Development with a planted store. Credential half: not runnable, automated-only |
+| 5 | Production foundation build contains no active fake Connect action | Release build only |
+
+### 1. Field-specific validation displays without losing edits
+
+Lane: unsigned Development. Open "Open Zeo VPN Bar…", then New Profile. Leave Name empty, set Host to `https://vpn.example.com`, set Port to `0`, and add a second endpoint that repeats the first; Save.
+
+Expected: the sheet stays open, the typed values are kept, and each field shows its own error: "Enter a name of 1 to 80 characters (at most 256 bytes) without control characters or line breaks.", "Enter a hostname or an IP address, without a scheme, port, or path.", "Enter a port from 1 to 65535.", "This endpoint repeats an earlier one." Remove every endpoint and Save: "Add between 1 and 16 endpoints." Fix every field and Save: the sheet closes, and the profile appears in the sidebar and the menu.
+
+### 2. Denied, missing, disabled, or incompatible helper leaves editing available, privileged controls disabled
+
+Lane: unsigned Development shows the "not included" state only; the four named helper states and their specific actions need a build with the live helper lane, which is blocked. Build and open the app.
+
+Expected: the menu shows "Helper: not included in this build"; the main window's helper banner reads "The privileged helper is not part of this build. Profile editing is available; connecting is not."; no helper action button appears; New Profile and Edit still work. Automated coverage for the four named states: `Tests/ZeoVPNBarUITests` helper-status and action-table tests.
+
+### 3. Locked Keychain waits without prompting for replacement
+
+Not runnable in any current build: no shipped engine reaches the Keychain, and an unsigned binary's Keychain queries fail closed before the wait state is ever reached. Automated-only: "a locked Keychain waits with no secret fields; the unlock hint retries, a still-locked Keychain waits again, and no saved value is replaced" (`Tests/ZeoVPNBarUITests/Acceptance/CredentialJourneyAcceptanceTests`). Revisit once the first engine PRD lands.
+
+### 4. Failed cleanup remains visible and retryable after restart
+
+Lane: the lease half runs on unsigned Development with a planted store; the credential half is not runnable for the same reason as row 3, and is automated-only.
+
+Create a profile and quit the app. In `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`, read the new profile's ID from `profiles.json`, then replace `cleanup-manifest.json` with:
+
+```json
+{"schemaVersion":2,"entries":[],"leaseIntents":[{"profileID":"<the profile's id>","operationID":"<any fresh UUID>"}]}
+```
+
+Relaunch. Expected: the profile's detail view shows a lease-cleanup section with a "Retry Cleanup" button; pressing it leaves the section in place, because the unsigned build's transport fails as unavailable and the action stays retryable. Delete the profile: a "Pending deletion" row appears in the sidebar and survives quit and relaunch, with its own Retry Cleanup action.
+
+### 5. Production foundation build contains no active fake Connect action
+
+Lane: Release build only; the Development build embeds the fake in-process transport (gated by `#if DEBUG`), so this row cannot run there. No script builds Release; build it directly:
+
+```bash
+xcodebuild \
+  -project ZeoVPNBar.xcodeproj \
+  -scheme ZeoVPNBar \
+  -configuration Release \
+  -destination 'generic/platform=macOS' \
+  -derivedDataPath DerivedData \
+  build
+Scripts/verify-app-bundle.sh DerivedData/Build/Products/Release/ZeoVPNBar.app
+```
+
+Expected: the menu shows "`<Name>` · OpenConnect engine not installed" (or OpenVPN) for every profile, with no "Connect `<Name>`" button; the profile detail view reads "The OpenConnect engine is not installed in this build, so this profile cannot connect."; `verify-app-bundle.sh` passes; and `strings` over the binary shows neither `FakeEngineAdapter` nor `InMemoryCredentialBackend`.

@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to Zeo VPN Bar are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). No version has been released yet.
+
+## [Unreleased]
+
+### Added
+
+- Menu bar app that builds profile storage, Keychain-backed credential storage, and profile-scoped runtime coordination at launch. See [Architecture](docs/architecture.md).
+- Profile create, edit, endpoint validation, and delete UI in a main window, plus connect/disconnect controls that report an engine-not-installed state until a VPN engine ships.
+- Keychain credential remember, forget, and attempt-scoped replacement UI, including a locked-Keychain wait state.
+- Privileged-helper status UI: install, remove, resume, and removal-recovery actions. The helper binary itself is a no-op unless a build defines `ZEOVPN_LIVE_XPC`.
+- Recovery UI for corrupt or future-version profile storage and cleanup records.
+<!-- TODO(unit C SHA): add the CI gitleaks scan and the local private-content scanner once that unit merges. -->
+
+### Changed
+
+- The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
+- Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
+
+### Known limitations
+
+- No VPN engine is installed. Every profile reports an engine-not-installed state and cannot connect.
+- The Apple Development signed fixture and the live daemon lane remain blocked; see the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24).
