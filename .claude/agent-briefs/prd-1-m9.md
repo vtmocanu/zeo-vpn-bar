@@ -199,3 +199,13 @@ Both validators: no blocking findings; C1-C9 and A7 verified by execution and mu
 - 2026-09-25: user pushed `main` to `840295f`; the push-triggered run (36108206661) was refused for billing. Workflow `test` disabled on GitHub (`gh workflow disable test.yml`). RE-ENABLE after M9 merges: `gh workflow enable test.yml -R vtmocanu/zeo-vpn-bar`.
 
 - C11 amended 2026-09-25 (coder-ci found the history grep fails on this brief's own A8 text, d1f83a5): use gitleaks `--ignore-gitleaks-allow` plus a control planting a run-time fake key on a marked line that must still be reported. No history grep; no history rewrite.
+
+## Final roster (2026-09-25)
+
+- units: 2 — C (CI and scanner, coder-ci) and D (docs, documenter-docs); file-disjoint, C merged into D's branch twice.
+- coder-ci: `45d8a61`, `e904fdc`, `78de92a`..`74592f1`; merged at `47311aa`, `da74993`, `4fe3c22`. Reviewed by reviewer-m9 (45d8a61, e904fdc, 92dcba0) and audited by auditor-m9 (45d8a61, 92dcba0, 74592f1); 0 blocking open.
+- documenter-docs: `28f4007`, `9caacb4`, `0d26733`, `1e6d501`, `554f659`. Fact-checked at 28f4007, 0d26733, 554f659; lead fixes for the last round at `14bc7ae`.
+- tester-m9: reproduction at `28f4007`; integrated `task gate` at `554f659` EXIT 0 in 938 s (628 tests, TSan clean); `task check:private-content` with the user's 3-literal file: 0 findings (the two known history hits use strings not in that file).
+- lead: PRD rows, agent-team gate block and tails (`d75f428`, `14bc7ae`), M9 closed `[!]` at `d42ce55`.
+- architect: closed at kickoff (no new component).
+- Open for the user: merge `feature/prd-1-m9` to `main`; re-enable the `test` workflow after the merge; pattern-file additions (a private infrastructure domain and the local account name); delete `origin/renovate/configure` and local `feature/prd-1-m8*` before the public flip; `/agent-team update` (four role files behind the library).
