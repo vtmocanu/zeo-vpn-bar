@@ -26,3 +26,4 @@ DerivedData/
 .logs/
 *.xcodeproj/xcuserdata/
 Configurations/LocalSigning.xcconfig
+*.md.pre-sync
