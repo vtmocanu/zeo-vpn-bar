@@ -46,7 +46,7 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 1. Secure application foundation
 
-- **Status:** In progress; CI scope complete through M8, signed lanes blocked (see the PRD)
+- **Status:** In progress; CI and documentation scope complete through M9, signed lanes blocked (see the PRD)
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **PRD:** [prds/1-secure-application-foundation.md](../prds/1-secure-application-foundation.md)
 - **Scope:** Canonical app and helper build, stable profile envelope, versioned persistence, Keychain lifecycle, authenticated and bounded XPC, profile-scoped helper leases, test-only fake engine, independent runtime state.
