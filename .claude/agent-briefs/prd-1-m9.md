@@ -108,3 +108,28 @@ Units (frozen):
 - **Lead** — `prds/**`, `docs/prd-plan.md`, this brief, merges.
 
 not a crossing: documenter-docs's "waiting for paste" idle notice predated its absorption of the GO (0c03481); it had already committed 28f4007; the re-send at bb9b2d1 was redundant (EARLY, not stale).
+
+### A3 (2026-09-25) — unit D review round 1 worklist (docs at `28f4007`/`9caacb4`)
+
+Sources: reviewer-m9 (R), auditor-m9 (A), fact-checker-m9 (F), all read at `28f4007`. Items name the author's finding; re-derive each fact from code at your working SHA. Lead's read is labelled.
+
+Blocking:
+- D1 CI checklist completeness. R-B1: "CONTRIBUTING.md 'Quality gate' table, searched at 28f4007: 'Profile endpoint' 0 hits, 'Keychain query' 0, 'XPC envelope' 0, 'Helper lease ID' 0". Every PRD "Required in CI" bullet (PRD "Validation strategy / Required in CI") must appear against the command that runs it; the `swift test` row carries the four missing bullets and the ledger sentinel rows.
+- D2 Mapping precision (same table). A-2 / F-N1 / R-N4: `check-noncopyable-secrets.sh` maps to ledger row "Move-only wrappers: constant `redactedSummary`, no diagnostic conformance", not the sentinel-scan bullet (sentinels run in `swift test`). F-B7 / R-N4: `verify-integration-build-settings.sh` checks signing settings, empty entitlement files, compilation conditions per configuration, and no LLDB in the signed scheme; it "never parses or substitutes a requirement string"; requirement grammar and substitution are `swift test`, the negative requirement control is `test-bundle-verifier.sh`.
+- D3 Deletion order, `docs/usage.md`. R-B2 / A-1 / F-B5: "the profile leaves the catalog first and becomes a pending-deletion tombstone; cleanup runs after" (`ProfileStore.swift:242-257`, `RuntimeCoordinator.swift:156-188`). Auditor's security point: saved credentials can outlive the listed profile until the pending deletion finishes; say so.
+- D4 Manual UX intro, `docs/signed-verification.md`. R-B3 / F-B4: the "Row 1 through the lease half of row 4" range includes row 3; row 3 and the credential half of 4 are automated-only in every lane (no engine), not waiting on a blocked lane; row 5 needs Release, which is not blocked. List rows explicitly.
+- D5 `Configurations/README.md` says the signed-verification page holds current pass/blocked status; the page says it does not (R-B4). Ledger is the single source (A2 U4). Also R-N3: README and `docs/installation.md` "see Signing configurations … for current availability" now point at a page that states no availability; repoint to the ledger or signed-verification.
+- D6 `docs/architecture.md` "The profile editor and credential prompts already implement the opt-in remember controls": the editor half is false (`ProfileEditorView.swift:13-57`; the only `Toggle("Remember")` is in `ProfileDetailView.swift`). R-B5 / F-B6.
+- D7 Documented limitations (A1 G3 undelivered, R-B6): a second app instance is not prevented; removing a retained damaged-file copy works only in the same session (PRD M7 defaults row); plus the ledger "Recorded residuals" that affect users. `docs/usage.md` states the retained-copy removal without its limit.
+- D8 Row 1 procedure. F-B1: "`ProfileDraft.swift:107` runs the duplicate check only `if rowsValid`"; a new row defaults to host "" port "443" (`ProfileDraft.swift:10`). Split into two steps: invalid fields first, then two valid identical rows for the duplicate error.
+- D9 Row 4 UUID case. F-B2: `canonicalUUID` (`ProfileStore.swift:598-603`) accepts lowercase only; `uuidgen` emits uppercase; an uppercase ID lands in "Cleanup records are damaged". With lowercase the row passes as written. Use `uuidgen | tr A-F a-f`.
+- D10 Row 3 mechanism. F-B3 / R-N1: an ad hoc binary's Data Protection read got `-25300` (not found), not a fail-closed status; delete got `-34018`. The only valid reason is "no shipped engine declares a slot" (`AppComposition.swift:39`). Drop the "unsigned binary … fail closed" clause.
+- D11 Row 5 control. A (below-bar, promoted by lead because it names a mechanism) and R-N2: `FakeEngineAdapter` and `InMemoryCredentialBackend` cannot appear in ANY app build, so the check "also passes on the Development build". The discriminating type is `InProcessTransport` (present in Development, absent in Release per F-V7). Use per-slice `strings -a -arch arm64|x86_64` with a positive control (`SystemKeychainBackend` present) and assert `InProcessTransport` absent.
+
+Non-blocking (fix unless you disagree, say which):
+- R-N5 CHANGELOG "Added" lines for credential UI and helper actions: qualify that no current build reaches them.
+- R-N6 `CONTRIBUTING.md` "Development setup": tested-on toolchain and private-clone note (G8) appear only in `docs/installation.md`; link or state once.
+- R-N7 README repeats "no engine / app builds the stack" within 25 lines; CONTRIBUTING setup repeats table commands.
+- R nit / F-N3: fixture item 4 drops "retry behavior".
+- F-N2 `docs/usage.md`: engine is chosen at creation only (`ProfileEditorView.swift:22` `.disabled(editor.mode != .create)`).
+- F-N4 stale "unit C SHA" TODO comments in `CHANGELOG.md`/`CONTRIBUTING.md` if any survive `9caacb4`.
