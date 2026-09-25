@@ -131,19 +131,19 @@ struct StatusBanners: View {
 struct HelperBanner: View {
     let model: AppModel
     @State private var explainingInstall = false
+    @State private var confirmingRemoval = false
+    @State private var confirmingRemoveAnyway = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: model.helperStatus.summary)
+            if case .notInstalled = model.helperStatus, !model.profilesWithLeaseRecords.isEmpty {
+                Text("Helper lease records remain for some profiles. Their cleanup finishes when the helper is reinstalled.")
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 ForEach(model.helperStatus.actions, id: \.title) { action in
-                    Button(action.title) {
-                        if action == .installHelper {
-                            explainingInstall = true
-                        } else {
-                            Task { await model.performHelperAction(action) }
-                        }
-                    }
+                    Button(action.title) { choose(action) }
                 }
             }
             if let message = model.helperMessage {
@@ -156,6 +156,37 @@ struct HelperBanner: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Connecting needs a helper that runs with administrator privileges to manage network resources for each profile. macOS asks you to approve it in System Settings.")
+        }
+        .confirmationDialog("Remove the privileged helper?", isPresented: $confirmingRemoval) {
+            Button("Remove Helper", role: .destructive) { Task { await model.performHelperAction(.removeHelper) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The helper stops accepting new leases, cleans up every helper lease, and is then removed. Connecting stops working until it is installed again.")
+        }
+        .confirmationDialog("Remove the helper anyway?", isPresented: $confirmingRemoveAnyway) {
+            Button("Remove Anyway", role: .destructive) { Task { await model.performHelperAction(.removeAnyway) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(verbatim: UIText.removeAnywayWarning(model.helperRemovalIncompleteNames()))
+        }
+    }
+
+    private func choose(_ action: HelperAction) {
+        switch action {
+        case .installHelper:
+            explainingInstall = true
+        case .removeHelper:
+            // Refuse before confirming; the model checks again when it runs.
+            let blocking = model.profilesBlockingHelperRemoval()
+            if blocking.isEmpty {
+                confirmingRemoval = true
+            } else {
+                model.helperMessage = .helperRemovalBlocked(profiles: blocking)
+            }
+        case .removeAnyway:
+            confirmingRemoveAnyway = true
+        case .openSystemSettings, .checkAgain, .resumeHelper, .retryRemoval:
+            Task { await model.performHelperAction(action) }
         }
     }
 }

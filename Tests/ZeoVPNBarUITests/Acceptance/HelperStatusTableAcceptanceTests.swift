@@ -36,7 +36,13 @@ struct HelperStatusTableAcceptanceTests {
 
     static func oracleActions(_ status: HelperStatus) -> [HelperAction] {
         switch status {
-        case .notIncludedInThisBuild, .missingFromApp, .paused, .ready: return []
+        case .notIncludedInThisBuild, .missingFromApp, .removing: return []
+        case .ready: return [.removeHelper]
+        case .paused: return [.resumeHelper, .removeHelper]
+        case .removalIncomplete: return [.retryRemoval, .removeAnyway]
+        case .removalNeedsAttention(.retryLimitReached), .removalNeedsAttention(.permanentCleanupFailure),
+             .removalNeedsAttention(.manualRecovery):
+            return [.resumeHelper, .checkAgain]
         case .notInstalled: return [.installHelper]
         case .approvalRequired, .incompatible: return [.openSystemSettings]
         case .unreachableOrUntrusted: return [.openSystemSettings, .checkAgain]

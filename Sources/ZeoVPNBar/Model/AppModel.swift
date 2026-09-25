@@ -99,6 +99,9 @@ final class AppModel {
 
     var helperStatus: HelperStatus = .unavailable
     var helperMessage: UIMessage?
+    /// The removal phase laid over every helper status read. An incomplete
+    /// removal carries the profile IDs whose lease records remain.
+    var helperRemovalPhase: HelperRemovalPhase?
 
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies

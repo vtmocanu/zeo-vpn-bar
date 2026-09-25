@@ -14,6 +14,44 @@ struct RuntimeDependencies: Sendable {
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
     let observer: RuntimeStateObserver?
+    var removalGate = HelperRemovalGate()
+    /// Test seam: awaited before each per-profile query of a removal's scan.
+    var beforeRemovalScanQuery: (@Sendable (ProfileID) async -> Void)?
+}
+
+/// Proof of which removal closed the gate; only that removal can reopen it.
+public struct HelperRemovalToken: Equatable, Sendable {
+    fileprivate let id = UUID()
+}
+
+/// App-wide gate that refuses new attempts while the helper is being removed.
+/// Every profile runtime reads it at its connect guard, in the same actor job
+/// that makes the attempt current, so a runtime queried after `close()` either
+/// refused the connect or already reports the attempt.
+final class HelperRemovalGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var owner: HelperRemovalToken?
+
+    var isClosed: Bool { lock.withLock { owner != nil } }
+
+    /// Closes the gate for a new removal, which becomes its only owner, or
+    /// returns nil when another removal already owns it.
+    func close() -> HelperRemovalToken? {
+        lock.withLock {
+            guard owner == nil else { return nil }
+            let token = HelperRemovalToken()
+            owner = token
+            return token
+        }
+    }
+
+    /// Reopens the gate only if `token` still owns it, so an earlier removal's
+    /// end cannot reopen it inside a later removal.
+    func open(_ token: HelperRemovalToken) {
+        lock.withLock {
+            if owner == token { owner = nil }
+        }
+    }
 }
 
 /// One profile's independent lifecycle, keyed by ``VPNCore/ProfileID``.
@@ -123,6 +161,13 @@ actor ProfileRuntime {
     private var profileStore: ProfileStore { dependencies.profileStore }
     private var helper: any HelperLeaseService { dependencies.helper }
 
+    /// Whether the state names an attempt (connecting through disconnecting).
+    /// `connect` publishes the attempt's state in the same actor job that makes
+    /// it current.
+    var hasAttempt: Bool {
+        state.attemptID != nil
+    }
+
     var isIdle: Bool {
         current == nil && !tearingDown && !deleting && activeOperations.isEmpty
     }
@@ -135,6 +180,7 @@ actor ProfileRuntime {
         promptingFor prompting: Set<CredentialSlotID>
     ) async throws -> AttemptID {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
+        guard !dependencies.removalGate.isClosed else { throw RuntimeError.helperRemovalInProgress }
         guard current == nil, !tearingDown else { throw RuntimeError.attemptInProgress }
         switch state {
         case .disconnected, .failed:

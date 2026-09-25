@@ -16,6 +16,8 @@ struct AppDependencies: Sendable {
     let adapters: EngineAdapterRegistry
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
+    /// Helper removal and resume. Not included unless the live helper lane is.
+    var helperRemoval: any HelperRemovalSource = HelperRemovalNotIncluded()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -36,7 +38,8 @@ enum AppComposition {
             helperStatusSource: statusSource(client: client),
             adapters: .none,
             clock: ContinuousClock(),
-            timeouts: .default
+            timeouts: .default,
+            helperRemoval: removalSource(client: client)
         )
     }
 
@@ -45,6 +48,15 @@ enum AppComposition {
         return LazyLiveTransport()
         #else
         return UnavailableHelperTransport()
+        #endif
+    }
+
+    private static func removalSource(client: PrivilegedHelperClient?) -> any HelperRemovalSource {
+        #if ZEOVPN_LIVE_XPC
+        guard let client else { return HelperRemovalNotIncluded() }
+        return HelperRemoval.live(client: client)
+        #else
+        return HelperRemovalNotIncluded()
         #endif
     }
 

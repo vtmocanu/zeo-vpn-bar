@@ -1,4 +1,5 @@
 import CredentialStore
+import CredentialStoreTestSupport
 import Foundation
 import Testing
 import VPNCore

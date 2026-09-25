@@ -1,7 +1,8 @@
+import CredentialStore
 import Foundation
 import VPNCore
 
-/// A deterministic, in-memory ``CredentialBackend`` for tests and development.
+/// A deterministic, in-memory ``CredentialStore/CredentialBackend`` for tests.
 ///
 /// It never touches the real Keychain, so it is safe to run headless in CI where
 /// the real Keychain prompts or hangs (PRD Risks: "Keychain integration prompts
@@ -11,8 +12,9 @@ import VPNCore
 /// and persistence-warning recovery.
 ///
 /// This is a test double. It holds secret bytes in the clear so tests can assert,
-/// as a positive control, that a real leak would be detected. Never use it in a
-/// production build.
+/// as a positive control, that a real leak would be detected. It lives in the
+/// test-only `CredentialStoreTestSupport` target, which no product or app target
+/// depends on, so it never ships.
 public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Sendable {
     /// One recorded backend call. Accounts and profile IDs are non-secret
     /// identifiers (UUIDs and slot IDs), never credential material.
@@ -29,15 +31,16 @@ public final class InMemoryCredentialBackend: CredentialBackend, @unchecked Send
     private var storage: [CredentialItemKey: [UInt8]] = [:]
     private var log: [Operation] = []
 
-    /// When true, ``copy(_:)`` throws ``CredentialStoreError/interactionNotAllowed``
-    /// to simulate a locked Keychain. Existence checks are unaffected, matching a
+    /// When true, ``copy(_:)`` throws
+    /// ``CredentialStore/CredentialStoreError/interactionNotAllowed`` to simulate a
+    /// locked Keychain. Existence checks are unaffected, matching a
     /// data-less query that does not require unlock.
     private var readLocked = false
     /// When set, ``add(_:secret:)`` and ``update(_:secret:)`` throw
-    /// ``CredentialStoreError/keychainFailure(status:)`` with this status.
+    /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var writeFailure: Int32?
     /// When set, ``delete(_:)`` and ``deleteAll(forProfile:)`` throw
-    /// ``CredentialStoreError/keychainFailure(status:)`` with this status.
+    /// ``CredentialStore/CredentialStoreError/keychainFailure(status:)`` with this status.
     private var deleteFailure: Int32?
 
     public init() {}

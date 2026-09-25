@@ -24,8 +24,8 @@ struct HelperStatusTests {
             (Self.resolve(.enabled, .malformedResponse), [.checkAgain]),
             (Self.resolve(.enabled, .requestIDMismatch), [.checkAgain]),
             (Self.resolve(.unknown), [.checkAgain]),
-            (Self.resolve(.enabled, .healthy(mode: .quiescing, activeLeaseCount: 2)), []),
-            (Self.resolve(.enabled, .healthy(mode: .active, activeLeaseCount: 3)), []),
+            (Self.resolve(.enabled, .healthy(mode: .quiescing, activeLeaseCount: 2)), [.resumeHelper, .removeHelper]),
+            (Self.resolve(.enabled, .healthy(mode: .active, activeLeaseCount: 3)), [.removeHelper]),
         ]
         let expected: [HelperStatus] = [
             .notIncludedInThisBuild, .notInstalled, .approvalRequired, .missingFromApp, .unreachableOrUntrusted,
@@ -56,7 +56,9 @@ struct HelperStatusTests {
     func onlyReadyAllows() {
         let all: [HelperStatus] = [
             .notIncludedInThisBuild, .notInstalled, .approvalRequired, .missingFromApp, .unreachableOrUntrusted,
-            .incompatible, .unavailable, .paused, .ready(activeLeaseCount: 0),
+            .incompatible, .unavailable, .paused, .ready(activeLeaseCount: 0), .removing,
+            .removalIncomplete(profiles: []), .removalNeedsAttention(.retryLimitReached),
+            .removalNeedsAttention(.permanentCleanupFailure), .removalNeedsAttention(.manualRecovery),
         ]
         #expect(all.filter(\.allowsPrivilegedActions) == [.ready(activeLeaseCount: 0)])
     }

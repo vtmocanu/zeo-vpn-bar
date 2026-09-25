@@ -119,18 +119,13 @@ struct LeaseCleanupSection: View {
     let state: ProfileRuntimeState
 
     var body: some View {
-        if let summary = model.leaseReleaseCleanup(profileID) {
+        if let lines = model.leaseCleanupLines(profileID, state: state) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("The helper lease of the last connection was not released.")
-                ForEach(Array(summary.failures.enumerated()), id: \.offset) { _, failure in
-                    Text(verbatim: UIText.cleanupFailure(failure))
+                Text(verbatim: lines.headline)
+                ForEach(Array(lines.details.enumerated()), id: \.offset) { _, detail in
+                    Text(verbatim: detail)
                         .foregroundStyle(.secondary)
                 }
-                Button("Retry Cleanup") { Task { await model.retryCleanup(profileID) } }
-            }
-        } else if model.profilesWithLeaseRecords.contains(profileID), state.attemptID == nil {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Helper lease records for this profile are outstanding.")
                 Button("Retry Cleanup") { Task { await model.retryCleanup(profileID) } }
             }
         }

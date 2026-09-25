@@ -37,6 +37,10 @@ let package = Package(
             dependencies: ["VPNCore"]
         ),
         .target(
+            name: "CredentialStoreTestSupport",
+            dependencies: ["VPNCore", "CredentialStore"]
+        ),
+        .target(
             name: "HelperClient",
             dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"]
         ),
@@ -72,7 +76,7 @@ let package = Package(
         ),
         .testTarget(
             name: "CredentialStoreTests",
-            dependencies: ["CredentialStore"]
+            dependencies: ["CredentialStore", "CredentialStoreTestSupport"]
         ),
         .testTarget(
             name: "HelperClientTests",
@@ -84,11 +88,15 @@ let package = Package(
         ),
         .testTarget(
             name: "VPNRuntimeTests",
-            dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "HelperClient", "PrivilegedIPC"]
+            dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "PrivilegedIPC"]
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "VPNRuntime"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime"]
+        ),
+        .testTarget(
+            name: "IntegrationTests",
+            dependencies: ["HelperClient", "ZeoVPNHelperCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore"]
         ),
     ]
 )

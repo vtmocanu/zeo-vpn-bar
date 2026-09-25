@@ -1,0 +1,147 @@
+import Darwin
+import Foundation
+import HelperClient
+import PrivilegedIPC
+import PrivilegedIPCCodec
+@testable import ZeoVPNHelperCore
+
+/// Capability bytes an integration test can recognize: call `n` fills every
+/// byte with `seed + n`, so each lease gets a distinct, known capability.
+final class SentinelRandomSource: CapabilityRandomSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let seed: UInt8
+    private var calls = 0
+
+    init(seed: UInt8 = 0xA0) {
+        self.seed = seed
+    }
+
+    /// The capability the `n`th fill (from 0) produced.
+    func capability(_ n: Int) -> [UInt8] {
+        [UInt8](repeating: seed &+ UInt8(truncatingIfNeeded: n), count: LeaseCapability.byteCount)
+    }
+
+    var fillCount: Int { lock.withLock { calls } }
+
+    func fill(_ buffer: UnsafeMutableRawBufferPointer) -> Bool {
+        lock.withLock {
+            let value = seed &+ UInt8(truncatingIfNeeded: calls)
+            calls += 1
+            for index in buffer.indices { buffer[index] = value }
+            return true
+        }
+    }
+}
+
+/// Every frame the client exchanged with the helper, in order.
+final class WireLog: @unchecked Sendable {
+    struct Exchange {
+        let operation: PrivilegedIPCOperation?
+        let request: Data
+        let response: Data?
+    }
+
+    private let lock = NSLock()
+    private var entries: [Exchange] = []
+
+    var exchanges: [Exchange] { lock.withLock { entries } }
+
+    func record(_ request: Data, _ response: Data?) {
+        var operation: PrivilegedIPCOperation?
+        if case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request),
+           case .known(let known) = frame.operation {
+            operation = known
+        }
+        lock.withLock { entries.append(Exchange(operation: operation, request: request, response: response)) }
+    }
+}
+
+/// A real `LeaseCoordinator` rooted in a private temporary directory, owned by
+/// the current (non-root) user, and served by the production router.
+///
+/// The base path is resolved with `realpath` because the system temporary
+/// directory sits behind a symlink, which the lease store's no-follow opens
+/// reject.
+final class HelperSandbox: @unchecked Sendable {
+    let base: String
+    let root: String
+    let random: SentinelRandomSource
+    let wire = WireLog()
+    private let lock = NSLock()
+    private var currentCoordinator: LeaseCoordinator
+    private var currentRouter: HelperRequestRouter
+    private var down = false
+
+    init(random: SentinelRandomSource = SentinelRandomSource()) throws {
+        let temporary = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zeo-integration-\(UUID().uuidString.lowercased())")
+        try FileManager.default.createDirectory(
+            at: temporary,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
+        guard let resolved = realpath(temporary.path, nil) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        base = String(cString: resolved)
+        free(resolved)
+        root = base + "/store"
+        self.random = random
+        currentCoordinator = Self.makeCoordinator(root: root, random: random)
+        currentRouter = HelperServiceFactory.makeRouter(sharing: currentCoordinator)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(atPath: base)
+    }
+
+    var coordinator: LeaseCoordinator { lock.withLock { currentCoordinator } }
+    var router: HelperRequestRouter { lock.withLock { currentRouter } }
+
+    /// While true, every client transport call fails before reaching the
+    /// router, as an unreachable helper would.
+    var isTransportDown: Bool {
+        get { lock.withLock { down } }
+        set { lock.withLock { down = newValue } }
+    }
+
+    private static func makeCoordinator(root: String, random: CapabilityRandomSource) -> LeaseCoordinator {
+        LeaseCoordinator(
+            root: root,
+            expectedOwnerUID: getuid(),
+            random: random,
+            fileSystem: POSIXLeaseFileSystem()
+        )
+    }
+
+    /// Simulates a helper restart: a fresh coordinator and router over the same
+    /// root, as the daemon builds them at launch. The new router has not
+    /// negotiated with any client.
+    func restart() {
+        let coordinator = Self.makeCoordinator(root: root, random: random)
+        let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+        lock.withLock {
+            currentCoordinator = coordinator
+            currentRouter = router
+        }
+    }
+
+    /// A client whose transport hands each request to the current router and
+    /// records the exchange.
+    func client(supportedProtocolVersions: [UInt16] = PrivilegedIPCWireContract.supportedProtocolVersions) throws -> PrivilegedHelperClient {
+        try PrivilegedHelperClient(
+            transport: InProcessTransport { [self] request in
+                if isTransportDown {
+                    return (nil, NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED)))
+                }
+                let (response, error) = router.handle(request)
+                wire.record(request, response)
+                return (response, error)
+            },
+            supportedProtocolVersions: supportedProtocolVersions
+        )
+    }
+
+    /// The helper's own view of its leases.
+    var health: HealthResult { coordinator.currentHealth() }
+}

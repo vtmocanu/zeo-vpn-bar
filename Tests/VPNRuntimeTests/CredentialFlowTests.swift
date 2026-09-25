@@ -107,7 +107,9 @@ func rejectionEndsTheAttemptAndTheNextAttemptsReplacementCommitsOnItsOwnSuccess(
 
     let first = try await h.coordinator.connect(profileID: a.id)
     try #require(h.adapter.session(for: first)).emit(.authenticationRejected)
-    #expect(await h.awaitState(a.id) { $0 == .failed(.authenticationRejected) })
+    // The next connect is only valid once this attempt has fully ended, so
+    // wait for it without a wall-clock budget (see `settle`).
+    try await settle(h, a.id) { $0 == .failed(.authenticationRejected) }
     // Rejection never deletes or overwrites the saved item.
     #expect(!h.writeOperations().contains { if case .delete = $0 { return true } else { return false } })
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
@@ -126,8 +128,28 @@ func rejectionEndsTheAttemptAndTheNextAttemptsReplacementCommitsOnItsOwnSuccess(
     #expect(try await h.savedValueEquals(RuntimeFixtures.secretA, profileID: a.id, slot: login))
     session.emit(.authenticated)
     session.emit(.connected)
-    #expect(await h.awaitState(a.id) { $0 == .connected(second) })
+    try await settle(h, a.id) { $0 == .connected(second) }
     #expect(try await h.savedValueEquals(RuntimeFixtures.replacementA, profileID: a.id, slot: login))
+}
+
+/// Waits until the profile's state matches, however long the scheduler takes.
+///
+/// `awaitState` gives up after five seconds of wall-clock time. Under a full
+/// parallel run, synchronous file I/O in other tests can hold every
+/// cooperative thread for longer than that (a gate run showed unrelated
+/// trivial tests taking over eight seconds), so the wait timed out while the
+/// attempt was still ending, and the test's next connect then met the
+/// attempt that was still tearing down (`attemptInProgress`). The runtime
+/// was right to refuse it. This wait has no deadline of its own: the test's
+/// time limit cancels it, which ends the sleep and fails the test.
+private func settle(
+    _ h: RuntimeHarness,
+    _ id: ProfileID,
+    _ match: @escaping @Sendable (ProfileRuntimeState) -> Bool
+) async throws {
+    while !match(await h.coordinator.state(of: id)) {
+        try await Task.sleep(for: .milliseconds(2))
+    }
 }
 
 @Test(.timeLimit(.minutes(1)))

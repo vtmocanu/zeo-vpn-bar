@@ -7,8 +7,8 @@ import VPNCore
 /// The store owns Keychain access on behalf of the unprivileged app and models the
 /// credential state machine explicitly (PRD "Credential lifecycle"). It is an
 /// actor so every transition is serialized, and it holds a ``CredentialBackend``
-/// so tests drive the same logic against ``InMemoryCredentialBackend`` instead of
-/// the real Keychain.
+/// so tests drive the same logic against `InMemoryCredentialBackend` (in the
+/// test-only `CredentialStoreTestSupport` target) instead of the real Keychain.
 ///
 /// Design invariants enforced here:
 ///
@@ -43,7 +43,8 @@ public actor CredentialStore {
     private var deletionPending: Set<CredentialItemKey> = []
 
     /// Creates a store over an explicit backend. Tests inject
-    /// ``InMemoryCredentialBackend``.
+    /// `InMemoryCredentialBackend` from the test-only `CredentialStoreTestSupport`
+    /// target.
     public init(backend: CredentialBackend) {
         self.backend = backend
     }

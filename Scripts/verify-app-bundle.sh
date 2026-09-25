@@ -83,6 +83,38 @@ require_universal() {
     [[ " $archs " == *' x86_64 '* ]] || fail "$binary is missing x86_64"
 }
 
+# Fails when `absent` appears in any architecture slice of `binary`, or when a
+# `present` control string is missing from one. `strings -a` reads every
+# section, so it still sees Swift type metadata names after symbols are
+# stripped; the controls prove the scan reads the slice it claims to.
+require_slice_strings() {
+    local binary="$1"
+    local absent="$2"
+    shift 2
+    local slices
+    local arch
+    local slice
+    local text
+    local control
+    slices="$(mktemp -d "${TMPDIR:-/tmp}/zeo-slices.XXXXXX")"
+    for arch in $(lipo -archs "$binary"); do
+        slice="$slices/$arch"
+        lipo -thin "$arch" "$binary" -output "$slice"
+        text="$(strings -a "$slice")"
+        for control in "$@"; do
+            if ! grep -F -- "$control" <<<"$text" >/dev/null; then
+                rm -rf "$slices"
+                fail "$arch slice of $binary lacks positive control $control"
+            fi
+        done
+        if grep -F -- "$absent" <<<"$text" >/dev/null; then
+            rm -rf "$slices"
+            fail "$arch slice of $binary contains $absent"
+        fi
+    done
+    rm -rf "$slices"
+}
+
 require_unsigned_or_adhoc() {
     local binary="$1"
     local details
@@ -116,6 +148,9 @@ if plist_value Program "$daemon_plist" >/dev/null; then
 fi
 if plist_value ProgramArguments "$daemon_plist" >/dev/null; then
     fail 'ProgramArguments is present'
+fi
+if plist_value EnvironmentVariables "$daemon_plist" >/dev/null; then
+    fail 'launch daemon plist sets EnvironmentVariables'
 fi
 if plist_value SMPrivilegedExecutables "$app_info" >/dev/null; then
     fail 'legacy SMJobBless authorization keys are present'
@@ -157,5 +192,10 @@ if [[ "$signature_mode" == 'unsigned' ]] \
     && otool -L "$app_executable" "$helper" | grep -F 'ServiceManagement.framework' >/dev/null; then
     fail 'unsigned products link live daemon registration APIs'
 fi
+
+# The in-memory Keychain double lives in a test-only target; neither product
+# may carry it.
+require_slice_strings "$app_executable" InMemoryCredentialBackend SystemKeychainBackend PrivilegedHelperClient
+require_slice_strings "$helper" InMemoryCredentialBackend LeaseCoordinator
 
 printf '%s\n' 'Bundle verification passed.'

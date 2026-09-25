@@ -28,6 +28,54 @@ jobs:
       - name: Check public content
         run: Scripts/check-public-content.sh
 
+  move-only-secrets:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check move-only secret wrappers
+        run: Scripts/check-noncopyable-secrets.sh
+
+  # Needs Scripts/forged-removal-fixtures/: it fails with no forge fixture or
+  # no positive control.
+  forged-removal-evidence:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the internal unregister and live seam are unreachable from another module
+        run: Scripts/check-forged-removal-evidence.sh
+
+  live-xpc-build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build modules and tests with the live XPC lane compiled in
+        run: swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC
+
+  thread-sanitizer:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
+      # A red run without one is the known 5-second wait-budget flake under host load.
+      - name: Run unit tests under Thread Sanitizer
+        run: swift test --sanitize=thread
+
   xcode-bundle:
     runs-on: macos-latest
     timeout-minutes: 20

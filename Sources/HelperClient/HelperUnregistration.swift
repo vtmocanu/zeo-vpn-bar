@@ -1,5 +1,7 @@
 import Foundation
 import PrivilegedIPC
+// Unsigned products stay free of ServiceManagement only because the linker
+// drops this unreferenced autolinked framework; verify-app-bundle.sh checks it.
 import ServiceManagement
 
 /// Refusal to unregister the helper service.

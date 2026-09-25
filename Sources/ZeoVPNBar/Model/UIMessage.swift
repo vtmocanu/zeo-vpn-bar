@@ -1,4 +1,6 @@
 import CredentialStore
+import HelperClient
+import PrivilegedIPC
 import ProfileStore
 import VPNCore
 import VPNRuntime
@@ -10,6 +12,16 @@ enum UIMessage: Equatable, Sendable {
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
     case helperRegistrationFailed
+    /// Removal is refused while these profiles (sanitized names) have an
+    /// attempt under way.
+    case helperRemovalBlocked(profiles: [String])
+    case helperRemovalBusy
+    case helperRemovalCleanupFailed(failedLeases: Int, attemptsRemaining: Int)
+    case helperRemovalRefused(PrivilegedIPCErrorCode, attemptsRemaining: Int)
+    case helperRemovalNotConfirmed
+    case helperRemovalServiceFailed
+    case helperResumeRefused(PrivilegedIPCErrorCode)
+    case helperUnreachable(HelperRemovalTransportFailure)
     /// A secret was submitted for a prompt that is no longer showing.
     case promptNoLongerActive
     case secretTooLong
@@ -23,6 +35,25 @@ enum UIMessage: Equatable, Sendable {
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
+        case .helperRemovalBlocked(let profiles):
+            return "Disconnect these profiles before removing the helper: " + profiles.joined(separator: ", ") + "."
+        case .helperRemovalBusy:
+            return "A helper removal or resume is already in progress."
+        case .helperRemovalCleanupFailed(let failed, let remaining):
+            let leases = failed == 1 ? "1 helper lease" : "\(failed) helper leases"
+            return "Cleanup of \(leases) failed, so the helper was not removed. It stays paused. "
+                + UIText.removalAttempts(remaining)
+        case .helperRemovalRefused(let code, let remaining):
+            return "The helper refused to start removal (" + UIText.helperError(code) + "). It was not removed. "
+                + UIText.removalAttempts(remaining)
+        case .helperRemovalNotConfirmed:
+            return "The helper did not confirm that its cleanup finished, so it was not removed. Choose Remove Helper to try again."
+        case .helperRemovalServiceFailed:
+            return "macOS did not remove the helper. It stays paused. Check its status in System Settings."
+        case .helperResumeRefused(let code):
+            return "The helper could not resume (" + UIText.helperError(code) + ")."
+        case .helperUnreachable(let failure):
+            return UIText.helperUnreachable(failure)
         case .promptNoLongerActive: return "That credential request has ended. Nothing was sent."
         case .secretTooLong: return "That entry is too long. Nothing was sent."
         case .connectUnavailable(let reason): return reason.text
@@ -79,6 +110,8 @@ enum UIText {
             return "The profile is being deleted."
         case .attemptInProgress:
             return "The profile is already connecting or disconnecting."
+        case .helperRemovalInProgress:
+            return "Connecting waits until the helper removal finishes."
         case .staleAttempt:
             return "That connection attempt has already ended."
         case .invalidPhase:
@@ -159,6 +192,44 @@ enum UIText {
         case .credential(let status): return "Credentials: " + keychain(status: status)
         case .helper(let code): return "Helper lease: " + cleanupCode(code)
         case .recordFailed: return "The cleanup result could not be recorded."
+        }
+    }
+
+    /// The Remove Anyway confirmation, naming the profiles whose lease
+    /// records stay (already sanitized).
+    static func removeAnywayWarning(_ profiles: [String]?) -> String {
+        guard let profiles else {
+            return "The app's helper lease records could not be read. The helper has already cleaned up its own leases; any remaining records finish cleaning up when the helper is reinstalled."
+        }
+        let named = profiles.isEmpty ? "some profiles" : profiles.joined(separator: ", ")
+        return "Helper lease records remain for " + named
+            + ". The helper has already cleaned up its own leases; these records finish cleaning up when the helper is reinstalled."
+    }
+
+    static func removalAttempts(_ remaining: Int) -> String {
+        remaining == 1 ? "1 more attempt before removal needs attention." : "\(remaining) more attempts before removal needs attention."
+    }
+
+    static func helperUnreachable(_ failure: HelperRemovalTransportFailure) -> String {
+        switch failure {
+        case .unavailable: return "The helper is unreachable or not trusted."
+        case .malformedResponse: return "The helper sent a malformed reply."
+        case .requestIDMismatch: return "The helper sent a mismatched reply."
+        }
+    }
+
+    static func helperError(_ code: PrivilegedIPCErrorCode) -> String {
+        switch code {
+        case .invalidRequest: return "invalid request"
+        case .noCommonProtocolVersion: return "no common protocol version"
+        case .protocolVersionMismatch: return "protocol version mismatch"
+        case .notNegotiated: return "not negotiated"
+        case .unknownOperation: return "unknown operation"
+        case .invalidArgument: return "invalid argument"
+        case .conflict: return "conflict"
+        case .notFound: return "not found"
+        case .quiescing: return "helper paused"
+        case .internalFailure: return "helper internal failure"
         }
     }
 

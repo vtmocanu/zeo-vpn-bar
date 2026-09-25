@@ -5,9 +5,10 @@ import VPNCore
 /// needs, abstracted so behaviour can be driven deterministically.
 ///
 /// The real implementation, ``SystemKeychainBackend``, maps each method directly
-/// to a single `SecItem*` call. The in-memory ``InMemoryCredentialBackend`` drives
-/// the same contract without touching the real Keychain, which is required because
-/// the real Keychain prompts or hangs under CI (PRD validation: "Keychain query
+/// to a single `SecItem*` call. The in-memory `InMemoryCredentialBackend`, in the
+/// test-only `CredentialStoreTestSupport` target, drives the same contract without
+/// touching the real Keychain, which is required because the real Keychain
+/// prompts or hangs under CI (PRD validation: "Keychain query
 /// and state-machine tests through a fake store"; Risks: "Keychain integration
 /// prompts or hangs CI").
 ///

@@ -21,6 +21,8 @@ public enum RuntimeError: Error, Equatable, Sendable {
     case profileDeletionInProgress
     /// The profile already has an active attempt or teardown.
     case attemptInProgress
+    /// The helper is being removed; no new attempt may start until it ends.
+    case helperRemovalInProgress
     /// The named attempt is not the profile's current attempt.
     case staleAttempt
     /// The request does not apply to the attempt's current phase.

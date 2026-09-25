@@ -320,12 +320,16 @@ forever.
 - bundle-verifier control: `Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app` (repo root; weakened embedded requirement fixture)
 - Integration settings: `Scripts/verify-integration-build-settings.sh` (repo root; validates both native targets with a fixture Team ID and no identity use)
 - signed-verifier control: `Scripts/test-signed-artifact-verifier.sh` (repo root; hostile top-level entitlement fixtures)
-- public-content scan: `Scripts/check-public-content.sh` (repo root; staged tracked content)
+- live-lane compile: `swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC` (repo root; CI job `live-xpc-build`; type check only, never run)
+- move-only secrets: `Scripts/check-noncopyable-secrets.sh` (repo root; CI job `move-only-secrets`; must-not-compile fixtures plus a cross-module symbol-graph denylist)
+- forged removal evidence: `Scripts/check-forged-removal-evidence.sh` (repo root; CI job `forged-removal-evidence`; builds with the live flag into `.build/live-xpc`)
+- thread sanitizer: `swift test --sanitize=thread` (repo root; CI job `thread-sanitizer`; about 2 min; a red run with a ThreadSanitizer report is a real race: fix it, never retry; a red run without one is the known 5 s wait-budget flake)
+- public-content scan: `Scripts/check-public-content.sh` (repo root; tracked content, including absolute home and scratch paths)
 - dead code: none (gap)
 - coverage: none (gap)
 - security scan: `gitleaks git --staged --no-banner --redact` (local only; not CI)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
-- live daemon integration: blocked until M4 transport exists and an appropriately signed and notarized app, administrator approval, and dedicated test account are available; never substitute ad hoc signing
+- live daemon integration: blocked until an appropriately signed and notarized app, administrator approval, and dedicated test account are available (the transport exists since M4); never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: none currently
 

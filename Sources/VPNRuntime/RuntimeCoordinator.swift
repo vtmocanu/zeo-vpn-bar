@@ -23,16 +23,23 @@ public actor RuntimeCoordinator {
         timeouts: RuntimeTimeouts = .default,
         observer: RuntimeStateObserver? = nil
     ) {
-        self.profileStore = profileStore
-        self.adapters = adapters
-        dependencies = RuntimeDependencies(
-            profileStore: profileStore,
-            credentialStore: credentialStore,
-            helper: helper,
-            clock: clock,
-            timeouts: timeouts,
-            observer: observer
+        self.init(
+            dependencies: RuntimeDependencies(
+                profileStore: profileStore,
+                credentialStore: credentialStore,
+                helper: helper,
+                clock: clock,
+                timeouts: timeouts,
+                observer: observer
+            ),
+            adapters: adapters
         )
+    }
+
+    init(dependencies: RuntimeDependencies, adapters: EngineAdapterRegistry) {
+        profileStore = dependencies.profileStore
+        self.adapters = adapters
+        self.dependencies = dependencies
     }
 
     // MARK: Queries
@@ -52,6 +59,37 @@ public actor RuntimeCoordinator {
     public func state(of profileID: ProfileID) async -> ProfileRuntimeState {
         guard let runtime = runtimes[profileID] else { return .disconnected }
         return await runtime.state
+    }
+
+    // MARK: Helper removal
+
+    /// Refuses every new attempt until ``endHelperRemoval(_:)`` with the
+    /// returned token, then reports the profiles that still have one. Once
+    /// this returns, no profile outside the list can gain an attempt: each
+    /// runtime checks the gate in the same actor job that makes an attempt
+    /// current. The caller must end the removal on every path.
+    ///
+    /// The gate has one owner: while another removal holds it, this returns
+    /// nil and changes nothing.
+    public func beginHelperRemoval() async -> (token: HelperRemovalToken, active: [ProfileID])? {
+        guard let token = dependencies.removalGate.close() else { return nil }
+        var active: [ProfileID] = []
+        for (id, runtime) in runtimes {
+            await dependencies.beforeRemovalScanQuery?(id)
+            if await runtime.hasAttempt { active.append(id) }
+        }
+        return (token, active)
+    }
+
+    /// Whether a removal holds the gate.
+    var helperRemovalGateClosed: Bool {
+        dependencies.removalGate.isClosed
+    }
+
+    /// Allows new attempts again, unless a later removal has closed the gate
+    /// since `token` was issued.
+    public func endHelperRemoval(_ token: HelperRemovalToken) {
+        dependencies.removalGate.open(token)
     }
 
     // MARK: Attempt lifecycle

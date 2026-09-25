@@ -3,9 +3,10 @@ import PrivilegedIPC
 
 /// Live XPC registration and transport for the signed, notarized app.
 ///
-/// This entire lane sits behind `ZEOVPN_LIVE_XPC`, which the SwiftPM build and
-/// unsigned builds never define, so it is compiled out of CI and the live daemon
-/// lane stays BLOCKED. Establishing it requires implemented M4 code (here), a
+/// This entire lane sits behind `ZEOVPN_LIVE_XPC`, which the default SwiftPM
+/// build and unsigned builds never define. CI compiles it only as a type check
+/// (the live-xpc-build job), never runs it, and the live daemon lane stays
+/// BLOCKED. Establishing it requires implemented M4 code (here), a
 /// signed and notarized app, administrator approval, and a dedicated test
 /// account. It is not exercised or claimed by the automated gate.
 #if ZEOVPN_LIVE_XPC
@@ -14,7 +15,9 @@ import ServiceManagement
 /// Registers the bundled launch daemon. Registration is subject to user
 /// approval; its state is observed through `SMAppService.status`.
 public enum HelperRegistration {
-    public static func service() -> SMAppService {
+    /// Private so no caller can reach the service, and its `unregister()`,
+    /// around the gate in `unregister(after:health:)`.
+    private static func service() -> SMAppService {
         SMAppService.daemon(plistName: "\(PeerCodeSigningRequirements.helperIdentifier).plist")
     }
 
@@ -28,8 +31,9 @@ public enum HelperRegistration {
     /// leases. The caller supplies both values, so this is a guard against
     /// misuse by the app, not a proof. If unregistering throws, the service
     /// status is read again and a service that is no longer registered counts
-    /// as success.
-    public static func unregister(after result: BeginUnregisterResult, health: HealthResult) throws {
+    /// as success. Internal: the only way in from outside this module is
+    /// `HelperRemoval.live(client:)`, which pairs it with the real client.
+    static func unregister(after result: BeginUnregisterResult, health: HealthResult) throws {
         try HelperUnregistration.requirePermission(result: result, health: health)
         let service = service()
         do {
