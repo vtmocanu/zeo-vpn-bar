@@ -6,17 +6,31 @@
 # - The default rules are passed explicitly with --config, so a .gitleaks.toml
 #   in the scanned tree cannot allowlist anything. gitleaks reads a
 #   .gitleaksignore at the root of the scanned tree whatever
-#   --gitleaks-ignore-path says, so either file there fails the scan.
+#   --gitleaks-ignore-path says, so either file there fails the scan, and
+#   --gitleaks-ignore-path points at an empty temporary directory so one in
+#   the caller's working directory is not read either.
+# - gitleaks normally skips any line carrying its inline allow marker (the
+#   word gitleaks, a colon, and the word allow). --ignore-gitleaks-allow turns
+#   that off, so the marker hides nothing.
+# - The gitleaks version must be exactly the CI pin, so local and CI runs
+#   apply the same rules.
 # - A shallow clone fails the scan, and gitleaks must report scanning at
 #   least as many commits as add text lines on any ref (gitleaks reads
 #   git log -p, so empty, binary-only, delete-only, and rename-only commits
 #   have nothing for it to count).
 # - First, the same invocation must find a fake key planted only in a merge
 #   resolution of a temporary repository whose tree carries an allow-all
-#   .gitleaks.toml, and count a commit only a non-HEAD branch reaches.
+#   .gitleaks.toml, find a second fake key on a line carrying the allow
+#   marker, and count a commit only a non-HEAD branch reaches.
+#
+# Run locally, it scans every local ref, including unpushed branches and
+# branches checked out in other worktrees, so it is stricter than CI, which
+# sees only the refs its checkout fetched.
 #
 # gitleaks comes from PATH: CI installs the pinned release binary, and
-# devbox.json pins the same version for contributors.
+# devbox.json pins the same version for contributors. Bumping the version
+# means changing gitleaks_version below, the workflow's GITLEAKS_VERSION and
+# GITLEAKS_SHA256, and devbox.json together.
 # Exit status: 0 clean, 1 leaks found or the scan could not be trusted.
 set -euo pipefail
 
@@ -34,9 +48,14 @@ fail() {
     exit 1
 }
 
+gitleaks_version=8.30.1
 command -v gitleaks >/dev/null 2>&1 || fail 'gitleaks is not on PATH'
+installed="$(gitleaks version)"
+[ "$installed" = "$gitleaks_version" ] \
+    || fail "gitleaks $installed is on PATH; this scan requires $gitleaks_version, the CI version"
 
 printf '[extend]\nuseDefault = true\n' >"$temp_dir/gitleaks.toml"
+mkdir "$temp_dir/no-ignore"
 # Distinct from gitleaks' own error exit (1), so a crash never reads as a find.
 leak_status=3
 
@@ -45,8 +64,10 @@ leak_status=3
 # $temp_dir/report.json.
 run_gitleaks() {
     scan_status=0
-    gitleaks git --no-banner --no-color --verbose --redact --log-opts='--all -m' \
-        --config "$temp_dir/gitleaks.toml" --exit-code "$leak_status" \
+    gitleaks git --no-banner --no-color --verbose --redact --ignore-gitleaks-allow \
+        --log-opts='--all -m' \
+        --config "$temp_dir/gitleaks.toml" --gitleaks-ignore-path "$temp_dir/no-ignore" \
+        --exit-code "$leak_status" \
         --report-format json --report-path "$temp_dir/report.json" \
         "$1" >"$temp_dir/gitleaks.log" 2>&1 || scan_status=$?
     scanned_commits="$(LC_ALL=C tr -d '\033' <"$temp_dir/gitleaks.log" \
@@ -59,6 +80,7 @@ text_commits() {
     git -C "$1" log --all -m --no-renames --format='commit %H' --numstat \
         | awk '$1 == "commit" { h = $2; next } $1 ~ /^[0-9]+$/ && $1 > 0 && !(h in seen) { seen[h] = 1; n++ } END { print n + 0 }'
 }
+
 
 # Control: a fake key that exists only in a merge resolution, under an
 # allow-all .gitleaks.toml.
@@ -88,6 +110,13 @@ merge_commit="$(cg rev-parse HEAD)"
 printf 'clean\n' >"$control/settings.txt"
 cg commit -q -a -m 'Control cleanup'
 cg branch -q -D side
+# A second key on a line carrying the allow marker, which must still count.
+printf 'token = "ghp_%s" # gitleaks%sallow\n' "$(od -An -N18 -tx1 /dev/urandom | tr -d ' \n')" ':' >"$control/annotated.txt"
+cg add -- annotated.txt
+cg commit -q -m 'Control annotated'
+annotated_commit="$(cg rev-parse HEAD)"
+cg rm -q -- annotated.txt
+cg commit -q -m 'Control annotated cleanup'
 # A commit HEAD cannot reach, so the commit count also proves --all.
 cg checkout -q -b parked
 printf 'parked\n' >"$control/parked.txt"
@@ -100,6 +129,8 @@ run_gitleaks "$control"
     || fail "control: gitleaks did not report the key planted in a merge resolution (exit $scan_status)"
 grep -q -F -e "$merge_commit" -- "$temp_dir/report.json" \
     || fail 'control: gitleaks did not attribute the planted key to the merge commit'
+grep -q -F -e "$annotated_commit" -- "$temp_dir/report.json" \
+    || fail 'control: gitleaks honored the inline allow marker'
 control_commits="$(text_commits "$control")"
 [ "${scanned_commits:-0}" -ge "$control_commits" ] \
     || fail "control: gitleaks scanned '${scanned_commits}' commits, $control_commits add text"
