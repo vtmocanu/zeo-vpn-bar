@@ -8,9 +8,10 @@
 # as a fixed string ignoring case. Surrounding whitespace is trimmed; blank
 # lines and lines starting with # are skipped. A missing, unreadable, or empty
 # list fails the check, and so does a list whose resolved location (symlinks
-# followed) is inside the scanned repository. A non-ASCII literal needs a
-# UTF-8 locale, because case folding outside ASCII depends on it; without one
-# the check fails rather than miss the literal's other-case forms.
+# followed) is inside the scanned repository or that has more than one hard
+# link. A non-ASCII literal needs a UTF-8 locale, because case folding
+# outside ASCII depends on it; without one the check fails rather than miss
+# the literal's other-case forms.
 #
 # Scanned: file contents and path names in every commit reachable from any ref
 # or HEAD, the index, commit messages, author and committer identities, ref
@@ -82,6 +83,12 @@ pattern_dir="$(cd "$(dirname "$resolved")" && pwd -P)"
 case "$pattern_dir/" in
     "$target_top"/*) fail "pattern file must live outside the scanned repository" ;;
 esac
+# A hard link has no single location, so a second name could sit inside the
+# repository while this one sits outside it. GNU stat first: BSD stat rejects
+# -c, while GNU stat accepts -f with a different meaning.
+links="$(stat -c %h "$resolved" 2>/dev/null || stat -f %l "$resolved")" \
+    || fail "cannot read the link count of the pattern file"
+[ "$links" -eq 1 ] || fail "pattern file has $links hard links; keep a single copy outside the repository"
 
 patterns=()
 while IFS= read -r line || [ -n "$line" ]; do
@@ -94,6 +101,8 @@ while IFS= read -r line || [ -n "$line" ]; do
     patterns+=("$line")
 done <"$pattern_file"
 [ "${#patterns[@]}" -gt 0 ] || fail "pattern file has no patterns: $pattern_file"
+all_patterns="$temp_dir/all-patterns"
+printf '%s\n' "${patterns[@]}" >"$all_patterns"
 
 is_ascii() {
     [ -z "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\177')" ]
@@ -124,6 +133,8 @@ committers="$temp_dir/committers"
 ref_names="$temp_dir/ref-names"
 ref_objects="$temp_dir/ref-objects"
 ref_types="$temp_dir/ref-types"
+tag_lines="$temp_dir/tag-lines"
+tag_line_objects="$temp_dir/tag-line-objects"
 index_paths="$temp_dir/index-paths"
 line_numbers="$temp_dir/line-numbers"
 
@@ -161,22 +172,18 @@ values_at() {
     awk 'NR == FNR { wanted[$1]; next } FNR in wanted' "$line_numbers" "$1"
 }
 
-contains() {
-    printf '%s\n' "$1" >"$temp_dir/probe"
-    search_file probe "$2" >/dev/null
-}
-
 # Sets shown_path to $1, withheld when it matches any pattern, with control
-# characters replaced so a crafted file name cannot forge report lines.
+# characters replaced so a crafted file name cannot forge report lines. One
+# git grep checks every pattern at once.
 show_path() {
-    local literal
-    for literal in "${patterns[@]}"; do
-        if contains "$1" "$literal"; then
-            shown_path='(path withheld)'
-            return
-        fi
-    done
-    shown_path="$(printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '?')"
+    local rc=0
+    printf '%s\n' "$1" >"$temp_dir/probe"
+    git -C "$temp_dir" -c color.ui=never grep --no-index -q -a -i -F -f "$all_patterns" -- probe </dev/null || rc=$?
+    case "$rc" in
+        0) shown_path='(path withheld)' ;;
+        1) shown_path="$(printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '?')" ;;
+        *) fail "git grep --no-index failed (exit $rc)" ;;
+    esac
 }
 
 # Sets blob_line_list to the comma-separated numbers of the lines in blob $1
@@ -214,6 +221,17 @@ prepare() {
     g for-each-ref --format='%(refname)' >"$ref_names" || fail "git for-each-ref failed"
     g for-each-ref --format='%(objectname)' >"$ref_objects" || fail "git for-each-ref failed"
     g for-each-ref --format='%(objecttype) %(objectname)' >"$ref_types" || fail "git for-each-ref failed"
+    # Every annotated tag's lines, each beside its tag object, so one search
+    # per pattern covers all tags.
+    : >"$tag_lines"
+    : >"$tag_line_objects"
+    local type object
+    while IFS=' ' read -r type object; do
+        [ "$type" = tag ] || continue
+        g cat-file tag "$object" >"$temp_dir/tag" || fail "git cat-file failed"
+        cat "$temp_dir/tag" >>"$tag_lines"
+        awk -v object="$object" '{ print object }' "$temp_dir/tag" >>"$tag_line_objects"
+    done <"$ref_types"
     g ls-files -z >"$temp_dir/index" || fail "git ls-files failed"
     tr '\0' '\n' <"$temp_dir/index" >"$index_paths"
 }
@@ -252,7 +270,7 @@ scan_trees() {
 }
 
 scan_pattern() {
-    local index="$1" literal="$2" rc=0 hit type object
+    local index="$1" literal="$2" rc=0 hit
 
     scan_trees "$index" "$literal"
 
@@ -271,14 +289,8 @@ scan_pattern() {
     match_file "$(basename "$ref_names")" "$literal"
     values_at "$ref_objects" | awk -v i="$index" '{ print "pattern " i ": ref " $0 }'
 
-    while IFS=' ' read -r type object; do
-        [ "$type" = tag ] || continue
-        g cat-file tag "$object" >"$temp_dir/tag" || fail "git cat-file failed"
-        match_file tag "$literal"
-        if [ -s "$line_numbers" ]; then
-            printf 'pattern %s: tag %s\n' "$index" "$object"
-        fi
-    done <"$ref_types"
+    match_file "$(basename "$tag_lines")" "$literal"
+    values_at "$tag_line_objects" | sort -u | awk -v i="$index" '{ print "pattern " i ": tag " $0 }'
 
     g grep --cached -l -z -i -F -e "$literal" -- >"$temp_dir/grep-hits" 2>/dev/null || rc=$?
     [ "$rc" -le 1 ] || fail "git grep --cached failed (exit $rc) for pattern $index"

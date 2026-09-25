@@ -3,10 +3,10 @@
 # literal written to a temporary pattern file; no real pattern list is read.
 #
 # Covers: a missing, empty, comment-only, unreadable, or in-repository pattern
-# file fails closed, including one reached through a symlink; a non-ASCII
-# pattern without a UTF-8 locale fails closed; a clean repository passes;
-# literals planted in a committed-then-deleted file, a commit message, a
-# message on a branch HEAD cannot reach, an author identity, a committer
+# file fails closed, including one reached through a symlink or a hard link;
+# a non-ASCII pattern without a UTF-8 locale fails closed; a clean repository
+# passes; literals planted in a committed-then-deleted file, a commit message,
+# a message on a branch HEAD cannot reach, an author identity, a committer
 # identity, a merge resolution, a file whose name holds control characters,
 # and a non-ASCII literal in its other case are each found at the right SHA,
 # including with one commit per git grep batch; the output never contains a
@@ -132,6 +132,11 @@ ln -s ../clean/patterns.txt "$temp_dir/links/inner.txt"
 ln -s links/inner.txt "$temp_dir/outer.txt"
 expect_closed 'symlinked pattern file inside the repository' 'outside the scanned repository' \
     env ZEOVPN_PRIVATE_PATTERNS="$temp_dir/outer.txt" "$scanner" "$fixture"
+# A hard link outside the repository to the same file inside it.
+ln "$fixture/patterns.txt" "$temp_dir/hard-link.txt"
+expect_closed 'hard-linked pattern file' 'hard links' \
+    env ZEOVPN_PRIVATE_PATTERNS="$temp_dir/hard-link.txt" "$scanner" "$fixture"
+rm "$temp_dir/hard-link.txt"
 rm "$fixture/patterns.txt"
 expect_closed 'zero batch size' 'positive integer' \
     env ZEOVPN_PRIVATE_PATTERNS="$patterns" ZEOVPN_PRIVATE_SCAN_BATCH=0 "$scanner" "$fixture"
