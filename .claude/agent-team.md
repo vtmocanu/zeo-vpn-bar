@@ -297,7 +297,7 @@ move, the same reds arrived at named lines in 2-4ms.
 
 ## Quality gates
 
-One line per slot, in this order, each with the exact command (check-mode, and
+One line per slot, in this order, each with the exact `task` target or command (check-mode, and
 suffixed `(rewrites files)` if only a fixing variant exists) or the literal
 `none (gap)`. Per component in a monorepo. This block is the team's source of
 truth for the gate; a slot omitted here is a slot nobody runs, and the lead
@@ -311,9 +311,9 @@ it once per repo, not per change" is unfollowable: a fresh teammate has no
 memory of prior sessions, so it either re-reports every wave or suppresses
 forever.
 
-Every command lives in `Taskfile.yml`; name targets here, never command lines. Run the gate on macOS OUTSIDE `devbox run`/`devbox shell` (devbox points `DEVELOPER_DIR`/`SDKROOT` at a Nix SDK, which breaks `xcodebuild` and `swift`; `gate` refuses to run under it): `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. CI: `.github/workflows/test.yml`, one job per target; every job is skipped while the repository is private unless dispatched manually, so while private the local `task gate` IS the CI evidence.
+Every command lives in `Taskfile.yml`; name targets here, never command lines. Run the gate on macOS OUTSIDE `devbox run`/`devbox shell` (devbox points `DEVELOPER_DIR`/`SDKROOT` at a Nix SDK, which breaks `xcodebuild` and `swift`; `gate` refuses to run under it): `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. CI: `.github/workflows/test.yml`, 8 jobs that together run every `gate` target; push and pull-request runs are skipped while the repository is private (a manual dispatch runs them, billing permitting), so while private the local `task gate` IS the CI evidence.
 
-- whole gate: `task gate` (serial, fail-fast: stops at the first failing member; about 13 min on an idle machine)
+- whole gate: `task gate` (serial, fail-fast: stops at the first failing member; measured 938 s at `554f659`; longer on a loaded host, where the `test:tsan` 5 s wait flake also becomes likelier)
 - format: none (gap)
 - lint: none (gap)
 - typecheck: `task build`
@@ -336,7 +336,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
 - live daemon integration: blocked until an appropriately signed and notarized app, administrator approval, and dedicated test account are available; never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
-- long-running: `task gate` (~13 min), `task test:private-content-scanner` (~100 s native)
+- long-running: `task gate` (~16 min measured), `task test:private-content-scanner` (about 2-4 min, load-dependent)
 
 ## Project signals
 

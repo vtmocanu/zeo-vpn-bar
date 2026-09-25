@@ -12,7 +12,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Privileged-helper status UI: install, remove, resume, and removal-recovery actions; every current build reports the helper as not included, since none defines `ZEOVPN_LIVE_XPC`.
 - Recovery UI for corrupt or future-version profile storage and cleanup records.
 - A `Taskfile.yml` is now the single source of truth for the quality gate (`task gate` runs everything CI runs); CI jobs and `CONTRIBUTING.md` both call its targets instead of restating commands, and `devbox.json` pins the local `go-task` and `gitleaks` versions to match CI.
-- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch, but is skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
+- Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 

@@ -229,9 +229,9 @@ Quality gates for this repository:
 | dead code | `none (gap)` |
 | coverage | `none (gap)` |
 | security scan | `task scan:secrets`, `task check:public-content`, `task test:private-content-scanner`; `task check:private-content` is local only |
-| whole CI set | `task gate` (serial, fail-fast, ~13 min). CI: GitHub `macos-latest` and `ubuntu-latest` jobs, one per target, all skipped while the repository is private, so the local `task gate` is the evidence then |
+| whole CI set | `task gate` (serial, fail-fast, ~16 min measured). CI: 8 GitHub `macos-latest`/`ubuntu-latest` jobs that together run every `gate` target; push and pull-request runs are skipped while the repository is private, so the local `task gate` is the evidence then |
 | pre-commit | `none (gap)` in the tracked repository; a machine-local hook is not portable evidence |
-| long-running | `task gate` ~13 min; `task test:private-content-scanner` ~100 s |
+| long-running | `task gate` ~16 min; `task test:private-content-scanner` about 2-4 min, load-dependent |
 
 Run targets from `Taskfile.yml` outside devbox (`PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`; see `.claude/agent-team.md` Quality gates for why); never paste raw command lines from it.
 
