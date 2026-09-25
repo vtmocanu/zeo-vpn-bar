@@ -7,18 +7,27 @@
 # $HOME/.config/zeo-vpn-bar/private-patterns.txt. One literal per line, matched
 # as a fixed string ignoring case. Surrounding whitespace is trimmed; blank
 # lines and lines starting with # are skipped. A missing, unreadable, or empty
-# list fails the check, and so does a list stored inside the scanned repository.
+# list fails the check, and so does a list whose resolved location (symlinks
+# followed) is inside the scanned repository or that has more than one hard
+# link. A non-ASCII literal needs a UTF-8 locale, because case folding
+# outside ASCII depends on it; without one the check fails rather than miss
+# the literal's other-case forms.
 #
 # Scanned: file contents and path names in every commit reachable from any ref
 # or HEAD, the index, commit messages, author and committer identities, ref
-# names, and annotated tags. Findings name the pattern by its index and the
-# location by SHA and path:line. The matched text is never printed, and a path
-# that itself matches a pattern is withheld.
+# names, and annotated tags. All matching goes through git's own fixed-string,
+# ignore-case matcher. Findings name the pattern by its index and the location
+# by SHA and path:line. The matched text is never printed, a path that itself
+# matches a pattern is withheld, and control characters in printed paths are
+# replaced with ?.
 #
 # Before scanning, the script plants every literal in a temporary repository
 # (a committed-then-deleted file, a commit message, an identity, a path, a tag,
-# a ref, and the index) and requires the same scan to find each one, so a scan
-# that silently matches nothing fails instead of passing.
+# a ref, the index, a commit reachable only from a branch other than HEAD, and
+# a case-swapped copy) and requires the same scan to find each one, so a scan
+# that silently matches nothing fails instead of passing. That repository holds
+# the real literals while the script runs; it lives in a mktemp -d directory
+# (mode 0700) that is removed on exit.
 #
 # Usage: Scripts/check-private-content.sh [repository]  (default: this one)
 # Exit status: 0 clean, 1 findings, 2 the scan could not run or its control
@@ -56,10 +65,30 @@ esac
 target_top="$(git -C "$target" rev-parse --show-toplevel 2>/dev/null)" \
     || fail "not a git work tree: $target"
 target_top="$(cd "$target_top" && pwd -P)"
-pattern_dir="$(cd "$(dirname "$pattern_file")" && pwd -P)"
+
+# Follow symlinks to the real file, so a link kept outside the repository
+# cannot point back into it.
+resolved="$pattern_file"
+hops=0
+while [ -L "$resolved" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || fail "pattern file symlinks do not resolve: $pattern_file"
+    link="$(readlink "$resolved")"
+    case "$link" in
+        /*) resolved="$link" ;;
+        *) resolved="$(dirname "$resolved")/$link" ;;
+    esac
+done
+pattern_dir="$(cd "$(dirname "$resolved")" && pwd -P)"
 case "$pattern_dir/" in
     "$target_top"/*) fail "pattern file must live outside the scanned repository" ;;
 esac
+# A hard link has no single location, so a second name could sit inside the
+# repository while this one sits outside it. GNU stat first: BSD stat rejects
+# -c, while GNU stat accepts -f with a different meaning.
+links="$(stat -c %h "$resolved" 2>/dev/null || stat -f %l "$resolved")" \
+    || fail "cannot read the link count of the pattern file"
+[ "$links" -eq 1 ] || fail "pattern file has $links hard links; keep a single copy outside the repository"
 
 patterns=()
 while IFS= read -r line || [ -n "$line" ]; do
@@ -72,6 +101,25 @@ while IFS= read -r line || [ -n "$line" ]; do
     patterns+=("$line")
 done <"$pattern_file"
 [ "${#patterns[@]}" -gt 0 ] || fail "pattern file has no patterns: $pattern_file"
+all_patterns="$temp_dir/all-patterns"
+printf '%s\n' "${patterns[@]}" >"$all_patterns"
+
+is_ascii() {
+    [ -z "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\177')" ]
+}
+
+non_ascii=0
+for literal in "${patterns[@]}"; do
+    is_ascii "$literal" || non_ascii=1
+done
+if [ "$non_ascii" -eq 1 ]; then
+    charmap="$(locale charmap 2>/dev/null || true)"
+    case "$charmap" in
+        UTF-8 | utf8 | UTF8 | utf-8) ;;
+        *) fail "a pattern is not ASCII and the locale charmap is '$charmap', not UTF-8; set LC_ALL to a UTF-8 locale" ;;
+    esac
+    command -v perl >/dev/null 2>&1 || fail "perl is required to build the case control for a non-ASCII pattern"
+fi
 
 # Per-repository inputs, rebuilt by prepare for the control and the target.
 repo=''
@@ -85,6 +133,8 @@ committers="$temp_dir/committers"
 ref_names="$temp_dir/ref-names"
 ref_objects="$temp_dir/ref-objects"
 ref_types="$temp_dir/ref-types"
+tag_lines="$temp_dir/tag-lines"
+tag_line_objects="$temp_dir/tag-line-objects"
 index_paths="$temp_dir/index-paths"
 line_numbers="$temp_dir/line-numbers"
 
@@ -98,11 +148,20 @@ line_count() {
     printf '%s' "${count//[[:space:]]/}"
 }
 
-# Writes the numbers of the lines in $1 that contain literal $2 to $line_numbers.
-match_file() {
+# Prints "line:text" for each line of $temp_dir/$1 that contains literal $2,
+# using git's matcher, the same one git grep applies to history. Returns 1
+# when nothing matches.
+search_file() {
     local rc=0
-    grep -n -i -F -e "$2" -- "$1" >"$temp_dir/matched" || rc=$?
-    [ "$rc" -le 1 ] || fail "grep failed (exit $rc)"
+    git -C "$temp_dir" -c color.ui=never grep --no-index -h -a -n -i -F -e "$2" -- "$1" </dev/null || rc=$?
+    [ "$rc" -le 1 ] || fail "git grep --no-index failed (exit $rc)"
+    return "$rc"
+}
+
+# Writes the numbers of the lines in $temp_dir/$1 that contain literal $2 to
+# $line_numbers.
+match_file() {
+    search_file "$1" "$2" >"$temp_dir/matched" || true
     cut -d: -f1 "$temp_dir/matched" >"$line_numbers"
     rm -f "$temp_dir/matched"
 }
@@ -113,24 +172,26 @@ values_at() {
     awk 'NR == FNR { wanted[$1]; next } FNR in wanted' "$line_numbers" "$1"
 }
 
-contains() {
-    grep -q -i -F -e "$2" <<<"$1"
-}
-
+# Sets shown_path to $1, withheld when it matches any pattern, with control
+# characters replaced so a crafted file name cannot forge report lines. One
+# git grep checks every pattern at once.
 show_path() {
-    local literal
-    for literal in "${patterns[@]}"; do
-        if contains "$1" "$literal"; then
-            printf '(path withheld)'
-            return
-        fi
-    done
-    printf '%s' "$1"
+    local rc=0
+    printf '%s\n' "$1" >"$temp_dir/probe"
+    git -C "$temp_dir" -c color.ui=never grep --no-index -q -a -i -F -f "$all_patterns" -- probe </dev/null || rc=$?
+    case "$rc" in
+        0) shown_path='(path withheld)' ;;
+        1) shown_path="$(printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '?')" ;;
+        *) fail "git grep --no-index failed (exit $rc)" ;;
+    esac
 }
 
-# Comma-separated numbers of the lines in blob $1 that contain literal $2.
+# Sets blob_line_list to the comma-separated numbers of the lines in blob $1
+# that contain literal $2.
 blob_lines() {
-    { g cat-file blob "$1" | grep -a -n -i -F -e "$2" || true; } | cut -d: -f1 | paste -s -d, -
+    g cat-file blob "$1" >"$temp_dir/blob" || fail "git cat-file failed"
+    match_file blob "$2"
+    blob_line_list="$(paste -s -d, - <"$line_numbers")"
 }
 
 prepare() {
@@ -160,6 +221,17 @@ prepare() {
     g for-each-ref --format='%(refname)' >"$ref_names" || fail "git for-each-ref failed"
     g for-each-ref --format='%(objectname)' >"$ref_objects" || fail "git for-each-ref failed"
     g for-each-ref --format='%(objecttype) %(objectname)' >"$ref_types" || fail "git for-each-ref failed"
+    # Every annotated tag's lines, each beside its tag object, so one search
+    # per pattern covers all tags.
+    : >"$tag_lines"
+    : >"$tag_line_objects"
+    local type object
+    while IFS=' ' read -r type object; do
+        [ "$type" = tag ] || continue
+        g cat-file tag "$object" >"$temp_dir/tag" || fail "git cat-file failed"
+        cat "$temp_dir/tag" >>"$tag_lines"
+        awk -v object="$object" '{ print object }' "$temp_dir/tag" >>"$tag_line_objects"
+    done <"$ref_types"
     g ls-files -z >"$temp_dir/index" || fail "git ls-files failed"
     tr '\0' '\n' <"$temp_dir/index" >"$index_paths"
 }
@@ -171,10 +243,12 @@ grep_commits() {
     shift 2
     g grep -l -z -i -F -e "$literal" "$@" -- >"$temp_dir/grep-hits" 2>/dev/null || rc=$?
     [ "$rc" -le 1 ] || fail "git grep failed (exit $rc) for pattern $index"
+    cp "$temp_dir/grep-hits" "$temp_dir/grep-batch"
     while IFS= read -r -d '' hit; do
-        printf 'pattern %s: tree %s:%s:%s\n' "$index" "${hit%%:*}" \
-            "$(show_path "${hit#*:}")" "$(blob_lines "$hit" "$literal")"
-    done <"$temp_dir/grep-hits"
+        show_path "${hit#*:}"
+        blob_lines "$hit" "$literal"
+        printf 'pattern %s: tree %s:%s:%s\n' "$index" "${hit%%:*}" "$shown_path" "$blob_line_list"
+    done <"$temp_dir/grep-batch"
 }
 
 scan_trees() {
@@ -196,41 +270,38 @@ scan_trees() {
 }
 
 scan_pattern() {
-    local index="$1" literal="$2" rc=0 hit type object
+    local index="$1" literal="$2" rc=0 hit
 
     scan_trees "$index" "$literal"
 
-    match_file "$paths" "$literal"
+    match_file "$(basename "$paths")" "$literal"
     values_at "$path_shas" | sort -u | awk -v i="$index" '{ print "pattern " i ": path " $0 }'
 
     g log --all --no-show-signature -F -i --grep="$literal" --format=%H >"$temp_dir/messages" \
         || fail "git log --grep failed for pattern $index"
     awk -v i="$index" '{ print "pattern " i ": message " $0 }' "$temp_dir/messages"
 
-    match_file "$authors" "$literal"
+    match_file "$(basename "$authors")" "$literal"
     values_at "$log_shas" | awk -v i="$index" '{ print "pattern " i ": author " $0 }'
-    match_file "$committers" "$literal"
+    match_file "$(basename "$committers")" "$literal"
     values_at "$log_shas" | awk -v i="$index" '{ print "pattern " i ": committer " $0 }'
 
-    match_file "$ref_names" "$literal"
+    match_file "$(basename "$ref_names")" "$literal"
     values_at "$ref_objects" | awk -v i="$index" '{ print "pattern " i ": ref " $0 }'
 
-    while IFS=' ' read -r type object; do
-        [ "$type" = tag ] || continue
-        g cat-file tag "$object" >"$temp_dir/tag" || fail "git cat-file failed"
-        match_file "$temp_dir/tag" "$literal"
-        if [ -s "$line_numbers" ]; then
-            printf 'pattern %s: tag %s\n' "$index" "$object"
-        fi
-    done <"$ref_types"
+    match_file "$(basename "$tag_lines")" "$literal"
+    values_at "$tag_line_objects" | sort -u | awk -v i="$index" '{ print "pattern " i ": tag " $0 }'
 
     g grep --cached -l -z -i -F -e "$literal" -- >"$temp_dir/grep-hits" 2>/dev/null || rc=$?
     [ "$rc" -le 1 ] || fail "git grep --cached failed (exit $rc) for pattern $index"
+    cp "$temp_dir/grep-hits" "$temp_dir/grep-batch"
     while IFS= read -r -d '' hit; do
-        printf 'pattern %s: index %s:%s\n' "$index" "$(show_path "$hit")" "$(blob_lines ":$hit" "$literal")"
-    done <"$temp_dir/grep-hits"
+        show_path "$hit"
+        blob_lines ":$hit" "$literal"
+        printf 'pattern %s: index %s:%s\n' "$index" "$shown_path" "$blob_line_list"
+    done <"$temp_dir/grep-batch"
 
-    match_file "$index_paths" "$literal"
+    match_file "$(basename "$index_paths")" "$literal"
     if [ -s "$line_numbers" ]; then
         printf 'pattern %s: index path\n' "$index"
     fi
@@ -253,7 +324,17 @@ expected="$temp_dir/expected"
 cg() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
         git -C "$control" -c core.quotePath=false -c user.name=Control -c user.email=control@example.invalid \
-        -c commit.gpgSign=false -c tag.gpgSign=false -c core.hooksPath=/dev/null "$@" </dev/null
+        -c commit.gpgSign=false -c tag.gpgSign=false -c core.hooksPath=/dev/null "$@"
+}
+
+# Swaps the case of every letter. ASCII needs no locale; anything else goes
+# through perl's Unicode case mapping (the locale is UTF-8 by then).
+swap_case() {
+    if is_ascii "$1"; then
+        printf '%s' "$1" | LC_ALL=C tr 'A-Za-z' 'a-zA-Z'
+    else
+        printf '%s' "$1" | perl -CSD -pe '$_ = join "", map { lc($_) eq $_ ? uc($_) : lc($_) } split //'
+    fi
 }
 
 # A literal the planted path cannot hold verbatim (an empty, . or .. segment
@@ -269,37 +350,45 @@ plant_path() {
     [ "$(cg ls-files -z -- ":(literal)$path" | tr '\0' '\n')" = "$path" ]
 }
 
+# Commits file $2 holding "left $3 right" with author, committer, and message
+# carrying $3, records the findings they must produce for pattern $1, then
+# deletes the file so only history holds it. Sets commit to the planting SHA.
+plant_commit() {
+    local index="$1" file="$2" text="$3" name="Control $3 end" planted
+    mkdir -p "$control/ctl"
+    printf 'left %s right\n' "$text" >"$control/$file"
+    cg add -- "$file" || fail "control: git add failed"
+    GIT_AUTHOR_NAME="$name" GIT_COMMITTER_NAME="$name" \
+        cg commit -q -m "control $text" >/dev/null 2>&1 \
+        || fail "control: could not commit the plant for pattern $index"
+    commit="$(cg rev-parse HEAD)"
+    planted="$(cg log -1 --format=%B)"
+    [ "$planted" = "control $text" ] || fail "control: git rewrote the planted message for pattern $index"
+    show_path "$file"
+    printf 'pattern %s: tree %s:%s:1\n' "$index" "$commit" "$shown_path" >>"$expected"
+    printf 'pattern %s: message %s\n' "$index" "$commit" >>"$expected"
+    # git drops characters an identity cannot hold, such as < and >.
+    if [ "$(cg log -1 --format=%an)" = "$name" ]; then
+        printf 'pattern %s: author %s\n' "$index" "$commit" >>"$expected"
+        printf 'pattern %s: committer %s\n' "$index" "$commit" >>"$expected"
+    fi
+}
+
 build_control() {
-    local index=0 literal name planted commit path path_planted
+    local index=0 literal swapped commit path path_planted blob tree side
     local index_files=() index_paths_planted=()
-    git init -q "$control" || fail "control: git init failed"
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init -q "$control" \
+        || fail "control: git init failed"
     : >"$expected"
     for literal in "${patterns[@]}"; do
         index=$((index + 1))
-        name="Control $literal end"
 
-        mkdir -p "$control/ctl"
-        printf 'left %s right\n' "$literal" >"$control/ctl/content-$index.txt"
-        cg add -- "ctl/content-$index.txt" || fail "control: git add failed"
         path="ctl/path-$index-$literal-end.txt"
         path_planted=0
         if plant_path "$path"; then
             path_planted=1
         fi
-        GIT_AUTHOR_NAME="$name" GIT_COMMITTER_NAME="$name" \
-            cg commit -q -m "control $literal" >/dev/null 2>&1 \
-            || fail "control: could not commit the plant for pattern $index"
-        commit="$(cg rev-parse HEAD)"
-        planted="$(cg log -1 --format=%B)"
-        [ "$planted" = "control $literal" ] || fail "control: git rewrote the planted message for pattern $index"
-
-        printf 'pattern %s: tree %s:%s:1\n' "$index" "$commit" "$(show_path "ctl/content-$index.txt")" >>"$expected"
-        printf 'pattern %s: message %s\n' "$index" "$commit" >>"$expected"
-        # git drops characters an identity cannot hold, such as < and >.
-        if [ "$(cg log -1 --format=%an)" = "$name" ]; then
-            printf 'pattern %s: author %s\n' "$index" "$commit" >>"$expected"
-            printf 'pattern %s: committer %s\n' "$index" "$commit" >>"$expected"
-        fi
+        plant_commit "$index" "ctl/content-$index.txt" "$literal"
         if [ "$path_planted" -eq 1 ]; then
             printf 'pattern %s: path %s\n' "$index" "$commit" >>"$expected"
         fi
@@ -308,11 +397,17 @@ build_control() {
             || fail "control: could not tag the plant for pattern $index"
         printf 'pattern %s: tag %s\n' "$index" "$(cg rev-parse "refs/tags/ctl-tag-$index")" >>"$expected"
 
-        # Delete the planted files so only history holds them.
         cg rm -q -- "ctl/content-$index.txt" || fail "control: git rm failed"
         if [ "$path_planted" -eq 1 ]; then
             cg rm -q -- ":(literal)$path" || fail "control: git rm failed"
         fi
+        cg commit -q -m "control cleanup" || fail "control: could not commit the cleanup"
+
+        # The other-case form must match too.
+        swapped="$(swap_case "$literal")"
+        [ -n "$swapped" ] || fail "control: could not swap the case of pattern $index"
+        plant_commit "$index" "ctl/swapped-$index.txt" "$swapped"
+        cg rm -q -- "ctl/swapped-$index.txt" || fail "control: git rm failed"
         cg commit -q -m "control cleanup" || fail "control: could not commit the cleanup"
         commit="$(cg rev-parse HEAD)"
 
@@ -323,10 +418,24 @@ build_control() {
             printf 'pattern %s: ref %s\n' "$index" "$commit" >>"$expected"
         fi
 
+        # A root commit reachable only from its own branch, never from HEAD.
+        blob="$(printf 'left %s right\n' "$literal" | cg hash-object -w --stdin)" \
+            || fail "control: git hash-object failed"
+        tree="$(printf '100644 blob %s\tside-%s.txt\n' "$blob" "$index" | cg mktree)" \
+            || fail "control: git mktree failed"
+        side="$(cg commit-tree -m "control $literal" "$tree")" \
+            || fail "control: git commit-tree failed"
+        cg update-ref "refs/heads/ctl-side-$index" "$side" || fail "control: git update-ref failed"
+        cg merge-base --is-ancestor "$side" HEAD && fail "control: the side commit is reachable from HEAD"
+        show_path "side-$index.txt"
+        printf 'pattern %s: tree %s:%s:1\n' "$index" "$side" "$shown_path" >>"$expected"
+        printf 'pattern %s: message %s\n' "$index" "$side" >>"$expected"
+
         mkdir -p "$control/ctl"
         printf 'left %s right\n' "$literal" >"$control/ctl/index-$index.txt"
         index_files+=("ctl/index-$index.txt")
-        printf 'pattern %s: index %s:1\n' "$index" "$(show_path "ctl/index-$index.txt")" >>"$expected"
+        show_path "ctl/index-$index.txt"
+        printf 'pattern %s: index %s:1\n' "$index" "$shown_path" >>"$expected"
         if [ "$path_planted" -eq 1 ]; then
             printf 'pattern %s: index path\n' "$index" >>"$expected"
             index_paths_planted+=("$path")
@@ -342,9 +451,8 @@ build_control() {
 
 build_control
 scan_repo "$control" >"$temp_dir/control-findings"
-# awk, not grep, compares the findings, so a grep that matches nothing cannot
-# also hide its own misses. FILENAME, not NR == FNR, marks the first file,
-# which may be empty.
+# awk, not grep, compares the findings. FILENAME, not NR == FNR, marks the
+# first file, which may be empty.
 missed="$(awk 'FILENAME == ARGV[1] { found[$0]; next } !($0 in found) { print; exit }' \
     "$temp_dir/control-findings" "$expected")"
 if [ -n "$missed" ]; then

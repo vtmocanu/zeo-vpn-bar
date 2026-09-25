@@ -1,9 +1,16 @@
 name: test
 
+# Every job runs a Taskfile.yml target; the recipes live there, not here.
+#
+# Every job is skipped while the repository is private (private Actions
+# minutes are billed) and runs automatically once it is public. A manual
+# workflow_dispatch runs the jobs either way. Locally, `task gate` runs
+# everything these jobs run.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +21,7 @@ concurrency:
 
 jobs:
   swiftpm:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -21,14 +29,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Build modules
-        run: swift build
+        run: task build
       - name: Run unit tests
-        run: swift test
+        run: task test
       - name: Check public content
-        run: Scripts/check-public-content.sh
+        run: task check:public-content
 
   move-only-secrets:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -36,12 +47,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Check move-only secret wrappers
-        run: Scripts/check-noncopyable-secrets.sh
+        run: task check:move-only-secrets
 
   # Needs Scripts/forged-removal-fixtures/: it fails with no forge fixture or
   # no positive control.
   forged-removal-evidence:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -49,10 +63,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Check the internal unregister and live seam are unreachable from another module
-        run: Scripts/check-forged-removal-evidence.sh
+        run: task check:forged-removal
 
   live-xpc-build:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -60,10 +77,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Build modules and tests with the live XPC lane compiled in
-        run: swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC
+        run: task build:live-xpc
 
   thread-sanitizer:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -71,15 +91,19 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # A red run without one is the known 5-second wait-budget flake under host load.
       - name: Run unit tests under Thread Sanitizer
-        run: swift test --sanitize=thread
+        run: task test:tsan
 
-  # Scans every commit on every fetched ref, merge resolutions included (-m).
-  # The binary is pinned by version and by the sha256 from the release's
-  # checksums file, recorded here rather than fetched next to the tarball.
+  # Scans every commit on every fetched ref, merge resolutions included; see
+  # Scripts/scan-secrets.sh for its controls. The binary is pinned by version
+  # and by the sha256 from the release's checksums file, recorded here rather
+  # than fetched next to the tarball.
   gitleaks:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -104,10 +128,29 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
           "$RUNNER_TEMP/gitleaks/gitleaks" version | grep -qx "$GITLEAKS_VERSION"
           printf '%s\n' "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Scan full history for secrets
-        run: gitleaks git --no-banner --redact --log-opts='--all -m' .
+        run: task scan:secrets
+
+  # Fake literals only: the real private-content scan needs a local pattern
+  # file and never runs in CI.
+  private-content-scanner:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
+      - name: Self-test the private-content scanner
+        run: task test:private-content-scanner
 
   xcode-bundle:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -115,13 +158,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
       - name: Verify Integration build settings
-        run: Scripts/verify-integration-build-settings.sh
+        run: task check:integration-settings
       - name: Test signed verifier entitlement controls
-        run: Scripts/test-signed-artifact-verifier.sh
+        run: task check:signed-verifier-controls
       - name: Build unsigned universal app
-        run: Scripts/build-unsigned-app.sh
+        run: task app:build
       - name: Test bundle requirement controls
-        run: Scripts/test-bundle-verifier.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+        run: task app:verifier-controls
       - name: Verify app bundle
-        run: Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
+        run: task app:verify
