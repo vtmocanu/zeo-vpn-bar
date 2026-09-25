@@ -182,3 +182,16 @@ User: "see uzi repo how we have taskfiles". Reference (read, do not copy prose):
 - Tool pins for contributors: add a `devbox.json` pinning `go-task` and `gitleaks` at the CI versions (Xcode and Swift stay system tools). Targets call tools from `PATH` and stay indifferent to how they got there.
 - Record the non-obvious decisions in the Taskfile header (why serial, why no fingerprinting, `task` exits 201 on a failed target), briefly.
 - Unit D addendum (after merge): the `CONTRIBUTING.md` table becomes target | CI job | PRD bullet, and `.claude/agent-team.md` Quality gates name targets. The lead owns `.claude/agent-team.md`.
+
+### A8 (2026-09-25) — unit C round 3 worklist (reviews of `92dcba0`)
+
+Both validators: no blocking findings; C1-C9 and A7 verified by execution and mutation. Remaining, as follow-up commits on `feature/prd-1-m9-ci`:
+- C11 (auditor Low, reviewer N5): an inline `gitleaks:allow` comment silences `Scripts/scan-secrets.sh` ("secret scan passed: 1 commits scanned" with the marker; exit 1 without). Fail when history contains the marker (auditor: `git log --all -m -p -G 'gitleaks:allow'`), with a planted control.
+- C12 (auditor Low): a hard link outside the repo to an in-repo pattern file passes the outside-the-repo rule. Refuse a link count above 1 (`stat -f %l` / `stat -c %h`).
+- C13 (auditor, below bar, cheap): a `.gitleaksignore` in the caller's working directory suppresses findings; pass `--gitleaks-ignore-path` pointing at the script's temp dir.
+- C14 (reviewer N2): `scan-secrets.sh` checks gitleaks presence but not version; require exactly the CI version so local and CI rules match.
+- C15 (reviewer N1, lead ruling): `task gate` is fail-fast (stops at the first failing member). Keep fail-fast, as the reference Taskfile does, and say so in the header; A6's "report every job in one run" is superseded by A7.
+- C16 (reviewer N7): a local `scan:secrets` scans every local ref, including unpushed branches in other worktrees; state that it is stricter than CI in the header.
+- C17 (reviewer N3, optional): the self-test went from 27 s to 3:00, likely one `git grep --no-index` per path per pattern in `show_path`; batch it or note the cost.
+- C18 (lead, from `.logs/gate-log.rB6dQi`): `devbox run task gate` failed at `check:integration-settings` with "error: tool 'xcodebuild' not found" (exit 201). Diagnose; either make the devbox path work or document that the gate runs outside devbox with the pinned tools on `PATH`, and why.
+- Record, not a change: the C9 GitHub-docs quotes (reviewer's fetch): skipped jobs "report its status as 'Success'" and do not block a required check; whether skipped jobs consume billed minutes is UNVERIFIABLE from the docs.
