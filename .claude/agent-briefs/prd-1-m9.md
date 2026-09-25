@@ -8,9 +8,9 @@
 ## Roster
 
 - units: TBD by the design wave. Draft: 2 — D (docs: `README.md`, `docs/**`, `CONTRIBUTING.md`, `Configurations/README.md`; documenter) and C (CI: `.github/workflows/test.yml` gitleaks job; coder). File-disjoint.
-- reviewer: design wave — pending
-- fact-checker: design wave — pending
-- auditor: design wave — pending
+- reviewer-m9: reported (design wave) at `840295f` — Q2 checklist homes (CI table in `CONTRIBUTING.md`; new signed-verification page; `Configurations/README.md` mechanics only; status stays in the PRD M8 ledger); Q3 recommend move to distribution PRD, signed fixture app recorded as the later design; Q7 bullets 1, 5, lease half of 4 runnable unsigned (5 on Release); 2 needs live lane; 3 and credential half of 4 runnable in no lane; gaps G1–G5 (see A1).
+- fact-checker-m9: reported (design wave) at `840295f` — Q1 inventory: 24 items (17 REFUTED, 5 STALE, 2 AMBIGUOUS/UNVERIFIABLE) plus a preserve list; Q8 clean-worktree run of every documented gate exit 0 (628 tests), unstated-state items Q8a–Q8c.
+- auditor-m9: reported (design wave) at `9822e31` — HEAD and `main`/`origin/main` history clean of private strings (controlled scan); Hit A local-only m8 branches, Hit B `origin/renovate/configure` commit identity; Q4 recommend CI gitleaks in M9 (pinned binary + hard-coded sha256, `fetch-depth: 0`, `--redact --log-opts='--all -m'`); Q5 ship-as-is on hygiene grounds; Q6 name-free `Scripts/check-private-content.sh` reading an out-of-repo literal pattern file, fail closed, self-controlled, trees + messages + identities.
 - architect: closed — no new component, contract, or boundary; M9 documents what exists.
 - documenter: implementation unit D — not yet spawned (after freeze)
 - coder: implementation unit C — not yet spawned (after freeze; only if the wave keeps CI gitleaks in M9)
@@ -79,4 +79,18 @@ Completion rule (PRD "Required live daemon integration"): "M4, M5, and M9 remain
 
 ## Amendments
 
-(none yet)
+### A1 (2026-09-25) — design-wave synthesis; pending user decisions U1–U4
+
+Documenter worklist (unit D) is fact-checker-m9's Q1 inventory, items 1–24, plus its preserve list. Root fact, fact-checker: "the shipped app constructs the library stack" (`ZeoVPNBarApp.swift:31`, `AppComposition.swift:32-42`, `AppModel.swift:109,136-164,182`); only helper-side `LeaseCoordinator` is not constructed; adapters are `.none` (`AppComposition.swift:39`).
+
+Accepted without a user decision:
+- G1 (reviewer) Unit order: C lands before D writes the CI table row for any job C adds.
+- G2 (reviewer) `SECURITY.md` joins unit D's scope (fact-checker item 24: no releases exist; repo private).
+- G3 (reviewer) Recorded residuals and M7 defaults become documented limitations; the two "release notes must state" items go to a new `CHANGELOG.md` `[Unreleased]` section owned by the documenter.
+- G4 (reviewer) Signed checklist marks mechanism gaps as "not runnable: <missing mechanism>" (no config defines `ZEOVPN_LIVE_XPC` for package targets; no non-daemon XPC fixture), not only "blocked".
+- G5 (reviewer + fact-checker) Lead owns every `prds/**` edit: M9 closes `[!]`; correct PRD :66 ("No fake exists in `Sources/**`"; "InMemoryCredentialBackend ships in the Release app today") — fact-checker: now in `CredentialStoreTestSupport` (`Package.swift:40`), not a `ZeoVPNBarUI` dependency (`Package.swift:58`); reviewer: "the enforced invariant is linkage", `verify-app-bundle.sh` `require_slice_strings`.
+- G6 (reviewer Q7) Manual UX bullet 5 runs on a Release build; the checklist carries the Release `xcodebuild` line (no script builds Release). Bullet 3 and the credential half of 4 are documented as automated-only with the test names.
+- G7 (auditor Low) The documented local `gitleaks --staged` scans 0 commits at a clean tree; docs add the history command with `-m` and state gitleaks does not read commit messages or identities.
+- G8 (fact-checker Q8a–c) Docs state the clone needs repository access while private; `gitleaks` install/version guidance; the Swift 6 / Xcode floor is stated as tested-on (Xcode 26.5, Swift 6.3.2) since no older toolchain was exercised.
+
+Pending user decisions: U1 CI gitleaks in M9; U2 private-content scan script in M9; U3 fixture "two fake lifecycles" + real-Keychain bullet → distribution PRD; U4 `.claude/**` and `prds/**` ship publicly.
