@@ -197,3 +197,5 @@ Both validators: no blocking findings; C1-C9 and A7 verified by execution and mu
 - Record, not a change: the C9 GitHub-docs quotes (reviewer's fetch): skipped jobs "report its status as 'Success'" and do not block a required check; whether skipped jobs consume billed minutes is UNVERIFIABLE from the docs.
 
 - 2026-09-25: user pushed `main` to `840295f`; the push-triggered run (36108206661) was refused for billing. Workflow `test` disabled on GitHub (`gh workflow disable test.yml`). RE-ENABLE after M9 merges: `gh workflow enable test.yml -R vtmocanu/zeo-vpn-bar`.
+
+- C11 amended 2026-09-25 (coder-ci found the history grep fails on this brief's own A8 text, d1f83a5): use gitleaks `--ignore-gitleaks-allow` plus a control planting a run-time fake key on a marked line that must still be reported. No history grep; no history rewrite.
