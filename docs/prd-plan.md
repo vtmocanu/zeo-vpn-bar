@@ -46,7 +46,7 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 1. Secure application foundation
 
-- **Status:** Ready for implementation
+- **Status:** In progress; CI scope complete through M8, signed lanes blocked (see the PRD)
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **PRD:** [prds/1-secure-application-foundation.md](../prds/1-secure-application-foundation.md)
 - **Scope:** Canonical app and helper build, stable profile envelope, versioned persistence, Keychain lifecycle, authenticated and bounded XPC, profile-scoped helper leases, test-only fake engine, independent runtime state.
@@ -133,6 +133,7 @@ Product UX and resilience may begin once networking plus at least one production
   - Update strategy and rollback behavior
   - Threat-model review, dependency audit, secret scan, and public-history audit
   - Removal of development-only fixtures, private data, and machine-specific assumptions
+  - A separate signed fixture app that runs real Keychain remember, locked access, update, forget, and deletion checks and two fake profile lifecycles in a signed hardened process (moved from foundation M9)
   - First usability test and release-readiness checklist
 
 ## Public-readiness gate
