@@ -160,3 +160,12 @@ Bar armed: only demonstrated false statements or missing required items block. R
 - E3 (F-AM1, lead ruling: blocking under D1) Name the "Secret sentinel scan over serialized state, logs, errors, and diagnostic descriptions" bullet explicitly in the `swift test` row, as every other bullet is named.
 - E4 (F-N1) Drop "briefly" from the usage.md deletion sentence; a failed purge keeps the tombstone until a retry succeeds (`CredentialStore.swift:240-241`).
 - Optional: F-N2 (cite ad-hoc evidence on the `verify-app-bundle.sh` row), F-N3 (README "(above)").
+
+### A6 (2026-09-25) — user decision U6: CI skips while the repository is private; local CI script
+
+- U6 (user): keep the `push`/`pull_request` triggers, add `workflow_dispatch`, and give EVERY job `if: github.event_name == 'workflow_dispatch' || !github.event.repository.private`, so jobs are skipped while the repo is private and run automatically once it is public. Add `Scripts/ci-local.sh` that runs each CI job's commands in workflow order, records each job's result, and exits non-zero if any failed. Reason: private-repo Actions minutes are billed (macOS at a multiplier) and CI has been billing-blocked since 2026-09-18.
+- Unit C additions (coder-ci), on top of A4 C1-C8:
+  - C9 the trigger/`if:` change above on every job, including the gitleaks and self-test jobs. Verify from GitHub's own documentation (quote it) that `github.event.repository.private` is populated for `push`, `pull_request` and `workflow_dispatch` events, and whether skipped jobs consume billed minutes; report UNVERIFIABLE rather than assume.
+  - C10 `Scripts/ci-local.sh`: one entry per CI job, the same commands the job runs (the gitleaks job may use a locally installed `gitleaks` at the pinned version and say so; the private-content self-test runs as-is). Do not duplicate command text that can drift: derive or document how it stays in sync with `test.yml`. Must fail closed when a required tool is missing. Capture each job's exit status in one run; do not rerun to learn a result.
+- Unit D addendum: after C merges, CONTRIBUTING and CHANGELOG describe CI as "skipped while private; run `Scripts/ci-local.sh`" and re-derive trigger wording (A5 E2) from the merged `test.yml`.
+- Lead: PRD decision-log row for U6.
