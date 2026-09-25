@@ -27,7 +27,7 @@ Not runnable today: no build configuration defines `ZEOVPN_LIVE_XPC` for the pac
 
 ## Manual UX
 
-A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`). Row 5 needs a Release build; that is not blocked, just unscripted, so the recipe builds it directly. Row 2 shows only the "not included" helper state on any build without the live helper lane; its four named states need that lane, which is blocked, and automated tests substitute for them. Row 3 and the credential half of row 4 are automated-only in every current lane, not because a lane is blocked, but because no shipped engine declares a credential slot for the Keychain to be reached at all.
+A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`). Row 5 needs a Release build; that is not blocked, just unscripted, so the recipe builds it directly. Row 2 shows only the "not included" helper state on any build without the live helper lane; its four named states need that lane, which is blocked, and automated tests substitute for them. Row 3 is automated-only because no shipped engine declares a credential slot, so no attempt ever reaches the Keychain. The credential half of row 4 is automated-only for a different reason: its own step normally succeeds outright, and a planted failure is auto-retried away at launch before it can be observed.
 
 | # | PRD bullet | Lane |
 |---|---|---|
@@ -63,7 +63,7 @@ Not runnable in any current build: no shipped engine declares a credential slot 
 
 ### 4. Failed cleanup remains visible and retryable after restart
 
-Lane: the lease half runs on unsigned Development with a planted store; the credential half is not runnable for the same reason as row 3, and is automated-only.
+Lane: the lease half runs on unsigned Development with a planted store. The credential half cannot be demonstrated manually, for a different reason than row 3: deletion's credential sweep calls `CredentialStore.purge` (`ProfileCleanupDriver.swift:44`), which succeeds as soon as there is nothing saved to delete, so it never fails on its own; and even a manually planted failed step is retryable, so the launch-time `resumeCleanup` (`AppModel.swift:182`) retries and clears it before a human can observe the failure, let alone press Retry. Automated-only.
 
 Create a profile and quit the app. In `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`, read the new profile's ID from `profiles.json`, generate a fresh lowercase UUID (`uuidgen | tr 'A-F' 'a-f'`; the manifest parser accepts only the canonical lowercase form, and `uuidgen` emits uppercase), then replace `cleanup-manifest.json` with:
 

@@ -35,7 +35,7 @@ let profile = try VPNProfile(
 )
 ```
 
-Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Of the library stack the app builds at launch (above), only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
+Routes, DNS policy, credentials, and backend-specific options are intentionally absent from this foundation model. Of the profile-persistence, credential-storage, and runtime-coordination stack the app builds at launch, only the helper-side lease coordinator, which runs inside the privileged helper process rather than the app, is not constructed alongside it; see [Architecture](docs/architecture.md). Test targets define fake `EngineAdapter` conformances for their own use; none of them reaches a shipped build.
 
 ## Development
 

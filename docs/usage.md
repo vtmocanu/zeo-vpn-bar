@@ -12,7 +12,7 @@ A shield icon appears in the macOS menu bar. Its menu shows, in order: the appli
 "Open Zeo VPN Bar…" opens the main window: a sidebar of profiles and pending deletions, a New Profile button, and a detail pane for the selected item. From there you can:
 
 - Create a profile: name, engine (OpenConnect or OpenVPN, fixed once created), and one to sixteen ordered host/port endpoints, with a field-specific error next to any invalid entry. Editing a profile can change everything but the engine.
-- Delete a profile, which stops any attempt and moves it out of the catalog into a pending-deletion tombstone right away; removing its saved credentials and helper lease runs afterward, so a saved credential can briefly outlive the deleted profile until that cleanup finishes.
+- Delete a profile, which stops any attempt and moves it out of the catalog into a pending-deletion tombstone right away; removing its saved credentials and helper lease runs afterward, so a saved credential can outlive the deleted profile until that cleanup finishes.
 - Remember, forget, or replace a saved credential once a shipped engine declares credential slots for that profile.
 - Install, remove, resume, or recover the privileged helper, once a build includes the live helper lane.
 - Restore or discard damaged profile-storage or cleanup records, and remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
