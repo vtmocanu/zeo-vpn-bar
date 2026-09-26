@@ -1083,3 +1083,34 @@ Rulings on A1.17/A1.18: all ten A1.17 choices kept (R, U). O1 approved: M9 gets 
 | F | DisplayText U+FFFD vs PRD "removed" | done | PRD Display sanitization now says replaced with U+FFFD, matching the existing code |
 | F | diagnostics 3, 5, 6 | done | A1 preamble notes for M3/M5/M7 |
 | O1 | M9 harness `Package.swift` edit | done | A1.18; PRD M9 row |
+
+### A3 — 2026-09-26 23:05 EEST: A2 verification-round findings (lead worklist)
+
+Round on `42d6e3f` by R, U, F. Same rules as A2: revise A1 in place, close with a table. All three validators confirmed their other A2 items landed (R: 19 planted launch positives fire, 628 tests pass at tools-version 6.3; U: items 8-11 and the NUL accessor landed; F: CI and Swift-floor evidence CONFIRMED from primary sources, with the notes below).
+
+#### Blocking
+
+1. **The secret-holder closure never stops.** R (symbol graphs at 42d6e3f): `SecretCell.secret :: let secret: SecretBytes` ← `AttemptSecrets.cells` ← `ProfileRuntime.Attempt.secrets`, and `CredentialStore.candidates` → private `StagedCandidate` storing `SecretBytes`; once listed, the allowlist fails on `Attempt.profile: VPNProfile`, `adapter: any EngineAdapter`, `consumer: Task<Void, Never>?`, `CredentialStore.backend: any CredentialBackend`, and on `CredentialSlotID`. U traces the chain to `RuntimeCoordinator.runtimes` and `AppModel.coordinator`, notes `ProfileRuntime.Attempt`/`LeaseSlot` are nested (contradicting "every secret type is top-level"), and demonstrates a second bypass: a production `Holder<T: ~Copyable>` stored as `var held: Holder<SecretBytes>?` has fragment identifiers `Holder, SecretBytes`, which "after unwrapping Optional/Array/Dictionary" never reaches. F reaches the same conclusion (inferred). Fix (U's two tiers, adopted by the lead):
+   - roots: `SecretBytes`, `SecretBytesBuilder`, `LeaseCapability`, and the listed move-only secret types;
+   - **containers**: any production type whose stored property or enum payload fragment contains a root as ANY `typeIdentifier` (not only after unwrapping). Containers must be listed and get the full permitted-type check. Today: `SecretCell`, `StagedCandidate`, `SecretHandoff`, `HeldLease`, `EngineLeaseHandle` (re-derive the list from the graph; F lists `AttemptSecrets` as a direct holder, U does not, because it stores `SecretCell`, not a root: rule on it);
+   - **owners** (store only containers) are neither listed nor checked; the closure stops there;
+   - add `CredentialSlotID` to the permitted leaves; exclude computed properties (`swift.property` without storage) and locals (F: `CredentialStore.swift:84 let result: SecretBytes?` is a local);
+   - nested names are allowed now that `pathComponents` splitting exists;
+   - planted controls: a generic `Holder<SecretBytes>` container, a nested container, and an owner that must NOT be required.
+2. **Launch-scan value-position bypass.** U (measured): `import Darwin; let spawn = posix_spawnp; … _ = spawn(&pid, "/usr/bin/true", nil, nil, nil, nil)` typechecks; against A2's union `let spawn = posix_spawnp` and `var fa: posix_spawn_file_actions_t? = nil` are MISSED, while today's rule FLAGS both; `let run = execve` is missed by both. Fix (U): drop the `(?=\s*\()` lookahead on `posix_spawn\w*` and `LSOpen\w*` (any mention is a token); list the type names as launcher tokens (`posix_spawnattr_t`, `posix_spawn_file_actions_t`); add a value-position pattern for the exec/fork/rfork/system/popen/posix_spawn family with an `executeQuery` negative control; planted controls `let spawn = posix_spawnp` and `let run = execve`. Keep the `SMAppService.daemon(` exemption working (R, F measured).
+3. **Frame-budget conditions** (U's conditions on accepting the 32/s burst-64 budget; required, not optional): charge the bucket when the length prefix is read, before parsing; freeze a sender-side obligation for M3 to throttle its own diagnostics to `diagnosticFramesPerSecond`, so an honest progress burst is not killed as a violation.
+
+#### Non-blocking (land unless declined with a reason)
+
+- R NB1: freeze `AuthSuccess`'s grammar as chunk encoding plus byte cap only; the wire cookie grammar lives in `EngineStartParameters`, so a real cookie with a space surfaces as `invalidAuthResult`, not `engineCrashed`.
+- R NB2: add `posix_spawnattr_setsigmask`, `posix_spawnattr_setsigdefault` (and consider `posix_spawn_file_actions_addinherit_np`) to the launcher set now, or authorize M7 to extend it.
+- R NB4 / F: state `HeldLease`'s full init once (it keeps `leaseID`, `operationID` and gains attempt, capability, service) and whether `takeCapability()` remains as a wrapper around `revoke()`.
+- U: M3's fake-gateway suite gets a portal-then-gateway fixture; if the gateway re-asks for the same slot after a portal login, key the once-per-slot rule on (slot, auth stage).
+- U: resolve the `client.p12` timing conflict with the PRD (keep the PKCS#12 `SecretBytes` in M5's per-engine container until the identity-file step, or journal before writing).
+- U: `RunnerFrameIO.readFrame` is a blocking `read(2)`; M5 and M7 run it on a dedicated thread per stream, never on Swift's cooperative pool.
+- U: note in the gate script that permitted value types are opaque to the check (e.g. a diagnostic line could carry a secret chunk); keep the permitted list minimal.
+- U: consider a windowed reconnect cap instead of a lifetime 1,024.
+- F: the floor is 6.3.0 (tools-version 6.3), not 6.3.2; fix any wording that says otherwise.
+- F: scope `DEVELOPER_DIR` to the six macOS jobs, not workflow-wide.
+- F: reword A1.10's negotiate example to "answers the refused code with response version 0, after its version-0 check".
+- F: "no other value names the same mode" for `SWIFT_VERSION` is imprecise (`6` still selects Swift 6 mode but misses the `_IN_SWIFT_VERSION_6_0` derived defaults); keep `6.0` and fix the reason.
