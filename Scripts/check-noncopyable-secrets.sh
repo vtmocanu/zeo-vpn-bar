@@ -12,10 +12,31 @@
 # 3. A symbol-graph denylist: no production module may declare a diagnostic,
 #    reflection, coding, equality, or hashing conformance on these types,
 #    including one added from another module. This holds even on a toolchain
-#    that lets ~Copyable types adopt those protocols.
+#    that lets ~Copyable types adopt those protocols. Nested types are matched
+#    by their full path (`Outer.Inner`).
+# 4. A two-tier stored-field rule over the private symbol graphs (PRD #3 M1):
+#    - roots are SecretBytes, SecretBytesBuilder, LeaseCapability and every
+#      type in secret_types;
+#    - a container is any other type with a stored property or enum payload
+#      that names a root among ANY of its type identifiers (so a generic
+#      `Holder<SecretBytes>` or a typealias of a root counts);
+#    - Rule A: every container is listed in secret_containers and every listed
+#      container is still one;
+#    - Rule B: every stored property and enum payload of a root or listed
+#      container names only permitted types;
+#    - owners (types that store a container but no root) are neither listed
+#      nor checked, so the rule terminates.
+#    Every instance property counts as stored except the computed members
+#    listed below, each with a reason; a listed member that no longer exists
+#    fails the check.
+#
+# The production module list is kept by hand and must equal the package's
+# product targets. C targets are passed to symbol-graph extraction by their
+# module maps, since a Swift module that imports one cannot load otherwise.
 #
 # Built-in controls show each instrument rejecting a Copyable identifier type
-# that does print and encode, so a vacuous pass fails the script.
+# that does print and encode, and a scratch module shows the stored-field rule
+# failing on each planted bypass, so a vacuous pass fails the script.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,28 +54,118 @@ fail() {
 }
 
 # Module:Type for every secret-bearing move-only type.
+# Nested names are written `Outer.Inner`. Secret types live only in SwiftPM
+# library modules.
 secret_types=(
     VPNCore:SecretBytes
+    VPNCore:SecretBytesBuilder
+    VPNCore:ChallengeResponse
     PrivilegedIPC:LeaseCapability
     PrivilegedIPC:LeaseCreateResult
     PrivilegedIPC:LeaseQueryRequest
     PrivilegedIPC:LeaseRemoveRequest
+    PrivilegedIPC:EngineClientIdentity
+    PrivilegedIPC:EngineStartRequest
+    PrivilegedIPC:EngineStatusRequest
+    PrivilegedIPC:EngineStopRequest
+    PrivilegedIPCCodec:RequestFrameDecodeResult
+    PrivilegedIPCCodec:EngineStartFrame
     CredentialStore:CredentialReadOutcome
     VPNRuntime:AttemptCredentials
     VPNRuntime:LeaseCreateOutcome
+    VPNRuntime:EngineStartParameters
+    EngineRunnerProtocol:AuthStartRequest
+    EngineRunnerProtocol:AuthRunnerRequest
+    EngineRunnerProtocol:AuthSuccess
+    EngineRunnerProtocol:AuthRunnerEvent
+    EngineRunnerProtocol:TunnelStartCommand
+    EngineRunnerProtocol:TunnelRunnerCommand
 )
 
-# Every production module, so a conformance added anywhere is seen.
+# Copyable types that store a root: they get the stored-field check but no
+# must-not-compile fixtures.
+secret_containers=(
+    CredentialStore:StagedCandidate
+    VPNRuntime:SecretCell
+    VPNRuntime:EngineLeaseHandle
+    VPNCore:ChallengeAnswerCell
+    ZeoVPNBarUI:SecretHandoff
+    # Marked: it stores SecretCell, not a root, so it is an owner by
+    # definition. The root AttemptCredentials stores it (member `box`), so it
+    # is listed to have its own fields checked instead of being trusted as an
+    # opaque leaf.
+    VPNRuntime:AttemptSecrets
+)
+
+# Listed containers that store no root, each with the root member that stores
+# it. The check fails when that member no longer stores the marked type.
+marked_containers=(
+    AttemptSecrets:AttemptCredentials.box
+)
+
+# Types a root or container may store. Permitted value types are opaque to
+# this check (a permitted type could in principle carry a secret), so keep
+# the list minimal and add a type only with a reason.
+permitted_types=(
+    # Generic plumbing (shown as sugar in declarations).
+    Optional Array Dictionary Set
+    # Validated identifiers and value types, none secret-bearing.
+    ProfileID LeaseID AttemptID RequestID OperationID ClientIdentityID ChallengePromptID
+    CredentialSlotID
+    # The key of CredentialStore.candidates; containers may store it.
+    CredentialItemKey
+    ServerPin EngineConnectURL IPAddressLiteral OpenConnectProtocol GlobalProtectEntry
+    OpenConnectAuthGroup VPNUsername VPNEndpoint RunnerFilePath GatewayAuthForm GatewayAuthFieldName
+    EngineDiagnosticLine AuthFailureCode PrivilegedIPCTransportErrorCode PrivilegedIPCErrorCode
+    FrameOperation HelperFailure
+    # Scalars.
+    Bool UInt8 UInt16 UInt32 Int Int32
+    NSLock
+    # The service existential in EngineLeaseHandle.
+    HelperEngineService
+)
+
+# Members exempt from the permitted-type check, each with its reason.
+permitted_exceptions=(
+    # The storage primitive: a raw pointer and counts, wiped on release.
+    SecretBytes.storage
+    SecretBytesBuilder.storage
+    # Secret-free by construction: decode keeps secret values out of JSONValue.
+    RequestFrameDecodeResult.generic
+    RequestFrameDecodeResult.refused
+)
+
+# Computed instance properties. Every other instance property counts as
+# stored: accessor blocks in a declaration do not show storage, since
+# `private(set)` and observers print them too.
+computed_members=(
+    SecretBytes.redactedSummary        # constant "<redacted>"
+    SecretBytes.count                  # reads the buffer's count
+    SecretBytesBuilder.count           # reads the buffer's count
+    SecretBytesBuilder.capacity        # reads the buffer's capacity
+    LeaseCapability.redactedSummary    # constant "<redacted>"
+    LeaseCapabilityError.localizedDescription  # Error's default description
+    AttemptSecrets.slots               # keys of `cells`
+    EngineLeaseHandle.isRevoked        # reads `capability` under the lock
+    ChallengeResponse.answeredFields   # keys of `texts` and `selections`
+)
+
+# Every production module, so a conformance added anywhere is seen. Must equal
+# the package's product targets.
 production_modules=(
-    VPNCore
+    CredentialStore
+    EngineRunnerProtocol
+    HelperClient
+    OpenConnectEngine
+    OpenConnectRunnerCore
     PrivilegedIPC
     PrivilegedIPCCodec
     ProfileStore
-    CredentialStore
-    HelperClient
-    ZeoVPNHelperCore
+    RunnerTrust
+    VPNCore
     VPNRuntime
     ZeoVPNBarUI
+    ZeoVPNHelperCore
 )
 
 denied_protocols=(
@@ -76,8 +187,28 @@ denied_protocols=(
 forbidden_uses=(describing interpolation mirror json consume-twice)
 
 (cd "$root" && swift build >/dev/null) || fail 'swift build failed'
-modules="$(cd "$root" && swift build --show-bin-path)/Modules"
+bin="$(cd "$root" && swift build --show-bin-path)"
+modules="$bin/Modules"
 [[ -d "$modules" ]] || fail "no module directory at $modules"
+
+# The hand list must equal the package's product targets.
+package="$(cd "$root" && swift package dump-package)"
+derived="$(jq -r '[.products[].targets[]] | unique | .[]' <<<"$package")"
+listed="$(printf '%s\n' "${production_modules[@]}" | sort -u)"
+[[ "$derived" == "$listed" ]] \
+    || fail "production_modules differs from the package products: $(diff <(printf '%s\n' "$listed") <(printf '%s\n' "$derived") | grep '^[<>]' | tr '\n' ' ')"
+
+# C targets: non-test targets whose directory has no Swift source. Symbol
+# graph extraction for a Swift module that imports one needs its module map.
+c_module_flags=()
+while IFS=$'\t' read -r target directory; do
+    if [[ -z "$(find "$root/$directory" -name '*.swift' -print -quit)" ]]; then
+        map="$bin/$target.build/module.modulemap"
+        [[ -f "$map" ]] || fail "C target $target has no module map at $map"
+        c_module_flags+=(-Xcc "-fmodule-map-file=$map")
+    fi
+done < <(jq -r '.targets[] | select(.type != "test") | [.name, (.path // ("Sources/" + .name))] | @tsv' <<<"$package")
+(( ${#c_module_flags[@]} > 0 )) || fail 'no C target found; the module-map handling is untested'
 
 fixture_body() {
     local use="$1" type="$2"
@@ -153,7 +284,7 @@ denied_conformances() {
     local type="$1"
     local directory="${2:-$temp_dir/graphs}"
     jq -r -s --arg type "$type" --argjson denied "$(printf '%s\n' "${denied_protocols[@]}" | jq -R . | jq -s .)" '
-        [.[].symbols[] | select(.pathComponents == [$type]) | .identifier.precise] as $ids
+        [.[].symbols[] | select(.pathComponents == ($type | split("."))) | .identifier.precise] as $ids
         | .[].relationships[]
         | select(.kind == "conformsTo" and (.source as $s | $ids | index($s)))
         | (.targetFallback // .target)
@@ -188,7 +319,7 @@ target="$(uname -m)-apple-macosx14.0"
 for module in "${production_modules[@]}"; do
     xcrun swift-symbolgraph-extract \
         -module-name "$module" -I "$modules" -sdk "$sdk" -target "$target" \
-        -minimum-access-level private -output-dir "$temp_dir/graphs" \
+        -minimum-access-level private -output-dir "$temp_dir/graphs" "${c_module_flags[@]}" \
         >"$temp_dir/graph-$module.log" 2>&1 \
         || fail "symbol graph extraction failed for $module: $(head -3 "$temp_dir/graph-$module.log")"
 done
@@ -213,8 +344,8 @@ grep -Fx 'Swift.Hashable' <<<"$control" >/dev/null \
 # conformance to it retroactively, which only its extension graph records.
 cross="$temp_dir/cross-module"
 mkdir -p "$cross/modules" "$cross/graphs"
-printf 'public struct ZeoProbeMarker { public init() {} }\n' >"$cross/Owner.swift"
-printf 'import ZeoProbeOwner\nextension ZeoProbeMarker: @retroactive CustomStringConvertible {\n    public var description: String { "marker" }\n}\n' >"$cross/Adder.swift"
+printf 'public struct ZeoProbeMarker { public init() {} }\npublic enum ZeoProbeOuter { public struct Inner { public init() {} } }\n' >"$cross/Owner.swift"
+printf 'import ZeoProbeOwner\nextension ZeoProbeMarker: @retroactive CustomStringConvertible {\n    public var description: String { "marker" }\n}\nextension ZeoProbeOuter.Inner: @retroactive CustomStringConvertible {\n    public var description: String { "inner" }\n}\n' >"$cross/Adder.swift"
 xcrun swiftc -emit-module -parse-as-library -module-name ZeoProbeOwner -target "$target" \
     -emit-module-path "$cross/modules/ZeoProbeOwner.swiftmodule" "$cross/Owner.swift" >"$cross/build.log" 2>&1 \
     || fail "cross-module control: owner module did not build: $(head -3 "$cross/build.log")"
@@ -231,6 +362,215 @@ done
     || fail 'cross-module control: no extension graph was written for the retroactive conformance'
 [[ "$(denied_conformances ZeoProbeMarker "$cross/graphs")" == 'Swift.CustomStringConvertible' ]] \
     || fail 'control: the denylist query did not see a conformance added by another module'
+[[ "$(denied_conformances ZeoProbeOuter.Inner "$cross/graphs")" == 'Swift.CustomStringConvertible' ]] \
+    || fail 'control: the denylist query did not see a conformance on a nested type'
 
-printf 'Noncopyable secret check passed: %d types x %d forbidden uses, positive fixtures, denylist, and controls.\n' \
-    "${#secret_types[@]}" "${#forbidden_uses[@]}"
+# Stored-field rule (header item 4).
+#
+# members.jq turns symbol graphs into one record per instance property and enum
+# case: its owner's full path, the member name, and the full names of every
+# type identifier in its declaration, with typealiases expanded.
+cat >"$temp_dir/members.jq" <<'JQ'
+[.[].symbols[]] as $syms
+| ($syms | map({key: .identifier.precise, value: (.pathComponents | join("."))}) | from_entries) as $names
+| def ids: [.declarationFragments[] | select(.kind == "typeIdentifier")
+            | ((if .preciseIdentifier then $names[.preciseIdentifier] else null end) // .spelling)];
+  ($syms | map(select(.kind.identifier == "swift.typealias") | {key: (.pathComponents | join(".")), value: ids})
+   | from_entries) as $aliases
+| def expand: map(. as $i | ($aliases[$i] // [$i])) | flatten;
+  [$syms[]
+   | select(.kind.identifier == "swift.property" or .kind.identifier == "swift.enum.case")
+   | {owner: (.pathComponents[:-1] | join(".")),
+      member: (.pathComponents[-1] | split("(")[0]),
+      ids: (ids | expand | expand | unique)}]
+| unique
+JQ
+
+# rules.jq applies Rules A and B to the member records and prints one line per
+# violation.
+cat >"$temp_dir/rules.jq" <<'JQ'
+def has($x): any(.[]; . == $x);
+. as $members
+| ($members | map(select((.owner + "." + .member) as $m | $computed | has($m) | not))) as $stored
+| ($stored
+   | map(select(.ids as $i | any($roots[]; . as $r | $i | has($r))) | .owner)
+   | unique
+   | map(select(. as $o | $roots | has($o) | not))) as $found
+| ($roots + $containers + $permitted) as $allowed
+| ($found[] | select(. as $f | $containers | has($f) | not) | "unlisted container: \(.)"),
+  ($containers[] | select(. as $c | ($marked | has($c) | not) and ($found | has($c) | not))
+   | "listed container stores no root: \(.)"),
+  ($stored[]
+   | select(.owner as $o | ($roots | has($o)) or ($containers | has($o)))
+   | select((.owner + "." + .member) as $m | $exceptions | has($m) | not)
+   | . as $s
+   | .ids[]
+   | select(. as $i | $allowed | has($i) | not)
+   | "\($s.owner).\($s.member) stores \(.)")
+JQ
+
+json_list() {
+    if (( $# == 0 )); then printf '[]'; else printf '%s\n' "$@" | jq -R . | jq -s -c .; fi
+}
+
+# Prints each stored-field violation for the graphs in directory $1, with the
+# roots, containers and marked containers given as JSON arrays.
+stored_field_violations() {
+    local directory="$1" roots="$2" containers="$3" marked="$4"
+    jq -s -f "$temp_dir/members.jq" "$directory"/*.symbols.json >"$directory/members.json"
+    jq -r -f "$temp_dir/rules.jq" "$directory/members.json" \
+        --argjson roots "$roots" --argjson containers "$containers" --argjson marked "$marked" \
+        --argjson permitted "$(json_list "${permitted_types[@]}")" \
+        --argjson exceptions "$(json_list "${permitted_exceptions[@]}")" \
+        --argjson computed "$(json_list "${computed_members[@]}")" \
+        2>&1 || true
+}
+
+base_roots=(SecretBytes SecretBytesBuilder LeaseCapability)
+for entry in "${secret_types[@]}"; do base_roots+=("${entry##*:}"); done
+container_names=()
+for entry in "${secret_containers[@]}"; do container_names+=("${entry##*:}"); done
+marked_names=()
+for entry in "${marked_containers[@]}"; do marked_names+=("${entry%%:*}"); done
+
+violations="$(stored_field_violations "$temp_dir/graphs" "$(json_list "${base_roots[@]}")" \
+    "$(json_list "${container_names[@]}")" "$(json_list "${marked_names[@]}")")"
+[[ -z "$violations" ]] || fail "stored-field rule: $(tr '\n' ';' <<<"$violations")"
+
+# Prints each computed member that no longer exists in members.json $1; a
+# stale entry would exempt a new stored property of the same name.
+stale_computed_members() {
+    local members="$1"; shift
+    local member
+    for member in "$@"; do
+        jq -e --arg owner "${member%.*}" --arg name "${member##*.}" \
+            'any(.[]; .owner == $owner and .member == $name)' "$members" >/dev/null \
+            || printf '%s\n' "$member"
+    done
+}
+
+# Prints each marker (Type:Owner.member) whose root member in members.json $1
+# no longer stores the marked type.
+stale_markers() {
+    local members="$1"; shift
+    local entry marked holder
+    for entry in "$@"; do
+        marked="${entry%%:*}" holder="${entry#*:}"
+        jq -e --arg owner "${holder%.*}" --arg name "${holder##*.}" --arg type "$marked" \
+            'any(.[]; .owner == $owner and .member == $name and any(.ids[]; . == $type))' "$members" >/dev/null \
+            || printf '%s\n' "$entry"
+    done
+}
+
+stale="$(stale_computed_members "$temp_dir/graphs/members.json" "${computed_members[@]}")"
+[[ -z "$stale" ]] || fail "computed member no longer exists: $(tr '\n' ' ' <<<"$stale")"
+stale="$(stale_markers "$temp_dir/graphs/members.json" "${marked_containers[@]}")"
+[[ -z "$stale" ]] || fail "marker is stale: $(tr '\n' ' ' <<<"$stale")"
+
+# Stored-field controls: a scratch module plants each bypass the rule must
+# catch, plus an owner it must not require in any list.
+probe="$temp_dir/stored-field"
+mkdir -p "$probe/modules" "$probe/graphs"
+cat >"$probe/Probe.swift" <<'SWIFT'
+import Foundation
+import VPNCore
+
+// Roots for this run: a move-only root with a [CChar] field, an enum root with
+// a String payload.
+public struct ProbeCharsRoot: ~Copyable {
+    var secret: SecretBytes
+    var raw: [CChar]
+}
+
+public enum ProbeEnumRoot: ~Copyable {
+    case secret(SecretBytes)
+    case text(String)
+}
+
+// Unlisted containers.
+final class ProbeBoxClass {
+    var secret: SecretBytes? = nil
+}
+
+public struct ProbeHolder<T: ~Copyable>: ~Copyable {
+    var value: T
+}
+
+struct ProbeHolderOwner: ~Copyable {
+    var held: ProbeHolder<SecretBytes>?
+}
+
+enum ProbeOuter {
+    final class Box {
+        var secret: SecretBytes? = nil
+    }
+}
+
+public final class ProbePrivateSet {
+    public private(set) var secret: SecretBytes? = nil
+}
+
+final class ProbeDidSet {
+    var secret: SecretBytes? = nil {
+        didSet {}
+    }
+}
+
+public typealias ProbeBlob = SecretBytes
+
+final class ProbeAliasHolder {
+    var blob: ProbeBlob? = nil
+    var raw: [CChar] = []
+}
+
+// A listed container that also stores a string map.
+final class ProbeListedContainer {
+    var secret: SecretBytes? = nil
+    var labels: [String: String] = [:]
+}
+
+// An owner: it stores a listed container, a String and a Task, and must not be
+// required in any list.
+final class ProbeOwner {
+    var box: ProbeListedContainer = ProbeListedContainer()
+    var name: String = ""
+    var task: Task<Void, Never>? = nil
+}
+SWIFT
+xcrun swiftc -emit-module -parse-as-library -module-name ZeoProbeSecrets -target "$target" -I "$modules" \
+    -emit-module-path "$probe/modules/ZeoProbeSecrets.swiftmodule" "$probe/Probe.swift" >"$probe/build.log" 2>&1 \
+    || fail "stored-field control: probe module did not build: $(grep -F 'error:' "$probe/build.log" | head -3)"
+xcrun swift-symbolgraph-extract \
+    -module-name ZeoProbeSecrets -I "$probe/modules" -I "$modules" -sdk "$sdk" -target "$target" \
+    -minimum-access-level private -output-dir "$probe/graphs" >>"$probe/build.log" 2>&1 \
+    || fail 'stored-field control: symbol graph extraction failed for the probe module'
+probe_violations="$(stored_field_violations "$probe/graphs" \
+    "$(json_list "${base_roots[@]}" ProbeCharsRoot ProbeEnumRoot)" \
+    "$(json_list ProbeListedContainer)" '[]')"
+for expected in \
+    'ProbeCharsRoot.raw stores CChar' \
+    'ProbeEnumRoot.text stores String' \
+    'unlisted container: ProbeBoxClass' \
+    'unlisted container: ProbeHolderOwner' \
+    'unlisted container: ProbeOuter.Box' \
+    'ProbeListedContainer.labels stores String' \
+    'unlisted container: ProbePrivateSet' \
+    'unlisted container: ProbeDidSet' \
+    'unlisted container: ProbeAliasHolder'; do
+    grep -Fx -- "$expected" <<<"$probe_violations" >/dev/null \
+        || fail "stored-field control: missed \"$expected\" (got: $(tr '\n' ';' <<<"$probe_violations"))"
+done
+! grep -F 'ProbeOwner' <<<"$probe_violations" >/dev/null \
+    || fail "stored-field control: an owner was required in a list: $(grep -F ProbeOwner <<<"$probe_violations")"
+# Rule A both ways: a listed type that stores no root fails.
+grep -Fx 'listed container stores no root: ProbeNotAContainer' <<<"$(stored_field_violations "$probe/graphs" \
+    "$(json_list "${base_roots[@]}")" "$(json_list ProbeNotAContainer)" '[]')" >/dev/null \
+    || fail 'stored-field control: a listed type that stores no root was accepted'
+# A stale computed entry and a stale marker fail.
+[[ "$(stale_computed_members "$temp_dir/graphs/members.json" SecretBytes.noSuchMember)" == 'SecretBytes.noSuchMember' ]] \
+    || fail 'stored-field control: a stale computed member was accepted'
+[[ "$(stale_markers "$temp_dir/graphs/members.json" AttemptSecrets:AttemptCredentials.slots)" == 'AttemptSecrets:AttemptCredentials.slots' ]] \
+    || fail 'stored-field control: a stale marker was accepted'
+
+printf 'Noncopyable secret check passed: %d types x %d forbidden uses, positive fixtures, denylist, %d listed containers, the stored-field rule, and controls.\n' \
+    "${#secret_types[@]}" "${#forbidden_uses[@]}" "${#secret_containers[@]}"
