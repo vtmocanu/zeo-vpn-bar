@@ -13,7 +13,7 @@
 - auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9; A1 audit at `b9ac172` (X1-X7); A2 verification at `42d6e3f` (V1, V2); A3 verification at `2e8f051` (W1, W2 → A4)
 - fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only; A1 check at `b9ac172` (D1-D3, 6.0.3 probe); A2 Swift-floor check at `42d6e3f` (CONFIRMED)
 - Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
-- coder-m1: pending — spawns at the A4 commit (design frozen)
+- coder-m1: dispatched at `0e74604` (design frozen); sole writer in `../zeo-vpn-bar-prd-3`
 - tester-m1: pending — spawns after the coder's first commit (M1 changes contract-pinning tests and adds grammar tests)
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -284,7 +284,7 @@ public struct EngineNetworkMetadata: Equatable, Sendable {
     public init(ipv4:ipv6:mtu:dnsServers:defaultDomain:splitDNSDomains:ipv4SplitInclude:ipv4SplitExclude:ipv6SplitInclude:ipv6SplitExclude:gatewayAddress:overflow:) throws
 }
 ```
-- The structural address rule for `ipv4.address` and `ipv6.address` rejects unspecified, loopback, multicast, limited broadcast, link-local (169.254/16, fe80::/10), class E (240/4) and IPv4-mapped (::ffff:0:0/96) addresses, and any address equal to `gatewayAddress`.
+- The structural address rule for `ipv4.address` and `ipv6.address` rejects unspecified, loopback, multicast, limited broadcast, link-local (169.254/16, and the IPv6 fe80 /10 block), class E (240/4) and IPv4-mapped (::ffff:0:0/96) addresses, and any address equal to `gatewayAddress`.
 - `0.0.0.0/0` and `0.0.0.0/32` stay legitimate prefixes.
 - "Wire" means these exact key names in **both** the `engine.status` result (M4) and the runner `up`/`metadata` frames (M3/M5). The array is sorted by UTF-8 bytes, as `CanonicalJSONWriter` emits it; the node budget is under 360 by PRD arithmetic.
 
