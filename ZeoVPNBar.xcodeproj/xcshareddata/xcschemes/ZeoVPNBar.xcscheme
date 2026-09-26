@@ -21,6 +21,20 @@
                ReferencedContainer = "container:ZeoVPNBar.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "T10000000000000000000003"
+               BuildableName = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+               BlueprintName = "OpenConnectRunner"
+               ReferencedContainer = "container:ZeoVPNBar.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
