@@ -25,7 +25,7 @@ Confirm the active Swift toolchain:
 swift --version
 ```
 
-Zeo VPN Bar requires Swift 6 or newer and macOS 14 or newer.
+Zeo VPN Bar requires Swift 6.3 or newer and macOS 14 or newer.
 
 ## The Xcode product does not build
 

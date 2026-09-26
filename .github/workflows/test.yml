@@ -22,7 +22,11 @@ concurrency:
 jobs:
   swiftpm:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 10
     steps:
       - name: Check out repository
@@ -38,9 +42,34 @@ jobs:
       - name: Check public content
         run: task check:public-content
 
+  # A clean release build of every module, so the signed path's code is
+  # type-checked; its own job because the swiftpm job's budget has no measured
+  # headroom for it.
+  swiftpm-release:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
+      - name: Build modules in the release configuration
+        run: task build:release
+
   move-only-secrets:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 15
     steps:
       - name: Check out repository
@@ -56,7 +85,11 @@ jobs:
   # no positive control.
   forged-removal-evidence:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 15
     steps:
       - name: Check out repository
@@ -70,7 +103,11 @@ jobs:
 
   live-xpc-build:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 15
     steps:
       - name: Check out repository
@@ -84,7 +121,11 @@ jobs:
 
   thread-sanitizer:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -151,7 +192,11 @@ jobs:
 
   xcode-bundle:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
-    runs-on: macos-latest
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 20
     steps:
       - name: Check out repository

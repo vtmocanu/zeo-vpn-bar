@@ -59,6 +59,7 @@ tasks:
       - task: check:signed-verifier-controls
       - task: test:private-content-scanner
       - task: build
+      - task: build:release
       - task: test
       - task: check:move-only-secrets
       - task: check:forged-removal
@@ -72,6 +73,11 @@ tasks:
     desc: Build the Swift package modules
     cmds:
       - swift build
+
+  build:release:
+    desc: Build the Swift package modules in the release configuration
+    cmds:
+      - swift build -c release
 
   test:
     desc: Run the unit tests

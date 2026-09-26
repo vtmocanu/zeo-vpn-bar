@@ -3,7 +3,7 @@
 ## Requirements
 
 - macOS 14 Sonoma or newer
-- Xcode with Swift 6 or newer (tested on Xcode 26.5, Swift 6.3.2; no older toolchain has been exercised)
+- Xcode 26.5 or newer with Swift 6.3 or newer; CI builds with Xcode 26.5 (Swift 6.3.2), and the package manifest refuses older Swift toolchains
 
 ## Build from source
 
