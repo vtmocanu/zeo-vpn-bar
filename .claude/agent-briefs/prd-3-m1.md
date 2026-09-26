@@ -403,7 +403,7 @@ extension LeaseCapability { public borrowing func duplicate() -> LeaseCapability
 - `certificatePassphrase` grammar: the same canonical unpadded base64url, 2...1,366 characters.
 - `connectURL`: `EngineConnectURL`. `gatewayAddress`: `IPAddressLiteral`. `serverPin`: `ServerPin`.
 - Every secret value is escape-free; any escape at a secret path is `invalidArgument`.
-- **How M5 hands secrets to the tunnel runner (A2 R N2):** there is no `take…()` on `EngineStartRequest`. M5 moves the request into its per-engine record, which drops it before `engine.start` returns. Before the drop, M5 builds `TunnelStartCommand` from `withCookieBytes` and `withClientIdentity { $0.withPassphraseBytes }`, copying each into a fresh `SecretBytesBuilder` with `append(contentsOf:)`, and writes `client.p12` from `withPKCS12Bytes`. That second, wiped copy is the only one, and it is accepted. Why not a take: extracting three secrets across a module boundary needs one `take` per field on a non-frozen type, and each extra move-only container would join the gate for no gain.
+- **How M5 hands secrets to the tunnel runner (A2 R N2):** there is no `take…()` on `EngineStartRequest`. M5 moves the request into its per-engine record, which holds it **past** the `starting` reply, because journal phase 1, interface creation and identity reservation all run after `engine.start` has returned, and the PRD writes `client.p12` only after them (A3 U: the timing conflict with A2's wording). The record drops the request at the first of two points: after `client.p12` is written **and** `tunnelStart` has been sent, or at teardown on any failure path. Before the drop, M5 builds `TunnelStartCommand` from `withCookieBytes` and `withClientIdentity { $0.withPassphraseBytes }`, copying each into a fresh `SecretBytesBuilder` with `append(contentsOf:)`, and writes `client.p12` from `withPKCS12Bytes`. That second, wiped copy is the only one, and it is accepted. The per-engine record stores a root (`EngineStartRequest?`), so it is a container under A1.14's two-tier rule, and M5 lists it in `secret_containers`. Why not a take: extracting three secrets across a module boundary needs one `take` per field on a non-frozen type, and each extra move-only container would join the gate for no gain.
 - **The capability is not a secret path (A2 U N7, declined for M1 and M4):** `payload.capability` keeps its existing `String` path on every operation. Moving it to the builder path would take every v1 lease operation off the generic decode, rewrite the v1 golden bytes and enlarge M4. The capability is 32 random bytes, useful only to a peer on a live connection and invalid once the lease is removed. It stays a recorded residual, to revisit once M4's secret-aware parser exists.
 
 #### A1.4 PrivilegedIPCCodec: the frame-decode entry point (M1 freezes the signature and stub; M4 implements; L1, L2, L11)
@@ -467,9 +467,9 @@ public enum EngineRunnerProtocolContract {
     public static let maximumFormRoundsPerAttempt = 16       // counted by the runner over EVERY process_auth_form call, autofilled or not (A2-10)
     public static let maximumFramesPerAuthAttempt = 1_024    // exceeding it ends the attempt with engineCrashed (B10)
     public static let diagnosticRetainedLines = 16           // ring buffer at the app (M7) and helper (M5) (B10)
-    public static let diagnosticFramesPerSecond = 8, diagnosticBurst = 16   // diagnostics above this rate are dropped, but still count against the stream budget
-    public static let streamFramesPerSecond = 32, streamFrameBurst = 64     // hard budget per receiving stream over ALL frame types; exceeding it is a protocol violation (A2-11)
-    public static let maximumReconnectCyclesPerEngine = 1_024               // a further `reconnecting` is a protocol violation (A2-11)
+    public static let diagnosticFramesPerSecond = 8, diagnosticBurst = 16   // SENDER obligation (M3): the runner throttles its own diagnostics to this and drops the excess before writing (A3-3); receivers also drop diagnostics above it
+    public static let streamFramesPerSecond = 32, streamFrameBurst = 64     // hard budget per receiving stream over ALL frame types, charged when the length prefix is read, before allocation or parse (A3-3); exceeding it is a protocol violation
+    public static let maximumReconnectCyclesPerWindow = 16, reconnectWindowSeconds = 600   // a 17th `reconnecting` inside any 10-minute window is a protocol violation (A3 U: windowed, so a healthy multi-day session is never ended by a lifetime count)
     public static let secretChunkCharacters = 4_096, secretChunkBytes = 3_072   // D3, same canonical rule as pkcs12Chunks
     public static let socketDescriptor: Int32 = 3, tunnelDescriptor: Int32 = 4, identityDescriptor: Int32 = 5   // fixed numbers the launch shim moves descriptors to
     public static let executableName = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
@@ -521,6 +521,9 @@ public struct AuthStartRequest: ~Copyable, Sendable {
     public borrowing func withCertificatePassphraseBytes<R>(_: (UnsafeRawBufferPointer) throws -> R) rethrows -> R?
 }
 public enum AuthRunnerRequest: ~Copyable, Sendable { case authStart(AuthStartRequest), formResponse(ChallengeResponse), cancel }
+// AuthSuccess.cookie grammar here is ONLY the SecretChunks encoding plus the 1...4_096 byte cap (A3 R NB1). The
+// wire cookie grammar (0x21...0x7E, no '"' or '\\') is checked later by EngineStartParameters.init, so a real
+// cookie outside it surfaces as .failed(.invalidAuthResult), not as a frame violation (engineCrashed).
 public struct AuthSuccess: ~Copyable, Sendable {
     public let connectURL: EngineConnectURL, gatewayAddress: IPAddressLiteral, matchedPin: ServerPin
     public init(connectURL:gatewayAddress:matchedPin:cookie: consuming SecretBytes) throws
@@ -549,11 +552,19 @@ public enum RunnerStream: Sendable {
 }
 /// The only code that moves runner frames between a descriptor and memory (A2-8). Every reader of every
 /// stream uses it, so no owner writes its own receive buffer.
+/// Token bucket for one receiving stream (A3-3). The clock is injected so tests are deterministic.
+public struct RunnerStreamBudget: Sendable {
+    public init(framesPerSecond: Int = EngineRunnerProtocolContract.streamFramesPerSecond,
+                burst: Int = EngineRunnerProtocolContract.streamFrameBurst,
+                now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now })
+    public mutating func charge() throws        // RunnerProtocolError.limitExceeded when empty
+}
 public enum RunnerFrameIO {   // M1: stubs throw RunnerProtocolError.malformedFrame; M4 implements
-    /// Reads the 4-byte prefix, rejects N == 0 or N > stream.maximumFrameBytes BEFORE allocating, then fills one
-    /// SecretBytesBuilder of capacity N with read(2), retrying EINTR. Returns the body without the prefix.
-    /// EOF before a complete frame -> .endOfStream; other read errors -> .ioFailure.
-    public static func readFrame(from descriptor: Int32, stream: RunnerStream) throws -> SecretBytes
+    /// Reads the 4-byte prefix, charges `budget` (throws .limitExceeded), rejects N == 0 or N > stream.maximumFrameBytes,
+    /// all BEFORE allocating; then fills one SecretBytesBuilder of capacity N with read(2), retrying EINTR.
+    /// Returns the body without the prefix. EOF before a complete frame -> .endOfStream; other read errors -> .ioFailure.
+    /// Blocking: M5 and M7 call it only on a dedicated thread per stream, never on Swift's cooperative pool (A3 U).
+    public static func readFrame(from descriptor: Int32, stream: RunnerStream, budget: inout RunnerStreamBudget) throws -> SecretBytes
     /// Writes the prefix and the body with write(2), retrying EINTR and partial writes; the body must fit the stream cap.
     public static func writeFrame(_ body: borrowing SecretBytes, to descriptor: Int32, stream: RunnerStream) throws
 }
@@ -577,9 +588,10 @@ Stream caps (A2-11; inferred arithmetic, which M4 pins with a maximal-frame test
 
 Autofill limits (A2-10, M3):
 - The runner counts every `process_auth_form` call against `maximumFormRoundsPerAttempt`, including fully autofilled rounds that send no frame. A 17th round ends the attempt with `failed(unsupportedForm)`.
-- Each credential slot is autofilled at most once per attempt. If the gateway asks for an already-autofilled slot again, the attempt ends with `failed(authenticationRejected)`: the stored value was refused, and it is not resubmitted, to avoid an account-lockout loop. The runtime then prompts on the next connect as today.
+- Each credential slot is autofilled at most once per (slot, auth stage) per attempt, where the stage is `portal` or `gateway` for GlobalProtect portal mode, and the single stage `gateway` otherwise (A3 U). M3 derives the stage from the library's form context and pins that derivation with the fixture below. A GlobalProtect portal login followed by a gateway login may legitimately ask for the same password once in each stage. If the gateway asks again for a slot already autofilled in the **same** stage, the attempt ends with `failed(authenticationRejected)`: the stored value was refused, and it is not resubmitted, to avoid an account-lockout loop. The runtime then prompts on the next connect as today.
+- M3's fake-gateway suite includes a portal-then-gateway fixture that asks for the password in both stages and must succeed, plus a same-stage re-ask that must end with `authenticationRejected`.
 
-State machines (frozen). A violation takes the crash path: the attempt ends with `engineCrashed` on the auth stream; on the tunnel stream the helper ends the engine with `engineCrashed`, then kills the runner and sweeps its UID (A2-11, the auditor's ruling on A1.17 #6). Violations include a length over the stream cap, an undecodable frame, an out-of-order type, the stream budget being exceeded, and more than `maximumReconnectCyclesPerEngine` reconnect cycles.
+State machines (frozen). A violation takes the crash path: the attempt ends with `engineCrashed` on the auth stream; on the tunnel stream the helper ends the engine with `engineCrashed`, then kills the runner and sweeps its UID (A2-11, the auditor's ruling on A1.17 #6). Violations include a length over the stream cap, an undecodable frame, an out-of-order type, the stream budget being exceeded, and more than `maximumReconnectCyclesPerWindow` reconnect cycles within `reconnectWindowSeconds`.
 - **Auth stream:**
   - The app sends `authStart` once, first.
   - The runner then sends any number of `form` and `diagnostic` frames, followed by exactly one terminal `succeeded` or `failed`, and exits.
@@ -694,7 +706,7 @@ public final class EngineLeaseHandle: @unchecked Sendable {   // NSLock around a
 - ★ The handle builds each request with `capability.duplicate()` under the lock, releases the lock, then awaits the service. Once revoked, every call returns `.leaseReleased` without touching the service.
 - ★ **6.0-safe request build (A2-2):** inside `EngineStartParameters` (same module), copy the Copyable fields (`engineProtocol`, `connectURL`, `gatewayAddress`, `serverPin`) into locals first, then `let cookie = parameters.cookie` and `let clientIdentity = parameters.clientIdentity`, and only then call `EngineStartRequest.init`. Accessing a stored Copyable field while a noncopyable sibling is being consumed triggers 6.0.3's "overlapping accesses … deinitialization requires exclusive access". Verified on 6.0.3 by the fact-checker. Put this in a `consuming func makeRequest(profileID:leaseID:attemptID:capability:) throws -> EngineStartRequest` on `EngineStartParameters`.
 - ★ The handle is bound to its attempt: `status()` and `stop()` take no attempt ID, and `start` uses `attemptID`. One lease belongs to one attempt (`ProfileRuntime` creates a fresh lease per attempt), so a session can address only its own engine.
-- ★ `HeldLease` owns the handle. Its init takes the attempt ID, the capability and the service. `takeCapability()` becomes `handle.revoke()`. `ProfileRuntime.swift:365` passes `held.handle`.
+- ★ `HeldLease` owns the handle (A3 R NB4). Full init: `init(leaseID: LeaseID, operationID: OperationID, attemptID: AttemptID, capability: consuming LeaseCapability, service: any HelperEngineService)`. It keeps `leaseID` and `operationID` as stored `let`s and stores `let handle: EngineLeaseHandle`, built from the other three. `takeCapability() -> LeaseCapability?` **stays** as a one-line wrapper around `handle.revoke()`, so `ProfileRuntime.releaseLease` and `compensate` keep their call sites. `ProfileRuntime.swift:365` passes `held.handle`. After M1, `HeldLease` stores a container, not a root, so it is an owner (A1.14).
 - The capability lives only in `EngineLeaseHandle` and the requests VPNRuntime builds from it: it **never reaches OpenConnectEngine** (A2 U; the earlier wording "never leaves VPNRuntime" was wrong, because requests carry it to HelperClient).
 - The `with…Bytes` allowlist in `runtimeSourcesAvoidLoggingEnvironmentAndSecretStringConversion` must stay unchanged, which is why `duplicate()` lives in PrivilegedIPC.
 - ★ `RuntimeCoordinator.init` gains `engineService: any HelperEngineService = UnavailableHelperEngineService()` right after `helper:`. `RuntimeDependencies` gains `var engineService: any HelperEngineService = UnavailableHelperEngineService()`, a defaulted `var`, so the direct constructions in `DeletionGateTests.swift:12` and `HelperRemovalGateTests.swift:49/152` compile unchanged (A2 F).
@@ -767,7 +779,7 @@ M6 rules recorded here:
 - **Principle (A2-13):** a frame refused during decode is answered exactly as its operation's own handler would answer a payload that failed decoding with that code. Adding a secret key to a frame therefore never changes which check fires first; it can only change the final payload code.
 - **Order of checks, frozen (A2-12, A2-13, R N5):**
   1. **Unknown operation** (`.refused` with `.unknown`, or `.generic` with `.unknown`): answer `unknownOperation`, with response operation `.error` and the current response version, before any negotiation check. This is today's behaviour, pinned by `unknownOperationNeverReflectsAttackerToken`.
-  2. **`negotiate` and `health`** (`.refused` with a known native operation): run that handler's own checks in its own order, then answer the refused code where that handler would answer a payload error. For example, `negotiate` answers `invalidRequest` at protocol version 0.
+  2. **`negotiate` and `health`** (`.refused` with a known native operation): run that handler's own checks in its own order, then answer the refused code where that handler would answer a payload error. For example, `negotiate` with a secret key answers the refused code (`invalidRequest`) with response version 0, after its own version-0 check (A3 F).
   3. **Lease, lifecycle and engine operations** (`.generic`, `.refused` or `.engineStart`):
      - (a) not negotiated gives `notNegotiated`;
      - (b) `frame.protocolVersion != negotiatedVersion` gives `protocolVersionMismatch`;
@@ -846,22 +858,24 @@ App-side only (M7):
 `Tests/IntegrationTests/RepositorySourceScanTests.swift`:
 - File set: `*.swift`, `*.c` and `*.h` under `Sources` and `App`.
 - The target superset check adds `Sources/EngineRunnerProtocol`, `Sources/RunnerTrust`, `Sources/ZeoVPNHelperLaunch`, `Sources/COpenConnect`, `Sources/OpenConnectRunner`, `Sources/OpenConnectEngine` and `App/OpenConnectRunner`, and asserts that at least one `.c` file was scanned.
-- The launch rule becomes the union of these patterns; `(?=\s*\()` marks a call position:
+- The launch rule becomes the union of these patterns; `(?=\s*\()` marks a call position, and the value-position pattern catches identifiers used as values (A3-2):
   - `\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript)\b`
-  - `\b_{0,2}posix_spawn\w*(?=\s*\()`: this also matches type initializers written as calls, such as `posix_spawn_file_actions_t()` and `posix_spawnattr_t()`. They are ordinary tokens and must be allowlisted to appear (A2-4).
+  - `\b_{0,2}posix_spawn\w*` with **no** call lookahead: any mention is a token, including `let spawn = posix_spawnp` and the type names `posix_spawn_file_actions_t` and `posix_spawnattr_t`, which must be allowlisted to appear (A3-2).
   - `\b_{0,2}f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)(?=\s*\()`: `vP` restored, so the existing `execvP(` control stays green (A2-4).
   - `\b_{0,2}(system|popen|v?fork|rfork)(?=\s*\()`
   - `(?<!SMAppService\.)\bdaemon(?=\s*\()`: this excludes exactly the ServiceManagement API used at `Sources/HelperClient/LiveXPCTransport.swift:21` and still catches `daemon(` and `Darwin.daemon(` (A2-3). A per-file allowlist was rejected because it would blind `LiveXPCTransport.swift` to a real `daemon(`.
   - `\bsyscall\s*\(\s*SYS_(execve|fork|vfork|posix_spawn)`
   - `\bAuthorizationExecuteWithPrivileges\b`
-  - `\bLSOpen\w*(?=\s*\()`
+  - `\bLSOpen\w*`, with no call lookahead (A3-2)
+  - **value position:** `(?<!\w)_{0,2}(f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)|v?fork|rfork|popen)\b(?!\s*\()`: the bare identifier used as a value, for example `let run = execve` or `(fork)`. `system` is deliberately left out of the value pattern: in current sources the word "system" appears only in comments (`LeaseCoordinator.swift:64`, `LeaseFileSystem.swift:70`, measured with `git grep` at `e0ac27d`), and no other bare launch identifier appears anywhere in `Sources/**/*.swift` or `App/**/*.swift`. So this pattern has zero hits on today's tree. A **word** such as "fork" in prose would trip it; rephrase it (for example "process duplication"), because "fork(2)" would trip the call pattern
   - `\bdlsym\s*\([^)]*"(exec\w*|fork|vfork|posix_spawn\w*|system|popen)"`
 - The console, stdio and logging rules are unchanged but now also run over C.
-- Each new token gets a planted control, as an in-memory string in the parameterized control test: `fork ()`, `execve (p, a, e)`, `execvP(f, s, a)`, `__fork()`, `__execve(`, `__posix_spawn(`, `posix_spawn_file_actions_t()`, `fexecve(`, `execveat(`, `rfork(`, `daemon(0, 0)`, `Darwin.daemon(0, 0)`, `syscall(SYS_execve, p)`, `AuthorizationExecuteWithPrivileges(`, `NSUserUnixTask`, `NSAppleScript`, `dlsym(h, "execve")`. Look-alike negatives must not fire: `executeQuery(`, `processID`, `ProcessInfo`, `SMAppService.daemon(plistName: "x")`.
+- Each new token gets a planted control, as an in-memory string in the parameterized control test: `fork ()`, `execve (p, a, e)`, `execvP(f, s, a)`, `__fork()`, `__execve(`, `__posix_spawn(`, `posix_spawn_file_actions_t()`, `fexecve(`, `execveat(`, `rfork(`, `daemon(0, 0)`, `Darwin.daemon(0, 0)`, `syscall(SYS_execve, p)`, `AuthorizationExecuteWithPrivileges(`, `NSUserUnixTask`, `NSAppleScript`, `dlsym(h, "execve")`, `let spawn = posix_spawnp`, `var fa: posix_spawn_file_actions_t? = nil`, `let run = execve`, `let f = Darwin.fork`, `LSOpenCFURLRef` (A3-2). Look-alike negatives must not fire: `executeQuery(`, `executeQuery`, `processID`, `ProcessInfo`, `forkJoin`, `SMAppService.daemon(plistName: "x")`, and "system" in a comment.
 - **Allowlist token semantics (A2-4):** a match's token is the matched identifier with any `\s*\(` stripped, and it is compared **exactly**, never by prefix. The allowlist is keyed by (rule, exact path), for the launch rule only:
   - `Sources/ZeoVPNHelperLaunch/launch.c`: `{fork, execve}`.
-  - `Sources/OpenConnectEngine/AuthRunnerLauncher.swift`: `{posix_spawn, posix_spawnattr_t, posix_spawnattr_init, posix_spawnattr_setflags, posix_spawnattr_destroy, posix_spawn_file_actions_t, posix_spawn_file_actions_init, posix_spawn_file_actions_adddup2, posix_spawn_file_actions_addopen, posix_spawn_file_actions_addclose, posix_spawn_file_actions_destroy}`. `posix_spawnp` is never allowed.
-  - In an allowlisted file, any other launch token is still a violation, and every other rule still applies to both files. A control proves `posix_spawnp(` fails in the launcher path and `vfork(` fails in the shim path.
+  - `Sources/OpenConnectEngine/AuthRunnerLauncher.swift`: `{posix_spawn, posix_spawnattr_t, posix_spawnattr_init, posix_spawnattr_setflags, posix_spawnattr_setsigmask, posix_spawnattr_setsigdefault, posix_spawnattr_destroy, posix_spawn_file_actions_t, posix_spawn_file_actions_addinherit_np, posix_spawn_file_actions_init, posix_spawn_file_actions_adddup2, posix_spawn_file_actions_addopen, posix_spawn_file_actions_addclose, posix_spawn_file_actions_destroy}`. `posix_spawnp` is never allowed.
+  - In an allowlisted file, any other launch token, in call or value position, is still a violation, and every other rule still applies to both files. A control proves `posix_spawnp(` and `let s = posix_spawnp` fail in the launcher path and `vfork(` fails in the shim path.
+  - The launcher set includes `posix_spawnattr_setsigmask`, `posix_spawnattr_setsigdefault` and `posix_spawn_file_actions_addinherit_np` now (A3 R NB2). The launcher resets the signal mask and defaults, and with `POSIX_SPAWN_CLOEXEC_DEFAULT` it must mark the socket end inheritable. Further additions are an authorized edit for M7, one token at a time, each with a reason.
 - **Existence and positive-match assertions are deferred** as authorized edits to this test file: M5 adds them for `launch.c`, M7 for `AuthRunnerLauncher.swift`.
 - New rule "debug-only verifier condition": the token `ZEOVPN_ADHOC_RUNNER` may appear only in `Sources/RunnerTrust/RunnerVerifier.swift` among the scanned files, with a planted control.
   - **Note for M2 (A2 F N2):** the generated runner-constants file that carries the `#error` for this condition plus `ZEO_SIGNED_INTEGRATION` must stay a build product (DerivedData), not a committed file under `App/`. If a committed check source is ever needed, M2 adds it to this rule's allowlist as an authorized edit.
@@ -871,29 +885,50 @@ Other hygiene scans:
 - `Tests/ZeoVPNBarUITests/HonestyAndHygieneTests.swift` rules: add `token("ZEOVPN_ADHOC_RUNNER")` beside `token("#if DEBUG")`, and add a matching planted line, because the test asserts `planted.count == Self.rules.count` (A2 F N1).
 
 `Scripts/check-noncopyable-secrets.sh`:
-- `secret_types` adds: `VPNCore:SecretBytesBuilder VPNCore:ChallengeResponse PrivilegedIPC:EngineClientIdentity PrivilegedIPC:EngineStartRequest PrivilegedIPC:EngineStatusRequest PrivilegedIPC:EngineStopRequest PrivilegedIPCCodec:RequestFrameDecodeResult PrivilegedIPCCodec:EngineStartFrame VPNRuntime:EngineStartParameters EngineRunnerProtocol:AuthStartRequest EngineRunnerProtocol:AuthRunnerRequest EngineRunnerProtocol:AuthSuccess EngineRunnerProtocol:AuthRunnerEvent EngineRunnerProtocol:TunnelStartCommand EngineRunnerProtocol:TunnelRunnerCommand`. Every secret type is top-level; nested secret types are not allowed.
-- New `secret_holder_classes=(VPNRuntime:EngineLeaseHandle)`: these get the denylist and stored-type checks only, because a class is Copyable.
+- `secret_types` adds: `VPNCore:SecretBytesBuilder VPNCore:ChallengeResponse PrivilegedIPC:EngineClientIdentity PrivilegedIPC:EngineStartRequest PrivilegedIPC:EngineStatusRequest PrivilegedIPC:EngineStopRequest PrivilegedIPCCodec:RequestFrameDecodeResult PrivilegedIPCCodec:EngineStartFrame VPNRuntime:EngineStartParameters EngineRunnerProtocol:AuthStartRequest EngineRunnerProtocol:AuthRunnerRequest EngineRunnerProtocol:AuthSuccess EngineRunnerProtocol:AuthRunnerEvent EngineRunnerProtocol:TunnelStartCommand EngineRunnerProtocol:TunnelRunnerCommand`. Nested type names are allowed (`Outer.Inner`), because the queries split `$type` on `.` (A3-1).
+- New `secret_containers` list (renames A2's `secret_holder_classes`): Copyable containers get the denylist and stored-type checks, but no must-not-compile fixtures. Contents: see the two-tier rule below.
 - `production_modules`: keep the hand list, adding EngineRunnerProtocol, RunnerTrust, OpenConnectRunnerCore and OpenConnectEngine. Also derive the list as the sorted unique union of `products[].targets` from `swift package dump-package` (jq), and fail on any difference between the two.
 - **C modules (A2-5, measured by the reviewer):** `swift-symbolgraph-extract` for a Swift module that imports a C target fails with "missing required module". For every C target, meaning every non-test target in `dump-package` whose directory has no `.swift` file (today `ZeoVPNHelperLaunch` and `COpenConnect`), the script passes `-Xcc -fmodule-map-file=<bin>/<Target>.build/module.modulemap`. It fails if a listed C target's module map is missing.
 - Nested types: the denylist query matches by full `pathComponents` (split `$type` on `.`), with a control that plants a denied conformance on a nested type in a scratch module and must be detected.
-- **Stored-type check (A2-6), an allowlist rather than a denylist:**
-  - Scope: for each secret type, each secret-holder class, and **recursively every production type they store**, read the instance stored properties (`swift.property`, non-static) and the enum case payloads (`swift.enum.case` declaration fragments) from the private-level symbol graph the script already emits (`-minimum-access-level private`, script lines 189-191).
-  - Rule: every stored or payload type must be on the permitted list, after unwrapping `Optional`, `Array`/`[…]` and `Dictionary`/`[K: V]`, whose element types are checked.
-  - Permitted leaf types:
-    - the roots `SecretBytes`, `SecretBytesBuilder` and `LeaseCapability`;
-    - every listed secret type and secret-holder class;
-    - the validated value types `ProfileID, LeaseID, AttemptID, RequestID, OperationID, ClientIdentityID, ChallengePromptID, ServerPin, EngineConnectURL, IPAddressLiteral, OpenConnectProtocol, GlobalProtectEntry, OpenConnectAuthGroup, VPNUsername, VPNEndpoint, RunnerFilePath, GatewayAuthForm, GatewayAuthFieldName, EngineDiagnosticLine, AuthFailureCode, PrivilegedIPCTransportErrorCode, PrivilegedIPCErrorCode, FrameOperation, HelperFailure`;
+- **Two-tier secret rule (A3-1; replaces A2's recursive check and transitive closure, which never stopped):**
+  - **Inputs.** Read every `swift.property` (instance, **stored only**) and every `swift.enum.case` from the private-level symbol graphs of every module in `production_modules`, for types at any nesting depth. A property is computed, and skipped, when its declaration fragments contain an accessor block (`{ get }`, `{ get set }`). Measured at `e0ac27d`: `SecretBytes.redactedSummary` and `AttemptSecrets.slots` carry `{ get }`, and stored properties carry none. Locals never appear in a symbol graph (for example `CredentialStore.swift:84`'s `let result: SecretBytes?` is a local, not a property).
+  - **Tier 1, roots:** `SecretBytes`, `SecretBytesBuilder`, `LeaseCapability` and every type in `secret_types`.
+  - **Tier 2, containers:** a type is a container when any stored property or enum payload has a root among **any** of its fragment `typeIdentifier`s, not only after unwrapping. So `var held: Holder<SecretBytes>?` makes its owner a container, because `SecretBytes` is one of its identifiers (U's generic-holder bypass). A type that is a root is not also a container.
+  - **Rule A, listing:** every container must appear in `secret_containers`, and every listed container must still be a container. A mismatch either way fails and names the type.
+  - **Rule B, permitted types:** for every root and every container, each fragment `typeIdentifier` of each stored property and enum payload must be on the permitted list. Anything else fails, including `String`, `Substring`, `Data`, `Array<UInt8>`, `[CChar]`, `ArraySlice`, `ContiguousArray`, raw pointers and unlisted generic wrappers.
+  - **Owners** (types that store a container but no root) are neither listed nor checked; the rule stops there. Examples: `ProfileRuntime.Attempt`, `RuntimeCoordinator` and `CredentialStore`. Their other fields (`VPNProfile`, `any EngineAdapter`, `Task`, `any CredentialBackend`) are therefore never examined.
+  - **Permitted identifiers:**
+    - generic plumbing: `Optional`, `Array`, `Dictionary`, `Set`;
+    - the roots and every listed container;
+    - the validated value types `ProfileID, LeaseID, AttemptID, RequestID, OperationID, ClientIdentityID, ChallengePromptID, CredentialSlotID, CredentialItemKey, ServerPin, EngineConnectURL, IPAddressLiteral, OpenConnectProtocol, GlobalProtectEntry, OpenConnectAuthGroup, VPNUsername, VPNEndpoint, RunnerFilePath, GatewayAuthForm, GatewayAuthFieldName, EngineDiagnosticLine, AuthFailureCode, PrivilegedIPCTransportErrorCode, PrivilegedIPCErrorCode, FrameOperation, HelperFailure`;
     - the scalars `Bool, UInt8, UInt16, UInt32, Int, Int32`;
-    - `NSLock`.
-  - Anything else fails, including `String`, `Substring`, `Data`, `[UInt8]`, `[CChar]`, `ArraySlice`, `ContiguousArray`, raw pointers and unlisted wrappers.
-  - Documented exceptions, each with its reason in the script:
-    - `WipeableByteBuffer` (the storage root: a raw pointer plus counts, wiped on release);
-    - `RequestFrameDecodeResult.generic(DecodedRequestFrame)` and `.refused(RefusedRequestFrame)` (secret-free by construction: A1.4 rule 2 keeps secret values out of `JSONValue`; recursion stops there);
-    - `EngineLeaseHandle.service` (an existential service reference that holds no secret).
-  - Recursion descends into private classes and structs, such as `ChallengeResponse`'s answer box and its cells.
-  - Planted controls in a scratch module, each of which must fail: a `~Copyable` type with a `[CChar]` field; an enum secret type with a `String` payload; a secret type that stores a private box class which stores `[String: String]`.
-- **Closure rule (A2-7):** compute the secret set as the listed types plus the roots. Any production type, in any module in `production_modules`, with a stored property or enum payload whose type (after unwrapping as above) is in the secret set must itself be listed in `secret_types` or `secret_holder_classes`, or the script fails and names it. The rule keys on stored types, because `~Copyable` does not appear in declaration fragments. Control: a scratch Copyable class storing `SecretBytes?`, like `SecretEntry.swift`'s `SecretHandoff`, fails until it is listed.
-  - Pre-existing holders the closure will find, such as the `SecretCell` classes in `AttemptSecrets.swift` and `SecretEntry.swift` handoffs: **M1 lists each one it finds** as a secret-holder class (the gate then checks them); it never exempts them.
+    - `NSLock`;
+    - `HelperEngineService` (the service existential in `EngineLeaseHandle`).
+    - `CredentialSlotID` is added (A3-1). `CredentialItemKey` is added because it is the key of `CredentialStore.candidates`; the owner is unchecked, but the key type may appear in listed containers.
+  - **Script note (U):** permitted value types are opaque to this check. A permitted type such as `EngineDiagnosticLine` could in principle be made to carry a secret. Keep the list minimal, and add a type only with a reason line in the script.
+  - **Documented exceptions**, each with its reason in the script:
+    - `SecretBytes.storage: WipeableByteBuffer` and the builder's equivalent (the storage primitive: a raw pointer plus counts, wiped on release);
+    - `RequestFrameDecodeResult.generic(DecodedRequestFrame)` and `.refused(RefusedRequestFrame)` (secret-free by construction: A1.4 rule 2 keeps secret values out of `JSONValue`).
+  - **Container list, re-derived from real symbol graphs at `e0ac27d`** (architect, measured: `swift build`, then `swift-symbolgraph-extract -minimum-access-level private` for all 9 production modules, then a jq query for stored properties and enum cases whose fragments name a root):
+
+    | module | container | root it stores | status |
+    |---|---|---|---|
+    | CredentialStore | `StagedCandidate` | `var secret: SecretBytes` | list now |
+    | VPNRuntime | `SecretCell` | `let secret: SecretBytes` | list now |
+    | VPNRuntime | `HeldLease` | `var capability: LeaseCapability?` today; `EngineLeaseHandle` after M1 | list now (after M1 it stores `EngineLeaseHandle`, a container, not a root, so it becomes an owner; M1 removes it from the list in the same change, and Rule A enforces this) |
+    | ZeoVPNBarUI | `SecretHandoff` | `var secret: SecretBytes?` | list now |
+    | VPNRuntime (new) | `EngineLeaseHandle` | `LeaseCapability?` | list in M1 |
+    | VPNCore (new) | `ChallengeResponse`'s private answer cell | `SecretBytes` | list in M1 |
+
+    The other hits are the already-listed roots (`LeaseCapability.bytes`, `LeaseCreateResult.created`, `LeaseQueryRequest.capability`, `LeaseRemoveRequest.capability`, `CredentialReadOutcome.found`, `LeaseCreateOutcome.created`).
+  - **Ruling on `AttemptSecrets`:**
+    - Measured: its only stored property is `var cells: [CredentialSlotID : SecretCell]`, whose identifiers are `CredentialSlotID` and `SecretCell`; no root appears. By the two-tier definition it is an **owner**, not a container.
+    - However, the listed root `AttemptCredentials` stores `let box: AttemptSecrets` (measured), and Rule B checks every root's stored identifiers. So `AttemptSecrets` must be permitted, or `AttemptCredentials` fails.
+    - Ruling: `AttemptSecrets` is added to `secret_containers` **explicitly**, as the one listed non-root-storing container, marked in the script with that reason. Rule B then checks its own fields (`CredentialSlotID`, `SecretCell`: both permitted). This is safer than permitting it as an opaque leaf.
+    - Rule A's "must still be a container" check exempts only explicitly marked entries, and the marker names the root that stores it (`AttemptCredentials.box`).
+  - **Planted controls** in a scratch module:
+    - each of these must fail: a `~Copyable` root with a `[CChar]` field; an enum root with a `String` payload; an unlisted Copyable class storing `SecretBytes?`; a generic `Holder<SecretBytes>` stored in an unlisted struct; an unlisted **nested** container (`Outer.Box` storing `SecretBytes`); a listed container that also stores `[String: String]`;
+    - this must pass: an **owner** that stores only a listed container plus a `String` and a `Task`, which must not be required in any list.
 
 Build targets:
 - `Taskfile.yml`: add a `build:release` target (`swift build -c release`), and add it to `gate` right after `build`.
@@ -907,9 +942,9 @@ Build targets:
   - The image README does not state the Swift version of Xcode 26.6.
   - A probe package on the local toolchain builds with `// swift-tools-version: 6.3` and fails with `// swift-tools-version: 6.4`, so SwiftPM itself enforces the declared floor.
 - Changes:
-  - `Package.swift:1` becomes `// swift-tools-version: 6.3`. This is the oldest compiler any gate builds with, and SwiftPM refuses older compilers outright.
-  - `Configurations/Base.xcconfig` `SWIFT_VERSION = 6.0` **stays**. It is the language mode (Swift 6 mode, which every build uses and every test exercises), not a compiler version. Xcode spells mode 6 as `6.0`, and no other value names the same mode.
-  - CI pins its toolchain: every macOS job in `.github/workflows/test.yml` moves from `runs-on: macos-latest` to `runs-on: macos-26`, and the workflow gains a top-level `env: DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer`. CI then builds with exactly the local gate's Xcode build (17F42), and an image that drops Xcode 26.5 fails loudly instead of silently changing compilers.
+  - `Package.swift:1` becomes `// swift-tools-version: 6.3`. This declares a floor of Swift **6.3.0**, and SwiftPM refuses older compilers outright. The gate is measured on 6.3.2; any 6.3.x satisfies the manifest (A3 F: the floor is 6.3.0, not 6.3.2).
+  - `Configurations/Base.xcconfig` `SWIFT_VERSION = 6.0` **stays**. It is the language mode (Swift 6 mode, which every build uses and every test exercises), not a compiler version. `6.0` is kept rather than `6`. Both select Swift 6 language mode, but only `6.0` also selects the derived `_IN_SWIFT_VERSION_6_0` build-setting defaults (the fact-checker's finding), so changing the spelling would change settings no gate has measured (A3 F: the earlier "no other value names the same mode" was imprecise).
+  - CI pins its toolchain: every macOS job in `.github/workflows/test.yml` moves from `runs-on: macos-latest` to `runs-on: macos-26`, and each macOS job (the six existing ones plus the new `swiftpm-release`) gains a job-level `env: DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer`. The Linux jobs (`ubuntu-latest`) get no `DEVELOPER_DIR` (A3 F: job-scoped, not workflow-wide). CI then builds with exactly the local gate's Xcode build (17F42), and an image that drops Xcode 26.5 fails loudly instead of silently changing compilers.
   - Docs corrected in the same change: `docs/installation.md` ("Xcode 26.5 or newer with Swift 6.3 or newer; CI builds with Xcode 26.5") and `docs/troubleshooting.md:28` ("requires Swift 6.3 or newer").
   - The 6.0-only workarounds (A1.7 request build, the preamble notes) still land. They cost nothing and keep the code valid if the floor is ever lowered.
 - The PRD decision log records this as a "User" row.
@@ -1114,3 +1149,23 @@ Round on `42d6e3f` by R, U, F. Same rules as A2: revise A1 in place, close with 
 - F: scope `DEVELOPER_DIR` to the six macOS jobs, not workflow-wide.
 - F: reword A1.10's negotiate example to "answers the refused code with response version 0, after its version-0 check".
 - F: "no other value names the same mode" for `SWIFT_VERSION` is imprecise (`6` still selects Swift 6 mode but misses the `_IN_SWIFT_VERSION_6_0` derived defaults); keep `6.0` and fix the reason.
+
+#### A3 closing table (architect-m1, applied to A1 in place)
+
+| # | item | status | where / reason |
+|---|---|---|---|
+| 1 | closure never stops | done | A1.14 two-tier rule: roots, containers found by ANY fragment identifier (catches `Holder<SecretBytes>`), owners unchecked; stored-only (accessor-block test, measured); nested names allowed; `CredentialSlotID` (and `CredentialItemKey`) permitted; six planted controls incl. a must-pass owner. Container list re-derived from real private symbol graphs at `e0ac27d` (scratch worktree, since removed): `StagedCandidate`, `SecretCell`, `HeldLease` (becomes an owner after M1), `SecretHandoff`, plus the M1 additions `EngineLeaseHandle` and the `ChallengeResponse` cell. **`AttemptSecrets` ruling:** measured to store no root (`[CredentialSlotID : SecretCell]`), so it is an owner by definition. Because the root `AttemptCredentials.box` stores it, it is listed explicitly as a marked container, so its fields get checked rather than trusted as an opaque leaf |
+| 2 | value-position bypass | done | A1.14: no call lookahead on `posix_spawn\w*` and `LSOpen\w*`; a value-position pattern for the exec/fork/rfork/popen family (`system` left out, with the measured reason: zero non-comment hits today); controls `let spawn = posix_spawnp`, `var fa: posix_spawn_file_actions_t?`, `let run = execve`, `let f = Darwin.fork`, negatives `executeQuery`, `forkJoin`, `SMAppService.daemon(` |
+| 3 | budget conditions | done | A1.5: `RunnerStreamBudget` charged in `readFrame` on the prefix, before allocation or parse; M3 sender-side diagnostic throttle frozen as an obligation |
+| R NB1 | `AuthSuccess` grammar | done | A1.5 comment: chunk encoding plus cap only; wire grammar in `EngineStartParameters`, so failures surface as `invalidAuthResult` |
+| R NB2 | launcher set | done | added `posix_spawnattr_setsigmask`, `posix_spawnattr_setsigdefault`, `posix_spawn_file_actions_addinherit_np`; M7 authorized to add further tokens one at a time with a reason |
+| R NB4 / F | `HeldLease` init | done | A1.7: full init stated; `takeCapability()` stays as a wrapper around `revoke()` |
+| U | portal-then-gateway | done | A1.5: once per (slot, auth stage); M3 fixture for both stages plus a same-stage re-ask |
+| U | `client.p12` timing | done | A1.3: M5's per-engine record holds the request past the `starting` reply until `client.p12` is written and `tunnelStart` is sent (or teardown); the record is a listed container |
+| U | blocking `readFrame` | done | A1.5 doc comment: a dedicated thread per stream, never the cooperative pool |
+| U | permitted types are opaque | done | A1.14 script note |
+| U | windowed reconnect cap | done | A1.5: 16 cycles per rolling 10 minutes replaces the lifetime 1,024; a healthy multi-day session is never ended by a count |
+| F | floor 6.3.0 wording | done | A1.14: floor 6.3.0, measured on 6.3.2 |
+| F | job-scoped `DEVELOPER_DIR` | done | A1.14: per macOS job (six existing plus `swiftpm-release`), none on Linux jobs |
+| F | negotiate example | done | A1.10 reworded |
+| F | `SWIFT_VERSION` reason | done | A1.14 reworded; value `6.0` kept |
