@@ -1,0 +1,402 @@
+# PRD #3: OpenConnect Engine
+
+- **Issue:** [#3](https://github.com/vtmocanu/zeo-vpn-bar/issues/3)
+- **Priority:** High
+- **Status:** Draft
+- **Depends on:** PRD #1 M2, M3, M4, M5 and M6 (CI scope complete); the signed and live lanes inherit PRD #1's blocked status
+- **Hands off to:** the split routing and split DNS PRD, which applies the network metadata this PRD captures
+
+## Summary
+
+Add the first production VPN engine: OpenConnect sessions in AnyConnect-compatible and GlobalProtect modes, several profiles at once, each connected and disconnected independently. Authentication runs unprivileged in the user's session and ends with a memory-only session cookie. The privileged helper creates a dedicated tunnel interface per profile and launches a per-engine tunnel process that is already running under its own unprivileged user ID when its first instruction executes. This PRD brings a tunnel interface up with its pushed host address and MTU and records pushed routes, DNS servers and domains as typed metadata. It does not apply routes or DNS.
+
+## Problem
+
+PRD #1 built profiles, credentials, an authenticated helper and per-profile runtime coordination, but production builds install no engine and every Connect action reports that no backend exists. The maintainer's current workflow runs the `openconnect` command line as root through `sudo` for two concurrent profiles. That workflow passes the login password, certificate passphrase and second-factor answers through a root process, keeps a certificate passphrase and password in a plaintext script, depends on a user-writable Homebrew binary, and hand-picks interface numbers to avoid units leaked by vendor VPN clients.
+
+The engine must reproduce what that workflow achieves while keeping login passwords and second-factor answers out of root, keeping every secret out of process arguments, environment variables and logs, and without widening the helper into a general command runner.
+
+## Decisions fixed by this PRD
+
+| Decision | Choice |
+|---|---|
+| Engine | OpenConnect 9.21 library (`libopenconnect`), driven by a project-owned runner executable; the `openconnect` command line is not shipped or executed |
+| Acquisition | Built from source by a committed script with GnuTLS and the minimal dependency set, universal (`arm64` and `x86_64`), statically linked into the runner, signed inside the app bundle; no system or Homebrew copy is ever executed |
+| Protocols | AnyConnect-compatible (`anyconnect`) and GlobalProtect (`gp`) only |
+| Process model | An **auth runner** spawned by the app as the desktop user and verified before it receives any secret; a **tunnel runner** launched by the helper per engine, with the privilege drop performed before `execve` |
+| Root and secrets | Login passwords and second-factor answers never reach root. The session cookie, certificate passphrase and encrypted PKCS#12 pass through the helper as opaque bytes that it never parses into strings, logs or journals |
+| Tunnel interface | Helper-created `utun` with unit 256...1023, held open by the helper for the engine's life and shared with the tunnel runner by descriptor |
+| Session cookie | Memory only; never persisted; re-authentication (including second factor) after app restart or cookie expiry |
+| Client certificate | PKCS#12 imported as an app-owned copy; passphrase in Keychain; the tunnel runner reads a helper-written root-owned file through an inherited descriptor |
+| Server trust | Only the profile's full-length public-key pins; system trust disabled in both runners |
+| Network metadata | Captured and reported; only the host address (`/32`, `/128`) and MTU are applied |
+| App exit | The helper stops every engine started over an XPC connection when that connection is invalidated (quit, crash, logout) |
+| Host integrity (HIP/CSD) | Not supported; no wrapper is shipped |
+| SAML / browser sign-in | Not supported; detected and reported with a specific code |
+| Endpoint failover | Ordered candidates, each with its own host and port, tried on transport failure |
+| Diagnostics | Fixed codes drive behaviour; engine text is redacted in the runner, then validated and bounded by the helper and sanitized again for display |
+| Wire | Envelope v1 unchanged; operation protocol v2 adds the engine operations within v1 limits |
+
+## Decision log
+
+| Date | Decision | Rationale | Impact | Owner |
+|---|---|---|---|---|
+| 2026-09-26 | Split runner process model | Keeps passwords and second-factor answers out of root; structured auth forms from the library instead of scraping command-line prompts; no root shell hook | New runner executable, new helper engine operations, new runtime challenge API | User |
+| 2026-09-26 | Bundle OpenConnect built from source with GnuTLS | Root must never execute a user-writable binary (the local Homebrew prefix is owned by the desktop user); GnuTLS avoids the open question of OpenSSL's Apache-2.0 against OpenConnect's LGPL-2.1-only | Build script, licence inventory, signed nested code, universal build work | User |
+| 2026-09-26 | Import a PKCS#12 copy into app-owned storage; passphrase in Keychain | OpenConnect loads client certificates only from a path; a copy survives the original moving and is removed with the profile | New identity store and a cleanup-manifest step | User |
+| 2026-09-26 | Capture network metadata; apply only the host address and MTU | Route and DNS ownership belong to the split routing and DNS PRD; the default OpenConnect script rewrites global DNS and is unsafe with concurrent tunnels | No usable split tunnel until that PRD lands; it is authored next | User |
+| 2026-09-26 | Tear engines down when the starting app connection goes away | The menu bar app is the single source of truth; no invisible tunnels | Helper binds each engine to its XPC connection | User |
+| 2026-09-26 | Cookies memory only | Matches PRD #1's rule for session cookies and one-time values | Full re-authentication after restart | User |
+| 2026-09-26 | Stale gateway host route removal moves to the split routing PRD | Deleting a route the app did not create breaks ownership-scoped cleanup | PRD #3 reports the condition with `gatewayRouteUnusable` | User |
+| 2026-09-26 | Codes plus redacted engine text | Gateway problems must be diagnosable without leaking secrets | Redaction in the runner, validation in the helper, sanitization in the UI | User |
+| 2026-09-26 | A distinct unprivileged UID per running engine, from a reserved range with no directory record | Tunnels cannot signal or trace each other and share no identity with other daemons | Must be verified on macOS 14 and newer; fallback is a dedicated system user | User |
+| 2026-09-26 | Reopen PRD #1 frozen contracts explicitly | The engine needs a profile extension, secret-bearing helper operations and a structured challenge | One Phase 0 owner reopens and re-freezes them | User |
+| 2026-09-26 | Scope: AnyConnect and GlobalProtect, failover included, no HIP, no SAML | Matches the maintainer's two profiles | Other protocols and sign-in methods are later additions | User |
+| 2026-09-26 | The tunnel runner receives the encrypted PKCS#12 as bytes; the helper writes it to a root-owned file and passes an open descriptor | The unprivileged runner cannot read the app-owned copy, and root must not open a user-controlled path or clean up a directory a compromised runner controls | Supersedes "the tunnel runner receives the PKCS#12 path" | User |
+| 2026-09-26 | The app verifies the running auth runner's code signature before sending any secret | A user-writable bundle would otherwise let a swapped runner receive Keychain secrets from the genuine app | One process per attempt keeps concurrent sign-ins independent | User |
+| 2026-09-26 | Narrow the root promise: cookie, certificate passphrase and encrypted PKCS#12 transit the helper as opaque bytes | The tunnel runner needs them and only the helper can launch it; descriptor passing over XPC would need a new wire generation | Secret-aware parse path in the codec | User |
+| 2026-09-26 | The helper drops privileges before `execve` | GnuTLS library constructors read a configuration file before `main`, so a runner that drops privileges itself still executes code as root | A small C launch shim in the helper | User |
+| 2026-09-26 | Development builds verify the runner without a signing identity; signed builds by requirement plus per-architecture code-directory hashes | The privileged local lane must run without a signing identity, and the check must stay exact | Only Development compiles the unsigned path, asserted by the bundle check | User |
+| 2026-09-26 | The Development check signs the runner ad hoc and compares the kernel-recorded code-directory hash of the running process, not a hash of the file | A file hash of a running child is defeated by swapping the file back after launch; the bundle is always user-writable in Development | Same comparison on both paths; Release fails closed until the distribution PRD signs it | Lead, security review (refines the previous row) |
+
+## Goals
+
+1. Connect and disconnect OpenConnect profiles in AnyConnect-compatible and GlobalProtect gateway or portal modes, concurrently and independently.
+2. Keep login passwords and second-factor answers out of root, and every secret out of process arguments, environment variables, logs, journals and persistent files other than the encrypted PKCS#12 copy.
+3. Keep the helper's privileged surface to typed, bounded operations: create an interface, launch one fixed verified executable under a dropped identity, apply a host address and MTU, and stop what it started.
+4. Present interactive authentication, including second-factor challenges, as structured prompts in the app.
+5. Capture pushed network configuration in a typed, bounded form that the split routing and DNS PRD can apply.
+6. Leave no interface, process or file behind after disconnect, failure, app exit, helper restart or crash.
+
+## Non-goals
+
+- Applying routes, DNS resolvers, search domains or proxy settings; removing stale routes
+- HIP or CSD reporting, SAML or browser sign-in, hardware tokens and PKCS#11
+- Protocols other than `anyconnect` and `gp`
+- Reconnect policy beyond OpenConnect's own in-session reconnect, and connect-all, notifications or polished status UX
+- Developer ID signing, notarization and release packaging (distribution PRD)
+- Preventing a second app instance or a second user session from stopping engines through the signed app's existing cross-profile authorities (recorded residual, see Security model)
+- Migrating existing deployment configuration
+
+## User journeys
+
+### Configure a GlobalProtect gateway profile
+
+A user creates an OpenConnect profile, chooses GlobalProtect, selects **gateway** entry, enters a username, one or more endpoints each with its own host and port, and the full server public-key pin. The login password slot appears with an optional Remember checkbox. No second-factor field appears in settings because second-factor answers are never stored.
+
+### Configure an AnyConnect profile with a client certificate
+
+A user creates an OpenConnect profile, chooses AnyConnect, imports a `.p12` file, and enters its passphrase and the login password, each with an optional Remember checkbox. The app stores its own copy of the encrypted file; moving or deleting the original does not affect the profile.
+
+### Connect with a second factor
+
+The user selects Connect. The app starts and verifies an auth runner, which tries the first endpoint, checks the server pin, and fills the login form from the attempt's credentials. The gateway answers with a challenge. The app shows the gateway's prompt text (sanitized) and a single secret field. The user approves the push or types a code. Authentication succeeds, the helper brings up a tunnel interface, and the profile shows its interface and the pushed address. Captured routes and DNS are visible in profile details as "received, not applied".
+
+### Run two profiles
+
+The user connects both profiles. Each has its own interface, tunnel process, UID and state. Disconnecting, failing or deleting one never changes the other.
+
+### Endpoint unreachable
+
+The first endpoint times out. The auth runner tries the next candidate. A pin mismatch, an authentication rejection or a SAML requirement never triggers failover. If every candidate fails and at least one failed because the kernel could not assign a source address, the attempt ends with `gatewayRouteUnusable`.
+
+### Quit or crash
+
+Quitting the app, or the app crashing, invalidates its helper connection. The helper stops every engine that connection started and releases their interfaces. After relaunch every profile is disconnected and the user signs in again.
+
+## Product requirements
+
+### Packaging and build
+
+- Add `Scripts/build-openconnect.sh`, which builds OpenConnect 9.21 and its dependencies from pinned source archives verified by SHA-256, for `arm64` and `x86_64`, and combines them with `lipo`.
+- Dependencies are what a GnuTLS build requires: GnuTLS, nettle and hogweed, gmp, libtasn1, and GnuTLS's bundled libunistring (`--with-included-unistring`). The script re-checks these against the pinned GnuTLS release's `configure`.
+- GnuTLS is configured `--with-system-priority-file=` (empty), `--without-p11-kit`, `--without-idn`, `--without-tpm`, `--without-tpm2` and `--disable-nls`. OpenConnect is configured `--without-stoken`, `--without-libproxy`, `--without-libpskc`, `--without-libpcsclite`, `--without-gssapi`, `--without-lz4` and `--disable-nls`; PKCS#11 is disabled through GnuTLS's `--without-p11-kit`, since OpenConnect has no switch of its own. System `libxml2` and `zlib` are used; the script supplies their compiler and linker flags because the macOS SDK ships no pkg-config files for them. GnuTLS's bundled libtasn1 and nettle's mini-gmp are acceptable alternatives if they simplify the universal build.
+- Record a licence inventory under `ThirdParty/` listing every bundled component, its version, source URL, SHA-256 and licence, and copy the licence texts into the app bundle's resources.
+- Link the runner statically against the OpenConnect stack. The repository is MIT-licensed and public, and the build script reproduces the linked objects, which is the intended LGPL-2.1 section 6 compliance path. A legal read of this path, and of hardened-runtime library validation against the relink right, is required before any release (distribution PRD); if it fails, switch to signed dynamic libraries without changing any contract in this PRD.
+- Add an Xcode tool target that produces the runner at `Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner`, hardened, with no entitlements, signed before the helper and the outer app.
+- **Runner signing.** In Integration (and later distribution) builds the runner is signed with the build's identity. In Development builds, which have no signing identity, a build step signs the runner ad hoc (`codesign -s -`) for both slices, so every build's runner has a per-architecture code directory.
+- **Runner identity constants.** After the runner is signed, a script phase (declaring its input and output files, as user-script sandboxing requires) generates a Swift source file for the app and helper executable targets, never read from an Info.plist or any other bundle file. It holds the set of per-architecture CDHashes (the 20-byte value `codesign -dvvv --arch <arch>` prints as `CDHash=`, which is the value the kernel records for a running process), plus the Team ID in signed builds. Each executable's `main.swift` passes the constants into the verifier in its SwiftPM library, which cannot reference symbols from an executable target, through an injection API that M1 freezes as a stub. Any re-signing path, including the distribution PRD's, regenerates the constants and rebuilds both executables.
+- **Runner verification** (used by the app for the running auth runner and by the helper for its staged copy) builds one requirement from the compiled-in constants and checks it with strict validation:
+  - for the running auth runner, `SecCodeCheckValidityWithErrors` on the running-code reference (`SecCodeCopyGuestWithAttributes` on the unreaped child's process ID). This is the call that compares the kernel-recorded CDHash of the running process with the file and fails when they differ; `kSecCodeInfoUnique` alone reports the file's hash and is not used as the check;
+  - for the staged copy, `SecStaticCodeCheckValidityWithErrors` on that root-owned file, which is exactly what the helper executes.
+  - Signed path requirement: Apple anchor, the compiled-in Team ID, the runner identifier, and `cdhash H"<arm64>" or cdhash H"<x86_64>"` from the compiled-in set. The requirement language cannot express "hardened runtime" or "no entitlements"; the pinned CDHash binds both, because the code directory records the signature flags and the entitlements hash. The verifier additionally reads the flags (`kSecCodeInfoFlags`) and the entitlements dictionary from the same validated code object and requires the runtime flag and no entitlements (an absent dictionary counts as empty), alongside the build-time bundle check.
+  - Ad hoc path requirement: the `cdhash` clauses only.
+  - A verifier with no Team ID on the signed path refuses outright; it never builds a requirement with an empty Team ID.
+  - Tests include a spawned child whose file is swapped back to the genuine runner after launch; it must fail.
+  - On the ad hoc path the whole Development bundle, including the app executable, is user-writable and an unsigned app has no Keychain protection, so this check guards correctness there, not a security boundary. It is compiled only when `ZEOVPN_ADHOC_RUNNER` is defined. Because Xcode compilation conditions do not reach SwiftPM package targets, `Package.swift` defines it for the debug configuration only (`.define("ZEOVPN_ADHOC_RUNNER", .when(configuration: .debug))`) and `Configurations/Development.xcconfig` defines it for the executable targets. Development and `swift build`/`swift test` debug builds therefore compile the ad hoc path; Integration and Release, which build package targets in release configuration, compile the signed path. The generated constants file in the executable targets, where both conditions are visible, makes defining it together with `ZEO_SIGNED_INTEGRATION` a compile-time `#error`; inside the package library that condition is invisible, so the enforcement there is the bundle check on the marker string. The ad hoc path carries a marker string retained in the constant data section so stripping cannot remove it.
+- Release builds are unsigned today (`CODE_SIGNING_ALLOWED = NO`), so they compile the signed path with no Team ID, and every runner verification fails closed with `runnerUntrusted`. Release has no working engine until the distribution PRD signs it; the UI reports this as it reports any `runnerUntrusted` failure.
+- Extend `Scripts/verify-app-bundle.sh` to assert the runner's presence, both architectures, signing order, absent entitlements, the compiled-in hashes matching the built runner's slices, the ad hoc marker string absent from Integration and Release executables and present in the Development build (the positive control), and that the runner contains no absolute path under the build prefix or any non-system directory.
+- CI builds the OpenConnect stack from pinned sources and caches it by source hashes.
+
+### Profile extension
+
+Activate `backendExtension` for `openConnect`, extension `schemaVersion` 1. The payload is stored as a nested JSON object in the profile file, with exact keys:
+
+| Key | Type and grammar |
+|---|---|
+| `protocol` | `anyConnect` or `globalProtect` |
+| `gpEntry` | `portal` or `gateway` for `globalProtect` (passed to OpenConnect as the usergroup); null for `anyConnect` |
+| `authGroup` | optional, `anyConnect` only; 1...64 bytes of printable ASCII without `:`, `"` or `\` |
+| `username` | optional; 1...128 UTF-8 bytes, NFC, no control, bidi-control or line-separator characters |
+| `serverPins` | 1...4 unique values, each exactly `pin-sha256:` followed by the canonical standard-base64 encoding of 32 bytes (43 characters, the last from `AEIMQUYcgkosw048`, then `=`), checked by decoding and re-encoding: a full SHA-256 of the SubjectPublicKeyInfo |
+| `clientIdentityID` | optional canonical UUID referencing an imported PKCS#12 copy; `anyConnect` only |
+
+- VPNCore defines the value type and implements the complete grammar in M1. ProfileStore encodes and decodes it in M6.
+- Reject truncated pins even though OpenConnect accepts a four-character prefix.
+- The profile file stays at `schemaVersion` 1; only the extension is versioned. OpenVPN profiles keep a null `backendExtension`.
+- A profile with backend `openConnect` and a null extension loads, is shown as incomplete, and cannot connect.
+
+### Credentials and client identities
+
+- The OpenConnect adapter declares, per profile: `login-password` (password, allowed); `certificate-passphrase` (passphrase, allowed) only when `clientIdentityID` is set. Entry and import reject a certificate passphrase longer than 1,024 bytes (the `engine.start` limit), below the app's general 4,096-byte secret entry limit.
+- Second-factor answers never use a credential slot. They travel through the challenge API as a move-only `ChallengeResponse`, are held only for the prompt they answer, and are never persisted.
+- Imported PKCS#12 copies live in the app's Application Support directory under `identities/` (0700), each file 0600, named by its UUID, at most 30,720 bytes. Import opens the source with `O_NOFOLLOW`, requires a regular file, caps reading on bytes read, validates that it parses as PKCS#12 with the given passphrase, and never writes decrypted material. Reading at connect uses the same rules.
+- The encrypted copy is readable by any process running as the desktop user; its protection is the Keychain-held passphrase. The documentation says so.
+- Profile deletion removes the identity file through a new cleanup step (`removeClientIdentity`, cleanup manifest schema v3, migrating v1 and v2 in memory). The same cleanup pass removes any identity file referenced by no profile.
+
+### Authentication (auth runner)
+
+- The app spawns the runner in auth mode, from `Sources/OpenConnectEngine/AuthRunnerLauncher.swift` only, as the desktop user with fixed arguments (the executable name and `auth`), an empty environment, descriptors 0-2 bound to `/dev/null`, and a connected socket pair as the only other inherited descriptor.
+- Before writing anything to the socket, the app verifies the running child with the runner verification rules above. The child is unreaped at that point, so its process ID cannot be reused. A failed check kills the child and ends the attempt with `runnerUntrusted`.
+- All frames use `EngineRunnerProtocol`: length-prefixed strict JSON, at most 65,536 bytes per frame, with the same parser limits as the XPC envelope, versioned separately.
+- Library setup: `openconnect_set_protocol`, `openconnect_parse_url` for the endpoint, `openconnect_set_system_trust(vpninfo, 0)`, no CA file, and a peer-certificate callback that accepts the server only when `openconnect_check_peer_cert_hash` matches one of the profile's full pins. For certificate profiles, `openconnect_set_client_cert` with the app-owned copy's path and `openconnect_set_key_password`. `openconnect_setup_cmd_pipe` for cancellation. Then `openconnect_obtain_cookie`.
+- Each `process_auth_form` call becomes a structured `GatewayAuthForm` sent to the app: form identifier, sanitized message, banner and error text (at most 1,024 bytes each), and at most 16 fields of kind text, password or select. Field names are at most 64 bytes and labels at most 256 bytes. Select fields carry at most 64 options each and at most 128 options per form in total, each option sent as a label of at most 128 bytes plus its index; option values stay in the runner. A form's encoded frame must stay under 32,768 bytes and 512 nodes (16 fields at about 6 nodes each, plus 128 options at 3 nodes, plus fixed parts under 32). A form beyond any bound ends the attempt with `unsupportedForm`. Hidden fields keep their server values and are not shown.
+- Autofill uses an explicit table of (protocol, form identifier, field name) to credential slot, defined in M3 from fake-gateway fixtures and captured real forms. A form with identifier `_challenge` is never autofilled and is always presented as a second-factor prompt. The `certificate-passphrase` slot is never used to fill a form field; it reaches OpenConnect only through `openconnect_set_key_password`.
+- A form field of kind SSO token, or a GlobalProtect prelogin that requires SAML, ends the attempt with `samlRequired`.
+- While the runner waits on the app inside `process_auth_form`, a cancel from the app makes the callback return the cancelled result. Otherwise a watcher thread relays cancel frames and socket closure to the library command pipe.
+- Try endpoint candidates in order. Fail over only on name resolution failure, connection failure, timeout, or a TLS transport error before a certificate decision. A pin mismatch, authentication rejection, cancelled form or SAML requirement ends the attempt with its own code.
+- OpenConnect discards the errno of a failed connect, so after a connection failure the runner probes the candidate's resolved addresses with an unconnected UDP socket `connect()`, which sends no packets. An `EADDRNOTAVAIL` result marks that candidate as route-unusable, which feeds `gatewayRouteUnusable`. The tunnel runner runs the same probe when its tunnel connection fails.
+- On success the runner returns the cookie, the connect URL, the resolved gateway address (from `openconnect_get_hostname`) and the matched pin, then exits. The app holds them only in memory until `engine.start`.
+
+### Helper operations (operation protocol v2)
+
+Operation protocol v2 adds three operations under wire envelope v1, within its existing limits. Each carries the lease tuple (`profileID`, `leaseID`, `capability`), so an engine is always owned by a live lease.
+
+| Operation | Request payload | Success result |
+|---|---|---|
+| `engine.start` | lease tuple, `attemptID`, `protocol`, `connectURL`, `gatewayAddress`, `serverPin`, `cookie`, optional `certificatePassphrase`, optional `pkcs12Chunks` | `engineState` (`starting`) |
+| `engine.status` | lease tuple, `attemptID` | `engineState`, `interfaceName`, `metadata`, `exitReason`, `diagnostics` |
+| `engine.stop` | lease tuple, `attemptID` | `engineState` (`stopping` or `exited`) |
+
+Field rules:
+
+- `connectURL`: at most 2,048 bytes of printable ASCII without `"`, `\` or space; scheme `https`. The app checks that its host is one of the profile's endpoints before sending; the helper, which does not know the profile, checks only the grammar.
+- `gatewayAddress`: a canonical IPv4 or IPv6 literal.
+- `serverPin`: the profile pin grammar, and one of the profile's pins as sent by the app.
+- `cookie`: 1...4,096 bytes of printable ASCII without `"` or `\`, so its encoded size equals its length.
+- `certificatePassphrase`: unpadded base64url of 1...1,024 bytes (at most 1,366 characters).
+- `pkcs12Chunks`: 1...10 strings of unpadded base64url. Every chunk except the last is exactly 4,096 characters (3,072 bytes) and each chunk decodes on its own, so a given file has exactly one encoding. The chunks decode to at most 30,720 bytes in total.
+- `engineState`: `starting`, `up`, `reconnecting`, `stopping` or `exited`. `interfaceName` matches `utun(25[6-9]|2[6-9][0-9]|[3-9][0-9]{2}|10[01][0-9]|102[0-3])` or is null.
+- `exitReason`: null or one fixed code (see Runtime and adapter).
+- `diagnostics`: at most 16 strings of at most 256 bytes of printable ASCII.
+
+Envelope budget for `engine.start` (encoded bytes): chunks 40,960 + passphrase 1,366 + cookie 4,096 + URL 2,048 + gateway 39 + pin 55 + three UUIDs 108 + capability 43 + keys, quotes and envelope under 1,000, a total under 50,000 of the 65,536-byte frame. Every value is escape-free by grammar. Node count is under 40, and the chunk array holds at most 10 elements.
+
+Budget for an `engine.status` result: the metadata record below is at most 64 elements per array and 360 nodes in total, diagnostics add 16, and the envelope under 30, within the 1,024-node and 128-element limits.
+
+- The codec parses the string values at the three secret paths (`payload.cookie`, `payload.certificatePassphrase`, `payload.pkcs12Chunks[*]`) directly into move-only `SecretBytes` without creating an intermediate Swift `String`; the chunks are decoded and concatenated into one `SecretBytes` during the parse. Because the generic `JSONValue` tree cannot hold move-only values, and JSON key order is free so `operation` may follow `payload`, M1 freezes one frame-decode entry point that decodes any request frame and returns either the existing generic frame or a move-only engine-start request, valid under Swift 6.0. Secret paths are recognized by path during the single parse; a frame whose known operation is not `engine.start` but which carries any secret path is `invalidRequest`, an unknown operation stays `unknownOperation` as today, and in both cases the secret bytes are wiped. The router dispatches on the returned shape. The helper's encoder for runner frames follows the same rule: secret fields are written from `SecretBytes` into the frame buffer without a `String`. The `Data` that XPC delivers cannot be wiped; this residual is documented.
+- `Scripts/check-noncopyable-secrets.sh` gains entries and must-not-compile fixtures for `ChallengeResponse` and the engine-start request type.
+- `engine.status` and `engine.stop` never wait. `engine.stop` returns `stopping` at once; the helper finishes the stop asynchronously and `engine.status` reports `exited`. Waiting, staging and signature checks never run under the router or lease-coordinator lock.
+- One engine per lease and at most one live engine per profile; a second `engine.start` on the same lease returns `conflict`.
+- Unknown attempt IDs return `notFound`.
+
+### Tunnel launch
+
+- **Staging.** Before the first launch after helper start, the helper opens the runner in its own bundle with `O_NOFOLLOW | O_NONBLOCK`, requires a regular file, and copies at most 64 MiB, counted on bytes read, into `engine/` under its root-owned directory (0700). It then verifies the copy with the runner verification rules. Only the verified copy is ever executed.
+- **Journal, phase 1.** The helper journals the engine intent in the lease record (journal schema v2, migrating v1): the candidate unit, UID and GID, before creating anything. Each retry after `EBUSY` rewrites the intent before the next connect. The allocation loop runs outside the lease-coordinator lock and takes it only for each single journal write; the directory lookup for a candidate UID happens before taking the lock; inside the single locked write the helper re-checks that the unit and UID are unused by any live engine and records them, so two concurrent starts can never hold the same unit or UID and no lookup waits under the lock.
+- **Interface.** The helper connects a kernel control socket to `com.apple.net.utun_control` with an explicit unit (`sc_unit` = N + 1 creates `utunN`), taking the lowest free N in 256...1023. It keeps this descriptor for the engine's whole life and runs every address operation only while holding it, after reading the name back with `UTUN_OPT_IFNAME`.
+- **Identity file.** For certificate profiles the helper writes the decoded PKCS#12 to `client.p12` (0600, root) inside the lease directory using descriptor-relative, no-follow operations, then opens it afresh read-only (offset 0) for the runner and never reads from that descriptor itself.
+- **Launch.** A C launch shim at `Sources/ZeoVPNHelperLaunch/launch.c`, compiled without `_DARWIN_C_SOURCE` and `_DARWIN_UNLIMITED_GETGROUPS` so `getgroups` reports the list set by `setgroups`, forks. In the child it uses only direct system-call wrappers, with no allocation or locks:
+  - moves the interface duplicate, one socket-pair end and the optional identity descriptor to fixed numbers (first duplicating each above the highest target with `F_DUPFD`, then `dup2` down, so no move overwrites another), binds descriptors 0-2 to `/dev/null`, and closes every other descriptor in a loop up to the descriptor-table size;
+  - sets `RLIMIT_CORE` to 0, `RLIMIT_NPROC` to 1 (soft and hard) and bounds `RLIMIT_FSIZE`, checking each result;
+  - calls `setgroups` with the single GID, then `setgid`, then `setuid`;
+  - verifies that `getgroups` returns exactly that GID, that real and effective IDs match, and that `setuid(0)` fails;
+  - `execve`s the staged copy with fixed arguments (the executable name and `tunnel`) and an empty environment.
+  Any failure exits the child with a fixed status. OpenConnect without a script never forks, so the process limit costs nothing. The limit stops the runner forking; a process launched on its behalf by a root service is not bound by it, which is why teardown sweeps the whole UID.
+- **Journal, phase 2.** After the fork the helper journals the process ID and start time. A crash between phases leaves nothing running: the runner exits when its socket pair closes, and the interface disappears with the helper's descriptor.
+- **Identities.** UIDs and GIDs come from the reserved range 34000...34127, one pair per live engine, recorded in the journal and unique among live engines. Before each launch the helper confirms, through a directory API that reports lookup errors (not `getpwuid` or `getgrgid`, which cannot tell "not found" from "error"), that neither a user nor a group record exists for the number. A number with a record, or any lookup error, is skipped. Exhaustion ends the engine with `identityUnavailable`.
+- **Secrets.** The helper sends the cookie and certificate passphrase over the socket pair, then drops its copies. The helper unlinks `client.p12` when the runner reports its first TLS connection complete, and at teardown in any case.
+- **Start failures.** `engine.start` has already returned `starting`, so failures after it surface as `exitReason`: `runnerUntrusted` (staging or verification), `interfaceUnavailable` (no free unit), `identityUnavailable`, `identityFileFailed` and `launchFailed` (the shim's fixed status).
+
+### Tunnel runner
+
+- Library setup mirrors auth mode, including `openconnect_set_system_trust(vpninfo, 0)` and the full-pin callback, which applies to the tunnel connection and every reconnect. The client certificate path is `/dev/fd/N` for the inherited identity descriptor. The runner also calls `openconnect_parse_url` with the connect URL, `openconnect_override_getaddrinfo` pinned to the gateway address, `openconnect_set_cookie`, and `openconnect_setup_cmd_pipe`.
+- The `openconnect_override_getaddrinfo` callback returns memory from `getaddrinfo()` called on the gateway literal with `AI_NUMERICHOST`, because the library frees it with `freeaddrinfo`. Server name indication and the HTTP host still use the URL's host name.
+- Sequence: `openconnect_make_cstp_connection`, report "TLS connected", `openconnect_setup_dtls`, then `openconnect_mainloop`. The interface descriptor is attached with `openconnect_setup_tun_fd` inside the handler set by `openconnect_set_setup_tun_handler`, which OpenConnect calls once DTLS or ESP has connected or given up, so the MTU is final. The runner deep-copies `openconnect_get_ip_info` inside that handler and inside the handler set by `openconnect_set_reconnected_handler`, and reports `up` or `metadata` frames from there. No script is configured.
+- A watcher thread relays stop frames and socket closure to the command pipe. The runner exits if its socket pair closes.
+- The runner redacts its own log output before sending it: an allowlist of message classes, removal of the cookie, form values, username, passphrase and certificate data it holds, and a 256-byte line cap. Distinguishing `ipChangedOnReconnect` and `samlRequired` from other failures that share a return code uses the message class; an unrecognized failure maps to `engineExited`.
+
+### Helper handling of runner output
+
+- The helper treats every runner frame as hostile: frame length capped on bytes read, strict parse, character and length rules for every field, a 16-line diagnostics ring buffer, and a rate limit.
+- It validates metadata before use or reporting and rejects the record (ending the engine with `invalidMetadata`) when any rule fails:
+  - The interface addresses it applies must not be unspecified, loopback, multicast, broadcast, link-local, class E or IPv4-mapped, and must not equal the gateway address or an address of another interface or engine.
+  - DNS servers must not be unspecified, multicast or broadcast.
+  - Split-include and split-exclude prefixes are only checked for canonical form (host bits zero, valid length). Values such as `0.0.0.0/32` (the local-LAN signal) and `0.0.0.0/0` (full tunnel) are legitimate metadata and are reported unchanged for the split routing PRD to interpret.
+  - Masks must be contiguous. MTU is 576...9000, and at least 1280 when an IPv6 address is present. Domains follow the LDH hostname rules and are at most 253 bytes.
+- It applies the IPv4 address as a point-to-point `/32` and the IPv6 address as `/128`, never the pushed netmask or prefix, so no route is installed. Pushed masks and prefixes stay in the metadata only.
+- Metadata is applied once per `up`. A reconnect whose address differs ends the engine with `ipChangedOnReconnect`; other metadata changes after reconnect are reported, not applied.
+
+### Stop and teardown
+
+- Stop: the helper sends a stop frame, waits up to 5 seconds (a helper constant below the app's 15-second disconnect timeout), then sends `SIGKILL` and reaps the child.
+- **UID sweep.** After reaping, the helper sweeps the engine's UID: it forks a sweeper (through the launch shim's drop sequence, without `execve`) that becomes that UID and calls `kill(-1, SIGKILL)`, which reaches every other process running under that UID and nothing else. After reaping the sweeper, the helper lists processes under the UID (`proc_listpids` filtered by UID) only to confirm none survived. If the sweeper dies by a signal or the check finds survivors, the helper re-reads each listed process's UID and sends `SIGKILL` from its own context to those still under the engine UID, then checks again. A UID with any remaining survivor stays out of the pool until a later sweep succeeds.
+- It then removes the addresses it applied, closes its interface descriptor (the interface detaches once no process holds it), unlinks `client.p12` by its fixed name, and clears the engine record from the journal.
+- The helper records the XPC connection that started each engine and stops those engines when that connection is invalidated.
+- Lease removal, recovery and unregister stop the lease's engine and verify it is gone. The helper signals the journaled process ID from its own context only if the process ID, start time, a UID inside the reserved range and the staged executable path all match; a process ID that matches only some of them is not signalled and is reported. Independently, the UID sweep above runs for every journaled engine UID, and at helper start for every reserved UID that has no user or group record (by the same error-reporting lookup as allocation; a lookup error skips the UID), so any process under an engine UID is killed whatever its process ID, and an account that legitimately owns a number in the range is never touched. They then remove the known files and the lease directory.
+
+### Network metadata
+
+`EngineNetworkMetadata` is a bounded, typed record:
+
+- IPv4 address, netmask and MTU; IPv6 address and prefix length
+- Up to 3 DNS server literals of either family
+- A default domain and up to 32 split-DNS domains
+- Up to 64 prefixes in each of: IPv4 split include, IPv4 split exclude, IPv6 split include, IPv6 split exclude, each a canonical CIDR string
+- The gateway address
+- An `overflow` flag set when the gateway pushed more entries than a list holds
+
+The app keeps the latest record per attempt in memory and shows it read-only. The split routing and DNS PRD consumes this record; this PRD freezes its shape.
+
+### Runtime and adapter
+
+- `EngineAdapter.makeSession` receives a borrowed lease handle so the session can call engine operations repeatedly; `takeCapability` remains the path for final removal only.
+- `AuthenticationPrompt.engineChallenge` carries a `GatewayAuthForm` (no secret values). `RuntimeCoordinator` gains `submitChallengeResponse` and `cancelChallenge`, tied to profile, attempt and form identifiers; stale responses are ignored.
+- `EngineEventKind` gains `tunnelUp(interfaceName:)`, `metadataReceived`, `reconnecting` and structured exit reasons. `RuntimeFailureCause` gains matching cases: `pinMismatch`, `samlRequired`, `unsupportedForm`, `gatewayUnreachable`, `gatewayRouteUnusable`, `runnerUntrusted`, `interfaceUnavailable`, `identityUnavailable`, `identityFileFailed`, `launchFailed`, `engineCrashed`, `helperStopped`, `invalidMetadata`, `ipChangedOnReconnect`.
+- `EngineSession.start` returns only after `engine.start` has been sent or the attempt has ended, so the certificate passphrase is still in the attempt's credentials when it is needed; the runtime wipes the credentials when `start` returns, as today.
+- The connect timeout (60 seconds) covers each automated phase, including trying several endpoint candidates. It pauses while a prompt waits for the user and restarts when the user answers.
+- If OpenConnect gives no signal before a reconnect attempt, `reconnecting` is reported from the progress message class, and an engine without that signal stays `up` until it reconnects or exits.
+- The production registry in `Sources/ZeoVPNBar/Composition/AppComposition.swift` installs the OpenConnect adapter; the fake adapter stays test-only. The hygiene scan that forbids any engine conformance under `Sources/` (`noEngineShipsInSources`) becomes an allowlist of exactly the OpenConnect adapter and session, and the production-honesty acceptance test is rewritten to expect OpenConnect installed and OpenVPN still not installed. All three changes belong to M7.
+
+### Display sanitization
+
+Every gateway-derived string shown in the app (form messages, banners, labels, options, diagnostics, domains) has C0 and C1 controls, DEL, bidi controls (U+061C, U+200E, U+200F, U+202A...U+202E, U+2066...U+2069), U+2028, U+2029 and zero-width characters removed. It is length-capped and rendered as verbatim text, never as Markdown.
+
+## Security model
+
+### Threats in scope
+
+- A local process running as the desktop user tries to make the helper execute other code, touch another profile's interface or process, or read secrets.
+- A process running as the desktop user swaps the auth runner in a user-writable bundle to receive secrets from the app.
+- A malicious gateway sends oversized or hostile forms, metadata, messages or certificates.
+- A compromised tunnel runner (after gateway exploitation) tries to reach other profiles, the helper or root, or to make root act on files it controls.
+- A crash of the app, helper or runner leaves interfaces, processes or secret-bearing files behind.
+- A publicly trusted certificate, or a truncated or wrong pin, is accepted for a pinned gateway.
+
+### Required controls
+
+- Root executes no runner code: the privilege drop happens between `fork` and `execve`, and only a size-bounded, verified root-owned copy is executed. Verification constants are compiled into the verifying executables, never read from bundle files.
+- A runner cannot fork, and no process survives under an engine's UID before that UID is reused.
+- The app sends no secret to an auth runner whose running code has not been verified.
+- Each tunnel runner has its own UID and GID with no directory record and a single supplementary group.
+- No shell, script hook, command-line argument or environment variable carries configuration or secrets.
+- System trust is disabled; only full-length pins are accepted, on every TLS connection including reconnects; failover never crosses a pin, authentication or SAML failure.
+- All gateway- and runner-derived data is bounded and validated before display or use, and only host-length addresses are applied as root.
+- Every helper engine action is scoped by the lease tuple and journaled in two phases, intent before creation and process identity right after launch.
+- The helper never follows a path or traverses a directory the runner can write.
+
+### Recorded residuals
+
+- The request `Data` delivered by XPC, and Swift-internal copies, cannot be wiped.
+- The encrypted PKCS#12 copy is readable by same-user processes; its passphrase is exposed to offline guessing if the file is copied.
+- Another signed app connection (a second instance, or the app in another user session) can stop engines through `lease.recover` and unregister, which PRD #1 defines as cross-profile authorities of the signed app.
+- A compromised runner keeps its UID's reach: world-readable files, shared temporary directories and the network. A sandbox profile is a follow-up.
+- Downgrading to a helper that only understands journal schema v1 puts that helper in degraded mode; downgrade is unsupported and release notes say so.
+
+## External facts resolved
+
+Source reading at OpenConnect master `70d1e79` and tag `v9.21` (`8b702bf`, released 2026-06-16), GnuTLS master, and XNU `main` as fetched 2026-09-26. Nothing below has been run against a live gateway yet.
+
+- `openconnect_setup_tun_fd` accepts an externally created descriptor and handles the 4-byte address-family header used by `utun` on macOS. The main loop delays the setup-tun handler until DTLS MTU detection or GlobalProtect ESP has settled.
+- XNU checks for root only when the `utun` control socket connects, not on reads and writes, and destroys the interface when its last socket reference closes. An explicit unit is attempted once and returns `EBUSY` if taken; `sc_unit` N + 1 creates `utunN`. The 65,536 limit bounds only automatic allocation.
+- With no script configured OpenConnect executes nothing and does not close a caller-owned descriptor. `openconnect_get_ip_info` exposes addresses, up to 3 DNS servers, domains and split routes; the header says its pointers are no longer valid once the main loop starts and that calling it from another thread is unsafe, so the runner copies them inside the synchronous callbacks.
+- System trust is enabled by default in the library, and the peer-certificate callback runs only when normal verification fails. The command line disables system trust when `--servercert` is given; library users must do so themselves.
+- GlobalProtect gateway mode goes straight to the gateway prelogin and login. A second factor arrives as a second auth-form callback with form identifier `_challenge`, reusing the password field object. The cookie obtained by authentication can be used to connect. A missing HIP report only logs a warning. A gateway that requires SAML fails before the password form with a generic error code.
+- For AnyConnect with a client certificate, the tunnel connection and every reconnect present the certificate again; the DTLS channel does not need it. Loaded credentials persist until the session object is freed. The certificate must be a file path or PKCS#11 URL; no API loads it from memory. There is no macOS Keychain identity support.
+- The pin is base64 of the SHA-256 of the SubjectPublicKeyInfo and is matched by prefix with a four-character minimum.
+- GnuTLS library constructors stat and read the compiled-in system configuration file before `main`.
+- OpenConnect is LGPL-2.1-only; GnuTLS is LGPL-2.1-or-later; nettle and gmp are dual LGPL-3.0-or-later / GPL-2.0-or-later; libxml2 (system) is MIT.
+- `Contents/Helpers/` is Apple's documented location for a helper tool in a macOS bundle.
+- A universal Mach-O has one code directory, and so one code-directory hash, per architecture slice.
+
+## Milestones
+
+### Phase 0: Contract seed
+
+| ID | Milestone | Dependencies | Primary files | Validation |
+|---|---|---|---|---|
+| M1 | [ ] Reopen and re-freeze contracts: OpenConnect profile settings with full grammar; operation protocol v2 operation, payload and error types including the parsed engine-request seam; `EngineNetworkMetadata`; `GatewayAuthForm` and `ChallengeResponse`; runtime lease handle, challenge API, event and failure cases; `CleanupStep.removeClientIdentity` with a driver stub; the move-only engine-start request type and its frame-decode entry point; the runner-constants injection API (stubs in the helper engine and OpenConnect engine modules); the debug-only `ZEOVPN_ADHOC_RUNNER` define; `EngineRunnerProtocol` schema; the source-scan spawn allowlist; the noncopyable-secret gate entries; `Package.swift` and Xcode target skeletons | PRD #1 M6 | `Sources/VPNCore/**`, `Sources/PrivilegedIPC/**`, contract files and the exhaustive switches in `Sources/VPNRuntime/**`, the `CleanupStep` definition and its switches in `Sources/ProfileStore/CleanupManifest.swift`, the failure-text switch in `Sources/ZeoVPNBar/Model/ConnectControl.swift`, the frame-decode entry point signature in `Sources/PrivilegedIPCCodec/WireEnvelopeCodec.swift` (stub body), new `Sources/EngineRunnerProtocol/**`, `Package.swift`, `ZeoVPNBar.xcodeproj`, `Tests/IntegrationTests/RepositorySourceScanTests.swift`, `Scripts/check-noncopyable-secrets.sh`, the contract-pinning tests and test engine doubles listed below | Contracts compile with stub implementations; existing suites pass with the listed contract-pinning tests updated; profile-settings grammar tests pass |
+
+M1 updates these existing tests, which pin the contracts it reopens: `operationAndErrorAllowlistsAreExact` and the protocol-version assertion in `Tests/PrivilegedIPCTests/PrivilegedIPCContractTests.swift`; `profileExtensionsRemainNullOnlyInM1` in `Tests/VPNCoreTests/VPNProfileTests.swift`; and the five compiled test engine doubles whose `makeSession` signature changes (`FakeEngineAdapter`, `AcceptanceDoubles.Engine`, `IntegrationEngine`, `BoxProbeEngine`, `SlowStartEngine`). It replaces the repository-wide process-launch ban with an allowlist of exactly two launch sites, `Sources/ZeoVPNHelperLaunch/launch.c` and `Sources/OpenConnectEngine/AuthRunnerLauncher.swift`, and extends the forbidden-API scan to C sources. M1's edits outside contract directories are limited to adding cases, signatures and stubs so the tree compiles; the owning milestones implement them.
+
+### Phase 1: Parallel implementation
+
+| ID | Milestone | Dependencies | Owned files | Validation |
+|---|---|---|---|---|
+| M2 | [ ] OpenConnect artifact: pinned universal build, licence inventory, runner tool target, ad hoc runner signing in Development, identity-constants generation and hand-off, bundle checks, CI build and cache | M1 | `Scripts/build-openconnect.sh`, `ThirdParty/**`, the runner target, licence resources and the constants script phase on the app and helper targets in `ZeoVPNBar.xcodeproj`, `App/ZeoVPNBarApp/main.swift`, `App/ZeoVPNHelperDaemon/main.swift`, `Configurations/Development.xcconfig`, `Scripts/verify-app-bundle.sh`, `.github/workflows/test.yml`, `Taskfile.yml` | Both architectures build from pinned hashes; the constants step generates per-architecture hashes for signed and ad hoc builds; the bundle check asserts placement, signing order, no entitlements, hashes matching the runner slices, no ad hoc marker in Integration or Release, and no build-prefix paths |
+| M3 | [ ] Runner: auth and tunnel modes, trust and pin enforcement, form mapping and autofill table, metadata and redaction | M1, M2 (may start against the headers before M2 lands) | `Sources/OpenConnectRunner/**`, `Sources/COpenConnect/**`, `Tests/OpenConnectRunnerTests/**` | Auth mode against a local fake gateway: AnyConnect password, AnyConnect certificate, GlobalProtect gateway with challenge, CA-trusted certificate with the wrong pin rejected, SAML-required, SSO field, oversized form, failover-eligible and ineligible errors, the route-unusable probe; redaction sentinels |
+| M4 | [ ] Codec and client for operation protocol v2, including the secret-aware parse path and v2 golden bytes | M1 | `Sources/PrivilegedIPCCodec/**`, `Sources/HelperClient/**`, `Tests/PrivilegedIPCCodecTests/**`, `Tests/HelperClientTests/**` | Golden bytes for every v2 request and response; grammar, canonical chunking and budget limits; no `String` created for secret paths in parsing or in runner-frame encoding; v1/v2 negotiation and skew |
+| M5 | [ ] Helper engine supervisor: staging and verification, interface allocation, C launch shim, identity reservation, identity file, metadata validation and host-address application, journal v2, asynchronous stop, connection-bound teardown, recovery | M1 | `Sources/ZeoVPNHelper/Engine/**`, `Sources/ZeoVPNHelperLaunch/**` (C shim), and in `Sources/ZeoVPNHelper/**`: the router's operation switch (`HelperRequestRouter.swift`), the coordinator seam, `LeaseCoordinator.swift`, the connection bootstrap and `HelperServiceFactory.swift`, the lease journal, lease store and lease file system; their tests | Non-root harness with injected spawn, control-socket, process-list and directory seams: staging size and symlink rejection, signature and hash rejection, `conflict`, non-blocking status and stop, identity reservation with user and group records and lookup errors, the UID-wide process sweep and quarantine, connection-invalidation teardown, metadata rejection cases, two-phase journal recovery after a simulated crash, journal v2 migration |
+| M6 | [ ] Profile extension persistence and client identity store | M1 | `Sources/ProfileStore/**`, `Tests/ProfileStoreTests/**` | Extension round-trip and rejection fixtures; identity import limits, permissions, no-follow and size rejection; removal and orphan sweep; cleanup manifest v3 migration from v1 and v2 |
+
+### Phase 2: Sequential integration
+
+| ID | Milestone | Dependencies | Primary files | Validation |
+|---|---|---|---|---|
+| M7 | [ ] OpenConnect adapter and runtime challenge support: auth-runner launch and verification, failover, challenge submit and cancel, engine operations through the client, cleanup executor for client identities, production registry wiring | M3, M4, M6 | new `Sources/OpenConnectEngine/**`, `Sources/VPNRuntime/**`, `Sources/ZeoVPNBar/Composition/AppComposition.swift`, the `noEngineShipsInSources` scan in `Tests/VPNRuntimeTests/Acceptance/HygieneAcceptanceTests.swift`, `Tests/ZeoVPNBarUITests/Acceptance/ProductionHonestyAcceptanceTests.swift`, tests | Concurrent profiles, runner verification failure, stale-form rejection, failover and its codes, stop during auth and tunnel, credential wiping, identity cleanup, the engine allowlist and the rewritten honesty test |
+| M8 | [ ] UI: OpenConnect profile editor, identity import, challenge prompt, interface and metadata display, diagnostics view | M7 | `Sources/ZeoVPNBar/**` except `Composition/AppComposition.swift`, focused UI tests | Editor validation, prompt flows, sanitization of hostile text, no secret in view-state snapshots |
+| M9 | [ ] End-to-end verification, privileged local lane, documentation | M2, M5, M8 | integration tests, scripts, `docs/**`, `CONTRIBUTING.md`, `README.md` | Client-to-helper engine integration in process; sentinels across every channel; root lane results recorded; docs describe only implemented behaviour |
+
+M1 is a single owner and freezes contracts before any Phase 1 work starts. Phase 1 milestones own disjoint files. The app-to-helper engine path first runs end to end in M9, because M7 exercises the helper through the client against a scripted helper, as PRD #1 M6 did.
+
+## Validation strategy
+
+### Required in CI
+
+- Everything PRD #1 requires, still passing
+- The OpenConnect build from pinned sources, both architectures
+- Auth runner against a local fake gateway (unprivileged), including the wrong-pin case with a CA-trusted certificate
+- Helper supervisor with injected spawn, control-socket and address seams
+- v2 golden bytes, grammar and budget limits, skew, and secret sentinels
+- The source-scan launch allowlist, covering Swift and C sources
+
+### Privileged local lane (root, unsigned development build)
+
+No build configuration defines `ZEOVPN_LIVE_XPC`, and a debug app uses its in-process transport, so this lane runs as a root in-process harness (a debug test executable under `Tests/**`, built as the desktop user into its own build path and then only the built product run with `sudo`, so no root-owned build directory is left behind) that links the helper engine supervisor and the helper codec path, against the Development-built, ad hoc signed runner. The auth side stays unprivileged: the OpenConnect adapter and its auth runner run in a separate process as the desktop user, which hands the harness the auth result over a local socket pair, so no gateway traffic is parsed as root even in the lane. The harness passes the runner's per-architecture hashes to both verifiers through the same injection used by the two `main.swift` files. That injection selects no verification path of its own; the path is fixed by the compile-time rule above.
+
+- Create interfaces at units 256 and above with a real control socket, share them with a runner, and confirm each interface disappears after the runner is reaped and the helper closes its descriptor, including after `SIGKILL`
+- Confirm the drop before `execve` on macOS 14 and on the current release: a UID and GID with no directory record, a single group, `setuid(0)` failing, a runner unable to signal a sibling runner, and the fallback path
+- Run a test runner that tries to fork: the fork fails under the process limit, and a survivor planted under the engine's UID is killed by the sweep before the UID is reused
+- Confirm that setting an IPv6 `/128` and an IPv4 point-to-point `/32` installs no route beyond the host route, and that removal leaves nothing
+- Confirm `/dev/fd/N` works as OpenConnect's certificate path, including an in-session reconnect and a wrong-passphrase attempt; if not, switch to the fallback in Open questions
+- Run two tunnels against the maintainer's real gateways and record sanitized results (dates, macOS version, pass or fail per profile, measured cookie length and whether each cookie matches the `cookie` grammar, no hosts or names)
+
+### Live daemon lane
+
+Inherits PRD #1's blocked lane: the same checks through the registered, signed and notarized helper.
+
+## Success criteria
+
+- A GlobalProtect gateway profile with a second factor and an AnyConnect profile with a client certificate each reach `up` with the pushed host address and MTU, concurrently, from the app.
+- No login password or second-factor answer reaches the helper, and no secret appears in any process argument, environment, log, journal, diagnostic or persistent file other than the encrypted PKCS#12 copy, proven by sentinel tests.
+- Killing the app or a runner leaves no interface, process or identity file behind. Killing the helper leaves no interface or process, and any identity file is removed when the helper next starts and recovers.
+- A server presenting a publicly trusted certificate that does not match the pin is rejected.
+- Captured routes, DNS servers and domains are available as validated metadata for the split routing and DNS PRD.
+
+## Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| The universal static build of gmp and nettle fails on one architecture | M2 slips | Build per architecture and combine; disable assembly if needed |
+| LGPL review rejects static linking or hardened library validation | Release blocked | Keep the dynamic-library fallback free of contract changes; legal read before the distribution PRD |
+| Setting an unrecorded UID and GID fails on some macOS version | Isolation weaker | The privileged local lane verifies it; fallback to one dedicated system user |
+| A future macOS or a bound directory assigns a number in 34000...34127 | ID collision | Directory check for user and group records before every launch; skipped numbers |
+| The gateway requires the client certificate in ways the source reading missed | Certificate profile fails | The privileged local lane runs the real certificate profile before M9 closes |
+| A gateway starts enforcing HIP | GlobalProtect profile drops shortly after connect | Report the drop with a specific code; HIP support is a follow-up PRD |
+| A real cookie exceeds 4,096 bytes | Connect fails | Measured in the privileged lane; raising the limit needs a chunked field like `pkcs12Chunks` |
+| Without routes and DNS the tunnel is not yet useful | Delayed user value | The split routing and DNS PRD is authored next |
+
+## Open questions
+
+- Does launchd re-validate the helper's code signature at each launch? This decides whether the helper itself should follow the runner's staging rule; answering it does not change this PRD's contracts.
+- If `/dev/fd/N` does not work as OpenConnect's certificate path, the fallback is a root-owned, traverse-only (0711) directory outside the lease store, holding one file per engine named by lease ID, owned by the runner's UID with mode 0400. The runner cannot write the directory, so it cannot swap entries; the helper removes exactly that name, descriptor-relative and no-follow.
