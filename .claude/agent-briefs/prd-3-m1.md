@@ -3,17 +3,17 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `c86fd19` (`origin/main` @ `c1b1d4d` plus one agent-sync commit). Branch unpushed.
 - **Branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. This brief is the run's spec layer: scope, design, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** DESIGN FROZEN (2026-09-26, amendment A1). No code yet; coder-m1 implements A1.
+- **Status:** DESIGN FROZEN (A1 as amended by A2-A4). Implementation: coder-m1.
 
 ## Roster
 
 - units: 1 — PRD fixes M1 as a single owner ("M1 is a single owner and freezes contracts before any Phase 1 work starts").
-- architect-m1: reported (design wave) at `1036972` — module map, Q2/Q3 shapes (probe `arch-q2`, Swift 6.3.2), gaps G1-G13, missing-file list; incident: one accidental `Package.swift` line in the shared worktree, reverted within ~2 min. Wrote A1 (frozen design) and the PRD corrections at base `56bf7b0`.
-- reviewer-m1: reported (design wave) at `1036972` — B1-B5 (7 doubles, files outside M1 list, protocol-version flip unowned, lease handle / challenge API loose, extension shape), N1-N9, Q4 inventory
-- auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9
-- fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only
+- architect-m1: reported (design wave) at `1036972` — module map, Q2/Q3 shapes (probe `arch-q2`, Swift 6.3.2), gaps G1-G13, missing-file list; incident: one accidental `Package.swift` line in the shared worktree, reverted within ~2 min. Wrote A1 (`b9ac172`), applied A2 (`42d6e3f`) and A3 (`2e8f051`).
+- reviewer-m1: reported (design wave) at `1036972` — B1-B5 (7 doubles, files outside M1 list, protocol-version flip unowned, lease handle / challenge API loose, extension shape), N1-N9, Q4 inventory; A1 review at `b9ac172` (B1-B6); A2 verification at `42d6e3f` (holder-closure blocker)
+- auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9; A1 audit at `b9ac172` (X1-X7); A2 verification at `42d6e3f` (V1, V2); A3 verification at `2e8f051` (W1, W2 → A4)
+- fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only; A1 check at `b9ac172` (D1-D3, 6.0.3 probe); A2 Swift-floor check at `42d6e3f` (CONFIRMED)
 - Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
-- coder-m1: pending — spawns once the design is frozen
+- coder-m1: pending — spawns at the A4 commit (design frozen)
 - tester-m1: pending — spawns after the coder's first commit (M1 changes contract-pinning tests and adds grammar tests)
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -1169,3 +1169,18 @@ Round on `42d6e3f` by R, U, F. Same rules as A2: revise A1 in place, close with 
 | F | job-scoped `DEVELOPER_DIR` | done | A1.14: per macOS job (six existing plus `swiftpm-release`), none on Linux jobs |
 | F | negotiate example | done | A1.10 reworded |
 | F | `SWIFT_VERSION` reason | done | A1.14 reworded; value `6.0` kept |
+
+### A4 — 2026-09-26 23:25 EEST: A3 verification findings, applied by the lead; DESIGN FROZEN
+
+Round on `2e8f051` by U only (items 1-3 were U's rules). U measured the two-tier rule against real private symbol graphs at 2e8f051 (containers `[HeldLease, SecretCell, SecretHandoff, StagedCandidate]`, Rule A/B clean, all six planted controls behave, the instrument reddens when `SecretHandoff` or `CredentialSlotID` is removed), the launch union over the 90 `.swift`/`.c`/`.h` files and `openconnect.h` v9.21 (0 hits, every requested control fires), and item 3 landed. Two narrow bypasses remain; U's fixes are fully specified and each carries planted controls, so the lead writes them here instead of running another design round. **These override A1.14 where they conflict.** The coder's gate run proves them: every control named below must fire.
+
+1. **W1: stored-property detection** (U, measured). These compile and escape the rule: `public private(set) var s: SecretBytes?` (graph prints `{ get }`), `var s: SecretBytes? { didSet { } }` (graph prints `{ get set }`), and `public typealias Blob = SecretBytes; … var b: Blob?; var raw: [CChar] = []` (fragment identifiers `[Blob]`). Fix:
+   - do not infer storage from accessor blocks: every instance property counts as stored, except an explicit list of computed members, each with a reason in the script (today: `SecretBytes.redactedSummary`, `LeaseCapability.redactedSummary`, `LeaseCapabilityError.localizedDescription`, `AttemptSecrets.slots`; M1 adds `count`, `capacity`, `isRevoked`, `answeredFields` as they exist). A listed member that no longer exists fails the gate;
+   - expand `swift.typealias` symbols (the graph carries the target: `Blob :: typealias Blob = SecretBytes ids=SecretBytes`): an alias whose target is a root is treated as that root;
+   - planted controls, each must fail: a `private(set)` container, a `didSet` container, a typealias container.
+2. **W2: `system` and `daemon` as C function values** (U, measured): `int (*run)(const char *) = system;` and `int (*bg)(int, int) = daemon;` compile with `clang -c -Wall` and are missed; in Swift both are compile errors. Bare `system` must not join the value pattern (`openconnect.h` v9.21 has "system" in comments at 620 and 684). Fix: add the context-anchored rule `(?:[=,(:?]|\breturn)\s*&?\s*(?:[A-Za-z_]\w*\s*\.\s*)?(system|daemon)\b(?!\s*\()`; planted controls `= system`, `= daemon`, `return system`, `(system`, `= &system` must fire; `openconnect.h`, every tracked Sources/App file and `SMAppService.daemon(` must stay clean (U measured 0 hits).
+3. **Marker staleness** (U condition on accepting `AttemptSecrets` as a marked container): the script verifies the marker's named root member (`AttemptCredentials.box`) still stores `AttemptSecrets`; a stale marker fails the gate.
+4. **Budget lifetime** (U, non-blocking, adopted): one `RunnerStreamBudget` per stream for the stream's lifetime (a fresh budget per `readFrame` call never trips); M5 and M7 each add a flood test: 65 frames within one second ends the engine or attempt with `engineCrashed`.
+5. Wording: A1.5's "about 8 KB" `tunnelStart` estimate is about 9.2 KB (U); still under 16,384.
+
+**Status: DESIGN FROZEN at the commit that adds A4.** After this, a design change is a new amendment and a new wave, not a message.
