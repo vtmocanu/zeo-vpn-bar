@@ -18,6 +18,17 @@ public struct LeaseCapability: ~Copyable, @unchecked Sendable {
         self.bytes = SecretBytes(copying: bytes)
     }
 
+    private init(bytes: consuming SecretBytes) {
+        self.bytes = bytes
+    }
+
+    /// A second, independently wiped capability filled directly from this one,
+    /// with no array staging. The engine lease handle sends each request with
+    /// its own copy and keeps the original.
+    public borrowing func duplicate() -> LeaseCapability {
+        LeaseCapability(bytes: bytes.duplicate())
+    }
+
     public borrowing func withUnsafeBytes<Result>(
         _ body: (UnsafeRawBufferPointer) throws -> Result
     ) rethrows -> Result {

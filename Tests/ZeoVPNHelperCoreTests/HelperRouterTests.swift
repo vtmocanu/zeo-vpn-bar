@@ -62,13 +62,13 @@ func negotiateSelectsHighestCommonVersion() throws {
     }
     let negotiated = try ResultPayloadDecoders.decodeNegotiate(result)
     #expect(negotiated.selectedProtocolVersion == 1)
-    #expect(negotiated.supportedProtocolVersions.values == [1])
+    #expect(negotiated.supportedProtocolVersions.values == PrivilegedIPCWireContract.supportedProtocolVersions)
 }
 
 @Test
 func negotiateWithNoCommonVersionFails() throws {
     let router = HelperRequestRouter()
-    let response = try decode(router.handle(try frame(operation: .negotiate, protocolVersion: 0, payload: negotiatePayload([2, 3]))))
+    let response = try decode(router.handle(try frame(operation: .negotiate, protocolVersion: 0, payload: negotiatePayload([PrivilegedIPCWireContract.supportedProtocolVersions.last! + 1]))))
     #expect(response.protocolVersion == 0)
     expectFailure(response, .noCommonProtocolVersion)
 }

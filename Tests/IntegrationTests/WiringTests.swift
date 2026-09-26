@@ -11,7 +11,7 @@ struct WiringTests {
         let sandbox = try HelperSandbox()
         let client = try sandbox.client()
         let negotiated = try await client.negotiate()
-        #expect(negotiated.selectedProtocolVersion == 1)
+        #expect(negotiated.selectedProtocolVersion == PrivilegedIPCWireContract.supportedProtocolVersions.last!)
         let health = try await client.health()
         #expect(health.mode == .active)
         #expect(health.activeLeaseCount == 0)

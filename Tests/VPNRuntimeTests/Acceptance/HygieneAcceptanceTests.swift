@@ -146,7 +146,7 @@ struct HygieneAcceptanceTests {
             secret: SecretBytes(copying: Acceptance.typedB), remember: true
         )
         let sessionB = await world.startedSession(b1)
-        sessionB?.emit(.authenticationChallenge)
+        sessionB?.emit(.authenticationChallenge(GatewayAuthFormFixture.challenge))
         sessionB?.emit(.authenticated)
         sessionB?.emit(.connected)
         await world.reach(Acceptance.idB) { $0 == .connected(b1) }

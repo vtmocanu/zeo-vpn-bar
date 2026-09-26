@@ -111,6 +111,23 @@ enum RuntimeText {
         case .processExited(let status): return status.map { "engine exited (status \($0))" } ?? "engine exited"
         case .cleanupFailed: return "cleanup failed"
         case .credentialStoreFailure(let status): return UIText.keychain(status: status)
+        case .pinMismatch: return "server key did not match the pinned key"
+        case .samlRequired: return "the gateway requires browser sign-in, which is not supported"
+        case .unsupportedForm: return "the gateway sent a sign-in form this app cannot show"
+        case .gatewayUnreachable: return "the gateway could not be reached"
+        case .gatewayRouteUnusable: return "no usable route to the gateway"
+        case .runnerUntrusted: return "the engine runner failed verification"
+        case .interfaceUnavailable: return "no tunnel interface was available"
+        case .identityUnavailable: return "no engine identity was available"
+        case .identityFileFailed: return "the client certificate could not be used"
+        case .launchFailed: return "the engine could not be started"
+        case .engineCrashed: return "the engine stopped unexpectedly"
+        case .engineExited: return "the engine exited"
+        case .helperStopped: return "the helper stopped the engine"
+        case .invalidMetadata: return "the gateway sent invalid network settings"
+        case .ipChangedOnReconnect: return "the tunnel address changed on reconnect"
+        case .sessionRejected: return "the gateway ended the session; sign in again"
+        case .invalidAuthResult: return "the sign-in result could not be used"
         }
     }
 }

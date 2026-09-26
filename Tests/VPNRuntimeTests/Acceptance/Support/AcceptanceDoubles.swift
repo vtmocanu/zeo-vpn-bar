@@ -217,7 +217,11 @@ extension Acceptance {
             descriptors
         }
 
-        func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+        func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+            .ready
+        }
+
+        func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
             let session: Session = lock.withLock {
                 let own = registered[profile.id] ?? [:]
                 var foreign: [[UInt8]] = []
@@ -311,6 +315,14 @@ extension Acceptance {
                 received = seen
             }
         }
+
+        /// Answers every prompt as stale; the response is dropped, which wipes it.
+        func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+            _ = consume response
+            return .stalePrompt
+        }
+
+        func cancelChallenge(promptID: ChallengePromptID) async {}
 
         func stop() async {
             if let stopLatch { await stopLatch.pass() }

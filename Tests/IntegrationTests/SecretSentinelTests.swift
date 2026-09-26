@@ -271,7 +271,7 @@ struct MalformedCapabilitySentinelTests {
             } catch {
                 requestDecode = deepDump(error) + String(describing: error)
             }
-            let frame = WireEnvelopeCodec.encodeRequestFrame(requestID: RequestID(), protocolVersion: 1, operation: operation, payload: payload)
+            let frame = WireEnvelopeCodec.encodeRequestFrame(requestID: RequestID(), protocolVersion: PrivilegedIPCWireContract.supportedProtocolVersions.last!, operation: operation, payload: payload)
             let (reply, transportError) = sandbox.router.handle(frame)
             #expect(transportError == nil)
             let data = try #require(reply)
@@ -298,13 +298,28 @@ struct MalformedCapabilitySentinelTests {
 /// limits").
 @Suite("Security: copyable adapter sentinels", .timeLimit(.minutes(1)))
 struct CopyableAdapterSentinelTests {
-    @Test("HeldLease keeps its capability only inside the move-only wrapper, and gives it up once")
-    func heldLeaseKeepsNoReflectableCopy() throws {
+    @Test("HeldLease keeps its capability only inside the lease handle, and gives it up once")
+    func heldLeaseKeepsNoReflectableCopy() async throws {
         let bytes = [UInt8](repeating: 0xB4, count: LeaseCapability.byteCount)
-        let held = HeldLease(leaseID: LeaseID(), operationID: OperationID(), capability: try LeaseCapability(copying: bytes))
+        let held = HeldLease(
+            profileID: ProfileID(),
+            leaseID: LeaseID(),
+            operationID: OperationID(),
+            attemptID: AttemptID(),
+            capability: try LeaseCapability(copying: bytes),
+            service: UnavailableHelperEngineService()
+        )
         #expect(!carries(deepDump(held), bytes))
+        #expect(!carries(deepDump(held.handle), bytes))
+        #expect(!held.handle.isRevoked)
         let taken = held.takeCapability()
         #expect(taken?.withUnsafeBytes { Array($0) } == bytes)
+        #expect(held.handle.isRevoked)
+        let status = await held.handle.status()
+        guard case .leaseReleased = status else {
+            Issue.record("a revoked handle must answer leaseReleased")
+            return
+        }
         let second = held.takeCapability()
         let secondIsEmpty: Bool
         switch consume second {
@@ -313,6 +328,7 @@ struct CopyableAdapterSentinelTests {
         }
         #expect(secondIsEmpty)
         #expect(!carries(deepDump(held), bytes))
+        #expect(!carries(deepDump(held.handle), bytes))
     }
 
     @Test("AttemptSecrets keeps each secret only inside the move-only wrapper")

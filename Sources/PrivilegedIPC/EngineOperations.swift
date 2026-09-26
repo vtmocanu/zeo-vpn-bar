@@ -1,0 +1,274 @@
+import Foundation
+import VPNCore
+
+/// Byte bounds of the secret-bearing `engine.start` members, within the v1
+/// envelope limits.
+public enum EngineWireLimits {
+    /// Cookie grammar: 1...4,096 bytes of 0x21...0x7E other than `"` and `\`.
+    public static let cookieMaximumBytes = 4_096
+    /// Sent as canonical unpadded base64url of at most 1,366 characters.
+    public static let certificatePassphraseMaximumBytes = 1_024
+    public static let pkcs12MaximumBytes = 30_720
+    /// Characters per full chunk (3,072 bytes).
+    public static let pkcs12ChunkCharacters = 4_096
+    public static let pkcs12MaximumChunks = 10
+    public static let diagnosticsMaximumLines = 16
+}
+
+public enum EngineState: String, CaseIterable, Sendable {
+    case starting
+    case up
+    case reconnecting
+    case stopping
+    case exited
+}
+
+/// Why an engine exited. Null on the wire means it was stopped by `engine.stop`.
+public enum EngineExitReason: String, CaseIterable, Sendable {
+    case runnerUntrusted
+    case interfaceUnavailable
+    case identityUnavailable
+    case identityFileFailed
+    case launchFailed
+    case pinMismatch
+    case gatewayUnreachable
+    case gatewayRouteUnusable
+    case sessionRejected
+    case invalidMetadata
+    case ipChangedOnReconnect
+    case engineCrashed
+    case engineExited
+    case helperStopped
+}
+
+/// A helper-created tunnel interface name, `utun256` through `utun1023`, with
+/// no leading zeros.
+public struct TunnelInterfaceName: RawRepresentable, Hashable, Sendable {
+    public static let unitRange = 256...1_023
+
+    public let rawValue: String
+
+    public init?(rawValue: String) {
+        let prefix = "utun"
+        guard rawValue.hasPrefix(prefix) else { return nil }
+        let digits = rawValue.utf8.dropFirst(prefix.utf8.count)
+        guard (3...4).contains(digits.count),
+              digits.allSatisfy({ (0x30...0x39).contains($0) }),
+              digits.first != 0x30,
+              let unit = Int(String(decoding: digits, as: UTF8.self)),
+              Self.unitRange.contains(unit)
+        else {
+            return nil
+        }
+        self.rawValue = rawValue
+    }
+}
+
+public enum EngineRequestError: Error, Equatable, Sendable {
+    case invalidCookie
+    case invalidCertificatePassphrase
+    case invalidPKCS12
+    case clientIdentityNotAllowed
+}
+
+/// Why an engine result value was refused.
+public enum EngineResultError: Error, Equatable, Sendable {
+    case invalidEngineState
+    case inconsistentStatus
+    case tooManyDiagnostics
+}
+
+/// An AnyConnect client certificate for one engine: the encrypted PKCS#12
+/// bytes and their passphrase, both move-only secrets.
+public struct EngineClientIdentity: ~Copyable, Sendable {
+    private let passphrase: SecretBytes
+    private let pkcs12: SecretBytes
+
+    /// The passphrase is 1...1,024 bytes and the PKCS#12 1...30,720 bytes.
+    public init(passphrase: consuming SecretBytes, pkcs12: consuming SecretBytes) throws {
+        guard (1...EngineWireLimits.certificatePassphraseMaximumBytes).contains(passphrase.count) else {
+            throw EngineRequestError.invalidCertificatePassphrase
+        }
+        guard (1...EngineWireLimits.pkcs12MaximumBytes).contains(pkcs12.count) else {
+            throw EngineRequestError.invalidPKCS12
+        }
+        self.passphrase = passphrase
+        self.pkcs12 = pkcs12
+    }
+
+    public borrowing func withPassphraseBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try passphrase.withUnsafeBytes(body)
+    }
+
+    public borrowing func withPKCS12Bytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try pkcs12.withUnsafeBytes(body)
+    }
+}
+
+/// Starts an engine for one attempt of a lease. Move-only: it carries the lease
+/// capability, the session cookie and an optional client identity.
+public struct EngineStartRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineStart
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    public let engineProtocol: OpenConnectProtocol
+    public let connectURL: EngineConnectURL
+    public let gatewayAddress: IPAddressLiteral
+    public let serverPin: ServerPin
+    private let capability: LeaseCapability
+    private let cookie: SecretBytes
+    private let clientIdentity: EngineClientIdentity?
+
+    public init(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        capability: consuming LeaseCapability,
+        attemptID: AttemptID,
+        engineProtocol: OpenConnectProtocol,
+        connectURL: EngineConnectURL,
+        gatewayAddress: IPAddressLiteral,
+        serverPin: ServerPin,
+        cookie: consuming SecretBytes,
+        clientIdentity: consuming EngineClientIdentity?
+    ) throws {
+        try Self.validateCookie(cookie)
+        if clientIdentity != nil, engineProtocol != .anyConnect {
+            throw EngineRequestError.clientIdentityNotAllowed
+        }
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+        self.engineProtocol = engineProtocol
+        self.connectURL = connectURL
+        self.gatewayAddress = gatewayAddress
+        self.serverPin = serverPin
+        self.cookie = cookie
+        self.clientIdentity = clientIdentity
+    }
+
+    /// The wire cookie grammar: 1...4,096 bytes of 0x21...0x7E other than `"`
+    /// and `\`. Throws ``EngineRequestError/invalidCookie``.
+    public static func validateCookie(_ cookie: borrowing SecretBytes) throws {
+        let valid = cookie.withUnsafeBytes { bytes in
+            (1...EngineWireLimits.cookieMaximumBytes).contains(bytes.count)
+                && bytes.allSatisfy { (0x21...0x7E).contains($0) && $0 != 0x22 && $0 != 0x5C }
+        }
+        guard valid else { throw EngineRequestError.invalidCookie }
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+
+    public borrowing func withCookieBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try cookie.withUnsafeBytes(body)
+    }
+
+    public borrowing func withClientIdentity<R>(_ body: (borrowing EngineClientIdentity) throws -> R) rethrows -> R? {
+        switch clientIdentity {
+        case .some(let identity):
+            return try body(identity)
+        case .none:
+            return nil
+        }
+    }
+}
+
+/// Reads one engine's state.
+public struct EngineStatusRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineStatus
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    private let capability: LeaseCapability
+
+    public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID) {
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+}
+
+/// Stops one engine.
+public struct EngineStopRequest: ~Copyable, Sendable {
+    public static let operation = PrivilegedIPCOperation.engineStop
+
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    private let capability: LeaseCapability
+
+    public init(profileID: ProfileID, leaseID: LeaseID, capability: consuming LeaseCapability, attemptID: AttemptID) {
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.capability = capability
+        self.attemptID = attemptID
+    }
+
+    public borrowing func withCapabilityBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+        try capability.withUnsafeBytes(body)
+    }
+}
+
+public struct EngineStartResult: Equatable, Sendable {
+    public let engineState: EngineState
+
+    /// A start answers only `starting`.
+    public init(engineState: EngineState) throws {
+        guard engineState == .starting else { throw EngineResultError.invalidEngineState }
+        self.engineState = engineState
+    }
+}
+
+public struct EngineStopResult: Equatable, Sendable {
+    public let engineState: EngineState
+
+    /// A stop answers `stopping` or `exited`.
+    public init(engineState: EngineState) throws {
+        guard engineState == .stopping || engineState == .exited else {
+            throw EngineResultError.invalidEngineState
+        }
+        self.engineState = engineState
+    }
+}
+
+public struct EngineStatusResult: Equatable, Sendable {
+    public let engineState: EngineState
+    public let interfaceName: TunnelInterfaceName?
+    public let metadata: EngineNetworkMetadata?
+    public let exitReason: EngineExitReason?
+    /// At most 16 lines.
+    public let diagnostics: [EngineDiagnosticLine]
+
+    /// An exit reason requires `exited`; metadata is absent while `starting`.
+    public init(
+        engineState: EngineState,
+        interfaceName: TunnelInterfaceName?,
+        metadata: EngineNetworkMetadata?,
+        exitReason: EngineExitReason?,
+        diagnostics: [EngineDiagnosticLine]
+    ) throws {
+        guard exitReason == nil || engineState == .exited,
+              metadata == nil || engineState != .starting
+        else {
+            throw EngineResultError.inconsistentStatus
+        }
+        guard diagnostics.count <= EngineWireLimits.diagnosticsMaximumLines else {
+            throw EngineResultError.tooManyDiagnostics
+        }
+        self.engineState = engineState
+        self.interfaceName = interfaceName
+        self.metadata = metadata
+        self.exitReason = exitReason
+        self.diagnostics = diagnostics
+    }
+}

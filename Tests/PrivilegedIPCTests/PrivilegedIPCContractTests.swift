@@ -10,7 +10,7 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
-    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1])
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
     #expect(PrivilegedIPCWireContract.maximumFrameBytes == 65_536)
     #expect(PrivilegedIPCWireContract.maximumNestingDepth == 8)
     #expect(PrivilegedIPCWireContract.maximumObjectMembers == 32)
@@ -62,6 +62,9 @@ func operationAndErrorAllowlistsAreExact() {
         "lease.recover",
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
+        "engine.start",
+        "engine.status",
+        "engine.stop",
         "error",
     ])
     #expect(!PrivilegedIPCOperation.error.isRequestOperation)
@@ -74,6 +77,9 @@ func operationAndErrorAllowlistsAreExact() {
         "lease.recover",
         "lifecycle.beginUnregister",
         "lifecycle.cancelUnregister",
+        "engine.start",
+        "engine.status",
+        "engine.stop",
     ])
     #expect(PrivilegedIPCErrorCode.allCases.map(\.rawValue) == [
         "invalidRequest",

@@ -87,7 +87,11 @@ private final class SlowStartEngine: EngineAdapter, @unchecked Sendable {
         [try! CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")]
     }
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        .ready
+    }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         Session(owner: self)
     }
 
@@ -121,6 +125,14 @@ private final class SlowStartEngine: EngineAdapter, @unchecked Sendable {
             let exit = owner.snapshot(credentials)
             owner.record(StartProbe(entry: entry, exit: exit))
         }
+
+        /// Answers every prompt as stale; the response is dropped, which wipes it.
+        func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+            _ = consume response
+            return .stalePrompt
+        }
+
+        func cancelChallenge(promptID: ChallengePromptID) async {}
 
         func stop() async {
             continuation.finish()

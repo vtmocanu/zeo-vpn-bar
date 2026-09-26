@@ -44,7 +44,7 @@ func stableProfileContainsOnlyFoundationFields() throws {
 }
 
 @Test
-func profileExtensionsRemainNullOnlyInM1() throws {
+func backendExtensionAcceptsOnlyOpenConnectSettings() throws {
     let payload = Data([1])
     #expect(throws: VPNProfileValidationError.unsupportedExtension) {
         try ProfileExtensionEnvelope(schemaVersion: 1, payload: payload)
@@ -56,22 +56,40 @@ func profileExtensionsRemainNullOnlyInM1() throws {
         )
     }
 
-    let hostileExtension = ProfileExtensionEnvelope()
     let endpoint = try VPNEndpoint(host: "vpn.example.com", port: 443)
+    let settings = try OpenConnectSettings(
+        engineProtocol: .anyConnect,
+        gpEntry: nil,
+        authGroup: nil,
+        username: nil,
+        serverPins: [ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!],
+        clientIdentityID: nil
+    )
     #expect(throws: VPNProfileValidationError.unsupportedExtension) {
         try VPNProfile(
             displayName: "Example",
-            backend: .openConnect,
+            backend: .openVPN,
             endpoints: [endpoint],
-            backendExtension: hostileExtension
+            backendExtension: .openConnect(settings)
         )
     }
+    let configured = try VPNProfile(
+        displayName: "Example",
+        backend: .openConnect,
+        endpoints: [endpoint],
+        backendExtension: .openConnect(settings)
+    )
+    #expect(configured.backendExtension == .openConnect(settings))
+    #expect(configured.backendExtension?.schemaVersion == 1)
+    #expect(try configured.renamed(to: "Renamed").backendExtension == .openConnect(settings))
+    let incomplete = try VPNProfile(displayName: "Example", backend: .openConnect, endpoints: [endpoint])
+    #expect(incomplete.backendExtension == nil)
     #expect(throws: VPNProfileValidationError.unsupportedExtension) {
         try VPNProfile(
             displayName: "Example",
             backend: .openConnect,
             endpoints: [endpoint],
-            networkPolicyExtension: hostileExtension
+            networkPolicyExtension: ProfileExtensionEnvelope()
         )
     }
 }

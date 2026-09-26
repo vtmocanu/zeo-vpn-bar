@@ -1,13 +1,58 @@
+import PrivilegedIPC
 import VPNCore
 
-/// What an engine reported for one attempt. Fixed codes only: no engine text,
-/// no secrets, and no profile fields, so an event cannot be routed by content.
+/// Why an engine attempt failed, by fixed code. `invalidAuthResult` is raised
+/// by the app only, when an auth result does not satisfy the engine-start
+/// grammar.
+public enum EngineFailureReason: String, CaseIterable, Sendable {
+    case pinMismatch
+    case samlRequired
+    case unsupportedForm
+    case gatewayUnreachable
+    case gatewayRouteUnusable
+    case runnerUntrusted
+    case interfaceUnavailable
+    case identityUnavailable
+    case identityFileFailed
+    case launchFailed
+    case engineCrashed
+    case engineExited
+    case helperStopped
+    case invalidMetadata
+    case ipChangedOnReconnect
+    case sessionRejected
+    case invalidAuthResult
+}
+
+/// What an engine reported for one attempt. Fixed codes and validated values
+/// only: no free engine text, no secrets, and no profile fields, so an event
+/// cannot be routed by content.
 public enum EngineEventKind: Equatable, Sendable {
-    case authenticationChallenge
+    /// The gateway asked for input the user must give.
+    case authenticationChallenge(GatewayAuthForm)
     case authenticated
     case authenticationRejected
     case connected
+    /// Kept for engines without a tunnel interface.
     case exited(status: Int32?)
+    /// The tunnel interface is up; treated exactly as ``connected``.
+    case tunnelUp(interfaceName: TunnelInterfaceName)
+    case metadataReceived(EngineNetworkMetadata)
+    case reconnecting
+    case failed(EngineFailureReason)
+}
+
+/// Whether a challenge response reached the prompt it answers.
+public enum ChallengeDelivery: Equatable, Sendable {
+    case accepted
+    /// The prompt was already answered or replaced; the response was wiped.
+    case stalePrompt
+}
+
+/// Whether a profile carries everything its engine needs to connect.
+public enum EngineProfileReadiness: Equatable, Sendable {
+    case ready
+    case incomplete
 }
 
 /// One engine event, tagged with the attempt that produced it. The runtime
@@ -33,6 +78,14 @@ public protocol EngineSession: AnyObject, Sendable {
     /// for the duration of the call only.
     func start(credentials: borrowing AttemptCredentials) async
 
+    /// Delivers the user's answers to the current prompt. A response for any
+    /// other prompt is `stalePrompt`. The response is consumed and wiped
+    /// either way.
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery
+
+    /// Abandons the named prompt, ending the attempt's authentication.
+    func cancelChallenge(promptID: ChallengePromptID) async
+
     /// Stops the engine. The runtime bounds the wait with the disconnect timeout.
     func stop() async
 }
@@ -45,7 +98,14 @@ public protocol EngineAdapter: Sendable {
     /// The runtime-only slots this engine needs for `profile`.
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor]
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession
+    /// Whether `profile` is complete enough to connect. Connect refuses an
+    /// incomplete profile before any credential or helper call.
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness
+
+    /// A session for one attempt. `lease` is a revocable, non-owning handle to
+    /// the attempt's helper lease; after the lease is released every call on it
+    /// answers lease-released without any I/O.
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession
 }
 
 /// Whether a profile's backend has an installed adapter.

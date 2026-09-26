@@ -1,0 +1,181 @@
+import Foundation
+import PrivilegedIPC
+import VPNCore
+
+/// The outcome of one engine call through an ``EngineLeaseHandle``.
+public enum EngineCallOutcome<Result: Sendable>: Sendable {
+    case success(Result)
+    case failed(HelperFailure)
+    /// The attempt's lease was already released; nothing was sent.
+    case leaseReleased
+}
+
+/// The helper engine operations the runtime needs, returning outcomes instead
+/// of throwing. Services never return `leaseReleased`; only the handle does.
+public protocol HelperEngineService: Sendable {
+    func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult>
+    func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult>
+    func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
+}
+
+/// No engine service: every call fails as unavailable. The default until the
+/// helper client serves engine operations.
+public struct UnavailableHelperEngineService: HelperEngineService {
+    public init() {}
+
+    public func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> {
+        .failed(.unavailable)
+    }
+
+    public func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
+        .failed(.unavailable)
+    }
+
+    public func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
+        .failed(.unavailable)
+    }
+}
+
+/// What a session supplies to start its engine: everything in an
+/// `engine.start` except the lease tuple and attempt, which the handle adds.
+public struct EngineStartParameters: ~Copyable, Sendable {
+    private let engineProtocol: OpenConnectProtocol
+    private let connectURL: EngineConnectURL
+    private let gatewayAddress: IPAddressLiteral
+    private let serverPin: ServerPin
+    private let cookie: SecretBytes
+    private let clientIdentity: EngineClientIdentity?
+
+    /// Applies the `engine.start` grammar; throws `EngineRequestError`.
+    public init(
+        engineProtocol: OpenConnectProtocol,
+        connectURL: EngineConnectURL,
+        gatewayAddress: IPAddressLiteral,
+        serverPin: ServerPin,
+        cookie: consuming SecretBytes,
+        clientIdentity: consuming EngineClientIdentity?
+    ) throws {
+        try EngineStartRequest.validateCookie(cookie)
+        if clientIdentity != nil, engineProtocol != .anyConnect {
+            throw EngineRequestError.clientIdentityNotAllowed
+        }
+        self.engineProtocol = engineProtocol
+        self.connectURL = connectURL
+        self.gatewayAddress = gatewayAddress
+        self.serverPin = serverPin
+        self.cookie = cookie
+        self.clientIdentity = clientIdentity
+    }
+
+    /// Builds the request. The copyable fields are read into locals before the
+    /// move-only ones are taken, which Swift 6.0 requires when partially
+    /// consuming `self`.
+    consuming func makeRequest(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: consuming LeaseCapability
+    ) throws -> EngineStartRequest {
+        let engineProtocol = self.engineProtocol
+        let connectURL = self.connectURL
+        let gatewayAddress = self.gatewayAddress
+        let serverPin = self.serverPin
+        let cookie = self.cookie
+        let clientIdentity = self.clientIdentity
+        return try EngineStartRequest(
+            profileID: profileID,
+            leaseID: leaseID,
+            capability: capability,
+            attemptID: attemptID,
+            engineProtocol: engineProtocol,
+            connectURL: connectURL,
+            gatewayAddress: gatewayAddress,
+            serverPin: serverPin,
+            cookie: cookie,
+            clientIdentity: clientIdentity
+        )
+    }
+}
+
+/// A revocable, non-owning handle to one attempt's helper lease, held by the
+/// engine session. The capability never leaves this handle except inside the
+/// requests it builds, each with its own copy; once the runtime releases the
+/// lease, every call answers `leaseReleased` without touching the service.
+public final class EngineLeaseHandle: @unchecked Sendable {
+    public let profileID: ProfileID
+    public let leaseID: LeaseID
+    public let attemptID: AttemptID
+    private let service: any HelperEngineService
+    private let lock = NSLock()
+    private var capability: LeaseCapability?
+
+    public init(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: consuming LeaseCapability,
+        service: any HelperEngineService
+    ) {
+        self.profileID = profileID
+        self.leaseID = leaseID
+        self.attemptID = attemptID
+        self.service = service
+        self.capability = .some(capability)
+    }
+
+    public func start(_ parameters: consuming EngineStartParameters) async -> EngineCallOutcome<EngineStartResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        let request: EngineStartRequest
+        do {
+            request = try parameters.makeRequest(
+                profileID: profileID,
+                leaseID: leaseID,
+                attemptID: attemptID,
+                capability: copy
+            )
+        } catch {
+            // Unreachable: the parameters already passed the same grammar.
+            return .failed(.protocolError(.invalidArgument))
+        }
+        return await service.engineStart(request)
+    }
+
+    public func status() async -> EngineCallOutcome<EngineStatusResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.engineStatus(
+            EngineStatusRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    public func stop() async -> EngineCallOutcome<EngineStopResult> {
+        guard let copy = duplicateCapability() else { return .leaseReleased }
+        return await service.engineStop(
+            EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: copy, attemptID: attemptID)
+        )
+    }
+
+    public var isRevoked: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return capability == nil
+    }
+
+    /// Moves the capability out, revoking the handle. The only exit for the
+    /// capability itself.
+    func revoke() -> LeaseCapability? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capability.take()
+    }
+
+    private func duplicateCapability() -> LeaseCapability? {
+        lock.lock()
+        defer { lock.unlock() }
+        switch capability {
+        case .some(let held):
+            return held.duplicate()
+        case .none:
+            return nil
+        }
+    }
+}

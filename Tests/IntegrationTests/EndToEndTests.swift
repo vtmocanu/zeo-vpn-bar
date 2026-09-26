@@ -180,7 +180,7 @@ struct VersionSkewTests {
     @Test("an app that speaks only a newer protocol is refused at negotiation, and nothing else is served")
     func newerAppIsRefused() async throws {
         let sandbox = try HelperSandbox()
-        let future = try sandbox.client(supportedProtocolVersions: [2])
+        let future = try sandbox.client(supportedProtocolVersions: [PrivilegedIPCWireContract.supportedProtocolVersions.last! + 1])
         #expect(await protocolErrorCode { try await future.negotiate() } == .noCommonProtocolVersion)
         #expect(await protocolErrorCode { _ = try await future.health() } == .notNegotiated)
         #expect(await protocolErrorCode { _ = try await future.createLease(profileID: IntegrationFixtures.idA, operationID: OperationID()) } == .notNegotiated)
@@ -191,8 +191,9 @@ struct VersionSkewTests {
     @Test("an app that also speaks the helper's version negotiates it")
     func overlappingAppNegotiatesTheCommonVersion() async throws {
         let sandbox = try HelperSandbox()
-        let client = try sandbox.client(supportedProtocolVersions: [1, 2])
-        #expect(try await client.negotiate().selectedProtocolVersion == 1)
+        let current = PrivilegedIPCWireContract.supportedProtocolVersions.last!
+        let client = try sandbox.client(supportedProtocolVersions: [current, current + 1])
+        #expect(try await client.negotiate().selectedProtocolVersion == current)
         #expect(try await client.health().mode == .active)
     }
 
@@ -204,7 +205,7 @@ struct VersionSkewTests {
         let router = sandbox.router
         let frame = WireEnvelopeCodec.encodeRequestFrame(
             requestID: RequestID(),
-            protocolVersion: 2,
+            protocolVersion: PrivilegedIPCWireContract.supportedProtocolVersions.last! + 1,
             operation: .health,
             payload: PayloadEncoders.healthRequestPayload()
         )

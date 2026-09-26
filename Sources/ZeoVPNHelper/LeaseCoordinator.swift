@@ -201,7 +201,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             case .lifecycleCancelUnregister:
                 _ = try RequestPayloadDecoders.decodeCancelUnregister(payload)
                 return cancelUnregister()
-            case .negotiate, .health, .error:
+            case .negotiate, .health, .engineStart, .engineStatus, .engineStop, .error:
+                // Unreachable through the router: native and engine operations
+                // are never routed here.
                 return failure(.invalidRequest)
             }
         } catch let error as CodecSemanticError {

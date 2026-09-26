@@ -3,7 +3,7 @@ import Foundation
 public enum PrivilegedIPCWireContract {
     public static let wireEnvelopeVersion: UInt16 = 1
     public static let negotiationProtocolVersion: UInt16 = 0
-    public static let supportedProtocolVersions: [UInt16] = [1]
+    public static let supportedProtocolVersions: [UInt16] = [1, 2]
     public static let maximumFrameBytes = 65_536
     public static let maximumNestingDepth = 8
     public static let maximumObjectMembers = 32
@@ -48,9 +48,25 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
     case leaseRecover = "lease.recover"
     case lifecycleBeginUnregister = "lifecycle.beginUnregister"
     case lifecycleCancelUnregister = "lifecycle.cancelUnregister"
+    case engineStart = "engine.start"
+    case engineStatus = "engine.status"
+    case engineStop = "engine.stop"
     case error
 
     public var isRequestOperation: Bool { self != .error }
+
+    /// The operation-protocol version that introduced the operation. On a
+    /// session negotiated below it the helper answers `unknownOperation`,
+    /// exactly as an older helper answers an unknown token.
+    public var introducedInProtocolVersion: UInt16 {
+        switch self {
+        case .engineStart, .engineStatus, .engineStop:
+            2
+        case .negotiate, .health, .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
+             .lifecycleBeginUnregister, .lifecycleCancelUnregister, .error:
+            1
+        }
+    }
 
     public var requestPayloadKeys: [String]? {
         switch self {
@@ -64,6 +80,13 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ["capability", "leaseID", "profileID"]
         case .lifecycleBeginUnregister, .lifecycleCancelUnregister:
             ["operationID"]
+        case .engineStart:
+            [
+                "attemptID", "capability", "certificatePassphrase", "connectURL", "cookie", "gatewayAddress",
+                "leaseID", "pkcs12Chunks", "profileID", "protocol", "serverPin",
+            ]
+        case .engineStatus, .engineStop:
+            ["attemptID", "capability", "leaseID", "profileID"]
         case .error:
             nil
         }
@@ -83,6 +106,10 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
             ["outcome"]
         case .lifecycleBeginUnregister:
             ["leases", "outcome"]
+        case .engineStart, .engineStop:
+            ["engineState"]
+        case .engineStatus:
+            ["diagnostics", "engineState", "exitReason", "interfaceName", "metadata"]
         case .error:
             nil
         }

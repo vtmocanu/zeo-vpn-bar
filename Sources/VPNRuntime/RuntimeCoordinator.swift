@@ -18,6 +18,7 @@ public actor RuntimeCoordinator {
         profileStore: ProfileStore,
         credentialStore: CredentialStore,
         helper: any HelperLeaseService,
+        engineService: any HelperEngineService = UnavailableHelperEngineService(),
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
@@ -28,6 +29,7 @@ public actor RuntimeCoordinator {
                 profileStore: profileStore,
                 credentialStore: credentialStore,
                 helper: helper,
+                engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
                 observer: observer
@@ -97,8 +99,9 @@ public actor RuntimeCoordinator {
     /// Starts a new attempt. Slots in `promptingFor` skip the saved value and
     /// prompt for a replacement (after an authentication rejection).
     ///
-    /// With no adapter for the backend this throws `backendNotInstalled` before
-    /// any CredentialStore or helper call.
+    /// With no adapter for the backend this throws `backendNotInstalled`, and
+    /// for a profile its adapter reports incomplete `profileIncomplete`, both
+    /// before any CredentialStore or helper call.
     @discardableResult
     public func connect(profileID: ProfileID, promptingFor: Set<CredentialSlotID> = []) async throws -> AttemptID {
         // Defence in depth that returns the typed error before any store read.
@@ -110,6 +113,9 @@ public actor RuntimeCoordinator {
         let profile = try await liveProfile(profileID)
         guard let adapter = adapters.adapter(for: profile.backend) else {
             throw RuntimeError.backendNotInstalled(profile.backend)
+        }
+        guard adapter.readiness(for: profile) == .ready else {
+            throw RuntimeError.profileIncomplete
         }
         return try await runtime(for: profileID).connect(profile: profile, adapter: adapter, promptingFor: promptingFor)
     }
@@ -126,6 +132,27 @@ public actor RuntimeCoordinator {
     ) async throws {
         guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
         try await runtime.submitCredential(attemptID: attemptID, slotID: slotID, secret: secret, remember: remember)
+    }
+
+    /// Delivers the user's answers to the named prompt of the current attempt.
+    /// The response is consumed and wiped whatever the outcome.
+    public func submitChallengeResponse(
+        profileID: ProfileID,
+        attemptID: AttemptID,
+        promptID: ChallengePromptID,
+        response: consuming ChallengeResponse
+    ) async throws {
+        guard let runtime = runtimes[profileID] else {
+            _ = consume response
+            throw RuntimeError.staleAttempt
+        }
+        try await runtime.submitChallengeResponse(attemptID: attemptID, promptID: promptID, response: response)
+    }
+
+    /// Abandons the named prompt of the current attempt.
+    public func cancelChallenge(profileID: ProfileID, attemptID: AttemptID, promptID: ChallengePromptID) async throws {
+        guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
+        try await runtime.cancelChallenge(attemptID: attemptID, promptID: promptID)
     }
 
     /// Re-reads saved credentials after the Keychain unlocks.

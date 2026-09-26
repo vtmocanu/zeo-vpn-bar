@@ -11,6 +11,7 @@ struct RuntimeDependencies: Sendable {
     let profileStore: ProfileStore
     let credentialStore: CredentialStore
     let helper: any HelperLeaseService
+    var engineService: any HelperEngineService = UnavailableHelperEngineService()
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
     let observer: RuntimeStateObserver?
@@ -258,6 +259,26 @@ actor ProfileRuntime {
         }
     }
 
+    /// Challenge answers. Stub until the engine adapter lands: a stale attempt
+    /// throws `staleAttempt`, anything else `invalidPhase`. The response is
+    /// dropped, which wipes it.
+    func submitChallengeResponse(
+        attemptID: AttemptID,
+        promptID: ChallengePromptID,
+        response: consuming ChallengeResponse
+    ) async throws {
+        _ = consume response
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        throw RuntimeError.invalidPhase
+    }
+
+    /// Abandons a prompt. Stub until the engine adapter lands, with the same
+    /// errors as ``submitChallengeResponse(attemptID:promptID:response:)``.
+    func cancelChallenge(attemptID: AttemptID, promptID: ChallengePromptID) async throws {
+        guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
+        throw RuntimeError.invalidPhase
+    }
+
     /// Re-reads saved credentials after the Keychain unlocks. No polling: M7
     /// calls this from the unlock notification.
     func retryCredentialAccess(attemptID: AttemptID) async throws {
@@ -362,7 +383,12 @@ actor ProfileRuntime {
         guard await acquireLease(attempt) else { return }
         guard isCurrent(attempt), attempt.phase == .connecting else { return }
 
-        let session = attempt.adapter.makeSession(profile: attempt.profile, attemptID: attempt.id)
+        guard case .held(let held) = attempt.lease else {
+            // Unreachable: a successful acquire always holds the lease.
+            await end(attempt, .failure(.helperDenied(.helper(.protocolError(.internalFailure)))))
+            return
+        }
+        let session = attempt.adapter.makeSession(profile: attempt.profile, attemptID: attempt.id, lease: held.handle)
         attempt.session = session
         let attemptID = attempt.id
         // The consumer reads ONLY this session's stream and hands each event to
@@ -394,11 +420,11 @@ actor ProfileRuntime {
             return
         }
         switch event.kind {
-        case .authenticationChallenge:
+        case .authenticationChallenge(let form):
             guard attempt.phase == .connecting else { return }
             cancelConnectTimer(attempt)
-            attempt.phase = .waitingForAuthentication(.engineChallenge)
-            publish(.waitingForAuthentication(attempt.id, .engineChallenge))
+            attempt.phase = .waitingForAuthentication(.engineChallenge(form))
+            publish(.waitingForAuthentication(attempt.id, .engineChallenge(form)))
 
         case .authenticated:
             switch attempt.phase {
@@ -429,7 +455,7 @@ actor ProfileRuntime {
             guard isCurrent(attempt), attempt.phase == .finalizingCredentials else { return }
             attempt.credentialsFinalized = true
 
-        case .connected:
+        case .connected, .tunnelUp:
             guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
             cancelConnectTimer(attempt)
             publishConnected(attempt)
@@ -444,6 +470,12 @@ actor ProfileRuntime {
 
         case .exited(let status):
             await end(attempt, .failure(.processExited(status: status)))
+
+        case .metadataReceived, .reconnecting:
+            return
+
+        case .failed(let reason):
+            await end(attempt, .failure(RuntimeFailureCause(reason)))
         }
     }
 
@@ -625,7 +657,16 @@ actor ProfileRuntime {
 
             switch consume outcome {
             case .created(let leaseID, let capability):
-                attempt.lease = .held(HeldLease(leaseID: leaseID, operationID: operationID, capability: capability))
+                attempt.lease = .held(
+                    HeldLease(
+                        profileID: profileID,
+                        leaseID: leaseID,
+                        operationID: operationID,
+                        attemptID: attempt.id,
+                        capability: capability,
+                        service: dependencies.engineService
+                    )
+                )
                 return true
             case .alreadyCreated:
                 // The operation was applied but its capability is gone.

@@ -8,6 +8,7 @@ struct PendingCleanupStep: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case credentials
         case helperLease
+        case clientIdentity
     }
 
     let kind: Kind
@@ -19,7 +20,11 @@ struct PendingCleanupStep: Equatable, Sendable {
     }
 
     var text: String {
-        let subject = kind == .credentials ? "Remove saved credentials" : "Release helper lease"
+        let subject = switch kind {
+        case .credentials: "Remove saved credentials"
+        case .helperLease: "Release helper lease"
+        case .clientIdentity: "Remove client certificate copy"
+        }
         switch status {
         case .pending:
             return subject + ": pending"
@@ -32,6 +37,8 @@ struct PendingCleanupStep: Equatable, Sendable {
                 cause = UIText.keychain(status: Int32(clamping: code))
             case .helperLease:
                 cause = CleanupFailureCode(rawValue: code).map(UIText.cleanupCode) ?? "code \(code)"
+            case .clientIdentity:
+                cause = "error \(code)"
             }
             return subject + ": failed, " + cause + (retryable ? "" : " (will not be retried automatically)")
         }
@@ -129,6 +136,7 @@ extension AppModel {
         switch step {
         case .credentialSweep(_, let status): return PendingCleanupStep(kind: .credentials, status: status)
         case .helperLeaseRecover(_, let status): return PendingCleanupStep(kind: .helperLease, status: status)
+        case .removeClientIdentity(_, let status): return PendingCleanupStep(kind: .clientIdentity, status: status)
         }
     }
 

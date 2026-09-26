@@ -74,7 +74,11 @@ private final class BoxProbeEngine: EngineAdapter, @unchecked Sendable {
         [try! CredentialSlotDescriptor(id: slot, kind: .password, persistencePolicy: .allowed, label: "Secret")]
     }
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        .ready
+    }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         let session = Session(attemptID: attemptID)
         lock.withLock { made = session }
         return session
@@ -113,6 +117,14 @@ private final class BoxProbeEngine: EngineAdapter, @unchecked Sendable {
                 lent = slots
             }
         }
+
+        /// Answers every prompt as stale; the response is dropped, which wipes it.
+        func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+            _ = consume response
+            return .stalePrompt
+        }
+
+        func cancelChallenge(promptID: ChallengePromptID) async {}
 
         func stop() async {
             continuation.finish()

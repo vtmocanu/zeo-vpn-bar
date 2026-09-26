@@ -5,8 +5,8 @@ import VPNCore
 public enum AuthenticationPrompt: Equatable, Sendable {
     /// The listed adapter-declared slots have no usable value for this attempt.
     case credentials([CredentialSlotID])
-    /// The engine raised an interactive challenge it resolves itself.
-    case engineChallenge
+    /// The engine relayed a gateway sign-in form for the user to answer.
+    case engineChallenge(GatewayAuthForm)
 }
 
 /// The phase whose deadline expired.
@@ -36,6 +36,46 @@ public enum RuntimeFailureCause: Equatable, Sendable {
     case processExited(status: Int32?)
     case cleanupFailed
     case credentialStoreFailure(status: Int32)
+    case pinMismatch
+    case samlRequired
+    case unsupportedForm
+    case gatewayUnreachable
+    case gatewayRouteUnusable
+    case runnerUntrusted
+    case interfaceUnavailable
+    case identityUnavailable
+    case identityFileFailed
+    case launchFailed
+    case engineCrashed
+    case engineExited
+    case helperStopped
+    case invalidMetadata
+    case ipChangedOnReconnect
+    case sessionRejected
+    case invalidAuthResult
+
+    /// The cause with the same name as an engine failure reason.
+    public init(_ reason: EngineFailureReason) {
+        switch reason {
+        case .pinMismatch: self = .pinMismatch
+        case .samlRequired: self = .samlRequired
+        case .unsupportedForm: self = .unsupportedForm
+        case .gatewayUnreachable: self = .gatewayUnreachable
+        case .gatewayRouteUnusable: self = .gatewayRouteUnusable
+        case .runnerUntrusted: self = .runnerUntrusted
+        case .interfaceUnavailable: self = .interfaceUnavailable
+        case .identityUnavailable: self = .identityUnavailable
+        case .identityFileFailed: self = .identityFileFailed
+        case .launchFailed: self = .launchFailed
+        case .engineCrashed: self = .engineCrashed
+        case .engineExited: self = .engineExited
+        case .helperStopped: self = .helperStopped
+        case .invalidMetadata: self = .invalidMetadata
+        case .ipChangedOnReconnect: self = .ipChangedOnReconnect
+        case .sessionRejected: self = .sessionRejected
+        case .invalidAuthResult: self = .invalidAuthResult
+        }
+    }
 }
 
 /// A fixed, positive code table for helper cleanup failures, persisted in the
@@ -101,6 +141,8 @@ public enum CleanupFailure: Equatable, Sendable {
     case helper(CleanupFailureCode)
     /// The cleanup outcome could not be recorded in ProfileStore.
     case recordFailed
+    /// Removing the app-owned client certificate copy failed with this errno.
+    case clientIdentity(errno: Int32)
 }
 
 /// A secret-free summary of cleanup that is still owed for one profile.

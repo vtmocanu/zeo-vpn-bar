@@ -84,7 +84,7 @@ func phaseInvalidEventsAreIgnored() async throws {
     #expect(await h.awaitState(a.id) { $0 == .connected(attempt) })
 
     // Challenge and rejection after connecting are out of phase.
-    session.emit(.authenticationChallenge)
+    session.emit(.authenticationChallenge(GatewayAuthFormFixture.challenge))
     session.emit(.authenticationRejected)
     await settle()
     #expect(await h.coordinator.state(of: a.id) == .connected(attempt))
@@ -140,8 +140,8 @@ func deleteDuringAuthenticationThenLateSuccessLeavesNothing() async throws {
     h.adapter.gateStops(gate)
 
     let (attempt, session) = try await startWithStagedReplacement(h, a.id, secret: RuntimeFixtures.replacementA)
-    session.emit(.authenticationChallenge)
-    #expect(await h.awaitState(a.id) { $0 == .waitingForAuthentication(attempt, .engineChallenge) })
+    session.emit(.authenticationChallenge(GatewayAuthFormFixture.challenge))
+    #expect(await h.awaitState(a.id) { $0 == .waitingForAuthentication(attempt, .engineChallenge(GatewayAuthFormFixture.challenge)) })
 
     let deleting = Task { try await h.coordinator.deleteProfile(id: a.id) }
     #expect(await eventually { gate.arrivedCount == 1 })

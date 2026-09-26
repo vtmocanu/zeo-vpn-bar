@@ -116,6 +116,10 @@ enum UIText {
             return "That connection attempt has already ended."
         case .invalidPhase:
             return "That action does not apply right now."
+        case .profileIncomplete:
+            return "The profile is missing its OpenConnect settings."
+        case .stalePrompt:
+            return "That sign-in prompt has already been answered or replaced."
         case .unexpectedSlot:
             return "That credential was not requested."
         case .persistenceForbidden:
@@ -192,6 +196,7 @@ enum UIText {
         case .credential(let status): return "Credentials: " + keychain(status: status)
         case .helper(let code): return "Helper lease: " + cleanupCode(code)
         case .recordFailed: return "The cleanup result could not be recorded."
+        case .clientIdentity(let error): return "Client certificate copy: removal failed (error \(error))."
         }
     }
 

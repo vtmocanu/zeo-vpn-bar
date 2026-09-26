@@ -10,9 +10,11 @@ import PrivilegedIPCCodec
 /// envelope, including unknown operations and payload errors, becomes a bounded
 /// response envelope with a nil `NSError`.
 ///
-/// Only `negotiate` and `health` are serviced natively. Lease and lifecycle
-/// operations are recognized (so they are never `unknownOperation`), gated on
-/// negotiation and protocol version, then routed to the coordinator seam.
+/// Only `negotiate` and `health` are serviced natively. Lease, lifecycle and
+/// engine operations are recognized (so they are never `unknownOperation` on a
+/// session that has them), gated on negotiation, protocol version and the
+/// operation's introducing version, then routed to the coordinator seam.
+/// Engine operations answer `internalFailure` until engine supervision lands.
 public final class HelperRequestRouter: @unchecked Sendable {
     private let helperVersions: SupportedProtocolVersions
     private let healthProvider: HelperHealthProviding
@@ -38,16 +40,59 @@ public final class HelperRequestRouter: @unchecked Sendable {
     /// Transport boundary. Returns exactly one non-nil value: response `Data`
     /// for any correlatable request, or a transport `NSError` otherwise.
     public func handle(_ data: Data) -> (Data?, NSError?) {
-        switch WireEnvelopeCodec.decodeRequestFrame(data) {
+        let result = WireEnvelopeCodec.decodeRequest(data)
+        switch consume result {
         case .transportError(let code):
             return (nil, code.error)
-        case .decoded(let frame):
+        case .generic(let frame):
             return (respond(to: frame), nil)
+        case .engineStart(let frame):
+            let header = FrameHeader(
+                requestID: frame.requestID,
+                protocolVersion: frame.protocolVersion,
+                operation: .known(.engineStart)
+            )
+            _ = consume frame
+            return (route(header, .engineStart), nil)
+        case .refused(let refused):
+            let header = FrameHeader(
+                requestID: refused.requestID,
+                protocolVersion: refused.protocolVersion,
+                operation: refused.operation
+            )
+            return (route(header, .refused(refused.code)), nil)
         }
     }
 
     /// Semantic boundary. Always returns a bounded response envelope.
     public func respond(to frame: DecodedRequestFrame) -> Data {
+        route(
+            FrameHeader(requestID: frame.requestID, protocolVersion: frame.protocolVersion, operation: frame.operation),
+            .dispatch(frame.payload)
+        )
+    }
+
+    /// The correlation header of a request, whatever its decode outcome.
+    private struct FrameHeader {
+        let requestID: RequestID
+        let protocolVersion: UInt16
+        let operation: FrameOperation
+    }
+
+    /// What decode left for the operation's handler.
+    private enum Disposition {
+        /// A secret-free payload for the handler to decode.
+        case dispatch(JSONValue)
+        /// Decode already decided this code. It is answered exactly where the
+        /// operation's own handler would answer a payload that failed to
+        /// decode with it, so a secret key never changes which check fires
+        /// first.
+        case refused(PrivilegedIPCErrorCode)
+        /// A decoded `engine.start`.
+        case engineStart
+    }
+
+    private func route(_ frame: FrameHeader, _ disposition: Disposition) -> Data {
         lock.lock()
         defer { lock.unlock() }
 
@@ -58,12 +103,13 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .known(let operation):
             switch operation {
             case .negotiate:
-                return handleNegotiate(frame)
+                return handleNegotiate(frame, disposition)
             case .health:
-                return handleHealth(frame)
+                return handleHealth(frame, disposition)
             case .leaseCreate, .leaseQuery, .leaseRemove, .leaseRecover,
-                 .lifecycleBeginUnregister, .lifecycleCancelUnregister:
-                return handleCoordinated(frame, operation: operation)
+                 .lifecycleBeginUnregister, .lifecycleCancelUnregister,
+                 .engineStart, .engineStatus, .engineStop:
+                return handleGated(frame, operation: operation, disposition)
             case .error:
                 // `error` is response-only; it is filtered to `.unknown` on decode.
                 return failure(frame, operation: .error, version: currentResponseVersion(), code: .unknownOperation)
@@ -73,7 +119,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
 
     // MARK: Native handlers
 
-    private func handleNegotiate(_ frame: DecodedRequestFrame) -> Data {
+    private func handleNegotiate(_ frame: FrameHeader, _ disposition: Disposition) -> Data {
         let version = PrivilegedIPCWireContract.negotiationProtocolVersion
         // Negotiation is reserved to protocol version 0.
         guard frame.protocolVersion == version else {
@@ -81,7 +127,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         }
         let request: NegotiateRequest
         do {
-            request = try RequestPayloadDecoders.decodeNegotiate(frame.payload)
+            request = try RequestPayloadDecoders.decodeNegotiate(try Self.payload(disposition))
         } catch let error as CodecSemanticError {
             return failure(frame, operation: .negotiate, version: version, code: error.code)
         } catch {
@@ -101,7 +147,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
         return success(frame, operation: .negotiate, version: version, result: PayloadEncoders.negotiateResultPayload(result))
     }
 
-    private func handleHealth(_ frame: DecodedRequestFrame) -> Data {
+    private func handleHealth(_ frame: FrameHeader, _ disposition: Disposition) -> Data {
         guard negotiatedVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
             return failure(
                 frame,
@@ -114,7 +160,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return failure(frame, operation: .health, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
         do {
-            _ = try RequestPayloadDecoders.decodeHealth(frame.payload)
+            _ = try RequestPayloadDecoders.decodeHealth(try Self.payload(disposition))
         } catch let error as CodecSemanticError {
             return failure(frame, operation: .health, version: negotiatedVersion, code: error.code)
         } catch {
@@ -124,7 +170,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
         return success(frame, operation: .health, version: negotiatedVersion, result: PayloadEncoders.healthResultPayload(result))
     }
 
-    private func handleCoordinated(_ frame: DecodedRequestFrame, operation: PrivilegedIPCOperation) -> Data {
+    /// Lease, lifecycle and engine operations: negotiation, then the frame's
+    /// version, then the operation's introducing version, then the refused
+    /// code or dispatch.
+    private func handleGated(_ frame: FrameHeader, operation: PrivilegedIPCOperation, _ disposition: Disposition) -> Data {
         guard negotiatedVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
             return failure(
                 frame,
@@ -136,13 +185,38 @@ public final class HelperRequestRouter: @unchecked Sendable {
         guard frame.protocolVersion == negotiatedVersion else {
             return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
         }
+        guard negotiatedVersion >= operation.introducedInProtocolVersion else {
+            // Byte-identical to an older helper's answer to an unknown token.
+            return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
+        }
+
+        let payload: JSONValue
+        switch disposition {
+        case .refused(let code):
+            return failure(frame, operation: operation, version: negotiatedVersion, code: code)
+        case .engineStart:
+            // Engine supervision is not implemented yet.
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        case .dispatch(let decoded):
+            payload = decoded
+        }
+
+        switch operation {
+        case .engineStart:
+            // A decoded engine.start never arrives as a generic payload.
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
+        case .engineStatus, .engineStop:
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        default:
+            break
+        }
         guard let coordinator else {
             // A router built without a coordinator cannot service leases.
             return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
         }
         let body = coordinator.handle(
             operation: operation,
-            payload: frame.payload,
+            payload: payload,
             requestID: frame.requestID,
             negotiatedVersion: negotiatedVersion
         )
@@ -152,6 +226,18 @@ public final class HelperRequestRouter: @unchecked Sendable {
             operation: operation,
             body: body
         )
+    }
+
+    /// The payload to decode, or the code decode already decided.
+    private static func payload(_ disposition: Disposition) throws -> JSONValue {
+        switch disposition {
+        case .dispatch(let payload):
+            return payload
+        case .refused(let code):
+            throw CodecSemanticError(code)
+        case .engineStart:
+            throw CodecSemanticError(.invalidRequest)
+        }
     }
 
     // MARK: Helpers
@@ -164,7 +250,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
     }
 
     private func success(
-        _ frame: DecodedRequestFrame,
+        _ frame: FrameHeader,
         operation: PrivilegedIPCOperation,
         version: UInt16,
         result: JSONValue
@@ -178,7 +264,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
     }
 
     private func failure(
-        _ frame: DecodedRequestFrame,
+        _ frame: FrameHeader,
         operation: PrivilegedIPCOperation,
         version: UInt16,
         code: PrivilegedIPCErrorCode

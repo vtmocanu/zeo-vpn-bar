@@ -27,6 +27,12 @@ public enum RuntimeError: Error, Equatable, Sendable {
     case staleAttempt
     /// The request does not apply to the attempt's current phase.
     case invalidPhase
+    /// The profile lacks settings its engine needs. Returned by connect after
+    /// the backend check and before any credential or helper call.
+    case profileIncomplete
+    /// The challenge response names a prompt that was already answered or
+    /// replaced; the response was wiped.
+    case stalePrompt
     /// The slot is not one the current prompt asks for.
     case unexpectedSlot
     /// The slot's persistence policy forbids remembering it.

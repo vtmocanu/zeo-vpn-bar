@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.3
 
 import PackageDescription
 
@@ -11,11 +11,15 @@ let package = Package(
         .library(name: "VPNCore", targets: ["VPNCore"]),
         .library(name: "PrivilegedIPC", targets: ["PrivilegedIPC"]),
         .library(name: "PrivilegedIPCCodec", targets: ["PrivilegedIPCCodec"]),
+        .library(name: "EngineRunnerProtocol", targets: ["EngineRunnerProtocol"]),
+        .library(name: "RunnerTrust", targets: ["RunnerTrust"]),
+        .library(name: "OpenConnectRunnerCore", targets: ["OpenConnectRunnerCore"]),
         .library(name: "ProfileStore", targets: ["ProfileStore"]),
         .library(name: "CredentialStore", targets: ["CredentialStore"]),
         .library(name: "HelperClient", targets: ["HelperClient"]),
         .library(name: "ZeoVPNHelperCore", targets: ["ZeoVPNHelperCore"]),
         .library(name: "VPNRuntime", targets: ["VPNRuntime"]),
+        .library(name: "OpenConnectEngine", targets: ["OpenConnectEngine"]),
         .library(name: "ZeoVPNBarUI", targets: ["ZeoVPNBarUI"]),
     ],
     targets: [
@@ -27,6 +31,25 @@ let package = Package(
         .target(
             name: "PrivilegedIPCCodec",
             dependencies: ["VPNCore", "PrivilegedIPC"]
+        ),
+        .target(
+            name: "EngineRunnerProtocol",
+            dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"]
+        ),
+        // The only target that carries the ad hoc runner define (PRD #3 D2).
+        .target(
+            name: "RunnerTrust",
+            swiftSettings: [
+                .define("ZEOVPN_ADHOC_RUNNER", .when(configuration: .debug)),
+            ]
+        ),
+        .target(name: "ZeoVPNHelperLaunch"),
+        // Linker settings for the OpenConnect stack are M2's authorized edit.
+        .target(name: "COpenConnect"),
+        .target(
+            name: "OpenConnectRunnerCore",
+            dependencies: ["VPNCore", "EngineRunnerProtocol", "COpenConnect"],
+            path: "Sources/OpenConnectRunner"
         ),
         .target(
             name: "ProfileStore",
@@ -46,7 +69,10 @@ let package = Package(
         ),
         .target(
             name: "ZeoVPNHelperCore",
-            dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"],
+            dependencies: [
+                "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust",
+                "ZeoVPNHelperLaunch",
+            ],
             path: "Sources/ZeoVPNHelper"
         ),
         .target(
@@ -54,8 +80,18 @@ let package = Package(
             dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient"]
         ),
         .target(
+            name: "OpenConnectEngine",
+            dependencies: [
+                "VPNCore", "PrivilegedIPC", "HelperClient", "ProfileStore", "VPNRuntime", "EngineRunnerProtocol",
+                "RunnerTrust",
+            ]
+        ),
+        .target(
             name: "ZeoVPNBarUI",
-            dependencies: ["VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime"],
+            dependencies: [
+                "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
+                "OpenConnectEngine",
+            ],
             path: "Sources/ZeoVPNBar"
         ),
         .testTarget(
@@ -68,11 +104,23 @@ let package = Package(
         ),
         .testTarget(
             name: "PrivilegedIPCCodecTests",
-            dependencies: ["PrivilegedIPCCodec"]
+            dependencies: ["PrivilegedIPCCodec", "PrivilegedIPC", "VPNCore"]
+        ),
+        .testTarget(
+            name: "EngineRunnerProtocolTests",
+            dependencies: ["EngineRunnerProtocol", "PrivilegedIPCCodec", "PrivilegedIPC", "VPNCore"]
+        ),
+        .testTarget(
+            name: "RunnerTrustTests",
+            dependencies: ["RunnerTrust"]
+        ),
+        .testTarget(
+            name: "OpenConnectRunnerTests",
+            dependencies: ["OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore"]
         ),
         .testTarget(
             name: "ProfileStoreTests",
-            dependencies: ["ProfileStore"]
+            dependencies: ["ProfileStore", "VPNCore"]
         ),
         .testTarget(
             name: "CredentialStoreTests",
@@ -80,15 +128,25 @@ let package = Package(
         ),
         .testTarget(
             name: "HelperClientTests",
-            dependencies: ["HelperClient"]
+            dependencies: ["HelperClient", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore"]
         ),
         .testTarget(
             name: "ZeoVPNHelperCoreTests",
-            dependencies: ["ZeoVPNHelperCore"]
+            dependencies: [
+                "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
+                "VPNCore",
+            ]
         ),
         .testTarget(
             name: "VPNRuntimeTests",
             dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "PrivilegedIPC"]
+        ),
+        .testTarget(
+            name: "OpenConnectEngineTests",
+            dependencies: [
+                "OpenConnectEngine", "VPNRuntime", "EngineRunnerProtocol", "RunnerTrust", "HelperClient",
+                "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "VPNCore",
+            ]
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
@@ -96,7 +154,11 @@ let package = Package(
         ),
         .testTarget(
             name: "IntegrationTests",
-            dependencies: ["HelperClient", "ZeoVPNHelperCore", "VPNRuntime", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore"]
+            dependencies: [
+                "HelperClient", "ZeoVPNHelperCore", "VPNRuntime", "ProfileStore", "CredentialStore",
+                "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore", "EngineRunnerProtocol",
+                "RunnerTrust", "OpenConnectEngine",
+            ]
         ),
     ]
 )

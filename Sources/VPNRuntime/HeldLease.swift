@@ -1,24 +1,39 @@
 import PrivilegedIPC
 import ProfileStore
+import VPNCore
 
 /// A created helper lease held in memory only. The capability is move-only and
-/// never persisted; the durable record is the ProfileStore lease intent keyed by
-/// ``operationID``.
+/// never persisted; it lives in the attempt's ``EngineLeaseHandle``, and the
+/// durable record is the ProfileStore lease intent keyed by ``operationID``.
 final class HeldLease {
     let leaseID: LeaseID
     let operationID: OperationID
-    private var capability: LeaseCapability?
+    let handle: EngineLeaseHandle
 
-    init(leaseID: LeaseID, operationID: OperationID, capability: consuming LeaseCapability) {
+    init(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        operationID: OperationID,
+        attemptID: AttemptID,
+        capability: consuming LeaseCapability,
+        service: any HelperEngineService
+    ) {
         self.leaseID = leaseID
         self.operationID = operationID
-        self.capability = .some(capability)
+        handle = EngineLeaseHandle(
+            profileID: profileID,
+            leaseID: leaseID,
+            attemptID: attemptID,
+            capability: capability,
+            service: service
+        )
     }
 
-    /// Moves the capability out for the single remove call. Later cleanup uses
-    /// `lease.recover` by operation ID.
+    /// Moves the capability out for the single remove call, revoking the
+    /// engine session's handle. Later cleanup uses `lease.recover` by
+    /// operation ID.
     func takeCapability() -> LeaseCapability? {
-        capability.take()
+        handle.revoke()
     }
 }
 

@@ -26,7 +26,11 @@ final class IntegrationEngine: EngineAdapter, @unchecked Sendable {
         [try! CredentialSlotDescriptor(id: Self.login, kind: .password, persistencePolicy: .allowed, label: "Password")]
     }
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        .ready
+    }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         let session = lock.withLock {
             let session = Session(attemptID: attemptID, expected: expected[profile.id])
             sessions[attemptID] = session
@@ -65,6 +69,14 @@ final class IntegrationEngine: EngineAdapter, @unchecked Sendable {
             } ?? false
             lock.withLock { matched = result }
         }
+
+        /// Answers every prompt as stale; the response is dropped, which wipes it.
+        func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+            _ = consume response
+            return .stalePrompt
+        }
+
+        func cancelChallenge(promptID: ChallengePromptID) async {}
 
         func stop() async {
             lock.withLock { stopped = true }

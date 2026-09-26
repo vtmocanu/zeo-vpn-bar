@@ -65,7 +65,11 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         }
     }
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        .ready
+    }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         let (expectedForProfile, gate, beforeStart) = lock.withLock { (expected[profile.id] ?? [:], stopGate, startGate) }
         let session = FakeEngineSession(
             profileID: profile.id,
@@ -143,6 +147,14 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
             received = matches
         }
     }
+
+    /// Answers every prompt as stale; the response is dropped, which wipes it.
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        _ = consume response
+        return .stalePrompt
+    }
+
+    func cancelChallenge(promptID: ChallengePromptID) async {}
 
     func stop() async {
         if let stopGate { await stopGate.wait() }

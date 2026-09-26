@@ -39,10 +39,14 @@ public enum CleanupStep: Equatable, Sendable {
     case credentialSweep(slot: CredentialSlotID?, status: CleanupStepStatus)
     /// Recover a helper lease created by the originating operation.
     case helperLeaseRecover(operation: OperationReference, status: CleanupStepStatus)
+    /// Remove the app-owned client certificate copy. Needs manifest v3: a v2
+    /// manifest cannot encode it.
+    case removeClientIdentity(identity: ClientIdentityID, status: CleanupStepStatus)
 
     public var status: CleanupStepStatus {
         switch self {
-        case .credentialSweep(_, let status), .helperLeaseRecover(_, let status):
+        case .credentialSweep(_, let status), .helperLeaseRecover(_, let status),
+             .removeClientIdentity(_, let status):
             return status
         }
     }
@@ -51,6 +55,7 @@ public enum CleanupStep: Equatable, Sendable {
         switch self {
         case .credentialSweep(let slot, _): return .credentialSweep(slot: slot, status: status)
         case .helperLeaseRecover(let operation, _): return .helperLeaseRecover(operation: operation, status: status)
+        case .removeClientIdentity(let identity, _): return .removeClientIdentity(identity: identity, status: status)
         }
     }
 
@@ -161,6 +166,9 @@ enum ManifestContract {
 
     static let stepKindCredentialSweep = "credentialSweep"
     static let stepKindHelperLeaseRecover = "helperLeaseRecover"
+    /// Reserved for manifest v3, which writes and reads it.
+    static let stepKindRemoveClientIdentity = "removeClientIdentity"
+    static let fieldIdentityID = "identityID"
 
     static let statePending = "pending"
     static let stateCompleted = "completed"
@@ -274,6 +282,15 @@ enum CleanupManifestCodec {
                 try container.encode(ManifestContract.stepKindHelperLeaseRecover, forKey: .kind)
                 try container.encode(operation.rawValue, forKey: .operationID)
                 try container.encode(ManifestStatus(status), forKey: .status)
+            case .removeClientIdentity:
+                // Schema v2 has no such step kind; v3 adds it.
+                throw EncodingError.invalidValue(
+                    step,
+                    EncodingError.Context(
+                        codingPath: encoder.codingPath,
+                        debugDescription: "removeClientIdentity needs cleanup manifest schema v3"
+                    )
+                )
             }
         }
     }

@@ -131,7 +131,11 @@ final class AccEngine: EngineAdapter, @unchecked Sendable {
         }
     }
 
-    func makeSession(profile: VPNProfile, attemptID: AttemptID) -> any EngineSession {
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness {
+        .ready
+    }
+
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         let session = AccSession()
         lock.withLock { sessions[attemptID] = session }
         return session
@@ -162,6 +166,14 @@ final class AccSession: EngineSession, @unchecked Sendable {
         let slots = credentials.slots
         lock.withLock { started = slots }
     }
+
+    /// Answers every prompt as stale; the response is dropped, which wipes it.
+    func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        _ = consume response
+        return .stalePrompt
+    }
+
+    func cancelChallenge(promptID: ChallengePromptID) async {}
 
     func stop() async {
         continuation.finish()

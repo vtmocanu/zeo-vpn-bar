@@ -1,4 +1,5 @@
 import CredentialStore
+import Darwin
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -71,6 +72,11 @@ struct ProfileCleanupDriver: Sendable {
                     status = .failed(retryable: code.isRetryable, code: code.rawValue)
                     failures.append(.helper(code))
                 }
+            case .removeClientIdentity:
+                // Stub until the client identity store lands: nothing is
+                // removed, and the step stays owed as a retryable failure.
+                status = .failed(retryable: true, code: Int(ENOTSUP))
+                failures.append(.clientIdentity(errno: ENOTSUP))
             }
 
             do {
@@ -108,6 +114,8 @@ struct ProfileCleanupDriver: Sendable {
             return .credential(status: Int32(clamping: code))
         case .helperLeaseRecover:
             return .helper(CleanupFailureCode(rawValue: code) ?? .internalFailure)
+        case .removeClientIdentity:
+            return .clientIdentity(errno: Int32(clamping: code))
         }
     }
 }

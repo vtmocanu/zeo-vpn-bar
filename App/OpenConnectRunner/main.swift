@@ -1,0 +1,3 @@
+import OpenConnectRunnerCore
+
+OpenConnectRunnerMain.run()
