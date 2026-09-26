@@ -8,10 +8,11 @@
 ## Roster
 
 - units: 1 — PRD fixes M1 as a single owner ("M1 is a single owner and freezes contracts before any Phase 1 work starts").
-- architect-m1: dispatched (design wave) at `c86fd19`
-- reviewer-m1: dispatched (design wave) at `c86fd19`
-- auditor-m1: dispatched (design wave) at `c86fd19`
-- fact-checker-m1: dispatched (design wave) at `c86fd19`
+- architect-m1: reported (design wave) at `1036972` — module map, Q2/Q3 shapes (probe `arch-q2`, Swift 6.3.2), gaps G1-G13, missing-file list; incident: one accidental `Package.swift` line in the shared worktree, reverted within ~2 min. Next: writes A1 (frozen design) + PRD edits.
+- reviewer-m1: reported (design wave) at `1036972` — B1-B5 (7 doubles, files outside M1 list, protocol-version flip unowned, lease handle / challenge API loose, extension shape), N1-N9, Q4 inventory
+- auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9
+- fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only
+- Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
 - coder-m1: pending — spawns once the design is frozen
 - tester-m1: pending — spawns after the coder's first commit (M1 changes contract-pinning tests and adds grammar tests)
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
@@ -78,3 +79,34 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run th
 - Report to the team lead via SendMessage (if `to: main` bounces, reply to the team lead directly). Lead your report with the SHA you read. Label each claim measured or inferred.
 
 ## Amendments
+
+### A0 — 2026-09-26 21:20 EEST: design-wave decisions (lead + user)
+
+Reports: `.claude/agent-briefs/prd-3-m1-design-wave.md` (A = architect G/§ numbers, R = reviewer, U = auditor, F = fact-checker).
+
+User decisions (2026-09-26, all the recommended option):
+
+- **D1 runner-protocol codec:** M1 freezes the `EngineRunnerProtocol` schema and codec API (stub bodies); **M4 implements the codec**. M3 and M5 code against M1's API; their frame-exchange validations gate on M4 merging. (A G1)
+- **D2 runner trust:** one shared `RunnerTrust` SwiftPM module, owned by **M5**, consumed by the helper and `OpenConnectEngine`. It is the only target carrying the `ZEOVPN_ADHOC_RUNNER` define and the ad hoc marker. M1 freezes `RunnerCodeIdentity`, the write-once injection registry and the verifier signatures (stubs fail closed with `runnerUntrusted`). (A G2)
+- **D3 runner-frame secrets:** every secret in a runner frame is chunked unpadded base64url under the `pkcs12Chunks` canonical rule (each chunk decodes on its own; all but the last exactly 4,096 characters). No user-facing limit changes. (A G6)
+- **D4 OpenConnect linking:** M1 adds no linker settings. **M2** gets an authorized `Package.swift` edit limited to `COpenConnect` linker settings, and `task test` depends on the locally built, source-hash-cached OpenConnect stack. (A G3)
+
+Lead decisions (converging recommendations; the design must realise each):
+
+- **L1 secret construction:** VPNCore gains a fixed-capacity, move-only secret builder that is filled in place and finishes into `SecretBytes`; its storage is wiped on drop. Secret paths are parsed in place over the frame bytes, never through a growable buffer or `String`. (U B1, A §1/§3)
+- **L2 secret channels:** the secret-path rule and move-only types cover every channel: app→helper `engine.start` encode, helper decode, helper↔tunnel runner, app↔auth runner (both directions). The app's client API takes a consuming move-only request and never builds a `JSONValue` for a secret member. (U B2)
+- **L3 secret field types:** every secret field (cookie, certificate passphrase, PKCS#12, every challenge answer including text and select-free-text) is `SecretBytes` or the builder; no `String`, `Data`, `[UInt8]`, `Substring` stored property in a secret type. `GatewayAuthForm.Field` carries no value or default member. (U B3, B7)
+- **L4 pins:** one validating pin value type in VPNCore, no public memberwise init, used in the profile extension, `engine.start`, every runner frame and the auth result; the runner re-checks the exact grammar immediately before calling the library. (U B5)
+- **L5 prompts:** a runner-assigned monotonic prompt ID per attempt keys challenge responses; the gateway form ID stays separate for display/autofill and is bounded (1...64 printable ASCII). Wrong attempt → existing `staleAttempt`; wrong/old prompt → new `RuntimeError.stalePrompt`; the response is wiped in both. (U B6, A §4/G5)
+- **L6 lease handle:** "borrowed" means a revocable, Sendable, non-owning handle object held by the session; the capability never leaves VPNRuntime; after `takeCapability` every call returns lease-released without I/O. Engine operations live in a new service protocol, not `HelperLeaseService`. (R B4, A §4, U N8)
+- **L7 protocol version:** M1 sets `supportedProtocolVersions = [1, 2]` and updates every test that pins it (R B3 list, golden bytes). Each operation records the version that introduced it; an engine operation on a v1-negotiated session answers `unknownOperation`. v2 adds **no** `PrivilegedIPCErrorCode`. `engine.status`/`engine.stop` check the lease tuple first, then look up by (leaseID, attemptID); a cross-lease attempt ID answers `notFound`, pinned by a fixture. (R B3/N8, A §3, U B9)
+- **L8 typed extension:** `backendExtension` becomes a typed enum (`openConnect(OpenConnectSettings)`); `networkPolicyExtension` keeps the null-only envelope. Grammar errors use their own error type so M6/M8 switches do not break. `openConnect` with a nil extension loads and is incomplete; connecting it throws new `RuntimeError.profileIncomplete`. Username and display-text rules are frozen by Unicode general category (Cc, Cf, Zl, Zp), not the PRD's shorter lists. `clientIdentityID` is unique across the catalog. (R B5, A G9/G10, U N3/N4)
+- **L9 optional `engine.start` fields:** `certificatePassphrase` and `pkcs12Chunks` are always-present keys, both null or both non-null, and non-null only for `anyConnect`; every chunk decodes to at least 1 byte. `connectURL` rejects userinfo, query and fragment; `gatewayAddress` rejects zone IDs. (A G8, U N1/N2/N5)
+- **L10 exits and failures:** the wire `exitReason` set, `EngineFailureReason` and the two total mapping tables (runner→wire, wire→runtime) are frozen in M1, including a code for a gateway-rejected cookie and `engineExited`. `.connected` and `.exited(status:)` stay; new events are added beside them. No new `ProfileRuntimeState` case. (A G4, R B4)
+- **L11 stubs fail closed:** the M1 decode stub refuses any frame carrying a secret path; engine operations answer `internalFailure` until M5; `removeClientIdentity` encoding into a v2 manifest throws until M6 lands v3, with a named retryable `CleanupFailure` case. (U B11, A §3/G11, R N7)
+- **L12 scans and gates:**
+  - Source scan: allowlist keyed by (rule, exact path), launch rule only, for `launch.c` and `AuthRunnerLauncher.swift`; scan extends to `*.c`/`*.h`; add the missed launch tokens with `\s*` before `(`, each with a planted control; `launch.c` keeps console/logging bans (literal 0/1/2 descriptors). File-existence assertion deferred to the owning milestone. (U B8, R N1, A G13, F N3)
+  - Move-only gate: entries for every new secret-bearing move-only type; `production_modules` derived from `swift package dump-package` with a mismatch failure; nested-type handling with a control; a stored-property check rejecting byte/string field types in secret types, with a planted control; secret types live only in SwiftPM library modules. (U B3/B4, R N2, A G12)
+  - Hygiene: close the non-recursive gap in the helper public-API scan for `Engine/**`; `#if DEBUG` bans extend to `ZEOVPN_ADHOC_RUNNER` with the `RunnerTrust` verifier file allowlisted. (R N3/N5)
+  - Release build: M1 adds a `task build:release` (`swift build -c release`) gate target so the signed path is type-checked. (F N1, R N5, A §5)
+- **L13 PRD corrections** (M1 lands them): the 7 doubles (PRD:330), PRD:365's transport sentence, M1's file list (A §7 plus R B2), the D1-D4 ownership changes in the milestone tables, and a new M6 risk: on macOS 14 `SecPKCS12Import` without `kSecImportToMemoryOnly` (macOS 15+) may write into the user's keychain; the passphrase `CFString` is a recorded residual. (A §8)
