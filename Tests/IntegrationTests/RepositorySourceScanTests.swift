@@ -1,35 +1,95 @@
 import Foundation
 import Testing
 
-/// Brief D7, A10-2: no Swift file in any `Sources/` target or in `App/` names
-/// one of the console and stdio-stream, unified-logging, or process- and
-/// app-launch APIs the rules below list. Each would be a channel for a
-/// credential or lease capability that no in-process sentinel test can
+/// Brief D7, A10-2: no Swift, C or header file in any `Sources/` target or in
+/// `App/` names one of the console and stdio-stream, unified-logging, or
+/// process- and app-launch APIs the rules below list. Each would be a channel
+/// for a credential or lease capability that no in-process sentinel test can
 /// observe. The scan matches source text, so it holds for every build
 /// configuration, including ones CI never compiles; it does not see an API
-/// the rules do not name. The stdio rule flags `fputs`, `fwrite` and the
-/// like to any handle, not only to stdout and stderr.
+/// the rules do not name. The stdio rule flags `fputs`, `fwrite` and the like
+/// to any handle, not only to stdout and stderr.
+///
+/// PRD #3 M1: the launch rule is an allowlist keyed by rule and exact path for
+/// exactly two launch sites, the helper's C launch shim and the app's auth
+/// runner launcher. A match's token is the matched identifier with any call
+/// parenthesis stripped, compared exactly; every other token in those files,
+/// and every other rule, still applies to them. Launch identifiers are matched
+/// in call and in value position (assigned or passed as a function value).
 @Suite("Security: repository-wide source ban")
 struct RepositorySourceScanTests {
     struct Rule {
         let name: String
-        let pattern: String
+        /// A match's token is the `tok` group when the pattern has one,
+        /// otherwise the whole match without a trailing call parenthesis.
+        let patterns: [String]
     }
+
+    static let launchRule = "process or app launch"
+    static let adHocRule = "debug-only verifier condition"
 
     static let rules: [Rule] = [
         Rule(
             name: "console or stdio stream output",
-            pattern: #"\b(print|debugPrint|dump)\(|\bFileHandle\.standard(Error|Output)\b|\b(stderr|stdout|STDERR_FILENO|STDOUT_FILENO)\b|\b(fputs|fprintf|vfprintf|printf|vprintf|puts|putchar|fwrite|perror)\(|\bwrite\(\s*[12]\s*,|\bFileHandle\(\s*fileDescriptor:\s*[12]\b|\bv?dprintf\("#
+            patterns: [#"\b(print|debugPrint|dump)\(|\bFileHandle\.standard(Error|Output)\b|\b(stderr|stdout|STDERR_FILENO|STDOUT_FILENO)\b|\b(fputs|fprintf|vfprintf|printf|vprintf|puts|putchar|fwrite|perror)\(|\bwrite\(\s*[12]\s*,|\bFileHandle\(\s*fileDescriptor:\s*[12]\b|\bv?dprintf\("#]
         ),
         Rule(
             name: "unified logging",
-            pattern: #"\b(NSLogv?|Logger|OSLog|OSSignposter)\b|\bos_(log|signpost|trace|activity)\w*|\b(syslog|vsyslog|openlog)\(|\basl_\w+\(|^\s*(@\w+\s+)*import\s+((typealias|struct|class|enum|protocol|let|var|func)\s+)?(os|OSLog)\b"#
+            patterns: [#"\b(NSLogv?|Logger|OSLog|OSSignposter)\b|\bos_(log|signpost|trace|activity)\w*|\b(syslog|vsyslog|openlog)\(|\basl_\w+\(|^\s*(@\w+\s+)*import\s+((typealias|struct|class|enum|protocol|let|var|func)\s+)?(os|OSLog)\b"#]
         ),
         Rule(
-            name: "process or app launch",
-            pattern: #"\b(Process|NSTask|NSWorkspace)\b|\bposix_spawn|\bexec[lv][pP]?e?\(|\b(system|popen|v?fork)\(|\bLSOpen\w*\("#
+            name: launchRule,
+            patterns: [
+                #"\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript)\b"#,
+                // Any mention, including the type names and `let s = posix_spawnp`.
+                #"\b_{0,2}posix_spawn\w*"#,
+                #"\b_{0,2}f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)(?=\s*\()"#,
+                #"\b_{0,2}(system|popen|v?fork|rfork)(?=\s*\()"#,
+                // Excludes exactly the ServiceManagement API.
+                #"(?<!SMAppService\.)\bdaemon(?=\s*\()"#,
+                #"\bsyscall\s*\(\s*SYS_(execve|fork|vfork|posix_spawn)"#,
+                #"\bAuthorizationExecuteWithPrivileges\b"#,
+                #"\bLSOpen\w*"#,
+                // Value position: the bare identifier used as a function value.
+                #"(?<!\w)(?<tok>_{0,2}(f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)|v?fork|rfork|popen))\b(?!\s*\()"#,
+                #"\bdlsym\s*\([^)]*"(exec\w*|fork|vfork|posix_spawn\w*|system|popen)""#,
+                // `system` and `daemon` as C function values, anchored on the
+                // context so the word in prose does not match.
+                #"(?:[=,(:?]|\breturn)\s*&?\s*(?:[A-Za-z_]\w*\s*\.\s*)?(?<tok>system|daemon)\b(?!\s*\()"#,
+            ]
         ),
+        Rule(name: adHocRule, patterns: [#"\bZEOVPN_ADHOC_RUNNER\b"#]),
     ]
+
+    /// Tokens a rule permits in one exact path. Additions are authorized edits
+    /// of the owning milestone, one token at a time, each with a reason.
+    static let allowlist: [String: [String: Set<String>]] = [
+        launchRule: [
+            "Sources/ZeoVPNHelperLaunch/launch.c": ["fork", "execve"],
+            // posix_spawnp is never allowed: it searches PATH.
+            "Sources/OpenConnectEngine/AuthRunnerLauncher.swift": [
+                "posix_spawn",
+                "posix_spawnattr_t",
+                "posix_spawnattr_init",
+                "posix_spawnattr_setflags",
+                "posix_spawnattr_setsigmask",
+                "posix_spawnattr_setsigdefault",
+                "posix_spawnattr_destroy",
+                "posix_spawn_file_actions_t",
+                "posix_spawn_file_actions_addinherit_np",
+                "posix_spawn_file_actions_init",
+                "posix_spawn_file_actions_adddup2",
+                "posix_spawn_file_actions_addopen",
+                "posix_spawn_file_actions_addclose",
+                "posix_spawn_file_actions_destroy",
+            ],
+        ],
+        adHocRule: [
+            "Sources/RunnerTrust/RunnerVerifier.swift": ["ZEOVPN_ADHOC_RUNNER"],
+        ],
+    ]
+
+    static let scannedExtensions: Set<String> = ["swift", "c", "h"]
 
     static var repositoryRoot: URL {
         URL(fileURLWithPath: #filePath)
@@ -38,14 +98,15 @@ struct RepositorySourceScanTests {
             .deletingLastPathComponent() // repository root
     }
 
-    /// Every Swift file under `Sources/` and `App/`, keyed by repository-relative path.
+    /// Every Swift, C and header file under `Sources/` and `App/`, keyed by
+    /// repository-relative path.
     static func productionFiles() throws -> [String: String] {
         let root = repositoryRoot.standardizedFileURL.path + "/"
         var files: [String: String] = [:]
         for directory in ["Sources", "App"] {
             let url = repositoryRoot.appendingPathComponent(directory, isDirectory: true)
             let walker = try #require(FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil))
-            for case let file as URL in walker where file.pathExtension == "swift" {
+            for case let file as URL in walker where scannedExtensions.contains(file.pathExtension) {
                 let path = String(file.standardizedFileURL.path.dropFirst(root.count))
                 files[path] = try String(contentsOf: file, encoding: .utf8)
             }
@@ -53,12 +114,27 @@ struct RepositorySourceScanTests {
         return files
     }
 
+    static func tokens(of pattern: String, in text: String) -> [String] {
+        let regex = try! NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+        let hasToken = pattern.contains("(?<tok>")
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            let range = hasToken ? match.range(withName: "tok") : match.range
+            guard let bounds = Range(range, in: text) else { return nil }
+            var token = String(text[bounds])
+            if let call = token.range(of: #"\s*\($"#, options: .regularExpression) {
+                token.removeSubrange(call)
+            }
+            return token
+        }
+    }
+
     static func violations(_ files: [String: String]) -> [String] {
         var found: [String] = []
         for rule in rules {
-            let regex = try! NSRegularExpression(pattern: rule.pattern, options: [.anchorsMatchLines])
             for (path, text) in files.sorted(by: { $0.key < $1.key }) {
-                if regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+                let allowed = allowlist[rule.name]?[path] ?? []
+                let offending = rule.patterns.flatMap { tokens(of: $0, in: text) }.filter { !allowed.contains($0) }
+                if !offending.isEmpty {
                     found.append("\(path): \(rule.name)")
                 }
             }
@@ -78,8 +154,12 @@ struct RepositorySourceScanTests {
             "Sources/VPNCore", "Sources/PrivilegedIPC", "Sources/PrivilegedIPCCodec", "Sources/ProfileStore",
             "Sources/CredentialStore", "Sources/CredentialStoreTestSupport", "Sources/HelperClient",
             "Sources/ZeoVPNHelper", "Sources/VPNRuntime", "Sources/ZeoVPNBar",
-            "App/ZeoVPNBarApp", "App/ZeoVPNHelperDaemon",
+            "Sources/EngineRunnerProtocol", "Sources/RunnerTrust", "Sources/ZeoVPNHelperLaunch",
+            "Sources/COpenConnect", "Sources/OpenConnectRunner", "Sources/OpenConnectEngine",
+            "App/ZeoVPNBarApp", "App/ZeoVPNHelperDaemon", "App/OpenConnectRunner",
         ]))
+        #expect(files.keys.contains { $0.hasSuffix(".c") }, "no C source was scanned")
+        #expect(files.keys.contains { $0.hasSuffix(".h") }, "no header was scanned")
         #expect(files["App/ZeoVPNHelperDaemon/main.swift"] != nil)
         #expect(files["Sources/ZeoVPNHelper/LeaseCoordinator.swift"] != nil)
         #expect(Self.violations(files) == [])
@@ -135,6 +215,35 @@ struct RepositorySourceScanTests {
         ("let out = FileHandle( fileDescriptor: 1 )", "console or stdio stream output"),
         ("dprintf(2, \"%s\", text)", "console or stdio stream output"),
         ("vdprintf(2, format, arguments)", "console or stdio stream output"),
+        // PRD #3 M1: launch tokens in call and value position.
+        ("let child = fork ()", "process or app launch"),
+        ("execve (p, a, e)", "process or app launch"),
+        ("execvP(f, s, a)", "process or app launch"),
+        ("__fork()", "process or app launch"),
+        ("__execve(p, a, e)", "process or app launch"),
+        ("__posix_spawn(&pid, p, nil, nil, a, e)", "process or app launch"),
+        ("posix_spawn_file_actions_t()", "process or app launch"),
+        ("fexecve(fd, a, e)", "process or app launch"),
+        ("execveat(fd, p, a, e, 0)", "process or app launch"),
+        ("rfork(flags)", "process or app launch"),
+        ("daemon(0, 0)", "process or app launch"),
+        ("Darwin.daemon(0, 0)", "process or app launch"),
+        ("syscall(SYS_execve, p)", "process or app launch"),
+        ("AuthorizationExecuteWithPrivileges(auth, p, 0, a, nil)", "process or app launch"),
+        ("let task = NSUserUnixTask(url: url)", "process or app launch"),
+        ("let script = NSAppleScript(source: s)", "process or app launch"),
+        ("let f = dlsym(h, \"execve\")", "process or app launch"),
+        ("let spawn = posix_spawnp", "process or app launch"),
+        ("var fa: posix_spawn_file_actions_t? = nil", "process or app launch"),
+        ("let run = execve", "process or app launch"),
+        ("let f = Darwin.fork", "process or app launch"),
+        ("LSOpenCFURLRef", "process or app launch"),
+        ("int (*run)(const char *) = system;", "process or app launch"),
+        ("int (*bg)(int, int) = daemon;", "process or app launch"),
+        ("return system;", "process or app launch"),
+        ("register_callback(system);", "process or app launch"),
+        ("int (*run)(const char *) = &system;", "process or app launch"),
+        ("#if ZEOVPN_ADHOC_RUNNER", "debug-only verifier condition"),
     ])
     func plantedTokenIsFlagged(line: String, rule: String) {
         let planted = ["Sources/Planted/Planted.swift": "import Foundation\n\(line)\n"]
@@ -156,9 +265,40 @@ struct RepositorySourceScanTests {
         "func runSyslogless() {}",
         "let handle = FileHandle(fileDescriptor: descriptor)",
         "let handle = FileHandle(fileDescriptor: 12)",
+        "try store.executeQuery(sql)",
+        "let run = executeQuery",
+        "let id = processID",
+        "let info = ProcessInfo.processInfo.environment",
+        "let joined = forkJoin(tasks)",
+        "let service = SMAppService.daemon(plistName: \"x\")",
+        "// the system resolver keeps non-tunnel names",
+        "/* falls back to the system trust store */",
     ])
     func lookalikeIsNotFlagged(line: String) {
         let planted = ["Sources/Planted/Planted.swift": "import Foundation\n\(line)\n"]
         #expect(Self.violations(planted) == [])
+    }
+
+    /// The two launch sites may use exactly their own tokens; any other launch
+    /// token there, in call or value position, and every other rule, still
+    /// fires.
+    @Test("control: the launch allowlist is exact per path and per token", arguments: [
+        ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawnp(&pid, p, &fa, &attr, a, e)", ["process or app launch"]),
+        ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "let s = posix_spawnp", ["process or app launch"]),
+        ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "let child = fork()", ["process or app launch"]),
+        ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "print(value)", ["console or stdio stream output"]),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "pid_t child = vfork();", ["process or app launch"]),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "posix_spawn(&pid, p, 0, 0, a, e);", ["process or app launch"]),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "write(2, message, length);", ["console or stdio stream output"]),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "dup2(fd, STDERR_FILENO);", ["console or stdio stream output"]),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "#if ZEOVPN_ADHOC_RUNNER", ["debug-only verifier condition"]),
+        ("Sources/RunnerTrust/RunnerIdentity.swift", "#if ZEOVPN_ADHOC_RUNNER", ["debug-only verifier condition"]),
+        ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawn(&pid, p, &fa, &attr, a, e); posix_spawn_file_actions_init(&fa); var attr: posix_spawnattr_t? = nil", []),
+        ("Sources/ZeoVPNHelperLaunch/launch.c", "pid_t child = fork(); if (child == 0) { execve(path, argv, envp); }", []),
+        ("Sources/RunnerTrust/RunnerVerifier.swift", "#if ZEOVPN_ADHOC_RUNNER", []),
+    ])
+    func allowlistIsExact(path: String, line: String, expected: [String]) {
+        let planted = [path: "\(line)\n"]
+        #expect(Self.violations(planted) == expected.map { "\(path): \($0)" })
     }
 }

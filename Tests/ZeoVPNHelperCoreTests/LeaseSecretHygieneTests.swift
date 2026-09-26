@@ -175,10 +175,18 @@ func helperSourcesExposeNoPathTakingAPI() throws {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .appendingPathComponent("Sources/ZeoVPNHelper")
-    let files = try FileManager.default.contentsOfDirectory(atPath: sources.path).filter { $0.hasSuffix(".swift") }
+    // Recursive, so subdirectories such as Engine/ are covered.
+    let walker = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+    let base = sources.standardizedFileURL.path + "/"
+    var files: [String] = []
+    for case let url as URL in walker where url.pathExtension == "swift" {
+        files.append(String(url.standardizedFileURL.path.dropFirst(base.count)))
+    }
     #expect(files.contains("LeaseCoordinator.swift"))
 
-    let forbiddenAnywhere = ["ProcessInfo", "UserDefaults", "CommandLine", "getenv", "FileManager", "#if DEBUG"]
+    let forbiddenAnywhere = [
+        "ProcessInfo", "UserDefaults", "CommandLine", "getenv", "FileManager", "#if DEBUG", "ZEOVPN_ADHOC_RUNNER",
+    ]
     let forbiddenInPublic = ["path", "URL", "root", "String"]
     var scanned = 0
     for file in files {
