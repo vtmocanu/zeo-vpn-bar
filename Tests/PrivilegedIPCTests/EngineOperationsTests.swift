@@ -1,0 +1,193 @@
+import Foundation
+import Testing
+import VPNCore
+@testable import PrivilegedIPC
+
+// Sentinel values only: no real cookie, certificate, or passphrase.
+
+private let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
+private let url = EngineConnectURL(rawValue: "https://vpn.example.com")!
+private let gateway = IPAddressLiteral(rawValue: "203.0.113.1")!
+
+private func capability() throws -> LeaseCapability {
+    try LeaseCapability(copying: [UInt8](repeating: 0xC1, count: LeaseCapability.byteCount))
+}
+
+private func startRequest(
+    engineProtocol: OpenConnectProtocol = .anyConnect,
+    cookie: [UInt8] = Array("sentinel-cookie".utf8),
+    identity: consuming EngineClientIdentity? = nil
+) throws -> EngineStartRequest {
+    try EngineStartRequest(
+        profileID: ProfileID(),
+        leaseID: LeaseID(),
+        capability: capability(),
+        attemptID: AttemptID(),
+        engineProtocol: engineProtocol,
+        connectURL: url,
+        gatewayAddress: gateway,
+        serverPin: pin,
+        cookie: SecretBytes(copying: cookie),
+        clientIdentity: identity
+    )
+}
+
+@Test
+func engineOperationKeyListsAreExact() {
+    #expect(PrivilegedIPCOperation.engineStart.requestPayloadKeys == [
+        "attemptID", "capability", "certificatePassphrase", "connectURL", "cookie", "gatewayAddress",
+        "leaseID", "pkcs12Chunks", "profileID", "protocol", "serverPin",
+    ])
+    #expect(PrivilegedIPCOperation.engineStatus.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineStop.requestPayloadKeys == ["attemptID", "capability", "leaseID", "profileID"])
+    #expect(PrivilegedIPCOperation.engineStart.successResultKeys == ["engineState"])
+    #expect(PrivilegedIPCOperation.engineStop.successResultKeys == ["engineState"])
+    #expect(PrivilegedIPCOperation.engineStatus.successResultKeys == [
+        "diagnostics", "engineState", "exitReason", "interfaceName", "metadata",
+    ])
+}
+
+@Test
+func eachOperationRecordsItsIntroducingVersion() {
+    for operation in PrivilegedIPCOperation.allCases {
+        let expected: UInt16 = [.engineStart, .engineStatus, .engineStop].contains(operation) ? 2 : 1
+        #expect(operation.introducedInProtocolVersion == expected, "\(operation.rawValue)")
+    }
+    #expect(PrivilegedIPCOperation.allCases.allSatisfy {
+        PrivilegedIPCWireContract.supportedProtocolVersions.contains($0.introducedInProtocolVersion)
+    })
+}
+
+@Test
+func engineStateAndExitAllowlistsAreExact() {
+    #expect(EngineState.allCases.map(\.rawValue) == ["starting", "up", "reconnecting", "stopping", "exited"])
+    #expect(EngineExitReason.allCases.map(\.rawValue) == [
+        "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
+        "pinMismatch", "gatewayUnreachable", "gatewayRouteUnusable", "sessionRejected",
+        "invalidMetadata", "ipChangedOnReconnect", "engineCrashed", "engineExited", "helperStopped",
+    ])
+    #expect(EngineWireLimits.cookieMaximumBytes == 4_096)
+    #expect(EngineWireLimits.certificatePassphraseMaximumBytes == 1_024)
+    #expect(EngineWireLimits.pkcs12MaximumBytes == 30_720)
+    #expect(EngineWireLimits.pkcs12ChunkCharacters == 4_096)
+    #expect(EngineWireLimits.pkcs12MaximumChunks == 10)
+    #expect(EngineWireLimits.diagnosticsMaximumLines == 16)
+}
+
+@Test
+func tunnelInterfaceNameGrammar() {
+    #expect(TunnelInterfaceName(rawValue: "utun256") != nil)
+    #expect(TunnelInterfaceName(rawValue: "utun1023") != nil)
+    for bad in ["utun255", "utun1024", "utun0256", "utun", "utun25a", "tun256", "UTUN256"] {
+        #expect(TunnelInterfaceName(rawValue: bad) == nil, "\(bad)")
+    }
+}
+
+@Test
+func engineStartRequestGrammar() throws {
+    let request = try startRequest()
+    #expect(request.withCookieBytes { Array($0) } == Array("sentinel-cookie".utf8))
+    #expect(request.withCapabilityBytes { $0.count } == LeaseCapability.byteCount)
+    #expect(request.withClientIdentity { _ in true } == nil)
+    #expect(EngineStartRequest.operation == .engineStart)
+
+    for bad in [[UInt8](), [0x20], [0x22], [0x5C], [0x7F], [UInt8](repeating: 0x41, count: 4_097)] {
+        #expect(throws: EngineRequestError.invalidCookie) { _ = try startRequest(cookie: bad) }
+    }
+    #expect(throws: Never.self) { _ = try startRequest(cookie: [UInt8](repeating: 0x41, count: 4_096)) }
+
+    let identity = try EngineClientIdentity(passphrase: SecretBytes(copying: [1]), pkcs12: SecretBytes(copying: [2, 3]))
+    let withIdentity = try startRequest(identity: identity)
+    #expect(withIdentity.withClientIdentity { $0.withPKCS12Bytes { Array($0) } } == [2, 3])
+
+    #expect(throws: EngineRequestError.clientIdentityNotAllowed) {
+        let second = try EngineClientIdentity(passphrase: SecretBytes(copying: [1]), pkcs12: SecretBytes(copying: [2]))
+        _ = try startRequest(engineProtocol: .globalProtect, identity: second)
+    }
+}
+
+@Test
+func engineClientIdentityGrammar() throws {
+    #expect(throws: EngineRequestError.invalidCertificatePassphrase) {
+        _ = try EngineClientIdentity(passphrase: SecretBytes(copying: []), pkcs12: SecretBytes(copying: [1]))
+    }
+    #expect(throws: EngineRequestError.invalidCertificatePassphrase) {
+        _ = try EngineClientIdentity(
+            passphrase: SecretBytes(copying: [UInt8](repeating: 1, count: 1_025)),
+            pkcs12: SecretBytes(copying: [1])
+        )
+    }
+    #expect(throws: EngineRequestError.invalidPKCS12) {
+        _ = try EngineClientIdentity(passphrase: SecretBytes(copying: [1]), pkcs12: SecretBytes(copying: []))
+    }
+    #expect(throws: EngineRequestError.invalidPKCS12) {
+        _ = try EngineClientIdentity(
+            passphrase: SecretBytes(copying: [1]),
+            pkcs12: SecretBytes(copying: [UInt8](repeating: 1, count: 30_721))
+        )
+    }
+    let identity = try EngineClientIdentity(
+        passphrase: SecretBytes(copying: [UInt8](repeating: 1, count: 1_024)),
+        pkcs12: SecretBytes(copying: [UInt8](repeating: 2, count: 30_720))
+    )
+    #expect(identity.withPassphraseBytes { $0.count } == 1_024)
+    #expect(identity.withPKCS12Bytes { $0.count } == 30_720)
+}
+
+@Test
+func engineResultGrammar() throws {
+    #expect(try EngineStartResult(engineState: .starting).engineState == .starting)
+    #expect(throws: EngineResultError.invalidEngineState) { try EngineStartResult(engineState: .up) }
+    #expect(try EngineStopResult(engineState: .stopping).engineState == .stopping)
+    #expect(try EngineStopResult(engineState: .exited).engineState == .exited)
+    #expect(throws: EngineResultError.invalidEngineState) { try EngineStopResult(engineState: .starting) }
+
+    #expect(throws: EngineResultError.inconsistentStatus) {
+        try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: .engineCrashed, diagnostics: [])
+    }
+    let metadata = try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "198.51.100.7")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
+        ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
+        ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+        gatewayAddress: gateway, overflow: false
+    )
+    #expect(throws: EngineResultError.inconsistentStatus) {
+        try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: [])
+    }
+    let lines = (0..<17).map { EngineDiagnosticLine(rawValue: "line \($0)")! }
+    #expect(throws: EngineResultError.tooManyDiagnostics) {
+        try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: lines)
+    }
+    let exited = try EngineStatusResult(
+        engineState: .exited,
+        interfaceName: TunnelInterfaceName(rawValue: "utun300"),
+        metadata: metadata,
+        exitReason: .sessionRejected,
+        diagnostics: Array(lines.prefix(16))
+    )
+    #expect(exited.exitReason == .sessionRejected)
+}
+
+@Test
+func statusAndStopRequestsCarryTheLeaseTuple() throws {
+    let profileID = ProfileID()
+    let leaseID = LeaseID()
+    let attemptID = AttemptID()
+    let status = EngineStatusRequest(profileID: profileID, leaseID: leaseID, capability: try capability(), attemptID: attemptID)
+    #expect(status.attemptID == attemptID)
+    #expect(status.withCapabilityBytes { Array($0) } == [UInt8](repeating: 0xC1, count: 32))
+    let stop = EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: try capability(), attemptID: attemptID)
+    #expect(stop.leaseID == leaseID)
+    #expect(EngineStatusRequest.operation == .engineStatus)
+    #expect(EngineStopRequest.operation == .engineStop)
+}
+
+@Test
+func capabilityDuplicateIsAnIndependentCopy() throws {
+    let original = try capability()
+    let copy = original.duplicate()
+    #expect(copy.withUnsafeBytes { Array($0) } == original.withUnsafeBytes { Array($0) })
+    let first = original.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+    let second = copy.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
+    #expect(first != second)
+}

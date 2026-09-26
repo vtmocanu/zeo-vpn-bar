@@ -15,6 +15,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
     private let lock = NSLock()
     private var declared: [CredentialSlotID]
     private var sessionsByAttempt: [AttemptID: FakeEngineSession] = [:]
+    private var leasesByAttempt: [AttemptID: EngineLeaseHandle] = [:]
     private var order: [FakeEngineSession] = []
     /// Expected bytes per (profile, slot). A session compares what it receives
     /// against these INSIDE the borrow and records only a Bool.
@@ -50,6 +51,11 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         lock.withLock { sessionsByAttempt[attemptID] }
     }
 
+    /// The lease handle the runtime passed for `attemptID`.
+    func lease(for attemptID: AttemptID) -> EngineLeaseHandle? {
+        lock.withLock { leasesByAttempt[attemptID] }
+    }
+
     var sessions: [FakeEngineSession] {
         lock.withLock { order }
     }
@@ -80,6 +86,7 @@ final class FakeEngineAdapter: EngineAdapter, @unchecked Sendable {
         )
         lock.withLock {
             sessionsByAttempt[attemptID] = session
+            leasesByAttempt[attemptID] = lease
             order.append(session)
         }
         return session
