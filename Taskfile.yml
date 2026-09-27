@@ -5,7 +5,8 @@
 #
 # Run `task` to list the targets and `task gate` for everything CI runs.
 # Tools come from PATH; devbox.json pins go-task and gitleaks at the CI
-# versions, and Xcode and Swift are system tools. Do not run targets under
+# versions and pkg-config for the OpenConnect stack build, and Xcode and Swift
+# are system tools. Do not run targets under
 # `devbox run` or `devbox shell`: on macOS they export a Nix toolchain
 # (DEVELOPER_DIR and SDKROOT pointing at a Nix Apple SDK, a clang wrapper as
 # CC), and xcodebuild and swift then fail with "tool ... not found".
@@ -18,6 +19,8 @@
 #   and never fetches task definitions.
 # - No sources, generates, or status on any target. A fingerprinted target
 #   prints "up to date" and runs nothing, which reads like a pass.
+#   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
+#   which names the cached stack it reuses.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
 #   a gate, and listing targets runs no shell. No variable is spliced into a
 #   command.
@@ -85,19 +88,27 @@ tasks:
     cmds:
       - swift build -c release
 
+  deps:openconnect:
+    desc: Build or reuse the pinned OpenConnect stack (about 10 minutes uncached, about a second cached)
+    cmds:
+      - Scripts/build-openconnect.sh
+
   test:
     desc: Run the unit tests
     cmds:
+      - task: deps:openconnect
       - swift test
 
   test:tsan:
     desc: Run the unit tests under Thread Sanitizer (about two minutes)
     cmds:
+      - task: deps:openconnect
       - swift test --sanitize=thread
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in
     cmds:
+      - task: deps:openconnect
       - swift build --build-tests -Xswiftc -DZEOVPN_LIVE_XPC
 
   check:move-only-secrets:
@@ -128,6 +139,7 @@ tasks:
   app:build:
     desc: Build the unsigned universal app into DerivedData
     cmds:
+      - task: deps:openconnect
       - Scripts/build-unsigned-app.sh
 
   app:verifier-controls:

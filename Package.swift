@@ -44,8 +44,27 @@ let package = Package(
             ]
         ),
         .target(name: "ZeoVPNHelperLaunch"),
-        // Linker settings for the OpenConnect stack are M2's authorized edit.
-        .target(name: "COpenConnect"),
+        // The OpenConnect stack is built by Scripts/build-openconnect.sh (task
+        // deps:openconnect) and reached through the gitignored symlink below.
+        // Only targets that link (tests, executables) need it; `swift build`
+        // of the libraries does not.
+        .target(
+            name: "COpenConnect",
+            linkerSettings: [
+                .unsafeFlags(["-L\(Context.packageDirectory)/.deps/openconnect/active/lib"]),
+                .linkedLibrary("openconnect"),
+                .linkedLibrary("gnutls"),
+                .linkedLibrary("hogweed"),
+                .linkedLibrary("nettle"),
+                .linkedLibrary("gmp"),
+                .linkedLibrary("tasn1"),
+                .linkedLibrary("xml2"),
+                .linkedLibrary("z"),
+                .linkedLibrary("iconv"),
+                .linkedFramework("Security"),
+                .linkedFramework("CoreFoundation"),
+            ]
+        ),
         .target(
             name: "OpenConnectRunnerCore",
             dependencies: ["VPNCore", "EngineRunnerProtocol", "COpenConnect"],
