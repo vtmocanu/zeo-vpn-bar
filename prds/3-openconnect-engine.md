@@ -328,6 +328,7 @@ Every gateway-derived string shown in the app (form messages, banners, labels, o
 - The encrypted PKCS#12 copy is readable by same-user processes; its passphrase is exposed to offline guessing if the file is copied.
 - Another signed app connection (a second instance, or the app in another user session) can stop engines through `lease.recover` and unregister, which PRD #1 defines as cross-profile authorities of the signed app.
 - A compromised runner keeps its UID's reach: world-readable files, shared temporary directories and the network. A sandbox profile is a follow-up.
+- Importing a `.p12` whose EC key carries explicit curve parameters crashes the app inside `SecPKCS12Import` (an uncaught Objective-C exception, measured on macOS 26), which also stops every engine through connection-bound teardown. Accepted for this PRD; the follow-up validates the file out of process.
 - Downgrading to a helper that only understands journal schema v1 puts that helper in degraded mode; downgrade is unsupported and release notes say so.
 
 ## External facts resolved
