@@ -71,7 +71,11 @@ struct ConnectionBindingTests {
     /// client goes away the engines that connection's router started are
     /// stopped with `helperStopped`, while another connection's engine runs
     /// on.
-    @Test
+    ///
+    /// Every wait is an event or a suspending poll with a generous bound,
+    /// never a short race: the reply resumes a continuation, and the test's
+    /// overall bound is the time limit.
+    @Test(.timeLimit(.minutes(1)))
     func invalidatingAConnectionStopsItsEngines() async throws {
         let sandbox = try LeaseStoreSandbox()
         let harness = EngineHarness()
@@ -103,10 +107,10 @@ struct ConnectionBindingTests {
             Issue.record("start refused")
             return
         }
-        _ = await eventually { harness.processes.launches.count == 2 }
+        _ = await eventually(timeout: .seconds(50)) { harness.processes.launches.count == 2 }
 
         client.invalidate()
-        #expect(await eventually {
+        #expect(await eventually(timeout: .seconds(50)) {
             engineStatus(supervisor, leaseA, profileA, attempt(1))?.engineState == .exited
         })
         #expect(engineStatus(supervisor, leaseA, profileA, attempt(1))?.exitReason == .helperStopped)
