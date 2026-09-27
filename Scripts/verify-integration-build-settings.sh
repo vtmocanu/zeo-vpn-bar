@@ -69,10 +69,26 @@ validate_target() {
         || fail "$target Release configuration enables fake helper transport"
     [[ "$release_conditions" != *' ZEO_SIGNED_INTEGRATION '* ]] \
         || fail "$target Release configuration enables signed Integration transport"
+    [[ "$release_conditions" != *' ZEOVPN_ADHOC_RUNNER '* ]] \
+        || fail "$target Release configuration compiles the ad hoc runner verifier"
 }
 
 validate_target ZeoVPNBarApp
 validate_target ZeoVPNHelperDaemon
+
+# The runner target never signs its own product: the helper target signs a copy
+# (Scripts/generate-runner-identity.sh sign), so the copy the app embeds and the
+# constants both come from the one signature.
+for configuration in Development Integration Release; do
+    runner_settings="$(xcodebuild \
+        -project "$project" \
+        -target OpenConnectRunner \
+        -configuration "$configuration" \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id")"
+    [[ "$(setting_value "$runner_settings" CODE_SIGNING_ALLOWED)" == 'NO' ]] \
+        || fail "OpenConnectRunner $configuration configuration signs its own product"
+done
 
 signed_scheme="$root/ZeoVPNBar.xcodeproj/xcshareddata/xcschemes/ZeoVPNBar-SignedIntegration.xcscheme"
 if grep -F 'LLDB' "$signed_scheme" >/dev/null; then

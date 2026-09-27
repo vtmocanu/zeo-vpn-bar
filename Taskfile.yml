@@ -84,9 +84,10 @@ tasks:
       - xcodebuild -version
 
   build:release:
-    desc: Build the Swift package modules in the release configuration
+    desc: Build the Swift package modules in the release configuration, then check they carry no ad hoc verifier
     cmds:
       - swift build -c release
+      - Scripts/verify-app-bundle.sh --release-package .build
 
   deps:openconnect:
     desc: Build or reuse the pinned OpenConnect stack (about 10 minutes uncached, about a second cached)

@@ -38,6 +38,8 @@ conditions=" ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} "
     || fail 'Integration must define ZEO_SIGNED_INTEGRATION.'
 [[ "$conditions" != *' ZEO_FAKE_HELPER_TRANSPORT '* ]] \
     || fail 'Integration must not define ZEO_FAKE_HELPER_TRANSPORT.'
+[[ "$conditions" != *' ZEOVPN_ADHOC_RUNNER '* ]] \
+    || fail 'Integration must not define ZEOVPN_ADHOC_RUNNER.'
 
 case "${PRODUCT_BUNDLE_IDENTIFIER:-}" in
     io.github.vtmocanu.zeo-vpn-bar)
