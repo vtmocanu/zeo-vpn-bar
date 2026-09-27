@@ -362,3 +362,7 @@ reviewer-m2 and tester-m2 delta reports may add items.
 18. `ConnectionBindingTests.swift:79`: make the first-reply wait robust under load (a generous bound or an event, not a 5 s race); it failed at load ~120.
 19. After the M4 rebase: the routing flip goes through `router.handle` over the bound connection (engine.start registers under that connection's token; engine.status dispatches), killing B2/B3; plus the flood test (already owed).
 **Integration note (lead):** after M5 merges, every worktree with an older `.build` must run `swift package clean` (the umbrella modulemap does not pick up the new C header incrementally).
+
+### A19 — 2026-09-27 15:20 EEST: M6 final delta (`aba5d2f`)
+
+reviewer-m6: D1 and D2 closed; every legitimate single-identity export tried passes, including a macOS Keychain export. **Lead ruling on N2:** keep the 4-item cap. A profile uses one client identity, so a multi-identity file is ambiguous anyway; M8's error text for `unsupportedProtection` tells the user to export only the one certificate. **M6 worklist, last items:** 15. `ClientIdentityError.unsupportedProtection` doc names both new triggers (MAC digest outside the allow-list; more than `maximumProtectedItems` protected items, e.g. a multi-identity export). 16. Residual lines say the nested key bags' count and number are hidden. Then M6 takes the gate token (after M4 releases it).

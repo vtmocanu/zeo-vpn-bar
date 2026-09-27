@@ -210,3 +210,13 @@ Non-blocking:
 - Inferred: a stop between `markLaunched` and `markStartSent` does not prevent `tunnelStart` (runner still receives cookie and passphrase, then stop); no guard before `makeTunnelStart`.
 - Mutation (95): 53 killed by the coder's suite; 17 killed only by the proposed tests (W2, W6, A3, A5, A6, A7, A9, S3, S7, M3, M6, M8, F3, G1-G4); equivalent/layered W4, J2, L3, D1, M10, S4-S6; killable but unwritten L5, L6, T7, S9, S10, F2, P1, P2; B2, B3 (seam).
 - Proposed patch (4 files; applies at `9aeec3a`, conflicts at `e561845` in `EngineStreamAndTeardownTests.swift:139`, merge by hand): lead's scratchpad `tester-m5-proposed-9aeec3a.patch`.
+
+## reviewer-m6 — M6 final delta at `aba5d2f`: nothing Blocking
+
+- Gates (--jobs 3): build, release build, move-only, public-content EXIT 0; `ProfileStoreTests` 131 / 13 pass; gitleaks clean. Throwaway keychains in the scratchpad only; login keychain and search list unchanged (diffed).
+- D1 CLOSED (a real OpenSSL 3.6 `-pbmac1_pbkdf2` export → `unsupportedProtection` before any Security call; guard removal reds `aMacDigestOutsideTheAllowListIsUnsupported`; OIDs correct). D2 CLOSED for visible items (≤4 protected items + MAC, each ≤1,000,000; ~2 s worst; both count removals red).
+- Legitimate shapes pass (walker + validate): OpenSSL 3.6 default with/without chain; `-legacy` with chain; P-256; `-macalg sha512`; LibreSSL 3.3.6 with chain; three single-identity exports; a macOS Keychain `security export -t identities -f pkcs12` (SHA-1 MAC iteration 1, RC2-40, 3DES). `-nomac`: walker passes, Security refuses `notPKCS12` (unchanged).
+- N1 (doc): `ClientIdentityError.unsupportedProtection` doc omits the two new triggers (MAC digest outside the allow-list; more than `maximumProtectedItems`); M8 will derive user text from it.
+- N2 (product call, measured): a 4-identity Keychain export (5 items) is refused; a 3-identity export would pass (inferred). Raise the cap (~8) or make M8's text say "export only the one certificate".
+- N3 (nit): residual lines should say the nested key bags' count **and number** are hidden.
+- Verified: depth doc accurate and pinned; the post-validation re-check is now a real gate (mutation); 60,000 seeded mutations, no crash.
