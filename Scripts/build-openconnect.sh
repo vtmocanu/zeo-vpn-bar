@@ -13,6 +13,8 @@
 # Usage:
 #   build-openconnect.sh              build or reuse the stack, update the symlink
 #   build-openconnect.sh --print-key  print the cache key and exit
+#   build-openconnect.sh --check-prerequisites
+#                                     check the tools a cold build needs
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,30 +77,32 @@ read_pins() {
 }
 
 cache_key() {
-    local sdk_path
-    sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+    local sdk_path xcode_version
+    sdk_path="$(xcrun --sdk macosx --show-sdk-path)" || fail 'xcrun cannot find the macOS SDK'
+    xcode_version="$(xcodebuild -version)" || fail 'xcodebuild -version failed; the cache key needs the Xcode version'
     {
         printf 'script %s\n' "$(sha256_of "${BASH_SOURCE[0]}")"
         printf 'pins %s\n' "$(sha256_of "$pins")"
         (cd "$licenses" && find . -type f -print | LC_ALL=C sort | while IFS= read -r file; do
             printf 'license %s %s\n' "$file" "$(sha256_of "$file")"
         done)
-        xcodebuild -version
+        printf '%s\n' "$xcode_version"
         printf 'sdk %s %s %s\n' "$(xcrun --sdk macosx --show-sdk-version)" \
             "$(xcrun --sdk macosx --show-sdk-build-version)" "${sdk_path##*/}"
         printf 'deployment %s\n' "$deployment_target"
     } | shasum -a 256 | cut -c 1-32
 }
 
-# A stack directory is usable when its stamp names its key and every library
-# and header is present.
+# A stack directory is usable when its stamp names its key, every library is a
+# non-empty archive holding both architectures, and the header is present.
 stack_is_complete() {
     local stack="$1"
     local key="$2"
     local library
     [[ -f "$stack/.complete" && "$(cat "$stack/.complete")" == "$key" ]] || return 1
     for library in "${stack_libraries[@]}"; do
-        [[ -f "$stack/lib/lib$library.a" ]] || return 1
+        [[ -f "$stack/lib/lib$library.a" && -s "$stack/lib/lib$library.a" ]] || return 1
+        [[ "$(xcrun lipo -archs "$stack/lib/lib$library.a" 2>/dev/null)" == 'x86_64 arm64' ]] || return 1
     done
     [[ -f "$stack/include/openconnect.h" ]]
 }
@@ -191,10 +195,12 @@ build_architecture() {
     sdk="$(xcrun --sdk macosx --show-sdk-path)"
     cc="$clang -arch $arch -isysroot $sdk -mmacosx-version-min=$deployment_target"
     # -ffile-prefix-map rewrites the build directory in __FILE__ and debug
-    # paths; the bundle check scans the runner for any build path that
-    # survives.
+    # paths. The bundle check scans the runner's raw bytes for build-machine
+    # paths, which reaches stack code only once the runner references it (M3).
     cflags="-O2 -ffile-prefix-map=$work=/zeo-build"
+    # Bounded, so a cold build leaves room for other work on a shared host.
     jobs="$(sysctl -n hw.ncpu)"
+    (( jobs <= 4 )) || jobs=4
     mkdir -p "$tree" "$prefix/lib/pkgconfig" "$prefix/include" "$logs" "$work/tmp"
 
     environment=(
@@ -434,32 +440,77 @@ build_stack() {
     self_test "$work/stack" "$work" "${pin_versions[4]}" "${architectures[@]}"
 
     printf '%s\n' "$key" >"$work/stack/.complete"
-    mv "$work/stack" "$stack"
+    atomic_rename "$work/stack" "$stack" || fail "stack-$key appeared while this build ran"
     rm -rf "$work"
+}
+
+# rename(2) of a directory. Unlike `mv`, which moves the source inside an
+# existing target directory, it fails and changes nothing when the target
+# exists and is not empty.
+atomic_rename() {
+    /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
+}
+
+# The pid recorded in a lock directory, or nothing.
+lock_owner() {
+    cat "$1/pid" 2>/dev/null || true
 }
 
 # Serialises builds of one key across worktrees: a second invocation waits for
 # the first to finish and then reuses its result.
+#
+# The lock directory holds its owner's pid from the moment it exists: it is
+# filled under a private name and renamed into place. A lock whose owner is
+# gone is first renamed to a private name and its pid re-read there, so a
+# waiter that saw the same dead owner cannot delete a lock another waiter has
+# taken since. A live lock caught that way is renamed back, or dropped if yet
+# another lock appeared meanwhile, which costs only a duplicate build. An
+# empty lock directory (without a pid, as an older version of this script
+# could leave one) is replaced by the first rename, since rename(2) replaces
+# an empty directory; a pid-less lock with other content is stale once it is
+# older than stale_lock_seconds.
+stale_lock_seconds=60
+lock_poll_seconds=5
 with_build_lock() {
     local key="$1"
     local lock="$cache_root/stack-$key.lock"
+    local candidate="$lock.new.$$"
+    local reaped="$lock.reap.$$"
     local waited=0
-    local owner
-    until mkdir "$lock" 2>/dev/null; do
-        owner="$(cat "$lock/pid" 2>/dev/null || true)"
-        if [[ -n "$owner" ]] && ! kill -0 "$owner" 2>/dev/null; then
-            note "removing a stale build lock left by process $owner"
-            rm -rf "$lock"
+    local owner age mtime
+    rm -rf "$candidate" "$reaped"
+    mkdir "$candidate"
+    printf '%s\n' "$$" >"$candidate/pid"
+    cleanup_paths+=("$candidate" "$reaped")
+    until atomic_rename "$candidate" "$lock"; do
+        owner="$(lock_owner "$lock")"
+        if [[ -z "$owner" ]]; then
+            if mtime="$(stat -f %m "$lock" 2>/dev/null)"; then
+                age=$(( $(date +%s) - mtime ))
+                if (( age > stale_lock_seconds )); then
+                    note "removing a build lock with no owner, ${age}s old"
+                    atomic_rename "$lock" "$reaped" && rm -rf "$reaped"
+                    continue
+                fi
+            fi
+        elif ! kill -0 "$owner" 2>/dev/null; then
+            if atomic_rename "$lock" "$reaped"; then
+                if [[ "$(lock_owner "$reaped")" == "$owner" ]]; then
+                    note "removing a stale build lock left by process $owner"
+                    rm -rf "$reaped"
+                else
+                    atomic_rename "$reaped" "$lock" || rm -rf "$reaped"
+                fi
+            fi
             continue
         fi
         if (( waited % 60 == 0 )); then
             note "waiting for another build of stack-$key (process ${owner:-unknown})"
         fi
-        sleep 5
-        waited=$((waited + 5))
+        sleep "$lock_poll_seconds"
+        waited=$((waited + lock_poll_seconds))
     done
     cleanup_paths+=("$lock")
-    printf '%s\n' "$$" >"$lock/pid"
     if ! stack_is_complete "$cache_root/stack-$key" "$key"; then
         rm -rf "$cache_root/stack-$key"
         build_stack "$key"
@@ -470,26 +521,52 @@ with_build_lock() {
     cleanup_paths=()
 }
 
-read_pins
-key="$(cache_key)"
-if [[ "${1:-}" == '--print-key' ]]; then
-    printf '%s\n' "$key"
-    exit 0
-fi
-[[ "$#" -eq 0 ]] || fail 'usage: build-openconnect.sh [--print-key]'
+# The tools a cold build needs beyond Xcode: pkg-config (devbox.json), jq (for
+# the self-test's link settings) and, on an arm64 host, Rosetta 2 (the x86_64
+# self-test). Checked before the build starts, and on its own by
+# --check-prerequisites.
+check_prerequisites() {
+    pkg_config="$(command -v pkg-config || true)"
+    [[ -n "$pkg_config" ]] || fail 'pkg-config is required; run devbox install and put .devbox/nix/profile/default/bin on PATH'
+    note "pkg-config $("$pkg_config" --version) at $pkg_config"
+    command -v jq >/dev/null || fail 'jq is required'
+    if [[ "$(uname -m)" == 'arm64' ]]; then
+        arch -x86_64 /usr/bin/true 2>/dev/null \
+            || fail 'the x86_64 self-test needs Rosetta 2 (softwareupdate --install-rosetta)'
+    fi
+}
 
-stack="$cache_root/stack-$key"
-if stack_is_complete "$stack" "$key"; then
+main() {
+    if [[ "${1:-}" == '--check-prerequisites' && "$#" -eq 1 ]]; then
+        check_prerequisites
+        note 'prerequisites present'
+        exit 0
+    fi
+    read_pins
+    key="$(cache_key)"
+    if [[ "${1:-}" == '--print-key' && "$#" -eq 1 ]]; then
+        printf '%s\n' "$key"
+        exit 0
+    fi
+    [[ "$#" -eq 0 ]] || fail 'usage: build-openconnect.sh [--print-key | --check-prerequisites]'
+
+    stack="$cache_root/stack-$key"
+    if stack_is_complete "$stack" "$key"; then
+        activate "$stack"
+        note "using cached stack-$key"
+        exit 0
+    fi
+
+    check_prerequisites
+    mkdir -p "$cache_root"
+    with_build_lock "$key"
+    stack_is_complete "$stack" "$key" || fail "stack-$key is incomplete after the build"
     activate "$stack"
-    note "using cached stack-$key"
-    exit 0
-fi
+    note "built stack-$key"
+}
 
-pkg_config="$(command -v pkg-config || true)"
-[[ -n "$pkg_config" ]] || fail 'pkg-config is required; run devbox install and put .devbox/nix/profile/default/bin on PATH'
-note "pkg-config $("$pkg_config" --version) at $pkg_config"
-mkdir -p "$cache_root"
-with_build_lock "$key"
-stack_is_complete "$stack" "$key" || fail "stack-$key is incomplete after the build"
-activate "$stack"
-note "built stack-$key"
+# The main body runs only when executed; Scripts/test-openconnect-build-lock.sh
+# sources this file for its functions.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

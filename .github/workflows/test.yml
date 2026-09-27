@@ -45,6 +45,8 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Record the toolchain
         run: task toolchain:version
+      - name: Test the stack build lock
+        run: task test:openconnect-build-lock
       - name: Compute the stack cache key
         id: key
         run: printf 'key=%s\n' "$(Scripts/build-openconnect.sh --print-key)" >> "$GITHUB_OUTPUT"
@@ -54,6 +56,9 @@ jobs:
         with:
           path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
           key: openconnect-stack-${{ steps.key.outputs.key }}
+      - name: Check the stack build prerequisites
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: Scripts/build-openconnect.sh --check-prerequisites
       - name: Build the OpenConnect stack
         if: steps.cache.outputs.cache-hit != 'true'
         run: task deps:openconnect

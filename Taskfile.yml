@@ -61,6 +61,7 @@ tasks:
       - task: check:integration-settings
       - task: check:signed-verifier-controls
       - task: test:private-content-scanner
+      - task: test:openconnect-build-lock
       - task: build
       - task: build:release
       - task: test
@@ -88,6 +89,11 @@ tasks:
     cmds:
       - swift build -c release
       - Scripts/verify-app-bundle.sh --release-package .build
+
+  test:openconnect-build-lock:
+    desc: Test the OpenConnect stack build lock with stub builds (about 15 seconds)
+    cmds:
+      - Scripts/test-openconnect-build-lock.sh
 
   deps:openconnect:
     desc: Build or reuse the pinned OpenConnect stack (about 10 minutes uncached, about a second cached)
