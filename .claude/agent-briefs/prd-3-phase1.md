@@ -302,3 +302,21 @@ tester-m6's delta report, when it lands, may add items.
 12. L2: fix or remove the dead `.engineStart` branch and its false comment in the router.
 13. L3: report a partial PID match (a diagnostic the helper can surface), as the PRD says.
 Do these now, before the M4 rebase.
+
+### A13 — 2026-09-27 14:10 EEST: M2 review round (`1b8a446`)
+
+reviewer-m2, auditor-m2 and tester-m2 at `1b8a446`: nothing Blocking in behaviour; M2 full gate EXIT=0 (lead read the log). Deviations accepted: script-phase signing of a runner copy, merged slices 4-6, `-Wl,-S`, the `--release-package` mode. Details in `prd-3-phase1-reviews.md`.
+
+**Lead ruling on docs outside M2's list (reviewer B2):** M2 is authorized to correct the build and test instructions in `README.md` (Quick Start, Development), `docs/installation.md` (Build from source and the SwiftPM test note) and `Configurations/README.md` (the Integration recipe): `task deps:openconnect` before `swift test`, and the pkg-config/devbox and Rosetta 2 requirements. Setup facts only; no other doc changes (M9 owns the rest of `docs/`).
+
+**M2 worklist** (new commits; cite the item):
+1. R B1: the false `build-unsigned-app.sh` comment (the runner target's product is linker-signed without the runtime; only the helper's Sign-phase copy is (adhoc,runtime)); restore the removed `CODE_SIGNING_ALLOWED/REQUIRED=NO` override or state why it is gone.
+2. R B2: the doc corrections authorized above.
+3. Build lock (auditor Low 1-2, reviewer N6): write the pid atomically (temp dir then rename) or treat a pid-less lock older than a bound as stale; a test for the pid-less lock (auditor's demo) and the two-waiter case if cheap.
+4. Tester S1-S4: a planted control for each (helper marker, x86_64 hash in app and helper, bundled LICENSES.md, nested verify in `--check-signing-order`); then CONTRIBUTING's "a planted control for each OpenConnect runner assertion" is true.
+5. Generated identity (auditor b = reviewer N3): the generator fails the build if the values it writes would make `RunnerCodeIdentity(...)` throw, so a silently nil identity cannot pass app:verify.
+6. `stack_is_complete` rejects a zero-byte library (tester N5); `cache_key` fails when `xcodebuild -version` fails (tester N4); the cold build uses a bounded `make -j` (tester N6).
+7. CI (reviewer N5): a preflight step in the stack job that checks pkg-config, Rosetta 2 (x86_64 self-test) and jq before the build.
+8. Integration strip (reviewer N1): set `COPY_PHASE_STRIP = NO` on the app target so an embedded signed runner is never stripped.
+9. Overclaiming prose (reviewer): the `build-openconnect.sh` "bundle check scans the runner for any build path" comment and `LICENSES.md`'s "is linked against … as static libraries" state what holds today (the runner references no stack code until M3). The "unsigned product" wording in `generate-runner-identity.sh` becomes "linker-signed".
+**Carried to M9 (no M2 action):** the Integration Sign phase's keychain access from the user-script sandbox; signed-mode verifier controls; the `#error` guard not covering RunnerTrust's package-debug define (only the signed lane's marker check guards a future mis-mapping); the Xcode Release app's marker absence; the codesign `--entitlements` error-as-empty path.
