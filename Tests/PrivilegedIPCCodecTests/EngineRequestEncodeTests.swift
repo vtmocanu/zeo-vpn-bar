@@ -1,0 +1,208 @@
+import Foundation
+import PrivilegedIPC
+@testable import PrivilegedIPCCodec
+import Testing
+import VPNCore
+
+// The engine request encoders: golden bytes, agreement with the plain
+// canonical writer, round trips through the helper's decode, and no secret on
+// the plain-writer path. Sentinel values only.
+
+private let requestIDString = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+private let profileString = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+private let leaseString = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+private let attemptString = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+private let pinString = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+private let capabilityBytes = (0..<32).map { UInt8($0) }
+private let pkcs12Bytes: [UInt8] = (0..<4_000).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ 5) }
+
+private func text(_ secret: borrowing SecretBytes) -> String {
+    secret.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+}
+
+private func requestID() throws -> RequestID { try #require(RequestID(rawValue: requestIDString)) }
+
+private func startRequest(
+    cookie: String = "sentinel-cookie-7f3a",
+    identity: (passphrase: [UInt8], pkcs12: [UInt8])? = nil
+) throws -> EngineStartRequest {
+    let clientIdentity: EngineClientIdentity? = try identity.map {
+        try EngineClientIdentity(passphrase: SecretBytes(copying: $0.passphrase), pkcs12: SecretBytes(copying: $0.pkcs12))
+    }
+    return try EngineStartRequest(
+        profileID: #require(ProfileID(rawValue: profileString)),
+        leaseID: #require(LeaseID(rawValue: leaseString)),
+        capability: LeaseCapability(copying: capabilityBytes),
+        attemptID: #require(AttemptID(rawValue: attemptString)),
+        engineProtocol: identity == nil ? .globalProtect : .anyConnect,
+        connectURL: #require(EngineConnectURL(rawValue: "https://vpn.example.com/gateway")),
+        gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+        serverPin: #require(ServerPin(rawValue: pinString)),
+        cookie: SecretBytes(copying: Array(cookie.utf8)),
+        clientIdentity: clientIdentity
+    )
+}
+
+private func statusRequest() throws -> EngineStatusRequest {
+    try EngineStatusRequest(
+        profileID: #require(ProfileID(rawValue: profileString)),
+        leaseID: #require(LeaseID(rawValue: leaseString)),
+        capability: LeaseCapability(copying: capabilityBytes),
+        attemptID: #require(AttemptID(rawValue: attemptString))
+    )
+}
+
+private func stopRequest() throws -> EngineStopRequest {
+    try EngineStopRequest(
+        profileID: #require(ProfileID(rawValue: profileString)),
+        leaseID: #require(LeaseID(rawValue: leaseString)),
+        capability: LeaseCapability(copying: capabilityBytes),
+        attemptID: #require(AttemptID(rawValue: attemptString))
+    )
+}
+
+private let capabilityText = Base64URLCodec.encode(capabilityBytes)
+
+@Suite("Codec: engine request encoders")
+struct EngineRequestEncodeTests {
+    @Test
+    func startWithoutIdentityGoldenBytes() throws {
+        let frame = try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: 2, request: startRequest())
+        #expect(text(frame) == """
+        {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":null,"connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","gatewayAddress":"203.0.113.1","leaseID":"\(leaseString)","pkcs12Chunks":null,"profileID":"\(profileString)","protocol":"globalProtect","serverPin":"\(pinString)"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+    }
+
+    @Test
+    func startWithIdentityGoldenBytes() throws {
+        let passphrase = Array("sentinel-passphrase".utf8)
+        let request = try startRequest(identity: (passphrase, pkcs12Bytes))
+        let frame = try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: 2, request: request)
+        let first = Base64URLCodec.encode(Array(pkcs12Bytes[0..<3_072]))
+        let second = Base64URLCodec.encode(Array(pkcs12Bytes[3_072...]))
+        #expect(first.utf8.count == 4_096)
+        #expect(text(frame) == """
+        {"operation":"engine.start","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","certificatePassphrase":"\(Base64URLCodec.encode(passphrase))","connectURL":"https://vpn.example.com/gateway","cookie":"sentinel-cookie-7f3a","gatewayAddress":"203.0.113.1","leaseID":"\(leaseString)","pkcs12Chunks":["\(first)","\(second)"],"profileID":"\(profileString)","protocol":"anyConnect","serverPin":"\(pinString)"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+    }
+
+    @Test
+    func statusAndStopGoldenBytes() throws {
+        let status = try WireEnvelopeCodec.encodeEngineStatusRequest(requestID: requestID(), protocolVersion: 2, request: statusRequest())
+        #expect(text(status) == """
+        {"operation":"engine.status","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","leaseID":"\(leaseString)","profileID":"\(profileString)"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+        let stop = try WireEnvelopeCodec.encodeEngineStopRequest(requestID: requestID(), protocolVersion: 2, request: stopRequest())
+        #expect(text(stop) == """
+        {"operation":"engine.stop","payload":{"attemptID":"\(attemptString)","capability":"\(capabilityText)","leaseID":"\(leaseString)","profileID":"\(profileString)"},"protocolVersion":2,"requestID":"\(requestIDString)","wireEnvelopeVersion":1}
+        """)
+    }
+
+    /// The builder encoder and the plain canonical writer agree byte for byte
+    /// on the same document with its secrets projected to plain strings.
+    @Test
+    func agreesWithTheCanonicalWriter() throws {
+        let passphrase = [UInt8](repeating: 0x42, count: 700)
+        let frame = try WireEnvelopeCodec.encodeEngineStartRequest(
+            requestID: requestID(), protocolVersion: 2, request: startRequest(identity: (passphrase, pkcs12Bytes))
+        )
+        let projection = JSONValue.object([
+            "operation": .string("engine.start"),
+            "payload": .object([
+                "attemptID": .string(attemptString),
+                "capability": .string(capabilityText),
+                "certificatePassphrase": .string(Base64URLCodec.encode(passphrase)),
+                "connectURL": .string("https://vpn.example.com/gateway"),
+                "cookie": .string("sentinel-cookie-7f3a"),
+                "gatewayAddress": .string("203.0.113.1"),
+                "leaseID": .string(leaseString),
+                "pkcs12Chunks": .array([
+                    .string(Base64URLCodec.encode(Array(pkcs12Bytes[0..<3_072]))),
+                    .string(Base64URLCodec.encode(Array(pkcs12Bytes[3_072...]))),
+                ]),
+                "profileID": .string(profileString),
+                "protocol": .string("anyConnect"),
+                "serverPin": .string(pinString),
+            ]),
+            "protocolVersion": .number("2"),
+            "requestID": .string(requestIDString),
+            "wireEnvelopeVersion": .number("1"),
+        ])
+        #expect(frame.withUnsafeBytes { Data($0) } == CanonicalJSONWriter.data(from: projection))
+    }
+
+    @Test
+    func encodedFramesRoundTripThroughTheHelperDecode() throws {
+        for identity: ([UInt8], [UInt8])? in [nil, (Array("p".utf8), [0x01]), (Array("sentinel".utf8), pkcs12Bytes)] {
+            let frame = try WireEnvelopeCodec.encodeEngineStartRequest(
+                requestID: requestID(), protocolVersion: 2, request: startRequest(identity: identity)
+            )
+            let result = WireEnvelopeCodec.decodeRequest(frame.withUnsafeBytes { Data($0) })
+            switch consume result {
+            case .engineStart(let decodedFrame):
+                let request = decodedFrame.takeRequest()
+                #expect(request.withCapabilityBytes { Array($0) } == capabilityBytes)
+                #expect(request.withCookieBytes { Array($0) } == Array("sentinel-cookie-7f3a".utf8))
+                #expect(request.withClientIdentity { $0.withPassphraseBytes { Array($0) } } == identity?.0)
+                #expect(request.withClientIdentity { $0.withPKCS12Bytes { Array($0) } } == identity?.1)
+            default:
+                Issue.record("expected engine.start")
+            }
+        }
+        let status = try WireEnvelopeCodec.encodeEngineStatusRequest(requestID: requestID(), protocolVersion: 2, request: statusRequest())
+        guard case .decoded(let statusFrame) = WireEnvelopeCodec.decodeRequestFrame(status.withUnsafeBytes { Data($0) }) else {
+            Issue.record("expected a decoded status frame")
+            return
+        }
+        let decodedStatus = try RequestPayloadDecoders.decodeEngineStatus(statusFrame.payload)
+        #expect(decodedStatus.attemptID.rawValue == attemptString)
+        #expect(decodedStatus.withCapabilityBytes { Array($0) } == capabilityBytes)
+        let stop = try WireEnvelopeCodec.encodeEngineStopRequest(requestID: requestID(), protocolVersion: 2, request: stopRequest())
+        guard case .decoded(let stopFrame) = WireEnvelopeCodec.decodeRequestFrame(stop.withUnsafeBytes { Data($0) }) else {
+            Issue.record("expected a decoded stop frame")
+            return
+        }
+        #expect(try RequestPayloadDecoders.decodeEngineStop(stopFrame.payload).attemptID.rawValue == attemptString)
+    }
+
+    @Test
+    func aMaximalStartFitsTheEnvelopeBudget() throws {
+        let request = try startRequest(
+            cookie: String(repeating: "c", count: 4_096),
+            identity: ([UInt8](repeating: 0x5A, count: 1_024), [UInt8](repeating: 0xA5, count: 30_720))
+        )
+        let frame = try WireEnvelopeCodec.encodeEngineStartRequest(requestID: requestID(), protocolVersion: 2, request: request)
+        #expect(frame.count < 50_000)
+    }
+
+    /// The plain-writer path carries the same bytes whatever the secrets are,
+    /// so no secret passes through `JSONValue` or `CanonicalJSONWriter`.
+    @Test
+    func noSecretTakesThePlainPath() throws {
+        let fields = WireEnvelopeCodec.EngineStartPlainFields(try startRequest())
+        let rid = try requestID()
+        func plainBytes(cookie: [UInt8], identity: ([UInt8], [UInt8])?) -> Int {
+            capabilityBytes.withUnsafeBytes { capability in
+                cookie.withUnsafeBytes { cookie in
+                    func count(_ identity: (UnsafeRawBufferPointer, UnsafeRawBufferPointer)?) -> Int {
+                        SecretJSON.plainByteCount(WireEnvelopeCodec.engineStartDocument(
+                            requestID: rid, protocolVersion: 2, fields: fields,
+                            capability: capability, cookie: cookie, identity: identity
+                        ))
+                    }
+                    guard let identity else { return count(nil) }
+                    return identity.0.withUnsafeBytes { passphrase in
+                        identity.1.withUnsafeBytes { pkcs12 in count((passphrase, pkcs12)) }
+                    }
+                }
+            }
+        }
+        let small = plainBytes(cookie: [0x61], identity: ([0x01], [0x02]))
+        let large = plainBytes(
+            cookie: [UInt8](repeating: 0x61, count: 4_096),
+            identity: ([UInt8](repeating: 1, count: 1_024), [UInt8](repeating: 2, count: 30_720))
+        )
+        #expect(small == large)
+        #expect(plainBytes(cookie: [0x61], identity: nil) == plainBytes(cookie: [UInt8](repeating: 0x62, count: 999), identity: nil))
+    }
+}
