@@ -304,6 +304,33 @@ struct ClientIdentityValidationIsolationTests {
     }
 }
 
+extension ClientIdentityValidationIsolationTests {
+    /// The store's state is checked again after validation: a reload that
+    /// enters recovery while a validation is held refuses the write.
+    @Test(.timeLimit(.minutes(1)))
+    func aStoreThatEntersRecoveryDuringValidationWritesNothing() async throws {
+        let base = Fixtures.makeBase()
+        let files = StoreFiles(base: base)
+        let validator = BlockingValidator()
+        let store = try await loadedStore(files, validator: validator)
+        let source = try writeSource(Data([1, 2, 3]), in: base)
+
+        let importing = Task {
+            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+        }
+        while !validator.hasEntered {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try files.writeProfiles("{")
+        try await store.load()
+        #expect(recoveryReason(await store.state) != nil)
+
+        validator.release()
+        await #expect(throws: ProfileStoreError.recoveryRequired) { _ = try await importing.value }
+        #expect(identityFiles(files).isEmpty)
+    }
+}
+
 @Suite("ProfileStore: client identity removal and the unreferenced sweep")
 struct ClientIdentityRemovalTests {
     @Test
