@@ -9,24 +9,35 @@ import Darwin
 /// refuses any iteration count it can see that exceeds
 /// ``maximumIterations``, and any protection whose count it cannot read:
 ///
-/// - the MAC's `iterations` (absent means 1);
+/// - the MAC's `iterations` (absent means 1), with the MAC digest limited to
+///   SHA-1 and the SHA-2 family, so a MAC whose real count sits elsewhere
+///   (PBMAC1) is refused;
 /// - the algorithm of each `EncryptedData` content in the authenticated safe;
 /// - the algorithm of each shrouded key bag in a plain `SafeContents`,
 ///   including safe-contents bags nested in one.
 ///
+/// Because each count is capped separately, the number of password-protected
+/// items (`EncryptedData` contents plus shrouded key bags, across nesting) is
+/// capped too, at ``maximumProtectedItems``; a normal export has one of each.
+///
 /// Recognised algorithms are the PKCS#12 and PKCS#5 v1 password-based
 /// schemes, which carry `(salt, iterations)`, and PBES2 with PBKDF2. Any other
-/// algorithm, a public-key integrity or enveloped content, a malformed length
-/// or an unparseable integer is refused.
+/// algorithm or MAC digest, a public-key integrity or enveloped content, more
+/// protected items than the cap, a malformed length or an unparseable integer
+/// is refused.
 ///
 /// Residual: a shrouded key bag inside an `EncryptedData` content is
 /// encrypted, so its count is visible only after the passphrase is applied,
 /// inside the Security framework.
 enum PKCS12IterationBound {
     static let maximumIterations: UInt64 = 1_000_000
+    /// Password-protected items accepted in one file.
+    static let maximumProtectedItems = 4
     /// Nesting of safe-contents bags followed before the file is refused.
     static let maximumSafeContentsDepth = 4
-    /// BER element nesting followed before the file is refused.
+    /// Nesting of indefinite-length elements, and of constructed OCTET STRING
+    /// segments, followed before the file is refused. Other structure is
+    /// walked only along the fixed PKCS#12 shape.
     static let maximumElementDepth = 32
 
     static func check(_ bytes: UnsafeRawBufferPointer) throws {
@@ -39,7 +50,8 @@ enum PKCS12IterationBound {
         else {
             throw malformed
         }
-        try walkAuthenticatedSafe(bytes, contentInfo: fields[1])
+        var protectedItems = 0
+        try walkAuthenticatedSafe(bytes, contentInfo: fields[1], protectedItems: &protectedItems)
         if fields.count == 3 {
             try checkMac(bytes, macData: fields[2])
         }
@@ -47,7 +59,17 @@ enum PKCS12IterationBound {
 
     // MARK: Structure
 
-    private static func walkAuthenticatedSafe(_ bytes: UnsafeRawBufferPointer, contentInfo: Element) throws {
+    /// Counts one password-protected item, refusing past the cap.
+    private static func countProtectedItem(_ count: inout Int) throws {
+        count += 1
+        guard count <= maximumProtectedItems else { throw unsupported }
+    }
+
+    private static func walkAuthenticatedSafe(
+        _ bytes: UnsafeRawBufferPointer,
+        contentInfo: Element,
+        protectedItems: inout Int
+    ) throws {
         let (type, content) = try readContentInfo(bytes, contentInfo)
         guard type == OID.data, let content else { throw unsupported }
         try withOctetString(bytes, content) { inner in
@@ -61,9 +83,10 @@ enum PKCS12IterationBound {
                     try withOctetString(inner, content) { plain in
                         let contents = try Element.read(plain, from: 0, depth: 0)
                         guard contents.next == plain.count else { throw malformed }
-                        try walkSafeContents(plain, contents, depth: 0)
+                        try walkSafeContents(plain, contents, depth: 0, protectedItems: &protectedItems)
                     }
                 case OID.encryptedData:
+                    try countProtectedItem(&protectedItems)
                     try checkEncryptedData(inner, content)
                 default:
                     throw unsupported
@@ -98,7 +121,12 @@ enum PKCS12IterationBound {
 
     /// `SafeContents ::= SEQUENCE OF SafeBag`, with
     /// `SafeBag ::= SEQUENCE { bagId OID, bagValue [0] EXPLICIT ANY, bagAttributes SET OPTIONAL }`.
-    private static func walkSafeContents(_ bytes: UnsafeRawBufferPointer, _ contents: Element, depth: Int) throws {
+    private static func walkSafeContents(
+        _ bytes: UnsafeRawBufferPointer,
+        _ contents: Element,
+        depth: Int,
+        protectedItems: inout Int
+    ) throws {
         guard depth <= maximumSafeContentsDepth, contents.tag == Tag.sequence else { throw malformed }
         for bag in try contents.children(bytes) {
             guard bag.tag == Tag.sequence else { throw malformed }
@@ -111,16 +139,18 @@ enum PKCS12IterationBound {
                 guard value.tag == Tag.sequence else { throw malformed }
                 let info = try value.children(bytes)
                 guard info.count == 2 else { throw malformed }
+                try countProtectedItem(&protectedItems)
                 try checkAlgorithm(bytes, info[0])
             case OID.safeContentsBag:
-                try walkSafeContents(bytes, value, depth: depth + 1)
+                try walkSafeContents(bytes, value, depth: depth + 1, protectedItems: &protectedItems)
             default:
                 continue
             }
         }
     }
 
-    /// `MacData ::= SEQUENCE { DigestInfo, macSalt OCTET STRING, iterations INTEGER DEFAULT 1 }`
+    /// `MacData ::= SEQUENCE { DigestInfo, macSalt OCTET STRING, iterations INTEGER DEFAULT 1 }`,
+    /// with `DigestInfo ::= SEQUENCE { AlgorithmIdentifier, digest OCTET STRING }`.
     private static func checkMac(_ bytes: UnsafeRawBufferPointer, macData: Element) throws {
         guard macData.tag == Tag.sequence else { throw malformed }
         let fields = try macData.children(bytes)
@@ -130,6 +160,13 @@ enum PKCS12IterationBound {
         else {
             throw malformed
         }
+        let digestInfo = try fields[0].children(bytes)
+        guard digestInfo.count == 2, digestInfo[0].tag == Tag.sequence else { throw malformed }
+        let digestAlgorithm = try digestInfo[0].children(bytes)
+        guard (1...2).contains(digestAlgorithm.count), digestAlgorithm[0].tag == Tag.objectIdentifier else {
+            throw malformed
+        }
+        guard OID.macDigests.contains(digestAlgorithm[0].contentBytes(bytes)) else { throw unsupported }
         if fields.count == 3 {
             try checkCount(bytes, fields[2])
         }
@@ -316,6 +353,12 @@ enum PKCS12IterationBound {
 
     private enum OID {
         private static let pkcs: [UInt8] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01]
+        /// SHA-1 (1.3.14.3.2.26) and SHA-224, SHA-256, SHA-384, SHA-512,
+        /// SHA-512/224 and SHA-512/256 (2.16.840.1.101.3.4.2.1-6).
+        static let macDigests: Set<[UInt8]> = Set(
+            [[0x2B, 0x0E, 0x03, 0x02, 0x1A]]
+                + (1...6).map { [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, UInt8($0)] }
+        )
         static let data = pkcs + [0x07, 0x01]
         static let encryptedData = pkcs + [0x07, 0x06]
         static let shroudedKeyBag = pkcs + [0x0C, 0x0A, 0x01, 0x02]

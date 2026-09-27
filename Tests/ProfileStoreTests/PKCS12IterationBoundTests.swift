@@ -145,6 +145,47 @@ struct PKCS12IterationBoundTests {
         }
     }
 
+    /// PBMAC1 (RFC 9579) keeps its real count inside the digest parameters
+    /// and ignores the outer one, so it is refused, as is any digest outside
+    /// SHA-1 and the SHA-2 family.
+    @Test
+    func aMacDigestOutsideTheAllowListIsUnsupported() throws {
+        let pbmac1Parameters = DER.sequence(
+            DER.sequence(DER.oid(DER.pkcs + [0x05, 0x0C]), DER.sequence(DER.salt, DER.integer(5_000_000))),
+            DER.sequence(DER.oid([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x02, 0x09]), [0x05, 0x00])
+        )
+        func mac(_ algorithm: [UInt8]) -> [UInt8] {
+            DER.sequence(DER.sequence(algorithm, DER.octets(Array(repeating: 3, count: 32))), DER.salt, DER.integer(1))
+        }
+        let pbmac1 = DER.sequence(DER.oid(DER.pkcs + [0x05, 0x0E]), pbmac1Parameters)
+        #expect(throws: ClientIdentityError.unsupportedProtection) {
+            try check(DER.pfx(DER.plainContent(DER.certBag()), mac: mac(pbmac1)))
+        }
+        let md5 = DER.sequence(DER.oid([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x02, 0x05]), [0x05, 0x00])
+        #expect(throws: ClientIdentityError.unsupportedProtection) {
+            try check(DER.pfx(DER.plainContent(DER.certBag()), mac: mac(md5)))
+        }
+        let sha256 = DER.sequence(DER.oid([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]), [0x05, 0x00])
+        try check(DER.pfx(DER.plainContent(DER.certBag()), mac: mac(sha256)))
+        let sha512NoParameters = DER.sequence(DER.oid([0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03]))
+        try check(DER.pfx(DER.plainContent(DER.certBag()), mac: mac(sha512NoParameters)))
+    }
+
+    /// At most four password-protected items, counted across EncryptedData
+    /// contents, plain SafeContents and nested safe-contents bags.
+    @Test
+    func theNumberOfProtectedItemsIsCapped() throws {
+        let key = DER.shroudedKeyBag(DER.pbes2(2_048))
+        let encrypted = DER.encryptedContent(DER.pkcs12PBE(2_048))
+        try check(DER.pfx(encrypted, DER.plainContent(key, DER.safeContentsBag(key)), encrypted))
+        #expect(throws: ClientIdentityError.unsupportedProtection) {
+            try check(DER.pfx(encrypted, DER.plainContent(key, DER.safeContentsBag(key)), encrypted, DER.plainContent(key)))
+        }
+        #expect(throws: ClientIdentityError.unsupportedProtection) {
+            try check(DER.pfx(DER.plainContent(key, key, DER.safeContentsBag(key, DER.safeContentsBag(key, key)))))
+        }
+    }
+
     @Test
     func aCountWiderThanEightBytesIsTooHigh() {
         let wide = DER.sequence(DER.oid(DER.pkcs + [0x0C, 0x01, 0x03]), DER.sequence(DER.salt, DER.tlv(0x02, [0x01] + Array(repeating: 0, count: 8))))
