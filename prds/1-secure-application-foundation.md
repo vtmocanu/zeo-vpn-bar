@@ -221,6 +221,7 @@ Requirements:
 - Accept DNS input only as ASCII LDH hostnames. Each label must match `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`; lowercase the value, remove exactly one trailing root dot, and limit the full output to 253 bytes. Reject underscores, percent escapes, empty labels, leading or trailing hyphens, extra trailing dots, controls, NUL, whitespace, and non-ASCII input.
 - Treat pre-encoded `xn--` labels as opaque LDH text only. M1 does not claim that they decode or satisfy IDNA semantics. Unicode-to-IDNA conversion and semantic A-label validation are deferred.
 - Normalize IPv4 and IPv6 literals with `inet_pton` and `inet_ntop`; store IPv6 unbracketed and reject bracketed or zone-qualified input.
+  - Superseded 2026-09-27 by PRD #3 (decision log): an IPv4 literal is accepted only in its canonical form, and a hostname whose final label is all digits, or with any label starting with `0x`, is refused, because the system resolver reads those forms as IPv4 addresses.
 - Restrict ports to `1...65535`, reject duplicate normalized host-port pairs, and preserve candidate order.
 - Confine engine-specific URL paths and selectors to later versioned backend extensions.
 - Persist a versioned, non-secret envelope under Application Support using atomic replacement and owner-only permissions.
