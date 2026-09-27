@@ -377,12 +377,13 @@ cat >"$temp_dir/members.jq" <<'JQ'
             | ((if .preciseIdentifier then $names[.preciseIdentifier] else null end) // .spelling)];
   ($syms | map(select(.kind.identifier == "swift.typealias") | {key: (.pathComponents | join(".")), value: ids})
    | from_entries) as $aliases
-| def expand: map(. as $i | ($aliases[$i] // [$i])) | flatten;
+# Expands typealiases to a fixed point; the depth guard stops a cycle.
+| def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique);
   [$syms[]
    | select(.kind.identifier == "swift.property" or .kind.identifier == "swift.enum.case")
    | {owner: (.pathComponents[:-1] | join(".")),
       member: (.pathComponents[-1] | split("(")[0]),
-      ids: (ids | expand | expand | unique)}]
+      ids: (ids | expand)}]
 | unique
 JQ
 
@@ -523,6 +524,16 @@ final class ProbeAliasHolder {
     var raw: [CChar] = []
 }
 
+// A three-level alias chain.
+public typealias ProbeBlobA = SecretBytes
+public typealias ProbeBlobB = ProbeBlobA
+public typealias ProbeBlobC = ProbeBlobB
+
+final class ProbeAliasChainHolder {
+    var blob: ProbeBlobC? = nil
+    var raw: [CChar] = []
+}
+
 // A listed container that also stores a string map.
 final class ProbeListedContainer {
     var secret: SecretBytes? = nil
@@ -556,7 +567,8 @@ for expected in \
     'ProbeListedContainer.labels stores String' \
     'unlisted container: ProbePrivateSet' \
     'unlisted container: ProbeDidSet' \
-    'unlisted container: ProbeAliasHolder'; do
+    'unlisted container: ProbeAliasHolder' \
+    'unlisted container: ProbeAliasChainHolder'; do
     grep -Fx -- "$expected" <<<"$probe_violations" >/dev/null \
         || fail "stored-field control: missed \"$expected\" (got: $(tr '\n' ';' <<<"$probe_violations"))"
 done
