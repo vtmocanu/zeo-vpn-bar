@@ -53,7 +53,7 @@ Product UX and resilience may begin once networking plus at least one production
 
 ### 2. OpenConnect engine
 
-- **Status:** PRD authored; implementation begins after #1 M6 (CI scope complete)
+- **Status:** In progress; M1 (contract seed) complete; Phase 1 (M2-M6) unblocked
 - **Issue:** [#3](https://github.com/vtmocanu/zeo-vpn-bar/issues/3)
 - **PRD:** [prds/3-openconnect-engine.md](../prds/3-openconnect-engine.md)
 - **Dependencies:** Foundation M2 profile, M3 credential, M4 helper transport, M5 leases, and M6 runtime interfaces; networking contract before pushed network metadata integration
