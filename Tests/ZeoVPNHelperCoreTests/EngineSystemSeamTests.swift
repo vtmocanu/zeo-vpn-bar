@@ -253,7 +253,7 @@ struct InterfaceSeamTests {
     @Test
     func theAddressTableSeesLoopback() {
         let table = POSIXInterfaceAddressTable()
-        #expect(table.assignedAddresses(excluding: nil).contains(IPAddressLiteral(rawValue: "127.0.0.1")!))
+        #expect(table.assignedAddresses(excluding: nil).contains(IPAddressLiteral(rawValue: "::1")!))
     }
 
     @Test
