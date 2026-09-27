@@ -3,8 +3,8 @@ import Foundation
 import Testing
 import VPNCore
 
-@Suite("Runner protocol: frozen constants and M1 stubs")
-struct RunnerProtocolStubTests {
+@Suite("Runner protocol: frozen constants, budget and frame grammar")
+struct RunnerProtocolContractTests {
     @Test
     func streamCapsArePinned() {
         #expect(RunnerStream.appToAuth.maximumFrameBytes == 32_768)
@@ -23,24 +23,6 @@ struct RunnerProtocolStubTests {
         #expect(EngineRunnerProtocolContract.identityDescriptor == 5)
         #expect(AuthFailureCode.allCases.count == 8)
         #expect(TunnelExitCode.allCases.count == 8)
-    }
-
-    @Test
-    func codecStubsThrow() throws {
-        let bytes: [UInt8] = [0x7B, 0x7D]
-        try bytes.withUnsafeBytes { frame in
-            #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.decodeAuthRequest(frame) }
-            #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.decodeAuthEvent(frame) }
-            #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.decodeTunnelCommand(frame) }
-            #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.decodeTunnelEvent(frame) }
-        }
-        let cancel = AuthRunnerRequest.cancel
-        #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.encode(cancel) }
-        let stop = TunnelRunnerCommand.stop
-        #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.encode(stop) }
-        let failed = AuthRunnerEvent.failed(.cancelled)
-        #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.encode(failed) }
-        #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.encode(TunnelRunnerEvent.tlsConnected) }
     }
 
     @Test

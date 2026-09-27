@@ -29,6 +29,7 @@ package enum SecretJSON {
         case base64URL(UnsafeRawBufferPointer)
         /// A secret written as SecretChunks.
         case chunks(UnsafeRawBufferPointer)
+        case array([Value])
         case object([(key: String, value: Value)])
     }
 
@@ -62,6 +63,13 @@ package enum SecretJSON {
             try sink.write(UInt8(ascii: "\""))
         case .chunks(let bytes):
             try SecretChunks.write(bytes, into: &sink)
+        case .array(let elements):
+            try sink.write(UInt8(ascii: "["))
+            for (offset, element) in elements.enumerated() {
+                if offset > 0 { try sink.write(UInt8(ascii: ",")) }
+                try write(element, into: &sink)
+            }
+            try sink.write(UInt8(ascii: "]"))
         case .object(let members):
             try sink.write(UInt8(ascii: "{"))
             let sorted = members.sorted { CanonicalJSONWriter.utf8LexicographicallyPrecedes($0.key, $1.key) }
@@ -82,6 +90,7 @@ package enum SecretJSON {
         switch value {
         case .json(let plain): CanonicalJSONWriter.data(from: plain).count
         case .raw, .base64URL, .chunks: 0
+        case .array(let elements): elements.reduce(0) { $0 + plainByteCount($1) }
         case .object(let members):
             members.reduce(0) { total, member in
                 total + CanonicalJSONWriter.data(from: .string(member.key)).count + plainByteCount(member.value)

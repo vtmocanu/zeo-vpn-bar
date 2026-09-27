@@ -3,7 +3,7 @@ import PrivilegedIPC
 import VPNCore
 
 /// How a secret path appeared in a frame.
-enum SecretPresence: Equatable, Sendable {
+package enum SecretPresence: Equatable, Sendable {
     case absent
     case string
     case array
