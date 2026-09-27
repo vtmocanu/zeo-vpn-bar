@@ -215,8 +215,6 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var hasUnreapedChild: Bool { lock.withLock { processID != nil && !reaped } }
 
-    var launchedProcessID: Int32? { lock.withLock { processID } }
-
     // MARK: Teardown
 
     /// Takes the resources teardown releases.

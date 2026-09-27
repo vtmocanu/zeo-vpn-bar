@@ -260,7 +260,8 @@ final class EngineSupervisor: @unchecked Sendable {
         }
     }
 
-    /// Whether any engine is still running or being torn down.
+    /// Whether any engine is still running or being torn down. Exists for
+    /// tests.
     var hasActiveEngines: Bool {
         lock.withLock { !recovering.isEmpty || engines.values.contains { !$0.isExited } }
     }
