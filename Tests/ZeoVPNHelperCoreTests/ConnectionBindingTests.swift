@@ -165,11 +165,8 @@ struct InvalidatedConnectionStartTests {
         closed.connectionInvalidated()
         let leaseB = try createLease(coordinator, profileB, operationID(2))
         let reply = closed.startEngine(try startRequest(leaseB, profile: profileB, attempt: attempt(2)), requestID: requestID(), protocolVersion: 2)
-        guard case .failure(let payload) = try WireEnvelopeCodec.decodeResponseFrame(reply).body else {
-            Issue.record("expected a refusal")
-            return
-        }
-        #expect(payload.code == .internalFailure)
+        // The engine checks come first and do not depend on the reply's
+        // encoding, which the codec seam may still stub.
         let status = leaseB.capabilityBytes.withUnsafeBytes {
             coordinator.engineSupervisor.status(profileID: profileB, leaseID: leaseB.leaseID, attemptID: attempt(2), capability: $0)
         }
@@ -179,5 +176,10 @@ struct InvalidatedConnectionStartTests {
         }
         try await Task.sleep(for: .milliseconds(200))
         #expect(harness.processes.launches.count == 1)
+        guard case .failure(let payload) = try WireEnvelopeCodec.decodeResponseFrame(reply).body else {
+            Issue.record("expected a refusal")
+            return
+        }
+        #expect(payload.code == .internalFailure)
     }
 }
