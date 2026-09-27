@@ -95,6 +95,12 @@ secret_containers=(
     # is listed to have its own fields checked instead of being trusted as an
     # opaque leaf.
     VPNRuntime:AttemptSecrets
+    # Internal, move-only: one request decode's secret paths, local to
+    # decodeRequest (PRD #3 M4).
+    PrivilegedIPCCodec:RequestSecrets
+    # Internal-to-package, move-only: decodes one SecretChunks array into a
+    # fixed-capacity builder (PRD #3 M4).
+    PrivilegedIPCCodec:SecretChunkAccumulator
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -123,6 +129,9 @@ permitted_types=(
     NSLock
     # The service existential in EngineLeaseHandle.
     HelperEngineService
+    # Payload-free enums recording how a secret path appeared or why its
+    # encoding was refused; neither carries secret bytes (PRD #3 M4).
+    SecretPresence SecretEncodingError
 )
 
 # Members exempt from the permitted-type check, each with its reason.
