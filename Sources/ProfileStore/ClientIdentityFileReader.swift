@@ -5,8 +5,8 @@ import VPNCore
 /// Reads a client identity file (an encrypted PKCS#12 copy) into move-only
 /// storage, for import and for the connect-time read.
 ///
-/// The open does not follow a symbolic link at the last component and does not
-/// wait on a FIFO; only a regular file is read. The size cap is charged on the
+/// The open does not follow a symbolic link at the file and does not wait on
+/// a FIFO; only a regular file is read. The size cap is charged on the
 /// bytes actually read, never on the size `fstat` reports: at most one byte
 /// past the cap is read before the file is refused. The bytes go straight into
 /// a fixed-capacity ``SecretBytesBuilder`` through one chunk buffer that is
@@ -14,8 +14,8 @@ import VPNCore
 enum ClientIdentityFileReader {
     private static let chunkBytes = 4_096
 
+    /// Reads a file named by path: an import source the user chose.
     static func read(at url: URL) throws -> SecretBytes {
-        let cap = ClientIdentityContract.maximumFileBytes
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else {
                 errno = EINVAL
@@ -23,12 +23,50 @@ enum ClientIdentityFileReader {
             }
             return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         }
+        return try read(openResult: fd, openError: errno)
+    }
+
+    /// Reads `name` inside `directory` without following a symbolic link at
+    /// either: the directory is opened `O_DIRECTORY | O_NOFOLLOW` and the file
+    /// is opened relative to it.
+    static func read(inDirectory directory: URL, name: String) throws -> SecretBytes {
+        let directoryFD = try openDirectory(directory, missing: ClientIdentityError.fileNotFound) {
+            ClientIdentityError.readFailed(code: $0)
+        }
+        defer { close(directoryFD) }
+        let fd = openat(directoryFD, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        return try read(openResult: fd, openError: errno)
+    }
+
+    /// Opens a directory without following a symbolic link at its path;
+    /// `missing` is thrown for ENOENT and `failure(errno)` for anything else,
+    /// including a symbolic link (reported as ENOTDIR on macOS 26).
+    static func openDirectory(
+        _ directory: URL,
+        missing: Error,
+        failure: (Int32) -> Error
+    ) throws -> Int32 {
+        let fd = directory.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else {
+                errno = EINVAL
+                return -1
+            }
+            return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        }
         if fd < 0 {
             let code = errno
-            switch code {
+            throw code == ENOENT ? missing : failure(code)
+        }
+        return fd
+    }
+
+    private static func read(openResult fd: Int32, openError: Int32) throws -> SecretBytes {
+        let cap = ClientIdentityContract.maximumFileBytes
+        if fd < 0 {
+            switch openError {
             case ENOENT: throw ClientIdentityError.fileNotFound
             case ELOOP: throw ClientIdentityError.notRegularFile
-            default: throw ClientIdentityError.readFailed(code: code)
+            default: throw ClientIdentityError.readFailed(code: openError)
             }
         }
         defer { close(fd) }

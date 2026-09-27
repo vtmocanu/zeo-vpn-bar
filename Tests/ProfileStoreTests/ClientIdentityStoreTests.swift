@@ -250,6 +250,59 @@ struct ClientIdentityImportTests {
     }
 }
 
+/// A validator that blocks until released, to hold one validation open.
+private final class BlockingValidator: ClientIdentityValidating, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var entered = false
+    private var released = false
+    let isAvailable = true
+
+    var hasEntered: Bool { condition.withLock { entered } }
+
+    func release() {
+        condition.withLock {
+            released = true
+            condition.broadcast()
+        }
+    }
+
+    func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+        condition.withLock {
+            entered = true
+            let deadline = Date().addingTimeInterval(30)
+            while !released, condition.wait(until: deadline) {}
+        }
+    }
+}
+
+@Suite("ProfileStore: client identity validation runs off the store actor")
+struct ClientIdentityValidationIsolationTests {
+    @Test(.timeLimit(.minutes(1)))
+    func otherStoreCallsCompleteWhileAValidationIsHeld() async throws {
+        let base = Fixtures.makeBase()
+        let files = StoreFiles(base: base)
+        let validator = BlockingValidator()
+        let store = try await loadedStore(files, validator: validator)
+        try await store.upsert(Fixtures.profile(id: Fixtures.idA, name: "Profile A"))
+        let source = try writeSource(Data([1, 2, 3]), in: base)
+
+        let importing = Task {
+            try await store.importClientIdentity(from: source, passphrase: fixturePassphrase())
+        }
+        while !validator.hasEntered {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The validation is held; the actor still serves reads and writes.
+        #expect(try await store.profiles().map(\.id.rawValue) == [Fixtures.idA])
+        try await store.upsert(Fixtures.profile(id: Fixtures.idB, name: "Profile B"))
+        #expect(identityFiles(files).isEmpty)
+
+        validator.release()
+        let identity = try await importing.value
+        #expect(identityFiles(files) == [identity.rawValue])
+    }
+}
+
 @Suite("ProfileStore: client identity removal and the unreferenced sweep")
 struct ClientIdentityRemovalTests {
     @Test
@@ -274,6 +327,57 @@ struct ClientIdentityRemovalTests {
         try await store.removeClientIdentity(identity)
         try await store.removeClientIdentity(identity)
         #expect(identityFiles(files).isEmpty)
+    }
+
+    @Test
+    func editingAnotherProfileToTakeTheIdentityIsRefused() async throws {
+        let base = Fixtures.makeBase()
+        let files = StoreFiles(base: base)
+        let store = try await loadedStore(files, validator: CountingValidator())
+        let identity = try await store.importClientIdentity(
+            from: writeSource(Data([1]), in: base),
+            passphrase: fixturePassphrase()
+        )
+        let holder = try profile(id: Fixtures.idA, name: "Profile A", identity: identity)
+        let other = try profile(id: Fixtures.idB, name: "Profile B", identity: nil)
+        try await store.upsert(holder)
+        try await store.upsert(other)
+        let before = try files.readProfiles()
+
+        let taking = try profile(id: Fixtures.idB, name: "Profile B", identity: identity)
+        await #expect(throws: ClientIdentityError.identityInUse) { try await store.upsert(taking) }
+        #expect(try files.readProfiles() == before)
+        #expect(try await store.profiles() == [holder, other])
+        #expect(try Data(contentsOf: files.paths.identityFile(identity)) == Data([1]))
+    }
+
+    @Test
+    func readAndRemoveDoNotFollowASymlinkedIdentitiesDirectory() async throws {
+        let base = Fixtures.makeBase()
+        let files = StoreFiles(base: base)
+        let elsewhere = base.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let identity = ClientIdentityID()
+        let outside = elsewhere.appendingPathComponent(identity.rawValue)
+        try Data([1]).write(to: outside)
+        try FileManager.default.createDirectory(at: files.paths.storeDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: files.paths.identitiesDirectory, withDestinationURL: elsewhere)
+
+        let store = try await loadedStore(files)
+        // `O_DIRECTORY | O_NOFOLLOW` on a symbolic link fails with ENOTDIR here.
+        await #expect(throws: ClientIdentityError.readFailed(code: ENOTDIR)) {
+            _ = try await store.readClientIdentity(identity)
+        }
+        await #expect(throws: ProfileStoreError.ioFailure(code: ENOTDIR)) {
+            try await store.removeClientIdentity(identity)
+        }
+        #expect(try Data(contentsOf: outside) == Data([1]))
+    }
+
+    @Test
+    func removalWithNoIdentitiesDirectorySucceeds() async throws {
+        let store = try await loadedStore(StoreFiles(base: Fixtures.makeBase()))
+        try await store.removeClientIdentity(ClientIdentityID())
     }
 
     @Test

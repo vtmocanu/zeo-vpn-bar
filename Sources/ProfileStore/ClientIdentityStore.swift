@@ -41,7 +41,14 @@ extension ProfileStore {
     /// with `fchmod`, and fsynced with its directory. No decrypted material is
     /// written. The identity counts as referenced for the unreferenced-identity
     /// sweep until a profile referencing it is saved or it is removed.
-    public func importClientIdentity(from source: URL, passphrase: borrowing SecretBytes) throws -> ClientIdentityID {
+    ///
+    /// Validation runs off the actor, so other store calls are served while
+    /// it runs; the store's state is checked again before the copy is
+    /// written.
+    public func importClientIdentity(
+        from source: URL,
+        passphrase: borrowing SecretBytes
+    ) async throws -> ClientIdentityID {
         try requireLoaded()
         try requireReady()
         guard identityValidator.isAvailable else { throw ClientIdentityError.importRequiresMacOS15 }
@@ -49,12 +56,15 @@ extension ProfileStore {
             throw ClientIdentityError.passphraseTooLong
         }
         let contents = try ClientIdentityFileReader.read(at: source)
-        try identityValidator.validate(contents, passphrase: passphrase)
+        try await Self.validate(contents, passphrase: passphrase, with: identityValidator)
+        try requireLoaded()
+        try requireReady()
 
         let identity = ClientIdentityID()
         let target = paths.identityFile(identity)
         try POSIXFile.ensureDirectory(paths.storeDirectory)
         try POSIXFile.ensureDirectory(paths.identitiesDirectory)
+        try POSIXFile.fsyncDirectory(paths.storeDirectory)
         try contents.withUnsafeBytes { bytes in
             try POSIXFile.writeNewFile(bytes: bytes, to: target)
         }
@@ -68,37 +78,53 @@ extension ProfileStore {
         return identity
     }
 
+    /// Runs validation on the generic executor rather than the actor.
+    @concurrent
+    private static func validate(
+        _ contents: borrowing SecretBytes,
+        passphrase: borrowing SecretBytes,
+        with validator: any ClientIdentityValidating
+    ) async throws {
+        try validator.validate(contents, passphrase: passphrase)
+    }
+
     /// Reads an imported identity for a connection attempt, with the same
-    /// rules as import: no symbolic link, a regular file, at most
-    /// ``ClientIdentityContract/maximumFileBytes`` bytes counted as read.
+    /// rules as import: no symbolic link at the file or at `identities/`, a
+    /// regular file, at most ``ClientIdentityContract/maximumFileBytes`` bytes
+    /// counted as read.
     public func readClientIdentity(_ identity: ClientIdentityID) throws -> SecretBytes {
         try requireLoaded()
-        return try ClientIdentityFileReader.read(at: paths.identityFile(identity))
+        return try ClientIdentityFileReader.read(inDirectory: paths.identitiesDirectory, name: identity.rawValue)
     }
 
     /// Removes an imported identity's file: the `removeClientIdentity`
     /// cleanup step, and discarding an import that will not be saved.
     ///
     /// Refused with `identityInUse` while a profile that is not pending
-    /// deletion references it. A file already gone counts as removed.
+    /// deletion references it. The file is unlinked relative to `identities/`
+    /// opened without following a symbolic link. A file or directory already
+    /// gone counts as removed.
     public func removeClientIdentity(_ identity: ClientIdentityID) throws {
         try requireLoaded()
         try requireReady()
         if let holder = catalog.profile(referencing: identity), !manifest.isTombstoned(holder.id) {
             throw ClientIdentityError.identityInUse
         }
-        let target = paths.identityFile(identity)
-        let failure = target.withUnsafeFileSystemRepresentation { path -> Int32? in
-            guard let path else { return EINVAL }
-            return unlink(path) == 0 ? nil : errno
+        let directory: Int32
+        do {
+            directory = try ClientIdentityFileReader.openDirectory(
+                paths.identitiesDirectory,
+                missing: DirectoryMissing()
+            ) { ProfileStoreError.ioFailure(code: $0) }
+        } catch is DirectoryMissing {
+            unsavedImports.remove(identity)
+            return
         }
-        switch failure {
-        case nil:
-            try POSIXFile.fsyncDirectory(paths.identitiesDirectory)
-        case ENOENT?:
-            break
-        case let code?:
-            throw ProfileStoreError.ioFailure(code: code)
+        defer { close(directory) }
+        if unlinkat(directory, identity.rawValue, 0) == 0 {
+            guard fsync(directory) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
+        } else if errno != ENOENT {
+            throw ProfileStoreError.ioFailure(code: errno)
         }
         unsavedImports.remove(identity)
     }
@@ -176,3 +202,5 @@ extension ProfileStore {
         return removed
     }
 }
+
+private struct DirectoryMissing: Error {}
