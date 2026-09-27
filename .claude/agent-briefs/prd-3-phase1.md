@@ -262,3 +262,15 @@ Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6
 5. The probe checks every signal's disposition (1..NSIG except KILL and STOP), not only SIGPIPE.
 6. Close descriptors up to the hard `RLIMIT_NOFILE` (or enumerate open descriptors), and bound the probe the same way (tester measured an fd above a lowered soft limit surviving).
 7. Unrelated flakes to report, not fix: `CleanupAcceptanceTests.swift:59` (timeout) and `ConcurrencyTests.swift:210` (7.08 s vs 4 s) under load.
+
+### A9 — 2026-09-27 13:30 EEST: M6 delta round (`0ec424d`)
+
+auditor-m6 and reviewer-m6 at `0ec424d`: nothing Blocking; the A5 HIGH is closed for every visible count (50M-MAC file refused in 0.004 s, was 98 s); reviewer N2-N6 closed, each fix pinned by a test that reds when the fix is undone. Details in `prd-3-phase1-reviews.md`.
+
+**M6 worklist, continued** (lead rulings):
+10. **PBMAC1 (reviewer D1, promoted: a demonstrated false claim naming a mechanism):** allow-list the MacData digest algorithm (SHA-1 and the SHA-2 family); anything else, PBMAC1 included, is `unsupportedProtection`. Add a PBMAC1 fixture test. The walker's type doc must then be true as written.
+11. **Total work (auditor delta 1 = reviewer D2):** besides the per-count cap, refuse a file with more than 4 password-protected items (shrouded key bags plus EncryptedData contents, counted across nesting) as `unsupportedProtection`; a normal export has one of each. Test at 4 and 5.
+12. The post-await `requireLoaded`/`requireReady` re-check: add a test only if it is cheap (a validation held while `load()` enters recovery); otherwise leave it, it is defensive.
+13. Doc nit (reviewer D3): `maximumElementDepth` bounds indefinite-length and constructed-OCTET-STRING nesting, not all structure.
+**Residual, accepted deliberately (auditor delta 2):** the count of a key bag inside encrypted content needs only the passphrase, which an attacker supplies with the file; one import can stall off the actor. Already in the PRD residuals; joins the out-of-process follow-up.
+tester-m6's delta report, when it lands, may add items.
