@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `5c5b005` (M1 complete; code at `da8a25e`; `origin/main` @ `c1b1d4d`). Branch unpushed.
 - **Integration branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Only the lead writes there during the design wave. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. The M1 brief `.claude/agent-briefs/prd-3-m1.md` (amendment A1, as revised by A2-A7) is the frozen contract spec every unit codes against. This brief is the Phase 1 run's spec layer: scope, seams, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** design wave (read-only). No implementation worktree exists yet.
+- **Status:** design frozen (A1). Seam commit S in progress on the integration branch (coder-seam is the only writer there). No unit worktree exists yet.
 
 ## Roster
 
@@ -13,7 +13,8 @@
 - reviewer-p1: reported (design wave) at `5c5b005` — B1 flood-test sentence false (budget 32/s burst 64); B2 no codec API for engine status/stop payloads and results; B3 move-only gate script unowned; B4 M4 decode reddens two M5-owned router tests; B5 making `decodeRequestFrame` internal needs IntegrationTests edits; B6 invalidMetadata vs structural metadata rules; N1-N9
 - auditor-p1: reported (design wave) at `d4ccf80` — B1 staged runner not executable after the drop (0700 root dir); N1-N14; connection-bound teardown proven in no lane; macOS 14 PKCS#12 validation needs a user decision (N12)
 - fact-checker-p1: reported (design wave) at `d4ccf80` — F1 runner cannot open root 0600 `client.p12` via `/dev/fd/N` (permission re-checked; offset shared); F2 OpenConnect configure needs pkg-config and a `--with-vpnc-script` placeholder; F3 gmp x86_64 needs `--with-pic`, and asm fails 3 self-tests under Rosetta (`--disable-assembly` passes); F4 getpwuid wording refuted; pins, SHA-256s and licence gaps recorded
-- coder-m2 / coder-m4 / coder-m5 / coder-m6: not spawned (after design freeze)
+- coder-seam: pending — seam commit S (A1), on the integration branch
+- coder-m2 / coder-m4 / coder-m5 / coder-m6: not spawned (after S lands)
 - tester: pending — dispatched per unit after that unit's first commit
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -103,4 +104,68 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run th
 
 ## Amendments
 
-(none yet)
+### A1 — 2026-09-27 11:15 EEST: design-wave decisions (lead + user); DESIGN FROZEN
+
+Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R = reviewer-p1, A = architect-p1, F = fact-checker-p1). The PRD is amended in the same commit (decision-log rows dated 2026-09-27 and the body sections they name). Where this amendment and the M1 brief conflict, this amendment wins.
+
+**User decisions (2026-09-27, each the recommended option):**
+
+- **D1 macOS 14 certificate import:** client-certificate import requires macOS 15. M6 validates with `SecPKCS12Import` plus `kSecImportToMemoryOnly` behind `if #available(macOS 15, *)`; on macOS 14 import is refused with its own `ClientIdentityError` case and no Security call is made. The app's deployment target stays macOS 14. (U N12, F 17)
+- **D2 `client.p12`:** the helper `fchown`s the file to the engine's UID and GID, mode 0400, inside the root-only 0700 lease directory; the runner reaches it only through the inherited descriptor. (F 1)
+- **D3 removal with a live engine:** lease removal, recovery and unregister start the stop and answer a retryable failure while the engine is stopping; nothing waits under the coordinator or router lock. M5 picks the retryable code from the existing error set (no new `PrivilegedIPCErrorCode`, per the M1 freeze) and states it in its report. (U N2)
+- **D4 seam commit first:** before the worktrees are cut, one coder (`coder-seam`) lands the seam commit S below on the integration branch; the four units start from its tip.
+
+**S — the seam commit (coder-seam, on `feature/prd-3-openconnect-engine`; the only writer there until it reports):**
+
+1. Codec seam stubs in `Sources/PrivilegedIPCCodec/` (A B1 = R B2), following the module's existing naming and error types (confirm the exact names at the tip and report any rename):
+   - `RequestPayloadDecoders.decodeEngineStatus(_ payload: JSONValue) throws -> EngineStatusRequest` and `decodeEngineStop(_:) throws -> EngineStopRequest`;
+   - `PayloadEncoders.engineStartResultPayload(_: EngineStartResult) -> JSONValue`, `engineStatusResultPayload(_: EngineStatusResult) -> JSONValue`, `engineStopResultPayload(_: EngineStopResult) -> JSONValue`;
+   - `ResultPayloadDecoders.decodeEngineStart(_:)`, `decodeEngineStatus(_:)`, `decodeEngineStop(_:) throws -> …Result`.
+   - Decoder stubs throw the codec's internal-failure semantic error; encoder stubs return `.null`, which the router's result check rejects (fail closed). One test per stub pins the fail-closed behaviour; M4 flips those tests.
+2. The ad hoc marker (A B2): freeze its literal value (`ZEOVPN-ADHOC-RUNNER-VERIFIER-v1`) in `Sources/RunnerTrust/`, compiled only under `ZEOVPN_ADHOC_RUNNER`, retained so dead stripping and `strip` cannot remove it once `RunnerIdentityRegistry.install` is linked (reference it from `install`, or an equivalent retention the coder proves). Proof: in a throwaway detached worktree only, add an `install` call to both `main.swift` files, run `task app:build`, and show `strings -a` finds the marker in both slices of the app and helper executables; then show it is absent from a `swift build -c release` RunnerTrust object. Nothing from that probe is committed.
+3. No other change. The gate: `task build`, `task test`, `task check:move-only-secrets`, `task build:release`, then one full `task gate` with the gate token.
+
+**Merge order:** S, then the four units. M4 merges before M5 (R B4 = A N1): M5 rebases onto the integration branch with M4 and then flips `EngineOperationRoutingTests.swift:81,96` itself. M2 and M6 merge whenever ready. After M2 merges, the lead warms the shared stack cache before asking anyone to rebase.
+
+**Authorized edits outside owned lists:**
+
+- `Scripts/check-noncopyable-secrets.sh`: M4, M5 and M6 may append to `secret_types`, `secret_containers`, `permitted_types` and `computed_members` only, one reason line per entry (R B3 = A B4). The lead resolves adjacent-line conflicts at merge. M5 keeps `EngineStartRequest?` in a small dedicated container (request plus lock) so its engine record needs no `permitted_types` change.
+- M2 owns: `devbox.json` and `devbox.lock` (add `pkg-config`), `.gitignore` (the stack cache symlink), `Scripts/test-bundle-verifier.sh`, `Scripts/build-unsigned-app.sh`, `Scripts/verify-integration-build-settings.sh`, `Scripts/validate-signing-configuration.sh`, `Scripts/verify-signed-artifacts.sh` and `Scripts/test-signed-artifact-verifier.sh` (runner in signed artifacts and signing order, A N8), new `Scripts/generate-runner-identity.sh`, and the setup and gate text of `CONTRIBUTING.md` (A N9, R N2).
+- M4 makes `decodeRequestFrame` `package`, not internal (A N2), so `Tests/IntegrationTests` keeps compiling unedited (resolves R B5).
+
+**Corrections to the M1 brief and this brief:**
+
+- The flood test (M1 brief A4 item 4) is "65 frames with no clock advance (injected clock) end the engine or attempt with `engineCrashed`"; frames spread over one second do not trip the frozen budget (R B1, measured: 96 evenly spaced frames are the fewest that trip).
+- "A single dependency, M1" is false for M5: M5 consumes the S seam that M4 implements.
+- Structurally invalid metadata in a runner frame ends the engine with `engineCrashed`; `invalidMetadata` comes from M5's cross-engine checks and a runner-reported exit (R B6; PRD reworded).
+
+**Per-unit rulings** (each item lands unless the owner shows it wrong; cite the item in the commit):
+
+- **M2** (A §3-§5 P2/P3/P1, F 2-11, R N1/N9):
+  - Pins, URLs and SHA-256 exactly as in F's table (nettle 3.10.2, not 4.0), in one `ThirdParty/` pin file the script reads; licence inventory adds F 7's components.
+  - `Scripts/build-openconnect.sh`: signature-verified tarballs are not re-verified at build time; the script checks SHA-256 only. `PKG_CONFIG_LIBDIR` isolation (first probe: the devbox `pkg-config` wrapper honours it); F 5's extra configure flags; `--with-vpnc-script=` placeholder; build only `libopenconnect.la`; x86_64 gmp `--with-pic --disable-assembly`; arm64 with assembly; `-ffile-prefix-map` so no build prefix survives; re-check the dependency set against GnuTLS's `configure --help`; link and run a C self-test (`openconnect_get_version`, `openconnect_vpninfo_new`) per architecture with exactly the `Package.swift` flags.
+  - Cache: shared per-user cache keyed by script, pin file, `xcodebuild -version`, SDK and deployment target, built to a temporary name and renamed atomically, reached through a gitignored repo-local symlink; the `Package.swift` linker settings compute the path from `Context.packageDirectory`. New `task deps:openconnect`, called first by `test`, `test:tsan`, `build:live-xpc` and `app:build`.
+  - Signing: native Xcode ad hoc signing on the runner target in Development (`CODE_SIGN_IDENTITY=-`, hardened runtime, no entitlements) with `build-unsigned-app.sh` no longer overriding it for the runner; if that proves impossible, the `codesign -f -s - -o runtime` script phase, with the reason in the commit. Integration signs with the build identity.
+  - Constants: `Scripts/generate-runner-identity.sh` in a Run Script phase on the app and helper targets, output `$(DERIVED_FILE_DIR)/GeneratedRunnerIdentity.swift`, never committed, shape as in A §3; `main.swift` installs only `if let` (no `try!`, U P2.4); first probe: Xcode compiles a script-phase `.swift` output.
+  - Bundle check: runner path, both slices, no entitlements, adhoc+runtime flags in Development, CDHashes present in both app and helper executables, the S marker present in Development, no build-prefix path; each with a planted control in `test-bundle-verifier.sh`. Marker absence in Release is checked after `build:release` on the RunnerTrust release objects (A N7 option a). Signing order goes into the signed-artifact verifier (blocked lane).
+  - CI: an `openconnect-stack` job (pinned `actions/cache`), with `needs:` from the four jobs that link the stack.
+- **M4** (R N3-N6, A §5): implement the S stubs; flip `RequestDecodeStubTests` and `RunnerProtocolStubTests`, and rename `engineStartIsAlwaysRefused`; golden fixtures per R N4; every String/growable-buffer site in R N5 is avoided on secret paths (in-place parse, keys matched after unescaping, wrong-typed secret values skipped without materialising a String, streaming base64url into the builder, prefix and body written separately); bound the builder capacity before calling it; the client's single `Data` copy is wiped after send, and a test with a transport double that retains the `Data` asserts the base address is unchanged across the wipe (R N6).
+- **M5** (U B1, P2, P4, N1-N9; A N4-N6; F 12-16):
+  - Staging directory per PRD "Tunnel launch" as amended, plus a non-root test walking every component and the file for root ownership, no group/other write and other-execute.
+  - RunnerTrust: requirement builder and flags/entitlements check compiled in both configurations and unit-tested in debug; only path selection under `#if`; static check adds `kSecCSCheckAllArchitectures`; tests use `RunnerVerifier(identity:)` and clang-built universal ad hoc children (A §3 recipe), asserting the exact statuses A 0 / B -67050 / C,D -67034 / deleted executable → `processUnavailable`; swap only by `rename(2)`; the verifier is resolved lazily per engine.
+  - Launch shim: `#error` if `_DARWIN_C_SOURCE` or `_DARWIN_UNLIMITED_GETGROUPS` is defined; `_exit` on failure; reset the signal mask and dispositions; `chdir("/")`; `RLIMIT_FSIZE` 0; no `setsid` (runners stay in the helper's process group); descriptor moves as a separate C function tested in a forked child, including a source already at its target number; no "skip drop" flag in the shipped entry point.
+  - Sweep: the sweeper refuses in C any UID or GID outside 34000...34127 and checks `getuid() == geteuid() == target` just before `kill(-1, SIGKILL)`; no test ever runs a real `kill(-1)`; survivors checked with both `PROC_UID_ONLY` and `PROC_RUID_ONLY`; a UID stays reserved until the sweep confirms zero processes and the record is cleared; zero processes under the UID is an allocation precondition; the root-context fallback kill re-reads UID and start time just before the kill.
+  - Journal v2 validation checks ranges and uniqueness; `LeaseJournalRecoveryTests` uses v3 as the future version.
+  - Connection binding lives in always-compiled code, per router instance, registered before `starting` is returned, with an in-process CI test over a real `NSXPCListener.anonymous()` connection; `HelperServiceFactory` stays source-compatible (defaulted parameters only).
+  - Removal per D3; `client.p12` per D2 and unlinked before the lease directory is removed; the staging directory is not inside `leases/`.
+  - Fixtures: cross-lease stop answers `notFound` with the other lease's engine still running; two leases with the same attempt ID both succeed.
+  - The flood test uses the corrected wording above.
+- **M6** (U N10, N11, N13, N14; R N7; A N3; D1):
+  - No new `ProfileStoreError` case; new `ClientIdentityError`.
+  - One bounded reader (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, `fstat` regular file, reads at most 30,721 bytes counted on bytes read, refuses above 30,720) that fills a `SecretBytesBuilder`, exposed for M7's connect-time read; `POSIXFile.read` is not reused for identities.
+  - The passphrase arrives as a non-stored `borrowing SecretBytes`; ProfileStore does not depend on CredentialStore.
+  - Orphan sweep only after `requireLoaded`, `requireReady` and `requireManifestReady`; deletes only canonical `ClientIdentityID` regular files (`lstat`), never recurses; an imported identity not yet referenced survives; ENOENT is success.
+  - Manifest v3: `identityID` accepted only in v3, parsed through `ClientIdentityID`; a v1 or v2 file carrying the step decodes as `manifestCorrupt`; `"../x"` is refused; the store refuses the step before v3 on its own test.
+  - Modes 0700/0600 via `fchmod` after an `O_EXCL` create; the removal API re-checks that no live profile references the file; the upsert `writeVerificationFailed` fix.
+
+**Status: DESIGN FROZEN at the commit that adds A1.** After this, a design change is a new amendment and a new wave, not a message.
