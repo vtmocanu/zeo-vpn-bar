@@ -252,3 +252,10 @@ Non-blocking:
 - Residuals judged acceptable: a stop between the new check and the send (the attempt's own secrets to its own verified, dropped runner, then stopped and swept); PID reuse between re-read and `kill(2)` (no pidfd on macOS; fallback runs only after the sweeper fails).
 - `kern.maxfilesperproc` = 122880, so each launch closes up to ~123k descriptor numbers (not timed; inferred milliseconds).
 - Proposed patch (2 files, +29/-18): lead's scratchpad `tester-m5-proposed-80184d4.patch`.
+
+## auditor-m4 — M4 delta at `5f45dbb`
+
+- N1 CLOSED (measured, SIGPIPE at default, no option preset): peer closed before first write → `ioFailure(22)` (EINVAL), survived; open then closed → `ioFailure(32)` (EPIPE), no signal; a pipe → `ioFailure(38)` (ENOTSOCK) before writing; option set only when unset; doc errno list matches.
+- N2 CLOSED for String (re-planted: gate red "RunnerSecrets.auditorShadowText stores String").
+- **N3 (Low-Medium, measured; predates M4):** the gate lets any listed container store `[UInt8]`: with only `[UInt8]` fields planted in `RunnerChunkSlot` and in `RequestSecrets`, the gate passed (EXIT 0). Rule B checks type names separately and `Array` and `UInt8` are both permitted. The PRD's "no String, Data or byte-array field" is false for byte arrays. Fix: forbid Array of UInt8/Int8/CChar inside roots and listed containers, with a planted control.
+- Read, no issue: byte-based duplicate keys plus the canonical-equivalence tree check; notNegotiated before the version gate; new RequestSecrets/RunnerChunkSlot docs accurate. Suites 189 / 19 pass.

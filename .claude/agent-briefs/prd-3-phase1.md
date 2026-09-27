@@ -380,3 +380,7 @@ reviewer-m6: D1 and D2 closed; every legitimate single-identity export tried pas
 ### A21 — 2026-09-27 16:15 EEST: M5 tester at `80184d4`
 
 tester-m5: nothing Blocking; all earlier kills hold; A12/A14/A18 fixes pinned. **M5 worklist, continued:** 20. adopt the tester's `80184d4` patch (path in the lead's dispatch): the live-invalidation tail kills R3 (engine.start registered under a fresh token), and moving the lowest-free-descriptor test into an exit test restores the C6 kill, which a parallel neighbour made inert. **Residuals accepted:** a stop between the pre-send check and the send; PID reuse between the fallback's re-read and `kill(2)`. Both go into the M5 report's residual list.
+
+### A22 — 2026-09-27 16:55 EEST: M4 delta audit
+
+auditor-m4 at `5f45dbb`: N1 (SIGPIPE) closed; N2 closed for `String`. **M4 worklist, last item (authorized script edit, as A16 item 20):** 23. `Scripts/check-noncopyable-secrets.sh` forbids an Array whose element is `UInt8`, `Int8` or `CChar` as a stored field of any root or listed container (a scalar `UInt8` stays allowed), with a planted control; today a `[UInt8]` field passes in `RequestSecrets` and `RunnerChunkSlot` (measured). Land it after the running gate finishes; it is a script-only change, so re-run `task check:move-only-secrets` (and its controls) on the new tip instead of a second full gate.
