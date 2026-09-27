@@ -317,6 +317,8 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - format: none (gap)
 - lint: none (gap)
 - typecheck: `task build`
+- release build: `task build:release` (`swift build -c release`; type-checks the signed-path code; CI job `swiftpm-release`)
+- toolchain record: `task toolchain:version` (CI logs `swift --version` and `xcodebuild -version` in every macOS job; CI is pinned to `macos-26` with Xcode 26.5; the package floor is `swift-tools-version: 6.3`)
 - test: `task test` (Swift Testing)
 - thread sanitizer: `task test:tsan` (red with a ThreadSanitizer report = real race: fix it, never retry; red without one = the known 5 s wait-budget flake)
 - live-lane compile: `task build:live-xpc` (type check only, never run)

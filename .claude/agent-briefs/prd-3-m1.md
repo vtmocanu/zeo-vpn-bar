@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `c86fd19` (`origin/main` @ `c1b1d4d` plus one agent-sync commit). Branch unpushed.
 - **Branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. This brief is the run's spec layer: scope, design, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** DESIGN FROZEN (A1 as amended by A2-A4). Implementation: coder-m1.
+- **Status:** M1 COMPLETE on the branch at the commit that adds the A7 close-out (code at `da8a25e`; full `task gate` EXIT=0 there). Not pushed.
 
 ## Roster
 
@@ -13,7 +13,7 @@
 - auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9; A1 audit at `b9ac172` (X1-X7); A2 verification at `42d6e3f` (V1, V2); A3 verification at `2e8f051` (W1, W2 → A4)
 - fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only; A1 check at `b9ac172` (D1-D3, 6.0.3 probe); A2 Swift-floor check at `42d6e3f` (CONFIRMED)
 - Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
-- coder-m1: reported at `fa094b6` (8 commits; 14 gate targets EXIT=0 individually at `13424f7`, no single full pass yet); A5 dispatched
+- coder-m1: reported at `fa094b6` (8 commits; 14 gate targets EXIT=0 individually at `13424f7`, no single full pass yet); A5 at `9836a68`, A6 at `da8a25e`; final full `task gate` EXIT=0 at `da8a25e` (read by the lead from `.logs/gate-final-a6.log`)
 - tester-m1: reported at `85ea902` (every stub fails closed; grammars match spec except numeric hosts; committed suite at 85ea902 caught 0/48 mutants, predates the test commits); re-run at `fa094b6`: 9 of 48 mutants survive (4 equivalent, 5 → A6 item 3)
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -1240,3 +1240,11 @@ State: one uninterrupted `task gate` PASSED at `ad25b1a` (`.logs/gate-ad25b1a.lo
 - U: add `SMJobBless`, `SMLoginItemSetEnabled` to the launch list and `objc_lookUpClass`, `objc_getRequiredClass`, `NSProtocolFromString`, `CFBundleGetFunctionPointerForName`, `CFBundleGetFunctionPointersForNames` to the reflective ban, each with a planted control; confirm the tree and `openconnect.h` stay clean.
 
 Finish: one uninterrupted `task gate` at the final SHA (log + exit code in the same command), then report.
+
+### A7 — 2026-09-27 09:55 EEST: close-out (lead)
+
+- Final state: code at `da8a25e`. One uninterrupted `task gate` EXIT=0 there (15 targets, 693 tests, TSan clean, move-only gate with 6 containers, bundle verified); `task check:private-content` EXIT=0 at `9836a68` and re-run by the lead at the close-out commit.
+- Final checks at `da8a25e`: U — nothing blocking in scope (forkpty caught in C and Swift; alias chains beyond 32 fail loudly; 93 planted controls fire; tree and `openconnect.h` clean). R — nothing blocking (all five A6 mutants red at named lines; corrected prose re-derived true).
+- Lead edits at close-out: `docs/configuration.md:13` wording (R NB1: the `0x` rule is broader than what the resolver reads); `.claude/agent-team.md` Quality gates gain `build:release` and `toolchain:version`.
+- Note for M6 (R, measured): under the `manifest-encodes-identity` mutant only the codec assertion (`ClientIdentityStepTests.swift:22`) goes red; the same test's store assertions still pass because a mutant manifest fails elsewhere on write. When M6 lands manifest v3, pin "the store refuses the step" on its own.
+- Crossings: `crossed: coder-m1 — pre-warning of a lead brief edit — recovered by standalone confirm` (2026-09-26). The coder also stalled three times waiting on its own background gate runs; each time the lead read `.logs/` and nudged with the evidence.
