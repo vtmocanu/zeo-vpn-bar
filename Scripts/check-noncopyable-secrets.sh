@@ -20,12 +20,14 @@
 #    - a container is any other type with a stored property or enum payload
 #      that names a root among ANY of its type identifiers (so a generic
 #      `Holder<SecretBytes>` or a typealias of a root counts);
-#    - Rule A: every container is listed in secret_containers and every listed
-#      container is still one;
+#    - Rule A: every container is listed in secret_containers, and every
+#      listed container still stores a root or, transitively, another listed
+#      container (so a type that holds secrets only through a listed container
+#      can be listed and checked);
 #    - Rule B: every stored property and enum payload of a root or listed
 #      container names only permitted types;
-#    - owners (types that store a container but no root) are neither listed
-#      nor checked, so the rule terminates.
+#    - owners (types that store a container but no root) need not be listed;
+#      an unlisted owner is not checked, so the rule terminates.
 #    Every instance property counts as stored except the computed members
 #    listed below, each with a reason; a listed member that no longer exists
 #    fails the check.
@@ -82,8 +84,8 @@ secret_types=(
     EngineRunnerProtocol:TunnelRunnerCommand
 )
 
-# Copyable types that store a root: they get the stored-field check but no
-# must-not-compile fixtures.
+# Types, Copyable or move-only, that store a root or a listed container: they
+# get the stored-field check but no must-not-compile fixtures.
 secret_containers=(
     CredentialStore:StagedCandidate
     VPNRuntime:SecretCell
@@ -104,6 +106,12 @@ secret_containers=(
     # Internal, move-only: every answers[*].text of one runner frame in one
     # shared builder (PRD #3 M4).
     EngineRunnerProtocol:RunnerAnswerTexts
+    # Internal, move-only, listed through the transitive rule: they hold the
+    # runner secrets only through the listed SecretChunkAccumulator and
+    # RunnerAnswerTexts, and are checked so no String or byte-array field
+    # joins them (PRD #3 M4, auditor N2).
+    EngineRunnerProtocol:RunnerChunkSlot
+    EngineRunnerProtocol:RunnerSecrets
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -417,9 +425,15 @@ def has($x): any(.[]; . == $x);
    | map(select(.ids as $i | any($roots[]; . as $r | $i | has($r))) | .owner)
    | unique
    | map(select(. as $o | $roots | has($o) | not))) as $found
+# Listed containers that store a root, then, to a fixed point, those that
+# store another valid listed container.
+| def storesAny($types): . as $owner | $stored | any(.[]; .owner == $owner and any(.ids[]; . as $i | $types | has($i)));
+  ($containers | map(select(storesAny($roots)))) as $direct
+| (reduce range(0; 32) as $_ ($direct; . as $valid | ($valid + ($containers | map(select(storesAny($valid))))) | unique))
+  as $valid
 | ($roots + $containers + $permitted) as $allowed
 | ($found[] | select(. as $f | $containers | has($f) | not) | "unlisted container: \(.)"),
-  ($containers[] | select(. as $c | ($marked | has($c) | not) and ($found | has($c) | not))
+  ($containers[] | select(. as $c | ($marked | has($c) | not) and ($valid | has($c) | not))
    | "listed container stores no root: \(.)"),
   ($stored[]
    | select(.owner as $o | ($roots | has($o)) or ($containers | has($o)))
@@ -571,6 +585,13 @@ final class ProbeOwner {
     var name: String = ""
     var task: Task<Void, Never>? = nil
 }
+
+// A listed owner: listed through the transitive rule, so its String field
+// must be reported, and it must not be reported as storing no root.
+final class ProbeListedOwner {
+    var box: ProbeListedContainer = ProbeListedContainer()
+    var name: String = ""
+}
 SWIFT
 xcrun swiftc -emit-module -parse-as-library -module-name ZeoProbeSecrets -target "$target" -I "$modules" \
     -emit-module-path "$probe/modules/ZeoProbeSecrets.swiftmodule" "$probe/Probe.swift" >"$probe/build.log" 2>&1 \
@@ -581,8 +602,9 @@ xcrun swift-symbolgraph-extract \
     || fail 'stored-field control: symbol graph extraction failed for the probe module'
 probe_violations="$(stored_field_violations "$probe/graphs" \
     "$(json_list "${base_roots[@]}" ProbeCharsRoot ProbeEnumRoot)" \
-    "$(json_list ProbeListedContainer)" '[]')"
+    "$(json_list ProbeListedContainer ProbeListedOwner)" '[]')"
 for expected in \
+    'ProbeListedOwner.name stores String' \
     'ProbeCharsRoot.raw stores CChar' \
     'ProbeEnumRoot.text stores String' \
     'unlisted container: ProbeBoxClass' \
@@ -596,7 +618,9 @@ for expected in \
     grep -Fx -- "$expected" <<<"$probe_violations" >/dev/null \
         || fail "stored-field control: missed \"$expected\" (got: $(tr '\n' ';' <<<"$probe_violations"))"
 done
-! grep -F 'ProbeOwner' <<<"$probe_violations" >/dev/null \
+! grep -Fx 'listed container stores no root: ProbeListedOwner' <<<"$probe_violations" >/dev/null \
+    || fail 'stored-field control: the transitive rule rejected a listed owner'
+! grep -E '(^|[^A-Za-z])ProbeOwner' <<<"$probe_violations" >/dev/null \
     || fail "stored-field control: an owner was required in a list: $(grep -F ProbeOwner <<<"$probe_violations")"
 # The alias expansion fails, rather than stopping quietly, on a chain deeper
 # than its depth limit.
