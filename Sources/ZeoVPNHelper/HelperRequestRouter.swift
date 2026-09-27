@@ -30,6 +30,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
     let connection = EngineConnectionToken()
     private let lock = NSLock()
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
+    /// Set once the connection is invalidated; a later start is refused, so
+    /// no engine can outlive the connection by arriving after the
+    /// invalidation handler ran.
+    private var invalidated = false
 
     public convenience init(
         healthProvider: HelperHealthProviding = FoundationHealthProvider(),
@@ -53,9 +57,13 @@ public final class HelperRequestRouter: @unchecked Sendable {
         self.engineSupervisor = engineSupervisor
     }
 
-    /// Stops every engine this router's connection started. Called when the
-    /// connection is invalidated; never waits and may be called again.
+    /// Stops every engine this router's connection started and refuses any
+    /// later start. Called when the connection is invalidated; never waits
+    /// and may be called again. A start in progress holds the router lock
+    /// until its engine is registered, so it is either refused here or
+    /// stopped below.
     public func connectionInvalidated() {
+        lock.withLock { invalidated = true }
         engineSupervisor?.stopEngines(startedBy: connection)
     }
 
@@ -71,12 +79,9 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .generic(let frame):
             return (respond(to: frame), nil)
         case .engineStart(let frame):
-            let header = FrameHeader(
-                requestID: frame.requestID,
-                protocolVersion: frame.protocolVersion,
-                operation: .known(.engineStart)
-            )
-            return (startEngine(header, frame.takeRequest()), nil)
+            let requestID = frame.requestID
+            let protocolVersion = frame.protocolVersion
+            return (startEngine(frame.takeRequest(), requestID: requestID, protocolVersion: protocolVersion), nil)
         case .refused(let refused):
             let header = FrameHeader(
                 requestID: refused.requestID,
@@ -113,8 +118,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
         /// decode with it, so a secret key never changes which check fires
         /// first.
         case refused(PrivilegedIPCErrorCode)
-        /// A decoded `engine.start`.
-        case engineStart
     }
 
     private func route(_ frame: FrameHeader, _ disposition: Disposition) -> Data {
@@ -207,9 +210,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
         switch disposition {
         case .refused(let code):
             return failure(frame, operation: operation, version: negotiatedVersion, code: code)
-        case .engineStart:
-            // Engine supervision is not implemented yet.
-            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
         case .dispatch(let decoded):
             payload = decoded
         }
@@ -269,14 +269,16 @@ public final class HelperRequestRouter: @unchecked Sendable {
     /// A decoded `engine.start`: the same gate as every lease operation, then
     /// the supervisor, which registers the engine to this connection before
     /// answering `starting` and never waits. A refused request is dropped,
-    /// and so wiped, here.
-    private func startEngine(_ frame: FrameHeader, _ request: consuming EngineStartRequest) -> Data {
+    /// and so wiped, here. Internal so tests can reach it before a decoded
+    /// frame can.
+    func startEngine(_ request: consuming EngineStartRequest, requestID: RequestID, protocolVersion: UInt16) -> Data {
+        let frame = FrameHeader(requestID: requestID, protocolVersion: protocolVersion, operation: .known(.engineStart))
         lock.lock()
         defer { lock.unlock() }
         if let refusal = gate(frame, operation: .engineStart) {
             return refusal
         }
-        guard let engineSupervisor else {
+        guard !invalidated, let engineSupervisor else {
             return failure(frame, operation: .engineStart, version: negotiatedVersion, code: .internalFailure)
         }
         switch engineSupervisor.start(request, connection: connection) {
@@ -342,8 +344,6 @@ public final class HelperRequestRouter: @unchecked Sendable {
             return payload
         case .refused(let code):
             throw CodecSemanticError(code)
-        case .engineStart:
-            throw CodecSemanticError(.invalidRequest)
         }
     }
 

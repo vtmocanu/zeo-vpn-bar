@@ -124,3 +124,60 @@ private func engineStatus(_ supervisor: EngineSupervisor, _ lease: CreatedLease,
         return nil
     }
 }
+
+@Suite("Helper: a start after the connection is invalidated")
+struct InvalidatedConnectionStartTests {
+    private func negotiatedRouter(_ coordinator: LeaseCoordinator) throws -> HelperRequestRouter {
+        let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+        let (reply, error) = router.handle(negotiateFrame())
+        #expect(error == nil)
+        guard case .success = try WireEnvelopeCodec.decodeResponseFrame(try #require(reply)).body else {
+            Issue.record("negotiation failed")
+            throw LeaseTestError.unexpectedBody
+        }
+        return router
+    }
+
+    private func requestID() -> RequestID {
+        RequestID(rawValue: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
+    }
+
+    /// A12 item 9: once the connection is invalidated, a start that arrives
+    /// afterwards is refused and no engine is left running. The control
+    /// shows the same start succeeds on a live connection.
+    @Test
+    func aStartAfterInvalidationLeavesNoEngine() async throws {
+        let sandbox = try LeaseStoreSandbox()
+        let harness = EngineHarness()
+        let coordinator = LeaseCoordinator(
+            root: sandbox.root,
+            expectedOwnerUID: getuid(),
+            random: sandbox.random,
+            fileSystem: sandbox.fileSystem,
+            engineEnvironment: harness.environment()
+        )
+        let live = try negotiatedRouter(coordinator)
+        let leaseA = try createLease(coordinator, profileA, operationID(1))
+        _ = live.startEngine(try startRequest(leaseA, profile: profileA, attempt: attempt(1)), requestID: requestID(), protocolVersion: 2)
+        #expect(await eventually { harness.processes.launches.count == 1 }, "control: a live connection starts")
+
+        let closed = try negotiatedRouter(coordinator)
+        closed.connectionInvalidated()
+        let leaseB = try createLease(coordinator, profileB, operationID(2))
+        let reply = closed.startEngine(try startRequest(leaseB, profile: profileB, attempt: attempt(2)), requestID: requestID(), protocolVersion: 2)
+        guard case .failure(let payload) = try WireEnvelopeCodec.decodeResponseFrame(reply).body else {
+            Issue.record("expected a refusal")
+            return
+        }
+        #expect(payload.code == .internalFailure)
+        let status = leaseB.capabilityBytes.withUnsafeBytes {
+            coordinator.engineSupervisor.status(profileID: profileB, leaseID: leaseB.leaseID, attemptID: attempt(2), capability: $0)
+        }
+        guard case .failure(.notFound) = status else {
+            Issue.record("an engine was registered")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.processes.launches.count == 1)
+    }
+}
