@@ -320,3 +320,9 @@ reviewer-m2, auditor-m2 and tester-m2 at `1b8a446`: nothing Blocking in behaviou
 8. Integration strip (reviewer N1): set `COPY_PHASE_STRIP = NO` on the app target so an embedded signed runner is never stripped.
 9. Overclaiming prose (reviewer): the `build-openconnect.sh` "bundle check scans the runner for any build path" comment and `LICENSES.md`'s "is linked against … as static libraries" state what holds today (the runner references no stack code until M3). The "unsigned product" wording in `generate-runner-identity.sh` becomes "linker-signed".
 **Carried to M9 (no M2 action):** the Integration Sign phase's keychain access from the user-script sandbox; signed-mode verifier controls; the `#error` guard not covering RunnerTrust's package-debug define (only the signed lane's marker check guards a future mis-mapping); the Xcode Release app's marker absence; the codesign `--entitlements` error-as-empty path.
+
+### A14 — 2026-09-27 14:25 EEST: M5 delta audit (`73dbc31`)
+
+auditor-m5: M1-M3, L1, L2 closed, each re-demonstrated. **M5 worklist, continued:**
+14. Run the reserved-range sweep on the `.unverifiableStore` branch too (a root helper whose store fails to open currently skips it), with a test through the non-root seams.
+**Ruling on L3:** the in-memory partial-match reports satisfy Phase 1; surfacing them (a diagnostic over the wire or a log) is carried to M8/M9 with the diagnostics view.

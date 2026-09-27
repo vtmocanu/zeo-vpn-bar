@@ -142,3 +142,14 @@ Non-blocking:
 - Mutation of `verify-app-bundle.sh` (15 killed). **Real control gaps (kill proven both ways):** S1 helper marker check (:291) — patch the helper's marker to a same-length string; S2 only the arm64 CDHash required (:259) — patch the x86_64 hash out of app or helper; S3 LICENSES.md cmp (:279) — append a byte to the bundled LICENSES.md; S4 nested verify in `--check-signing-order` (`verify-signed-artifacts.sh:78`) — a toy bundle whose nested binary is patched after both signings (measured: `codesign --verify --strict` on the bundle does NOT catch modified nested code in Contents/Helpers). Redundant: :247, :252, :256, :250 (signed-only), :269 (perl check also matches /Users/; an isolating control must match "(the repository or home directory)").
 - Non-blocking: N1 controls for S1-S4; N2 CDHashes required present, not tied to architecture (swap passes app:verify; runtime verifier rejects, inferred); N3 CONTRIBUTING "a planted control for each OpenConnect runner assertion" false until N1; N4 `cache_key` does not fail when `xcodebuild -version` fails (key differs, no poisoning); N5 `stack_is_complete` only checks existence (zero-byte libgnutls.a with a valid stamp → "using cached"); N6 cold build uses `make -j $(sysctl -n hw.ncpu)`; N7 app:build runs the script twice; N8 after a failed rebuild of a partial entry `.deps` points at a removed directory (fails closed).
 - Not reached: an uncached full stack build; signed/Integration lanes; CI stack job; no-build-path on real stack code (M3); runtime CDHash verification (M5/M7).
+
+## auditor-m5 — M5 delta at `73dbc31` (range `1bb00ac..73dbc31`)
+
+- Scans: scan:secrets pass (337 commits); check:private-content pass (339 commits, 45 controls).
+- M1 CLOSED (re-run demo: A blocked in the table read, B reserves and applies; A ends `invalidMetadata`; applied once). Reservation released in `tearDown` on every `run()` path; demo: apply failure then B up with the same address, B stopped then C up with it.
+- L1 CLOSED (read): failed read → nil → `interfaceUnavailable`.
+- M2 CLOSED: latch under the router lock; `startEngine` holds it from the gate through `supervisor.start` (registers before returning); `stopEngines` after releasing the lock; `aStartAfterInvalidationLeavesNoEngine` passes. A start racing an in-progress invalidation has no deterministic test; correct by lock ordering.
+- L2 CLOSED.
+- M3 CLOSED: `degrade()` → `sweepReservedRangeWhileDegraded()`, only from `load()` at start. Demo: survivors under 34000 (no record), 34001 (record exists), 34002 (lookup fails) → `swept: [34000] kills: []`.
+- L3 PARTIAL: mismatches recorded in memory (cap 16), not surfaced on the wire; kill still needs a full match.
+- Residual (Low, read): a root helper whose store fails to open (`.unverifiableStore`) returns from `init` before `load`, so it skips the range sweep; fix: call `sweepReservedRangeWhileDegraded()` on that branch too.
