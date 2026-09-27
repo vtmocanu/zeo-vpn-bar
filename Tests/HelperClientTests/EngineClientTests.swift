@@ -41,6 +41,25 @@ private final class RetainingTransport: PrivilegedIPCTransport, @unchecked Senda
 
 private enum TransportDown: Error { case down }
 
+/// A transport that bridges each request to `NSData` and keeps the bridge.
+private final class BridgingTransport: PrivilegedIPCTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let responder: RetainingTransport.Responder
+    private var bridges: [NSData] = []
+
+    init(responder: @escaping RetainingTransport.Responder) {
+        self.responder = responder
+    }
+
+    var kept: [NSData] { lock.withLock { bridges } }
+
+    func send(_ request: Data) async throws -> Data {
+        let bridge = request as NSData
+        lock.withLock { bridges.append(bridge) }
+        return try responder(request)
+    }
+}
+
 /// A codec-level helper that negotiates `selected` and answers the engine
 /// operations through the real request decode.
 private func fakeHelper(
@@ -219,6 +238,34 @@ struct EngineClientTests {
             // The negotiate frame is plain and is not wiped.
             #expect(transport.retained.first?.allSatisfy { $0 == 0 } == false)
         }
+    }
+
+    /// A7 item 9, K01: a transport that bridges the frame to `NSData` (as
+    /// XPC does) and keeps it sees zeros after the call.
+    @Test
+    func aBridgedAndRetainedFrameIsWiped() async throws {
+        let bridged = BridgingTransport(responder: fakeHelper())
+        let client = try PrivilegedHelperClient(transport: bridged)
+        try await client.negotiate()
+        _ = try await client.startEngine(startRequest())
+        let kept = try #require(bridged.kept.last)
+        #expect(kept.length > 100)
+        #expect((kept as Data).allSatisfy { $0 == 0 })
+    }
+
+    /// A7 item 9, R15: a reply for another operation is malformed.
+    @Test
+    func aReplyForAnotherOperationIsMalformed() async throws {
+        let transport = RetainingTransport(responder: fakeHelper(override: { operation, requestID in
+            guard operation == .engineStop else { return nil }
+            return WireEnvelopeCodec.encodeResponseFrame(
+                requestID: requestID, protocolVersion: 2, operation: .engineStatus,
+                body: .success(.object(["engineState": .string("stopping")]))
+            )
+        }))
+        let client = try PrivilegedHelperClient(transport: transport)
+        try await client.negotiate()
+        await #expect(throws: PrivilegedHelperClientError.malformedResponse) { _ = try await client.stopEngine(stopRequest()) }
     }
 
     @Test

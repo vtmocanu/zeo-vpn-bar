@@ -278,6 +278,50 @@ struct RequestDecodeTests {
         #expect(outcome(frame(operation: "engine.start", payload: doubled)) == .transport(.invalidFrame))
     }
 
+    /// A7 item 8 (R7-R11): the limits that bind secret values, each with a
+    /// control just inside it.
+    @Test
+    func chunkAndSkippedValueLimits() {
+        let full = quoted(String(repeating: "A", count: 4_096))
+        // An escaped chunk poisons the identity even after a valid chunk (R7).
+        #expect(outcome(startFrame(anyConnect: true, ["pkcs12Chunks": "[\(full),\"\\u0041A\"]"])) == invalidArgument)
+        #expect(outcome(startFrame(anyConnect: true, ["pkcs12Chunks": "[\"AA\",\"\\u0041A\"]"])) == invalidArgument)
+        #expect(outcome(startFrame(anyConnect: true, ["pkcs12Chunks": "[\(full),\"AA\"]"])) == .engineStart)
+        // Chunk elements are charged as nodes (R8): 128 chunks plus 7 x 128 padding.
+        let padding = "[" + Array(repeating: "[" + Array(repeating: "0", count: 128).joined(separator: ",") + "]", count: 7).joined(separator: ",") + "]"
+        let chunks = "[" + Array(repeating: quoted("AA"), count: 128).joined(separator: ",") + "]"
+        #expect(outcome(startFrame(anyConnect: true, ["pkcs12Chunks": chunks, "extra": padding])) == .transport(.invalidFrame))
+        #expect(outcome(startFrame(anyConnect: true, ["pkcs12Chunks": "[\"AA\"]", "extra": padding])) == invalidRequest)
+        // Limits inside a skipped wrong-typed value (R9-R11).
+        func zeros(_ count: Int) -> String { "[" + Array(repeating: "0", count: count).joined(separator: ",") + "]" }
+        func members(_ count: Int) -> String { "{" + (0..<count).map { "\"k\($0)\":0" }.joined(separator: ",") + "}" }
+        #expect(outcome(startFrame(["cookie": zeros(129)])) == .transport(.invalidFrame))
+        #expect(outcome(startFrame(["cookie": zeros(128)])) == invalidRequest)
+        #expect(outcome(startFrame(["cookie": members(33)])) == .transport(.invalidFrame))
+        #expect(outcome(startFrame(["cookie": members(32)])) == invalidRequest)
+        // The cookie sits at depth 3, so six nested arrays reach the limit of 8.
+        let deep = { (count: Int) in String(repeating: "[", count: count) + String(repeating: "]", count: count) }
+        #expect(outcome(startFrame(["cookie": deep(7)])) == .transport(.invalidFrame))
+        #expect(outcome(startFrame(["cookie": deep(6)])) == invalidRequest)
+    }
+
+    /// A7 item 8 (R12, R13): the per-string limit counts decoded bytes of
+    /// each escape: two for U+00E9, three for U+20AC, four for a surrogate pair.
+    @Test
+    func escapesCountTheirDecodedBytes() {
+        func extra(_ escape: String, _ count: Int) -> Outcome {
+            outcome(startFrame(["extra": quoted(String(repeating: escape, count: count))]))
+        }
+        #expect(extra("\\u00e9", 2_049) == .transport(.invalidFrame))
+        #expect(extra("\\u00e9", 2_048) == invalidRequest)
+        #expect(extra("\\u20ac", 1_366) == .transport(.invalidFrame))
+        #expect(extra("\\u20ac", 1_365) == invalidRequest)
+        #expect(extra("\\ud83d\\ude00", 1_025) == .transport(.invalidFrame))
+        #expect(extra("\\ud83d\\ude00", 1_024) == invalidRequest)
+        #expect(extra("\u{E9}", 2_049) == .transport(.invalidFrame))
+        #expect(extra("\u{E9}", 2_048) == invalidRequest)
+    }
+
     @Test
     func aMaximalStartFitsTheEnvelopeBudget() throws {
         let pkcs12 = (0..<EngineWireLimits.pkcs12MaximumBytes).map { UInt8(truncatingIfNeeded: $0) }
