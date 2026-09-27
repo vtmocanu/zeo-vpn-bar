@@ -49,16 +49,38 @@ private final class SocketPair: @unchecked Sendable {
     }
 }
 
-/// Counts SIGUSR2 deliveries; written only by the signal handler.
-nonisolated(unsafe) private var signalDeliveries: Int32 = 0
+/// Counts SIGUSR2 deliveries without shared memory: the handler writes one
+/// byte to a non-blocking pipe (write(2) is async-signal-safe) and the test
+/// counts the bytes, so the count is free of data races. Created before the
+/// handler is installed, so the handler never runs its initializer.
+private let deliveryPipe: (read: Int32, write: Int32) = {
+    var descriptors: [Int32] = [-1, -1]
+    _ = pipe(&descriptors)
+    for descriptor in descriptors { _ = fcntl(descriptor, F_SETFL, O_NONBLOCK) }
+    return (descriptors[0], descriptors[1])
+}()
+
+/// Reads and counts every delivery byte queued so far.
+private func drainDeliveries() -> Int {
+    var total = 0
+    var buffer = [UInt8](repeating: 0, count: 64)
+    while true {
+        let count = Darwin.read(deliveryPipe.read, &buffer, buffer.count)
+        guard count > 0 else { return total }
+        total += count
+    }
+}
 
 /// Runs `body` on its own thread with SIGUSR2 unblocked (the test harness may
 /// start threads with it blocked) and hands the thread and its result to the
-/// test, which signals the thread while it is blocked.
+/// test, which signals the thread while it is blocked. The thread stays alive
+/// after `body` returns until `release()`, so a signal sent late never
+/// reaches an exited (or reused) thread.
 private final class SignalledThread<Value: Sendable>: @unchecked Sendable {
     private let condition = NSCondition()
     private var thread: pthread_t?
     private var outcome: Result<Value, any Error>?
+    private var released = false
 
     init(_ body: @escaping @Sendable () throws -> Value) {
         Thread {
@@ -74,11 +96,20 @@ private final class SignalledThread<Value: Sendable>: @unchecked Sendable {
             self.condition.withLock {
                 self.outcome = result
                 self.condition.broadcast()
+                let deadline = Date(timeIntervalSinceNow: 30)
+                while !self.released, self.condition.wait(until: deadline) {}
             }
         }.start()
     }
 
     var isFinished: Bool { condition.withLock { outcome != nil } }
+
+    func release() {
+        condition.withLock {
+            released = true
+            condition.broadcast()
+        }
+    }
 
     func waitForThread() -> pthread_t? {
         condition.withLock {
@@ -97,17 +128,29 @@ private final class SignalledThread<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Installs a counting SIGUSR2 handler without `SA_RESTART`, so each delivery
-/// makes a blocked read(2) or write(2) return early; returns the restorer.
+/// Installs a SIGUSR2 handler without `SA_RESTART`, so each delivery makes a
+/// blocked read(2) or write(2) return early, and clears the delivery count;
+/// returns the restorer.
 private func installInterruptingHandler() -> () -> Void {
-    signalDeliveries = 0
+    _ = drainDeliveries()
     var action = sigaction()
-    action.__sigaction_u.__sa_handler = { _ in signalDeliveries += 1 }
+    action.__sigaction_u.__sa_handler = { _ in
+        var byte: UInt8 = 1
+        _ = Darwin.write(deliveryPipe.write, &byte, 1)
+    }
     action.sa_flags = 0
     sigemptyset(&action.sa_mask)
     var previous = sigaction()
     sigaction(SIGUSR2, &action, &previous)
     return { sigaction(SIGUSR2, &previous, nil) }
+}
+
+/// Bytes queued for reading on socket `descriptor` (SO_NREAD).
+private func queuedBytes(_ descriptor: Int32) -> Int32 {
+    var count: Int32 = 0
+    var size = socklen_t(MemoryLayout<Int32>.size)
+    _ = getsockopt(descriptor, SOL_SOCKET, SO_NREAD, &count, &size)
+    return count
 }
 
 private func prefix(_ length: UInt32) -> [UInt8] {
@@ -296,6 +339,7 @@ struct RunnerFrameIOSignalTests {
         defer { restore() }
         let pair = try SocketPair()
         let reader = SignalledThread { try read(pair.right) }
+        defer { reader.release() }
         let target = try #require(reader.waitForThread())
         usleep(50_000)
         for _ in 0..<6 {
@@ -307,35 +351,47 @@ struct RunnerFrameIOSignalTests {
         let outcome = try #require(reader.waitForResult())
         #expect(try outcome.get() == body)
         // The handler ran, so read(2) really was interrupted.
-        #expect(signalDeliveries > 0)
+        #expect(drainDeliveries() > 0)
     }
 
     /// A signal that cuts a blocked write short keeps what was written and
-    /// writes the rest (A16 item 16, reviewer's recipe): a cap-sized body with
-    /// no reader fills the socket buffer, the signal makes write(2) return a
-    /// partial count, later ones EINTR, and the frame still arrives whole.
+    /// writes the rest (A16 item 16, reviewer's recipe; A22 item 25): a
+    /// cap-sized body with no reader fills the socket buffer, the test
+    /// confirms part of the frame is queued while the writer is still blocked
+    /// before it signals, the signal makes write(2) return a partial count,
+    /// and the frame still arrives whole.
     @Test
     func aSignalDuringWriteKeepsThePartialWrite() throws {
         let restore = installInterruptingHandler()
         defer { restore() }
         let pair = try SocketPair()
         let body = (0..<RunnerStream.helperToTunnel.maximumFrameBytes).map { UInt8(truncatingIfNeeded: $0 &* 7) }
+        let frameBytes = Int32(body.count + EngineRunnerProtocolContract.lengthPrefixBytes)
         let writerDescriptor = pair.left
         let writer = SignalledThread {
             try RunnerFrameIO.writeFrame(SecretBytes(copying: body), to: writerDescriptor, stream: .helperToTunnel)
         }
+        defer { writer.release() }
         let target = try #require(writer.waitForThread())
+        // A partial write is in progress: some of the frame is queued, not
+        // all of it, and the writer has not returned.
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while queuedBytes(pair.right) == 0, Date() < deadline { usleep(5_000) }
         usleep(50_000)
+        let queued = queuedBytes(pair.right)
+        #expect(queued > 0)
+        #expect(queued < frameBytes)
+        #expect(!writer.isFinished)
         for _ in 0..<6 where !writer.isFinished {
             pthread_kill(target, SIGUSR2)
             usleep(10_000)
         }
-        #expect(signalDeliveries > 0)
-        // Drain; stop signalling once the writer exits. A writer that took a
-        // partial write for a whole one finishes early; closing its end then
-        // ends the read instead of hanging it.
+        #expect(drainDeliveries() > 0)
+        // Drain. A writer that took a partial write for a whole one finishes
+        // early; closing its end then ends the read instead of hanging it.
         let readerDescriptor = pair.right
         let reader = SignalledThread { try read(readerDescriptor, stream: .helperToTunnel) }
+        defer { reader.release() }
         let written = try #require(writer.waitForResult())
         try written.get()
         pair.close(pair.left)
