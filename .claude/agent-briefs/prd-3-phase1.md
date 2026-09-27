@@ -196,6 +196,7 @@ Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R =
 ### Crossings
 
 - crossed: coder-m6 — gate-token grant (sent with an FYI line) — recovered by standalone re-send
+- crossed: coder-m5 — "A4/A8 items open" nudge written against `8f34e2b` while `1bb00ac` already closed them — coder re-verified live HEAD and answered with evidence; no rework
 
 ### A4 — 2026-09-27 12:20 EEST: host load, first unit findings (M4, M5)
 
@@ -280,3 +281,13 @@ tester-m6's delta report, when it lands, may add items.
 - coder-m2 at `1b8a446` (7 commits). Measured scoped gates EXIT=0 except one `task test` red at load ~180 (timing waits: `CredentialJourneyAcceptanceTests:94`, `AttemptGatingAcceptanceTests:177,189`, a 60 s time limit). Deviations to rule after review: signing by a helper-target script phase on a copy of the runner (native Xcode ad hoc signing measured unfit), slices 4-6 in one commit, `-Wl,-S` on the runner, the release-marker check as a `verify-app-bundle.sh` mode.
 - For M9 or the lead: `docs/installation.md` must say `swift test` needs the OpenConnect stack first (`task deps:openconnect`); M2 does not own that page.
 - Note: the runner pulls no stack member until M3 references OpenConnect symbols, so M2's link and no-build-path checks become meaningful at M3.
+
+### A11 — 2026-09-27 13:50 EEST: M4 runner-frame findings (`e1964b2`), M2 audit
+
+**M4 worklist, continued** (tester-m4 at `e1964b2`; details and kill inputs in `prd-3-phase1-reviews.md`):
+10. **Defect (Low, measured):** `RunnerFrameCodec.swift:326` compares the username with canonical-equivalence `==`; compare UTF-8 bytes, with the non-NFC authStart frame as the regression test.
+11. Blocking test gaps: T3 secret keys on frame types that carry none; T10 an escaped later chunk poisons on all four runner secret paths; T8 the canonical endpoint-host check; T15 EINTR retried in `readSome` (a signal-interrupted read must not end the engine); T22 `answers` object members never become Strings.
+12. Non-blocking: T24 make the oversized-write test fail fast (peer reads or O_NONBLOCK) instead of hanging; T16 a partial-write test if cheap.
+13. **Ruling (L2 parity):** make `RunnerSecrets` (and anything else holding a runner secret accumulator) `~Copyable`, as `RequestSecrets` is on the XPC side; the PRD asks for move-only secret-bearing runner frames, and a Copyable owner lets copies share in-flight secret cells.
+
+**M2 audit** (auditor-m2 at `1b8a446`, nothing Blocking): the M2 worklist waits for reviewer-m2 and tester-m2. Items already known: the build lock's pid is written after `mkdir`, so an interrupted build can leave a lock every later build waits on forever (Low, measured).
