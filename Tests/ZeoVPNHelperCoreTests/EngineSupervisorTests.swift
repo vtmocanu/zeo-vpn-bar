@@ -12,7 +12,7 @@ import VPNCore
 // cannot show (a real control socket, the identity drop, signals, the
 // sweep's effect) is proven only in the privileged lane.
 
-private struct Fixture {
+struct EngineFixture {
     let sandbox: LeaseStoreSandbox
     let harness: EngineHarness
     let coordinator: LeaseCoordinator
@@ -96,7 +96,7 @@ private struct Fixture {
     }
 }
 
-private func code<Value>(_ answer: EngineServiceAnswer<Value>) -> PrivilegedIPCErrorCode? {
+func failureCode<Value>(_ answer: EngineServiceAnswer<Value>) -> PrivilegedIPCErrorCode? {
     if case .failure(let code) = answer { return code }
     return nil
 }
@@ -105,7 +105,7 @@ private func code<Value>(_ answer: EngineServiceAnswer<Value>) -> PrivilegedIPCE
 struct EngineSupervisorLifecycleTests {
     @Test
     func anEngineStartsComesUpAndReportsItsInterfaceAndMetadata() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         let runner = try fixture.startUp(lease, profileA, attempt(1))
 
@@ -142,7 +142,7 @@ struct EngineSupervisorLifecycleTests {
 
     @Test
     func startAnswersStartingWithoutWaiting() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let gate = Gate()
         fixture.harness.staging.lock.withLock { fixture.harness.staging.gate = gate }
         defer { gate.release() }
@@ -160,19 +160,19 @@ struct EngineSupervisorLifecycleTests {
 
     @Test
     func aSecondStartOnTheLeaseOrTheProfileIsAConflict() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let first = try fixture.lease(profileA, 1)
         let second = try fixture.lease(profileA, 2)
         _ = try fixture.startUp(first, profileA, attempt(1))
-        #expect(code(try fixture.start(first, profileA, attempt(2))) == .conflict)
-        #expect(code(try fixture.start(second, profileA, attempt(3))) == .conflict)
+        #expect(failureCode(try fixture.start(first, profileA, attempt(2))) == .conflict)
+        #expect(failureCode(try fixture.start(second, profileA, attempt(3))) == .conflict)
     }
 
     /// Two leases may use the same attempt ID; each gets its own unit and
     /// identity.
     @Test
     func twoLeasesMayUseTheSameAttemptID() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let leaseA = try fixture.lease(profileA, 1)
         let leaseB = try fixture.lease(profileB, 2)
         _ = try fixture.startUp(leaseA, profileA, attempt(1), address: "198.51.100.10")
@@ -185,34 +185,34 @@ struct EngineSupervisorLifecycleTests {
     /// attempt, and B keeps running.
     @Test
     func anotherLeasesAttemptIsNotFound() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let leaseA = try fixture.lease(profileA, 1)
         let leaseB = try fixture.lease(profileB, 2)
         _ = try fixture.startUp(leaseA, profileA, attempt(1), address: "198.51.100.10")
         let runnerB = try fixture.startUp(leaseB, profileB, attempt(2), address: "198.51.100.11")
-        #expect(code(fixture.stop(leaseA, profileA, attempt(2))) == .notFound)
-        #expect(code(fixture.status(leaseA, profileA, attempt(2))) == .notFound)
-        #expect(code(fixture.status(leaseA, profileA, attempt(99))) == .notFound)
+        #expect(failureCode(fixture.stop(leaseA, profileA, attempt(2))) == .notFound)
+        #expect(failureCode(fixture.status(leaseA, profileA, attempt(2))) == .notFound)
+        #expect(failureCode(fixture.status(leaseA, profileA, attempt(99))) == .notFound)
         #expect(fixture.state(leaseB, profileB, attempt(2)) == .up)
         #expect(runnerB.sentCommands == ["tunnelStart"])
     }
 
     @Test
     func aWrongTupleIsNotFound() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.startUp(lease, profileA, attempt(1))
-        #expect(code(fixture.status(lease, profileB, attempt(1))) == .notFound)
+        #expect(failureCode(fixture.status(lease, profileB, attempt(1))) == .notFound)
         let forged = CreatedLease(leaseID: lease.leaseID, capabilityBytes: [UInt8](repeating: 9, count: 32))
-        #expect(code(fixture.status(forged, profileA, attempt(1))) == .notFound)
-        #expect(code(fixture.stop(forged, profileA, attempt(1))) == .notFound)
-        #expect(code(try fixture.start(forged, profileA, attempt(2))) == .notFound)
+        #expect(failureCode(fixture.status(forged, profileA, attempt(1))) == .notFound)
+        #expect(failureCode(fixture.stop(forged, profileA, attempt(1))) == .notFound)
+        #expect(failureCode(try fixture.start(forged, profileA, attempt(2))) == .notFound)
         #expect(fixture.state(lease, profileA, attempt(1)) == .up)
     }
 
     @Test
     func stopAnswersStoppingAndTearsEverythingDown() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         let runner = try fixture.startUp(lease, profileA, attempt(1))
         guard case .success(let result) = fixture.stop(lease, profileA, attempt(1)) else {
@@ -241,7 +241,7 @@ struct EngineSupervisorLifecycleTests {
 
     @Test
     func aRunnerIgnoringStopIsKilledAfterTheTimeout() throws {
-        let fixture = try Fixture(stopTimeout: .milliseconds(100))
+        let fixture = try EngineFixture(stopTimeout: .milliseconds(100))
         let lease = try fixture.lease(profileA, 1)
         let runner = try fixture.startUp(lease, profileA, attempt(1))
         runner.obeysStop = false
@@ -256,7 +256,7 @@ struct EngineSupervisorLifecycleTests {
     /// closed and the journal cleared.
     @Test
     func aStopBetweenTheIntentAndTheLaunchAbandonsTheStart() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let gate = Gate()
         fixture.harness.interfaces.gate = gate
         let lease = try fixture.lease(profileA, 1)
@@ -276,7 +276,7 @@ struct EngineSupervisorLifecycleTests {
 struct EngineStartFailureTests {
     @Test
     func aStagingFailureIsRunnerUntrustedAndReservesNothing() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.staging.lock.withLock { fixture.harness.staging.failure = true }
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.start(lease, profileA, attempt(1))
@@ -290,7 +290,7 @@ struct EngineStartFailureTests {
     /// already running under it is skipped.
     @Test
     func identityReservationSkipsRecordsErrorsAndRunningProcesses() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.directory.lock.withLock {
             fixture.harness.directory.answers = [34_000: .recordExists, 34_001: .lookupFailed]
         }
@@ -302,7 +302,7 @@ struct EngineStartFailureTests {
 
     @Test
     func exhaustedIdentitiesAreIdentityUnavailable() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.directory.lock.withLock {
             for uid in UInt32(34_000)...34_127 { fixture.harness.directory.answers[uid] = .recordExists }
         }
@@ -315,7 +315,7 @@ struct EngineStartFailureTests {
 
     @Test
     func aBusyUnitIsRejournaledBeforeTheNextConnect() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.interfaces.busyUnits = [256, 257]
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.startUp(lease, profileA, attempt(1))
@@ -325,7 +325,7 @@ struct EngineStartFailureTests {
 
     @Test
     func noFreeUnitIsInterfaceUnavailable() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.interfaces.busyUnits = Set(256...1_023)
         fixture.sandbox.fileSystem.skipFlushes()
         let lease = try fixture.lease(profileA, 1)
@@ -338,7 +338,7 @@ struct EngineStartFailureTests {
 
     @Test
     func aLaunchErrorIsLaunchFailed() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         fixture.harness.processes.launchFailure = true
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.start(lease, profileA, attempt(1))
@@ -350,7 +350,7 @@ struct EngineStartFailureTests {
 
     @Test
     func aChildEndingWithAShimStatusIsLaunchFailed() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.start(lease, profileA, attempt(1))
         let runner = try #require(fixture.launchedRunner())
@@ -361,7 +361,7 @@ struct EngineStartFailureTests {
 
     @Test
     func aRunnerExitingWithoutAnExitFrameIsEngineCrashed() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         let runner = try fixture.startUp(lease, profileA, attempt(1))
         runner.end(.exited(0))
@@ -371,7 +371,7 @@ struct EngineStartFailureTests {
 
     @Test(arguments: TunnelExitCode.allCases)
     func aRunnerExitCodeMapsToTheSameReason(exitCode: TunnelExitCode) throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         let runner = try fixture.startUp(lease, profileA, attempt(1))
         runner.push(.exited(exitCode))
@@ -385,7 +385,7 @@ struct EngineStartFailureTests {
 struct EngineIdentityFileTests {
     @Test
     func theIdentityFileIsEngineOwnedReadOnlyAndUnlinkedOnTLSConnected() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.start(lease, profileA, attempt(1), identity: true)
         let runner = try #require(fixture.launchedRunner())
@@ -407,7 +407,7 @@ struct EngineIdentityFileTests {
 
     @Test
     func aFailedIdentityWriteIsIdentityFileFailed() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         fixture.sandbox.fileSystem.inject(.changeOwner)
         _ = try fixture.start(lease, profileA, attempt(1), identity: true)
@@ -419,7 +419,7 @@ struct EngineIdentityFileTests {
 
     @Test
     func teardownUnlinksTheFileAndLeaseRemovalFindsAnEmptyDirectory() throws {
-        let fixture = try Fixture()
+        let fixture = try EngineFixture()
         let lease = try fixture.lease(profileA, 1)
         _ = try fixture.start(lease, profileA, attempt(1), identity: true)
         let runner = try #require(fixture.launchedRunner())

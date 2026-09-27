@@ -59,6 +59,7 @@ final class FakeStaging: RunnerStaging, @unchecked Sendable {
     let lock = NSLock()
     var failure = false
     var gate: Gate?
+    // `failure` and `gate` are written only inside `lock.withLock`.
     let stagedRunnerLocation = "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 
     func stagedRunnerPath() throws -> String {
@@ -79,7 +80,12 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
     private var appliedValue: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)?
     private var closedValue = false
     private var removedValue = false
-    var applyFails = false
+    private var applyFailsValue = false
+
+    var applyFails: Bool {
+        get { lock.withLock { applyFailsValue } }
+        set { lock.withLock { applyFailsValue = newValue } }
+    }
 
     init(unit: Int) {
         name = TunnelInterfaceName(rawValue: "utun\(unit)")!
@@ -95,7 +101,7 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
 
     func applyHostAddresses(ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16) throws {
         try lock.withLock {
-            if applyFails { throw TunnelInterfaceError.failed(errno: EINVAL) }
+            if applyFailsValue { throw TunnelInterfaceError.failed(errno: EINVAL) }
             appliedValue = (ipv4, ipv6, mtu)
         }
     }
@@ -111,20 +117,29 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
 
 final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
     private let lock = NSLock()
-    var busyUnits: Set<Int> = []
-    var gate: Gate?
-    private(set) var attempts: [Int] = []
-    private(set) var opened: [FakeInterface] = []
+    private var busy: Set<Int> = []
+    private var gateValue: Gate?
+    private var attempts: [Int] = []
+    private var opened: [FakeInterface] = []
+
+    var busyUnits: Set<Int> {
+        get { lock.withLock { busy } }
+        set { lock.withLock { busy = newValue } }
+    }
+
+    var gate: Gate? {
+        get { lock.withLock { gateValue } }
+        set { lock.withLock { gateValue = newValue } }
+    }
 
     var attemptedUnits: [Int] { lock.withLock { attempts } }
     var openedInterfaces: [FakeInterface] { lock.withLock { opened } }
 
     func openInterface(unit: Int) throws -> any TunnelInterface {
-        let gate = lock.withLock { self.gate }
         gate?.wait()
         return try lock.withLock {
             attempts.append(unit)
-            if busyUnits.contains(unit) { throw TunnelInterfaceError.unitBusy }
+            if busy.contains(unit) { throw TunnelInterfaceError.unitBusy }
             let interface = FakeInterface(unit: unit)
             opened.append(interface)
             return interface
@@ -162,8 +177,21 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
     private var sent: [String] = []
     private var cookieValue: [UInt8]?
     private var passphraseValue: [UInt8]?
+    private var obeysStopValue = true
+
     /// An obedient runner exits 0 when it receives `stop`.
-    var obeysStop = true
+    var obeysStop: Bool {
+        get {
+            condition.lock()
+            defer { condition.unlock() }
+            return obeysStopValue
+        }
+        set {
+            condition.lock()
+            obeysStopValue = newValue
+            condition.unlock()
+        }
+    }
 
     func push(_ event: TunnelRunnerEvent) {
         condition.lock()
@@ -232,7 +260,7 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
         case .stop:
             condition.lock()
             sent.append("stop")
-            let obey = obeysStop
+            let obey = obeysStopValue
             condition.unlock()
             if obey { end(.exited(0)) }
         }
@@ -263,13 +291,18 @@ final class FakeRunner: TunnelChannel, @unchecked Sendable {
 final class FakeChannels: TunnelChannelFactory, @unchecked Sendable {
     private let lock = NSLock()
     private var made: [FakeRunner] = []
-    var failure = false
+    private var failureValue = false
+
+    var failure: Bool {
+        get { lock.withLock { failureValue } }
+        set { lock.withLock { failureValue = newValue } }
+    }
 
     var runners: [FakeRunner] { lock.withLock { made } }
 
     func makeChannel() throws -> (channel: any TunnelChannel, runnerDescriptor: Int32) {
         try lock.withLock {
-            if failure { throw TunnelInterfaceError.failed(errno: EMFILE) }
+            if failureValue { throw TunnelInterfaceError.failed(errno: EMFILE) }
             let runner = FakeRunner()
             made.append(runner)
             return (runner, Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC))
@@ -288,9 +321,19 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     private var survivorsValue: [UInt32: [Int32]] = [:]
     private var inspectedValue: [Int32: InspectedProcess] = [:]
     private var launchUIDs: [Int32: UInt32] = [:]
-    var launchFailure = false
+    private var launchFailureValue = false
+    private var stubbornValue = false
+
+    var launchFailure: Bool {
+        get { lock.withLock { launchFailureValue } }
+        set { lock.withLock { launchFailureValue = newValue } }
+    }
+
     /// Survivors stay after the sweeper and the fallback kill.
-    var stubbornSurvivors = false
+    var stubbornSurvivors: Bool {
+        get { lock.withLock { stubbornValue } }
+        set { lock.withLock { stubbornValue = newValue } }
+    }
     let channels: FakeChannels
 
     init(channels: FakeChannels) {
@@ -313,7 +356,7 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
 
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
         try lock.withLock {
-            if launchFailure { throw TunnelInterfaceError.failed(errno: EAGAIN) }
+            if launchFailureValue { throw TunnelInterfaceError.failed(errno: EAGAIN) }
             nextID += 1
             launchedLaunches.append(launch)
             launchUIDs[nextID] = launch.uid
@@ -328,7 +371,7 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
             nextID += 1
             sweepers[nextID] = uid
             sweptIdentities.append(uid)
-            if !stubbornSurvivors { survivorsValue[uid] = [] }
+            if !stubbornValue { survivorsValue[uid] = [] }
             return nextID
         }
     }
@@ -366,7 +409,7 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     func kill(_ processID: Int32) {
         lock.withLock {
             helperKills.append(processID)
-            if !stubbornSurvivors {
+            if !stubbornValue {
                 for (uid, list) in survivorsValue { survivorsValue[uid] = list.filter { $0 != processID } }
             }
         }
