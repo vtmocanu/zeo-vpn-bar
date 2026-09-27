@@ -65,13 +65,6 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var currentReservation: EngineIntent? { lock.withLock { reservation } }
 
-    var appliedAddresses: [IPAddressLiteral] {
-        lock.withLock {
-            guard stage != .exited, let applied else { return [] }
-            return [applied.ipv4, applied.ipv6].compactMap { $0 }
-        }
-    }
-
     var interfaceName: TunnelInterfaceName? { lock.withLock { interface?.name } }
 
     var currentInterface: (any TunnelInterface)? { lock.withLock { interface } }

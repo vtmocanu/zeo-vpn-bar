@@ -24,6 +24,10 @@ final class EngineSupervisor: @unchecked Sendable {
     private var engines: [LeaseID: SupervisedEngine] = [:]
     /// Journaled engines being torn down without an in-memory record.
     private var recovering: Set<LeaseID> = []
+    /// Host addresses each engine holds, reserved when its `up` passes the
+    /// cross-engine check and released at its teardown, so two engines can
+    /// never both pass the check for one address.
+    private var addressReservations: [ObjectIdentifier: Set<IPAddressLiteral>] = [:]
     private let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
 
@@ -506,8 +510,14 @@ final class EngineSupervisor: @unchecked Sendable {
             case .tlsConnected:
                 _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
             case .up(let metadata):
-                guard crossEngineChecksPass(metadata, for: engine) else {
+                switch reserveAddresses(metadata, for: engine) {
+                case .reserved:
+                    break
+                case .taken:
                     end(engine, .invalidMetadata)
+                    return
+                case .unreadable:
+                    end(engine, .interfaceUnavailable)
                     return
                 }
                 guard let interface = engine.currentInterface else {
@@ -551,14 +561,33 @@ final class EngineSupervisor: @unchecked Sendable {
         engine.killChild(environment.processes)
     }
 
-    /// The applied addresses must not be another engine's, or another
-    /// interface's.
-    private func crossEngineChecksPass(_ metadata: EngineNetworkMetadata, for engine: SupervisedEngine) -> Bool {
-        let addresses = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
-        let others = lock.withLock { engines.values.filter { $0 !== engine } }
-        var taken = Set(others.flatMap(\.appliedAddresses))
-        taken.formUnion(environment.addresses.assignedAddresses(excluding: engine.interfaceName))
-        return addresses.allSatisfy { !taken.contains($0) }
+    private enum AddressCheck {
+        case reserved
+        /// Another engine holds it, or another interface carries it.
+        case taken
+        /// The interface table could not be read.
+        case unreadable
+    }
+
+    /// The addresses to apply must not be another engine's or another
+    /// interface's. The check and the reservation happen under the
+    /// supervisor lock together.
+    private func reserveAddresses(_ metadata: EngineNetworkMetadata, for engine: SupervisedEngine) -> AddressCheck {
+        let addresses = Set([metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 })
+        guard let onInterfaces = environment.addresses.assignedAddresses(excluding: engine.interfaceName) else {
+            return .unreadable
+        }
+        return lock.withLock {
+            let key = ObjectIdentifier(engine)
+            let held = addressReservations.filter { $0.key != key }.values.reduce(into: Set<IPAddressLiteral>()) { $0.formUnion($1) }
+            guard held.isDisjoint(with: addresses), onInterfaces.isDisjoint(with: addresses) else { return .taken }
+            addressReservations[key] = addresses
+            return .reserved
+        }
+    }
+
+    private func releaseAddresses(of engine: SupervisedEngine) {
+        _ = lock.withLock { addressReservations.removeValue(forKey: ObjectIdentifier(engine)) }
     }
 
     /// A.13: every runner code maps to the wire reason of the same name.
@@ -600,6 +629,7 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         resources.interface?.removeHostAddresses()
         resources.interface?.close()
+        releaseAddresses(of: engine)
         if resources.identityFileWritten {
             _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
         }

@@ -151,10 +151,18 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
 
 final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
     let lock = NSLock()
-    var addresses: Set<IPAddressLiteral> = []
+    /// Nil reads as a failed `getifaddrs`. Written only inside `lock`.
+    var addresses: Set<IPAddressLiteral>? = []
+    /// The first read blocks on this gate, when set. Written only inside `lock`.
+    var firstReadGate: Gate?
 
-    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral> {
-        lock.withLock { addresses }
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? {
+        let gate: Gate? = lock.withLock {
+            defer { firstReadGate = nil }
+            return firstReadGate
+        }
+        gate?.wait()
+        return lock.withLock { addresses }
     }
 }
 

@@ -17,7 +17,7 @@ enum UnavailableEngineSeams: RunnerStaging, TunnelInterfaceProvider, InterfaceAd
     func stagedRunnerPath() throws -> String { throw Unavailable() }
     func verifyStagedRunner(at path: String) throws { throw Unavailable() }
     func openInterface(unit: Int) throws -> any TunnelInterface { throw TunnelInterfaceError.failed(errno: ENOTSUP) }
-    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral> { [] }
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? { nil }
     func lookup(_ identity: UInt32) -> IdentityRecordLookup { .lookupFailed }
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 { throw Unavailable() }
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 { throw Unavailable() }

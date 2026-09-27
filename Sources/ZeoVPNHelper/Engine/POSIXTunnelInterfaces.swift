@@ -86,11 +86,13 @@ final class POSIXTunnelInterface: TunnelInterface, @unchecked Sendable {
     }
 }
 
-/// Addresses on every interface, from `getifaddrs`.
+/// Addresses on every interface, from `getifaddrs`. A failed read is nil,
+/// never an empty table.
 struct POSIXInterfaceAddressTable: InterfaceAddressTable {
-    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral> {
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? {
         var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return [] }
+        guard getifaddrs(&list) == 0 else { return nil }
+        guard let first = list else { return [] }
         defer { freeifaddrs(list) }
         var found: Set<IPAddressLiteral> = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first

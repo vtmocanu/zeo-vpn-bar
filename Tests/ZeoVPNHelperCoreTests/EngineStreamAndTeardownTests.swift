@@ -52,6 +52,61 @@ struct EngineEventStreamTests {
         #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.invalidMetadata))
     }
 
+    /// A12 item 8: A passes nothing yet (its interface-table read is held);
+    /// B checks, reserves and comes up with the same address; A then finds
+    /// B's reservation and ends. The address is applied once.
+    @Test
+    func twoEnginesNeverBothApplyOneAddress() async throws {
+        let fixture = try EngineFixture()
+        let gate = Gate()
+        fixture.harness.addresses.lock.withLock { fixture.harness.addresses.firstReadGate = gate }
+        let leaseA = try fixture.lease(profileA, 1)
+        let leaseB = try fixture.lease(profileB, 2)
+        _ = try fixture.start(leaseA, profileA, attempt(1))
+        let runnerA = try #require(await fixture.launchedRunner(0))
+        _ = await eventually { runnerA.sentCommands.contains("tunnelStart") }
+        runnerA.push(.tlsConnected)
+        runnerA.push(.up(try metadata(ipv4: "198.51.100.10")))
+        #expect(await eventually { gate.hasWaiter })
+
+        _ = try await fixture.startUp(leaseB, profileB, attempt(2), address: "198.51.100.10")
+        gate.release()
+        #expect(await eventually { fixture.state(leaseA, profileA, attempt(1)) == .exited })
+        #expect(fixture.exitReason(leaseA, profileA, attempt(1)) == .some(.invalidMetadata))
+        let applied = fixture.harness.interfaces.openedInterfaces.compactMap { $0.applied?.ipv4 }
+        #expect(applied == [IPAddressLiteral(rawValue: "198.51.100.10")!])
+        #expect(fixture.state(leaseB, profileB, attempt(2)) == .up)
+    }
+
+    /// A12 item 8: a torn-down engine releases its addresses for the next.
+    @Test
+    func anExitedEnginesAddressIsFreeAgain() async throws {
+        let fixture = try EngineFixture()
+        let first = try fixture.lease(profileA, 1)
+        _ = try await fixture.startUp(first, profileA, attempt(1), address: "198.51.100.10")
+        _ = fixture.stop(first, profileA, attempt(1))
+        #expect(await eventually { fixture.state(first, profileA, attempt(1)) == .exited })
+        let second = try fixture.lease(profileB, 2)
+        _ = try await fixture.startUp(second, profileB, attempt(2), address: "198.51.100.10")
+        #expect(fixture.state(second, profileB, attempt(2)) == .up)
+    }
+
+    /// A12 item 11: an unreadable interface table fails the check.
+    @Test
+    func anUnreadableInterfaceTableEndsTheEngine() async throws {
+        let fixture = try EngineFixture()
+        fixture.harness.addresses.lock.withLock { fixture.harness.addresses.addresses = nil }
+        let lease = try fixture.lease(profileA, 1)
+        _ = try fixture.start(lease, profileA, attempt(1))
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.interfaceUnavailable))
+        #expect(fixture.harness.interfaces.openedInterfaces.first?.applied == nil)
+    }
+
     @Test
     func aFailedAddressApplicationIsInterfaceUnavailable() async throws {
         let fixture = try EngineFixture()

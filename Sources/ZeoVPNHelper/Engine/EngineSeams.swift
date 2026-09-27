@@ -52,7 +52,8 @@ protocol TunnelInterfaceProvider: Sendable {
 
 /// Addresses assigned to interfaces the supervisor does not own.
 protocol InterfaceAddressTable: Sendable {
-    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>
+    /// Nil when the table cannot be read; the caller then fails closed.
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>?
 }
 
 /// Whether a user or group record exists for a number, by lookups that
