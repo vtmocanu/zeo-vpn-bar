@@ -22,14 +22,23 @@ enum RunnerStagingError: Error, Equatable {
 /// real directory owned by the expected owner and not group- or
 /// other-writable, the leaf is exactly 0755, and the copy is exactly 0555,
 /// owned by the expected owner and group, written with `O_EXCL` under a
-/// temporary name and renamed. The source is opened with `O_NOFOLLOW` and
+/// temporary name and renamed with `RENAME_EXCL`, which fails rather than
+/// replace an existing name. The source is opened with `O_NOFOLLOW` and
 /// `O_NONBLOCK`, must be a regular file, and at most 64 MiB is copied,
 /// counted on bytes read.
+///
+/// Each staging writes a new generation: the executable name, a dot and 16
+/// random hex digits. A name is handed out only while it is the current
+/// generation, and its file stays until every holder has released it. A
+/// refused verification retires the generation it verified, and only that
+/// one.
 final class RunnerStager: RunnerStaging, @unchecked Sendable {
     static let maximumBytes = 64 * 1_024 * 1_024
     static let directoryMode: mode_t = 0o755
     static let fileMode: mode_t = 0o555
     static let productionDirectory = "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper-runner"
+    static let generationSuffixLength = 16
+    static let temporarySuffix = ".staging"
 
     private let lock = NSLock()
     private let source: String
@@ -38,7 +47,10 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
     private let group: gid_t
     private let anchor: String
     private let verifier: @Sendable () throws -> RunnerVerifier
-    private var staged = false
+    /// The generation handed out next, by name.
+    private var current: String?
+    /// Holders per handed-out generation, by name.
+    private var holders: [String: Int] = [:]
 
     /// `verifier` is resolved on every verification, so an identity
     /// installed after startup is used. The component walk starts at
@@ -61,16 +73,18 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
         self.verifier = verifier
     }
 
-    var stagedRunnerLocation: String { directory + "/" + EngineRunnerProtocolContract.executableName }
-
     func stagedRunnerPath() throws -> String {
         try lock.withLock {
-            if !staged {
-                try stage()
-                staged = true
+            let name: String
+            if let current {
+                name = current
+            } else {
+                name = try stage()
+                current = name
             }
+            holders[name, default: 0] += 1
+            return directory + "/" + name
         }
-        return stagedRunnerLocation
     }
 
     func verifyStagedRunner(at path: String) throws {
@@ -78,15 +92,100 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
             try checkComponents(of: path, leafIsFile: true)
             try verifier().verifyStagedExecutable(at: URL(fileURLWithPath: path))
         } catch {
-            // Stage afresh before the next launch.
-            lock.withLock { staged = false }
+            // The next hand-out stages a new generation. A generation staged
+            // after this one is not touched.
+            lock.withLock {
+                if let name = generationName(of: path), current == name { current = nil }
+            }
             throw error
         }
     }
 
+    func releaseStagedRunner(at path: String) {
+        guard let name = generationName(of: path) else { return }
+        lock.withLock {
+            guard let count = holders[name] else { return }
+            if count > 1 {
+                holders[name] = count - 1
+                return
+            }
+            holders[name] = nil
+            if current != name { removeEntry(name) }
+        }
+    }
+
+    func isStagedRunnerPath(_ path: String) -> Bool {
+        generationName(of: path) != nil
+    }
+
+    func removeUnreferencedGenerations() {
+        lock.withLock {
+            guard let stream = opendir(directory) else { return }
+            defer { closedir(stream) }
+            var names: [String] = []
+            while let entry = readdir(stream) {
+                let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                    String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+                }
+                names.append(name)
+            }
+            for name in names where holders[name] == nil && isRemovable(name) {
+                removeEntry(name)
+                if current == name { current = nil }
+            }
+        }
+    }
+
+    // MARK: Names
+
+    /// The generation name `path` refers to: exactly the staging directory,
+    /// a slash and a generation name. Nil for anything else.
+    private func generationName(of path: String) -> String? {
+        let prefix = directory + "/"
+        guard path.hasPrefix(prefix) else { return nil }
+        let name = String(path.dropFirst(prefix.count))
+        return Self.isGenerationName(name) ? name : nil
+    }
+
+    static func isGenerationName(_ name: String) -> Bool {
+        let stem = EngineRunnerProtocolContract.executableName + "."
+        guard name.hasPrefix(stem) else { return false }
+        let suffix = name.utf8.dropFirst(stem.utf8.count)
+        return suffix.count == generationSuffixLength
+            && suffix.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
+
+    /// A generation, its temporary file, or the single fixed name an
+    /// earlier build staged.
+    private func isRemovable(_ name: String) -> Bool {
+        if name == EngineRunnerProtocolContract.executableName || Self.isGenerationName(name) { return true }
+        guard name.hasSuffix(Self.temporarySuffix) else { return false }
+        return Self.isGenerationName(String(name.dropLast(Self.temporarySuffix.count)))
+    }
+
+    private static func randomGenerationName() -> String {
+        var bytes = [UInt8](repeating: 0, count: generationSuffixLength / 2)
+        arc4random_buf(&bytes, bytes.count)
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        return EngineRunnerProtocolContract.executableName + "." + hex
+    }
+
+    /// Unlinks a regular file in the staging directory by name, without
+    /// following a link. Called with the lock held.
+    private func removeEntry(_ name: String) {
+        let descriptor = Darwin.open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard descriptor >= 0 else { return }
+        defer { Darwin.close(descriptor) }
+        var info = stat()
+        guard fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+        _ = unlinkat(descriptor, name, 0)
+    }
+
     // MARK: Staging
 
-    private func stage() throws {
+    /// Writes a new generation and returns its name. Called with the lock
+    /// held.
+    private func stage() throws -> String {
         let input = Darwin.open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard input >= 0 else { throw RunnerStagingError.sourceUnavailable }
         defer { Darwin.close(input) }
@@ -101,9 +200,8 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
         guard directoryDescriptor >= 0 else { throw RunnerStagingError.unsafeDirectory }
         defer { Darwin.close(directoryDescriptor) }
 
-        let name = EngineRunnerProtocolContract.executableName
-        let temporary = name + ".staging"
-        _ = unlinkat(directoryDescriptor, temporary, 0)
+        let name = Self.randomGenerationName()
+        let temporary = name + Self.temporarySuffix
         let output = openat(directoryDescriptor, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, Self.fileMode)
         guard output >= 0 else { throw RunnerStagingError.writeFailed(errno: errno) }
         do {
@@ -120,12 +218,18 @@ final class RunnerStager: RunnerStaging, @unchecked Sendable {
             throw error
         }
         Darwin.close(output)
-        guard renameat(directoryDescriptor, temporary, directoryDescriptor, name) == 0 else {
+        guard renameatx_np(directoryDescriptor, temporary, directoryDescriptor, name, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             _ = unlinkat(directoryDescriptor, temporary, 0)
             throw RunnerStagingError.writeFailed(errno: code)
         }
-        try checkComponents(of: stagedRunnerLocation, leafIsFile: true)
+        do {
+            try checkComponents(of: directory + "/" + name, leafIsFile: true)
+        } catch {
+            _ = unlinkat(directoryDescriptor, name, 0)
+            throw error
+        }
+        return name
     }
 
     /// Creates the leaf directory when it is missing; its parent must exist.

@@ -57,23 +57,50 @@ final class Gate: @unchecked Sendable {
     }
 }
 
+/// The staged runner generation `FakeStaging` hands out.
+let fakeStagedRunner = "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner.00000000000000a1"
+
 final class FakeStaging: RunnerStaging, @unchecked Sendable {
     let lock = NSLock()
     var failure = false
     var gate: Gate?
-    // `failure` and `gate` are written only inside `lock.withLock`.
-    let stagedRunnerLocation = "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+    // `failure`, `gate`, `holders` and `pruneCount` are written only inside
+    // `lock.withLock`.
+    private var holders = 0
+    private var pruneCount = 0
+    /// The one generation this double hands out.
+    let stagedRunnerLocation = fakeStagedRunner
 
     func stagedRunnerPath() throws -> String {
         let (fail, gate) = lock.withLock { (failure, self.gate) }
         gate?.wait()
         if fail { throw TunnelInterfaceError.failed(errno: EPERM) }
+        lock.withLock { holders += 1 }
         return stagedRunnerLocation
     }
 
     func verifyStagedRunner(at path: String) throws {
         guard path == stagedRunnerLocation else { throw TunnelInterfaceError.failed(errno: EPERM) }
     }
+
+    func releaseStagedRunner(at path: String) {
+        guard path == stagedRunnerLocation else { return }
+        lock.withLock { holders -= 1 }
+    }
+
+    func isStagedRunnerPath(_ path: String) -> Bool {
+        path == stagedRunnerLocation
+    }
+
+    func removeUnreferencedGenerations() {
+        lock.withLock { pruneCount += 1 }
+    }
+
+    /// Hand-outs not yet released.
+    var heldGenerations: Int { lock.withLock { holders } }
+
+    /// Calls to `removeUnreferencedGenerations`.
+    var prunes: Int { lock.withLock { pruneCount } }
 }
 
 final class FakeInterface: TunnelInterface, @unchecked Sendable {

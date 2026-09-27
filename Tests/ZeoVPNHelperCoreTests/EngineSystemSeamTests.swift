@@ -45,7 +45,8 @@ private final class StagingSandbox {
         RunnerStager(source: source, directory: directory, owner: getuid(), group: getgid(), anchor: base, verifier: verifier)
     }
 
-    var stagedPath: String { directory + "/" + EngineRunnerProtocolContract.executableName }
+    /// The directory's entries, sorted.
+    var entries: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).sorted() }
 }
 
 private func mode(_ path: String) -> mode_t? {
@@ -62,28 +63,46 @@ struct RunnerStagingTests {
         let bytes = (0..<100_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }
         try sandbox.writeSource(bytes)
         let stager = sandbox.stager()
-        #expect(try stager.stagedRunnerPath() == sandbox.stagedPath)
-        #expect(FileManager.default.contents(atPath: sandbox.stagedPath) == Data(bytes))
-        #expect(mode(sandbox.stagedPath) == 0o555)
+        let staged = try stager.stagedRunnerPath()
+        let name = String(staged.dropFirst(sandbox.directory.count + 1))
+        #expect(staged == sandbox.directory + "/" + name)
+        #expect(RunnerStager.isGenerationName(name))
+        #expect(stager.isStagedRunnerPath(staged))
+        #expect(FileManager.default.contents(atPath: staged) == Data(bytes))
+        #expect(mode(staged) == 0o555)
         #expect(mode(sandbox.directory) == 0o755)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: sandbox.directory) == [EngineRunnerProtocolContract.executableName])
+        #expect(sandbox.entries == [name])
         // Every component from the anchor down, and the file, passes the walk.
-        try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true)
+        try stager.checkComponents(of: staged, leafIsFile: true)
     }
 
     @Test
-    func stagingHappensOnceUntilAVerificationFails() throws {
+    func aGenerationIsHandedOutUntilItsVerificationFailsThenANewNameIsStaged() throws {
         let sandbox = try StagingSandbox()
         try sandbox.writeSource([1, 2, 3])
         let stager = sandbox.stager()
-        _ = try stager.stagedRunnerPath()
+        let first = try stager.stagedRunnerPath()
         try sandbox.writeSource([4, 5, 6])
-        _ = try stager.stagedRunnerPath()
-        #expect(FileManager.default.contents(atPath: sandbox.stagedPath) == Data([1, 2, 3]))
-        // The verifier refuses (nothing installed), so the next launch stages afresh.
-        #expect(throws: RunnerVerificationFailure.identityNotInstalled) { try stager.verifyStagedRunner(at: sandbox.stagedPath) }
-        _ = try stager.stagedRunnerPath()
-        #expect(FileManager.default.contents(atPath: sandbox.stagedPath) == Data([4, 5, 6]))
+        #expect(try stager.stagedRunnerPath() == first)
+        #expect(FileManager.default.contents(atPath: first) == Data([1, 2, 3]))
+        // The verifier refuses (nothing installed), so the next launch stages
+        // a new generation under a new name; the refused one stays for its
+        // two holders.
+        #expect(throws: RunnerVerificationFailure.identityNotInstalled) { try stager.verifyStagedRunner(at: first) }
+        let second = try stager.stagedRunnerPath()
+        #expect(second != first)
+        #expect(FileManager.default.contents(atPath: second) == Data([4, 5, 6]))
+        #expect(FileManager.default.contents(atPath: first) == Data([1, 2, 3]))
+
+        // The retired generation goes with its last holder; the current one
+        // stays for the next launch.
+        stager.releaseStagedRunner(at: first)
+        #expect(FileManager.default.fileExists(atPath: first))
+        stager.releaseStagedRunner(at: first)
+        #expect(!FileManager.default.fileExists(atPath: first))
+        stager.releaseStagedRunner(at: second)
+        #expect(sandbox.entries == [String(second.dropFirst(sandbox.directory.count + 1))])
+        #expect(try stager.stagedRunnerPath() == second)
     }
 
     @Test
@@ -110,7 +129,6 @@ struct RunnerStagingTests {
         #expect(ftruncate(descriptor, off_t(RunnerStager.maximumBytes + 1)) == 0)
         close(descriptor)
         #expect(throws: RunnerStagingError.sourceTooLarge) { try sandbox.stager().stagedRunnerPath() }
-        #expect(!FileManager.default.fileExists(atPath: sandbox.stagedPath))
         #expect((try? FileManager.default.contentsOfDirectory(atPath: sandbox.directory)) == [])
     }
 
@@ -119,31 +137,31 @@ struct RunnerStagingTests {
         let sandbox = try StagingSandbox()
         try sandbox.writeSource([1])
         let stager = sandbox.stager()
-        _ = try stager.stagedRunnerPath()
+        let staged = try stager.stagedRunnerPath()
 
-        #expect(chmod(sandbox.stagedPath, 0o755) == 0)
-        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
-        #expect(chmod(sandbox.stagedPath, 0o555) == 0)
+        #expect(chmod(staged, 0o755) == 0)
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: staged, leafIsFile: true) }
+        #expect(chmod(staged, 0o555) == 0)
 
         #expect(chmod(sandbox.directory, 0o775) == 0)
-        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: staged, leafIsFile: true) }
         #expect(chmod(sandbox.directory, 0o750) == 0)
-        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: staged, leafIsFile: true) }
         #expect(chmod(sandbox.directory, 0o755) == 0)
 
         #expect(chmod(sandbox.base, 0o757) == 0)
-        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
+        #expect(throws: RunnerStagingError.unsafeDirectory) { try stager.checkComponents(of: staged, leafIsFile: true) }
         #expect(chmod(sandbox.base, 0o755) == 0)
 
         // A symlinked directory component is refused, even to a good target.
         let link = sandbox.base + "/linked"
         #expect(symlink(sandbox.directory, link) == 0)
         #expect(throws: RunnerStagingError.unsafeDirectory) {
-            try stager.checkComponents(of: link + "/" + EngineRunnerProtocolContract.executableName, leafIsFile: true)
+            try stager.checkComponents(of: link + "/" + String(staged.dropFirst(sandbox.directory.count + 1)), leafIsFile: true)
         }
         // A verification also walks the path first, before the verifier.
-        #expect(chmod(sandbox.stagedPath, 0o777) == 0)
-        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: sandbox.stagedPath) }
+        #expect(chmod(staged, 0o777) == 0)
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: staged) }
     }
 
     /// Each rule on its own: an ancestor writable by its group or not
@@ -154,14 +172,14 @@ struct RunnerStagingTests {
         let sandbox = try StagingSandbox()
         try sandbox.writeSource([1])
         let stager = sandbox.stager()
-        _ = try stager.stagedRunnerPath()
-        try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true)
+        let staged = try stager.stagedRunnerPath()
+        try stager.checkComponents(of: staged, leafIsFile: true)
 
         for (path, bad) in [(sandbox.base, mode_t(0o775)), (sandbox.base, 0o750), (sandbox.directory, 0o711)] {
             let good = try #require(mode(path))
             #expect(chmod(path, bad) == 0)
             #expect(throws: RunnerStagingError.unsafeDirectory, "\(path) at \(String(bad, radix: 8))") {
-                try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true)
+                try stager.checkComponents(of: staged, leafIsFile: true)
             }
             #expect(chmod(path, good) == 0)
         }
@@ -170,8 +188,8 @@ struct RunnerStagingTests {
         let count = Int(getgroups(Int32(groups.count), &groups))
         let other = groups.prefix(max(count, 0)).first { $0 != getgid() }
         try #require(other != nil, "the desktop user belongs to a second group")
-        #expect(chown(sandbox.stagedPath, getuid(), other!) == 0)
-        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
+        #expect(chown(staged, getuid(), other!) == 0)
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: staged, leafIsFile: true) }
     }
 
     /// The production staging directory sits outside the helper's private

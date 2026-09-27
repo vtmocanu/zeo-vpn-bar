@@ -29,6 +29,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// never both pass the check for one address.
     private var addressReservations: [ObjectIdentifier: Set<IPAddressLiteral>] = [:]
     private var reports: [JournaledProcessReport] = []
+    /// Staged runner generations of engines whose journal record was not
+    /// cleared at teardown, released once the record is.
+    private var parkedGenerations: [LeaseID: String] = [:]
+    /// Leases whose journaled engine from before this helper started is
+    /// not cleared yet. Unheld generations are removed once it is empty.
+    private var previousHelperEngines: Set<LeaseID> = []
     private let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
 
@@ -195,7 +201,16 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         let swept = sweep(uid: record.engineUID, gid: record.engineGID)
         _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
-        _ = ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID)
+        guard ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID) else {
+            return
+        }
+        let (parked, previousCleared) = lock.withLock {
+            let parked = parkedGenerations.removeValue(forKey: leaseID)
+            let removed = previousHelperEngines.remove(leaseID) != nil
+            return (parked, removed && previousHelperEngines.isEmpty)
+        }
+        if let parked { environment.staging.releaseStagedRunner(at: parked) }
+        if previousCleared { environment.staging.removeUnreferencedGenerations() }
     }
 
     /// Helper start, before any request is served: tears down every
@@ -205,11 +220,17 @@ final class EngineSupervisor: @unchecked Sendable {
     /// UID is listed first and swept only when a process runs under it; a
     /// quarantined UID found empty is released, and one that keeps
     /// survivors is quarantined.
+    ///
+    /// Staged runner generations no engine holds are removed once no
+    /// journaled engine from before this start remains: here when every
+    /// record was cleared, otherwise when the last one is.
     func recoverAtStartup(journaled: [(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine)]) {
         guard let ledger else { return }
+        lock.withLock { previousHelperEngines = Set(journaled.map(\.leaseID)) }
         for entry in journaled {
             tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
         }
+        if journaled.isEmpty { environment.staging.removeUnreferencedGenerations() }
         sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
     }
 
@@ -280,9 +301,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// whether the runner was launched; otherwise the outcome is decided.
     private func prepareAndLaunch(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) -> Bool {
         guard !engine.shouldAbandon else { return false }
+        // The engine executes exactly the generation it was handed and
+        // verified; it holds that generation until teardown.
         let executablePath: String
         do {
             executablePath = try environment.staging.stagedRunnerPath()
+            engine.attach(stagedRunner: executablePath)
             try environment.staging.verifyStagedRunner(at: executablePath)
         } catch {
             engine.decide(.runnerUntrusted)
@@ -654,8 +678,17 @@ final class EngineSupervisor: @unchecked Sendable {
         if resources.identityFileWritten {
             _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
         }
+        var cleared = true
         if let reservation = engine.currentReservation {
-            _ = ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
+            cleared = ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
+        }
+        if let stagedRunner = resources.stagedRunner {
+            if cleared {
+                environment.staging.releaseStagedRunner(at: stagedRunner)
+            } else {
+                // Still journaled: held until the record is cleared.
+                lock.withLock { parkedGenerations[engine.leaseID] = stagedRunner }
+            }
         }
         engine.markExited()
     }
@@ -722,7 +755,8 @@ final class EngineSupervisor: @unchecked Sendable {
 
     /// Signals a journaled process from the helper's context only when its
     /// process ID, start time, a UID inside the range equal to the journaled
-    /// one, and the staged executable path all match.
+    /// one, and an executable path naming a staged runner generation all
+    /// match.
     private func signalJournaledProcess(_ process: EngineProcessIdentity, uid: UInt32) {
         // A process that is gone matches nothing and is not worth a report.
         guard let inspected = environment.processes.inspect(process.processID) else { return }
@@ -731,7 +765,7 @@ final class EngineSupervisor: @unchecked Sendable {
         if !LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID) || inspected.effectiveUID != uid {
             mismatched.append(.uid)
         }
-        if inspected.executablePath != environment.staging.stagedRunnerLocation { mismatched.append(.executablePath) }
+        if !(inspected.executablePath.map(environment.staging.isStagedRunnerPath) ?? false) { mismatched.append(.executablePath) }
         guard mismatched.isEmpty else {
             // Not signalled; reported instead (PRD "Stop and teardown").
             record(JournaledProcessReport(processID: process.processID, mismatched: mismatched))

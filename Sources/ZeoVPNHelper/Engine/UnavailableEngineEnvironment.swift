@@ -13,9 +13,11 @@ enum UnavailableEngineSeams: RunnerStaging, TunnelInterfaceProvider, InterfaceAd
 
     struct Unavailable: Error {}
 
-    var stagedRunnerLocation: String { "" }
     func stagedRunnerPath() throws -> String { throw Unavailable() }
     func verifyStagedRunner(at path: String) throws { throw Unavailable() }
+    func releaseStagedRunner(at path: String) {}
+    func isStagedRunnerPath(_ path: String) -> Bool { false }
+    func removeUnreferencedGenerations() {}
     func openInterface(unit: Int) throws -> any TunnelInterface { throw TunnelInterfaceError.failed(errno: ENOTSUP) }
     func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>? { nil }
     func lookup(_ identity: UInt32) -> IdentityRecordLookup { .lookupFailed }

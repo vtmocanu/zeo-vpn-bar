@@ -33,6 +33,8 @@ final class SupervisedEngine: @unchecked Sendable {
     /// The first decided outcome wins; `.some(nil)` is a requested stop.
     private var decided: EngineExitReason??
     private var interface: (any TunnelInterface)?
+    /// The staged runner generation this engine holds.
+    private var stagedRunner: String?
     private var channel: (any TunnelChannel)?
     private var processID: Int32?
     private var reaped = false
@@ -124,6 +126,10 @@ final class SupervisedEngine: @unchecked Sendable {
         lock.withLock { reservation = intent }
     }
 
+    func attach(stagedRunner path: String) {
+        lock.withLock { stagedRunner = path }
+    }
+
     func attach(interface: any TunnelInterface) {
         lock.withLock { self.interface = interface }
     }
@@ -209,10 +215,16 @@ final class SupervisedEngine: @unchecked Sendable {
     // MARK: Teardown
 
     /// Takes the resources teardown releases.
-    func takeResources() -> (interface: (any TunnelInterface)?, channel: (any TunnelChannel)?, identityFileWritten: Bool) {
+    func takeResources() -> (
+        interface: (any TunnelInterface)?,
+        channel: (any TunnelChannel)?,
+        identityFileWritten: Bool,
+        stagedRunner: String?
+    ) {
         lock.withLock {
-            let taken = (interface, channel, identityFileWritten)
+            let taken = (interface, channel, identityFileWritten, stagedRunner)
             channel = nil
+            stagedRunner = nil
             return taken
         }
     }
