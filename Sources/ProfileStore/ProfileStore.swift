@@ -27,17 +27,25 @@ public enum ManifestState: Equatable, Sendable {
 /// original byte-identical. Every mutation is written atomically and re-decoded
 /// before it is considered durable.
 public actor ProfileStore {
-    private let paths: ProfileStorePaths
+    let paths: ProfileStorePaths
     private let migrators: [ProfileMigrator]
     private let writer: AtomicFileWriter
 
     private var loaded = false
     private var recovery: RecoveryReport?
-    private var catalog = ProfileCatalog()
-    private var manifest = CleanupManifest()
+    private(set) var catalog = ProfileCatalog()
+    private(set) var manifest = CleanupManifest()
     /// True when the manifest on disk failed to decode; the corrupt file is kept
     /// byte-identical and the in-memory manifest stays empty until recovery.
     private var manifestCorrupt = false
+
+    /// Validates a PKCS#12 file before it is imported.
+    let identityValidator: any ClientIdentityValidating
+    /// Identities imported in this session that no saved profile references
+    /// yet. The unreferenced-identity sweep keeps them, so an import survives
+    /// until the profile that uses it is saved. A later session no longer
+    /// protects them.
+    var unsavedImports: Set<ClientIdentityID> = []
 
     /// True after an in-memory migration, until the next save preserves the
     /// pre-migration original as the backup.
@@ -52,10 +60,16 @@ public actor ProfileStore {
         self.init(paths: paths, migrators: migrators, writer: AtomicFileWriter())
     }
 
-    init(paths: ProfileStorePaths, migrators: [ProfileMigrator], writer: AtomicFileWriter) {
+    init(
+        paths: ProfileStorePaths,
+        migrators: [ProfileMigrator],
+        writer: AtomicFileWriter,
+        identityValidator: any ClientIdentityValidating = SystemClientIdentityValidator()
+    ) {
         self.paths = paths
         self.migrators = migrators
         self.writer = writer
+        self.identityValidator = identityValidator
     }
 
     public var state: LoadState {
@@ -234,6 +248,9 @@ public actor ProfileStore {
         try next.upsert(profile)
         try persistProfiles(next)
         catalog = next
+        if let identity = profile.clientIdentityID {
+            unsavedImports.remove(identity)
+        }
     }
 
     /// Deletes a profile tombstone-first: the cleanup entry is persisted (and
@@ -521,15 +538,15 @@ public actor ProfileStore {
 
     // MARK: Helpers
 
-    private func requireLoaded() throws {
+    func requireLoaded() throws {
         guard loaded else { throw ProfileStoreError.notLoaded }
     }
 
-    private func requireReady() throws {
+    func requireReady() throws {
         guard recovery == nil else { throw ProfileStoreError.recoveryRequired }
     }
 
-    private func requireManifestReady() throws {
+    func requireManifestReady() throws {
         guard !manifestCorrupt else { throw ProfileStoreError.manifestRecoveryRequired }
     }
 

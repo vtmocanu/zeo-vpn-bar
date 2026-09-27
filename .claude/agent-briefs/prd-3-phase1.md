@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `5c5b005` (M1 complete; code at `da8a25e`; `origin/main` @ `c1b1d4d`). Branch unpushed.
 - **Integration branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Only the lead writes there during the design wave. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. The M1 brief `.claude/agent-briefs/prd-3-m1.md` (amendment A1, as revised by A2-A7) is the frozen contract spec every unit codes against. This brief is the Phase 1 run's spec layer: scope, seams, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** design frozen (A1). Seam commit S in progress on the integration branch (coder-seam is the only writer there). No unit worktree exists yet.
+- **Status:** design frozen (A1). S landed at `49cff79`; the four units run in their worktrees, cut at `49cff79`. The brief lives on the integration branch only: unit coders read it at `../zeo-vpn-bar-prd-3/.claude/agent-briefs/prd-3-phase1.md`, never from their own checkout (which carries the `49cff79` copy).
 
 ## Roster
 
@@ -13,9 +13,19 @@
 - reviewer-p1: reported (design wave) at `5c5b005` — B1 flood-test sentence false (budget 32/s burst 64); B2 no codec API for engine status/stop payloads and results; B3 move-only gate script unowned; B4 M4 decode reddens two M5-owned router tests; B5 making `decodeRequestFrame` internal needs IntegrationTests edits; B6 invalidMetadata vs structural metadata rules; N1-N9
 - auditor-p1: reported (design wave) at `d4ccf80` — B1 staged runner not executable after the drop (0700 root dir); N1-N14; connection-bound teardown proven in no lane; macOS 14 PKCS#12 validation needs a user decision (N12)
 - fact-checker-p1: reported (design wave) at `d4ccf80` — F1 runner cannot open root 0600 `client.p12` via `/dev/fd/N` (permission re-checked; offset shared); F2 OpenConnect configure needs pkg-config and a `--with-vpnc-script` placeholder; F3 gmp x86_64 needs `--with-pic`, and asm fails 3 self-tests under Rosetta (`--disable-assembly` passes); F4 getpwuid wording refuted; pins, SHA-256s and licence gaps recorded
-- coder-seam: pending — seam commit S (A1), on the integration branch
-- coder-m2 / coder-m4 / coder-m5 / coder-m6: not spawned (after S lands)
-- tester: pending — dispatched per unit after that unit's first commit
+- coder-seam: reported at `49cff79` (S; 7 files; scoped gates EXIT=0; full gate red once at test:tsan with no TSan report, retry green)
+- reviewer-p1 (S review): reported at `49cff79` — stubs fail closed on every reachable path (client rejects null result), marker absent from release, retention claim holds (all measured); B1 one false doc sentence (fixed by the lead in A3); N1-N5
+- coder-m2 / coder-m4 / coder-m5 / coder-m6: dispatched at `49cff79` (worktrees `../zeo-vpn-bar-p3-m{2,4,5,6}`)
+- tester-m4: dispatched at `e4869df`
+- tester-m5: dispatched at `dfd4de3`
+- auditor-p1 (M5 slices 1-2): reported at `dfd4de3` — nothing Blocking; N-A pin single `execve`, N-B make `zeovpn_move_descriptors` static; M9 notes (see `prd-3-phase1-reviews.md`)
+- tester-m6: reported at `07ae60c` — nothing Blocking; 38/41 mutants killed with its proposed tests; items in A6
+- **M6 MERGED** at `9fe0c3f` (branch tip `e17737f` verified as ancestor; full `task gate` EXIT=0 at `e17737f`, lead read the log); coder-m6 retired
+- **M2 MERGED** at `0cdb6a7` (branch tip `115462e` verified as ancestor; full `task gate` EXIT=0 at `115462e`, lead read the log); coder-m2 retired
+- **M4 MERGED** at `919923a` (branch tip `3b4a98b` verified as ancestor; gate members at `4e94861` all EXIT=0 except test and test:tsan, whose only failures are the two routing tests M5 flips, full-suite TSan clean, lead read the logs; `3b4a98b` script-only, move-only EXIT=0); coder-m4, reviewer-m4, auditor-m4 retired. The integration branch carries the two expected routing reds until M5 merges.
+- auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
+- reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
+- reviewer-m2, auditor-m2, tester-m2: dispatched at `1b8a446` (M2 complete as reported; range `49cff79..1b8a446`); coder-m2 holds the gate token
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
 
@@ -169,3 +179,220 @@ Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R =
   - Modes 0700/0600 via `fchmod` after an `O_EXCL` create; the removal API re-checks that no live profile references the file; the upsert `writeVerificationFailed` fix.
 
 **Status: DESIGN FROZEN at the commit that adds A1.** After this, a design change is a new amendment and a new wave, not a message.
+
+### A2 — 2026-09-27 11:35 EEST: S landed (lead)
+
+- S is `49cff79`: the seven A1 functions with no renames; the marker is `RunnerVerifier.adHocBuildMarker: StaticString?` (internal, in `RunnerVerifier.swift` because the source scan allows the flag name only there), stored by `RunnerIdentityRegistry.install` into a write-only field. coder-seam measured: at `-O` with dead stripping the store is what retains the marker; today's Development app link retains it anyway (`-rdynamic` keeps it despite `-dead_strip`; reviewer-p1 N1); absent from release RunnerTrust objects.
+- **Correction to A1 S item 1** (coder-seam, measured): there is no router result check. The router sends `.success(.null)` unchanged; the fail-closed point is the client, `WireEnvelopeCodec.decodeResponseBody`, which rejects status ok with a null result as `ResponseDecodeError.malformed`. M4's real result decoders throw `ResponseDecodeError.malformed` like the existing ones, not `CodecSemanticError`.
+- Stub-pinning tests M4 flips: `Tests/PrivilegedIPCCodecTests/EnginePayloadStubTests.swift` (8 tests). `Tests/RunnerTrustTests/AdHocBuildMarkerTests.swift` pins the literal and stays.
+- Gate observation: `test:tsan` red once at `ProfileEditingTests.swift:149` (`renameDuringAttempt`, `appliesOnNextConnect` false) with no ThreadSanitizer report, green on retry. That is an expectation failure, not the documented 5 s wait flake. Every unit reports any recurrence with the log path; nobody edits that test.
+- **Gate token:** a unit asks the lead before a full `task gate`; one full gate runs on the host at a time.
+
+### A3 — 2026-09-27 12:00 EEST: S review and the PKCS#12 import crash
+
+**S review** (reviewer-p1 at `49cff79`, measured): nothing Blocking in behaviour. B1, the false sentence "The bundle check searches executables for these exact bytes" in `AdHocBuildMarkerTests.swift`, is fixed by the lead on the integration branch (it becomes true when M2's check lands). Carried forward:
+- **M5:** the router must not rely on an encoder stub to fail closed. A helper that answered through a stub would send `.success(.null)` after acting (an engine running while the client reports malformed); only the M4-before-M5 merge order prevents that, so M5's router tests use M4's real encoders after the rebase. (R N3)
+- **Residual, accepted:** nothing gates the store in `RunnerIdentityRegistry.install` that retains the marker, because no gate builds `-O` with dead stripping and the ad hoc define; Development retains the marker without it. The store is belt-and-braces. (R N2)
+
+**User decision (2026-09-27): the PKCS#12 import crash is a recorded residual for Phase 1.** coder-m6 measured on this host that `SecPKCS12Import` with `kSecImportToMemoryOnly`, given a `.p12` whose EC key carries explicit curve parameters and the correct passphrase, raises an uncaught `NSInvalidArgumentException` inside Security (`SecKeyCopyExternalRepresentation called with NULL SecKeyRef`) and aborts the process; a wrong passphrase returns -25293 without crashing; RSA and named-curve EC import cleanly. Swift cannot catch it. The consequence is a user-triggered app crash that, through connection-bound teardown, also stops every running engine. M6 keeps in-app validation, tests with RSA and named-curve fixtures only, and states the residual in its report; the PRD records it under "Recorded residuals". The follow-up moves validation out of process (a validate mode in the unprivileged runner, which loads the file through GnuTLS anyway); that changes a frozen contract and becomes its own amendment.
+
+### Crossings
+
+- crossed: coder-m6 — gate-token grant (sent with an FYI line) — recovered by standalone re-send
+- crossed: coder-m5 — "A4/A8 items open" nudge written against `8f34e2b` while `1bb00ac` already closed them — coder re-verified live HEAD and answered with evidence; no rework
+- crossed: tester-m5 — redirects to `8f34e2b`, `1bb00ac`, `73dbc31` arrived after it had started on `9aeec3a`; it reported at `9aeec3a` and asked for the next tip
+
+### A4 — 2026-09-27 12:20 EEST: host load, first unit findings (M4, M5)
+
+Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md`.
+
+**Host load rule (all teammates, now):** load average measured 141 on 10 cores at 12:13 EEST with four coders and five validators compiling at once; timing tests turn flaky and gate results stop meaning anything under that. From now: run direct SwiftPM commands with `--jobs 3`; mutation work runs `swift test --jobs 3 --filter <the unit's suites>`, with at most one full `task test` per SHA; remove build products of throwaway worktrees when done; the full `task gate` still needs the gate token.
+
+**Known flake, second sighting:** `ProfileEditingTests.swift:149` `renameDuringAttempt` (`appliesOnNextConnect` false). tester-m4's reading (inferred): the test waits on the engine session while `appliesOnNextConnect` reads runtime state that updates asynchronously. Outside Phase 1's files (UI, M8). Report each recurrence; nobody edits it in Phase 1.
+
+**M4 worklist** (tester-m4 at `e4869df`; add as new commits, cite the item):
+1. Blocking test gaps (code correct, suite does not pin it): S4/S5 distinct profileID, leaseID and attemptID in the status/stop request fixtures with per-field asserts; S7 an extra-key case for the stop result decoder; S14/S15 extra-key cases for `ipv4Assignment` and `ipv6Assignment`, directly and through `decodeEngineStatus`.
+2. Non-blocking: two distinct entries per list with wire-order asserts (diagnostics, dnsServers, splitDNSDomains, split prefixes).
+3. For `4ceae14` (tester's prediction, to confirm): trailing-bit cases "AC", "AI", "AAC"; the "…BeforeWriting" test asserts the builder count is unchanged after the throw; `SecretChunks.write` refuses 0 bytes or documents that callers guarantee ≥1.
+4. Ruling: status/stop request errors keep the existing lease-operation convention (wrong-typed ID → `invalidArgument`); A1.4 rule 3 governs engine.start only.
+
+**M5 worklist** (auditor-p1 at `dfd4de3`, nothing Blocking):
+1. N-A: pin that `execve(` occurs exactly once in `launch.c`, inside `zeovpn_launch_tunnel` (scan assertion or source-reading test).
+2. N-B: make `zeovpn_move_descriptors` `static`; test invalid moves through the probe.
+3. Carried to M9 (no M5 action): the sweep's effect, and `setuid` to an engine UID with survivors present under `RLIMIT_NPROC=1`.
+
+### A5 — 2026-09-27 12:45 EEST: M6 review round, M4 chunk findings
+
+Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6, tester-m4 at `4ceae14`). The PRD gains a decision-log row and two residuals in the same commit.
+
+**User decision (2026-09-27): bound PKCS#12 import work.** auditor-m6 measured a crafted `.p12` (MAC iteration count rewritten to 50,000,000) holding `importClientIdentity` for 98 s on the ProfileStore actor, any passphrase. Ruling: M6 walks the PFX DER before calling Security and refuses any visible MAC or PBES2/PBKDF2/PKCS#12-PBE iteration count above 1,000,000 (a count it cannot parse is a refusal, not a pass), and runs the Security call off the ProfileStore actor so the store keeps serving. Residual: a key bag nested inside an encrypted SafeContents hides its count until the passphrase is applied; recorded in the PRD and joined to the out-of-process follow-up.
+
+**M6 worklist** (add as new commits, cite the item):
+1. **U-m6 HIGH:** the DER pre-walk and iteration cap above, with a planted file per count location (MAC, EncryptedData algorithm, shrouded key bag in plain SafeContents) just above and at the cap; and validation off the actor, with a test that another store call completes while a validation is held (use an injected validator that blocks, never a real slow file in CI).
+2. R N3: `readClientIdentity` and `removeClientIdentity` must not follow a symlinked `identities/` directory: open it `O_DIRECTORY | O_NOFOLLOW` and use `openat`/`unlinkat`, like the sweep; a test per operation.
+3. R N2: a test that editing profile B to reference A's identity fails `identityInUse` and leaves the file unchanged.
+4. R N4-N6: docs: add the explicit-EC crash and the nested-count residual to `PKCS12Validation`'s residual list; `wrongPassphrase` also covers a damaged container; `mapBackendExtension` wording.
+5. Optional (nits): the two unreachable catches in `ClientIdentityFileReader`; fsync the store directory after creating `identities/`.
+6. Re-run the scoped gates after the fixes; the full gate needs the token.
+
+**Carried to M7/M8 (no M6 action):** R N1: `AppModel+Store.swift` saveDraft `.edit` rebuilds the profile without `existing.backendExtension`; once the UI configures extensions, an edit drops the extension and the sweep deletes the released identity. Also: callers of `upsert` must catch `ClientIdentityError`.
+
+**M4 worklist, continued** (tester-m4 at `4ceae14`; A4's M4 items still stand):
+5. Blocking test gaps: C1 "AC", "AE", "AI" and C2 "AAC" → `nonCanonicalTrailingBits`; C18 `[full, 4,092 × "A", full]` → `invalidLength`.
+6. Non-blocking: C8 `poison` keeps the first failure (test); C3 the "…BeforeWriting" test asserts the builder count is unchanged.
+7. `4ceae14` alone fails `check:move-only-secrets` (fixed in `563eef4`); no action, since commits are not amended; the unit merges as a whole.
+
+**Rulings on coder-m4's reported deviations (at `bed5765`):** (1) wiping through the storage from `withUnsafeBytes` instead of `withUnsafeMutableBytes` supersedes A1.4's wording, because the mutable form copies when the transport retains the `Data` (R N6), and the tests pin it; (2) `StrictJSONParser` delegating to the new in-place parser is accepted pending review (one grammar); (3) error classes per field match A4 item 4.
+
+### A6 — 2026-09-27 12:55 EEST: tester-m6 findings; M6 gate green
+
+- M6 full `task gate` at `07ae60c`: EXIT=0 first run, every step present, no ThreadSanitizer report (lead read `.logs/gate-07ae60c.log` in the M6 worktree).
+- **M6 worklist, continued** (tester-m6 at `07ae60c`, nothing Blocking; A5 items stand):
+  7. Adopt the tester's proposed file (path in the lead's dispatch message) or equivalent tests: `isAvailable` matches `ProcessInfo.isOperatingSystemAtLeast(15)` (a false answer silently skips the PKCS#12 suite); replace-path uniqueness (same as A5 item 3); import refused in profile recovery with a healthy manifest, nothing swept; the pre-existing 0755 `identities/` tightened; a connect-time FIFO read refused.
+  8. Turn the FIFO test's hang into a clean red: a watchdog that opens the FIFO for writing after 3 s (tester measured "(→ 3.0016) < 2.0" with O_NONBLOCK removed).
+  9. Guard `kSecImportToMemoryOnly` against removal: a source-reading test that the option is passed on the import call (its removal would write the login keychain and no behavioural test can safely observe it).
+- Carried to M7: tester-m6 N6 (a pending `removeClientIdentity` step plus a new reference to the same ID fails `identityInUse` on every retry).
+
+### A7 — 2026-09-27 13:05 EEST: M4 findings at `bed5765`
+
+**M4 worklist, continued** (tester-m4 at `bed5765`; earlier items stand; each kill input is in `prd-3-phase1-reviews.md`):
+8. Blocking test gaps (code correct, suite blind): R7 an escaped chunk element after a valid chunk poisons the identity (`[full, "AA"]`, `["AA","AA"]` → invalidArgument); R8 chunk elements are charged as nodes (128 chunks + 7 × 128 padding → invalidFrame); R9/R10/R11 the element, member and depth limits on skipped wrong-typed secret values (`[0 × 129]`, 33 members, 8 nested arrays → invalidFrame); R12/R13 the per-string limit counts decoded escape bytes (2,049 × `é`, 1,366 × `€`, 1,025 surrogate pairs → invalidFrame; 2,048 × `é` passes).
+9. Non-blocking: R15 a response echoing another operation → malformedResponse; K01 as a committed test (a transport that bridges the frame to `NSData` and keeps it sees zeros after the call).
+
+### A8 — 2026-09-27 13:15 EEST: M5 tester findings at `dfd4de3`
+
+**M5 worklist, continued** (tester-m5 at `dfd4de3`, nothing Blocking; A4 items stand; details in `prd-3-phase1-reviews.md`):
+3. Adopt the tester's proposed patch (path in the lead's dispatch message) or equivalent tests, EXCEPT its `invalidMovesAreRefused` hunk: A4 item 2 (N-B) makes `zeovpn_move_descriptors` static, so invalid moves (incl. count -1 and nil) are tested through the probe, which validates before forking and returns -1/EINVAL with no child (tester-m5 correction, 13:20). The rest: added arm64e slice; trailing bytes fail the staged check (-67010); running child with entitlements; self-move invalid-move cases incl. count -1 and nil; lowest-free targets; signal reset and parent mask restore under a known mask; launch with an invalid descriptor refused without a child; range cases (34000, 33999) and (34128, 34000) for launch and sweeper.
+4. Test `zeovpn_launch_tunnel`'s own move table: build its moves in one static function shared with a probe entry that takes a `zeovpn_tunnel_launch`.
+5. The probe checks every signal's disposition (1..NSIG except KILL and STOP), not only SIGPIPE.
+6. Close descriptors up to the hard `RLIMIT_NOFILE` (or enumerate open descriptors), and bound the probe the same way (tester measured an fd above a lowered soft limit surviving).
+7. Unrelated flakes to report, not fix: `CleanupAcceptanceTests.swift:59` (timeout) and `ConcurrencyTests.swift:210` (7.08 s vs 4 s) under load.
+
+### A9 — 2026-09-27 13:30 EEST: M6 delta round (`0ec424d`)
+
+auditor-m6 and reviewer-m6 at `0ec424d`: nothing Blocking; the A5 HIGH is closed for every visible count (50M-MAC file refused in 0.004 s, was 98 s); reviewer N2-N6 closed, each fix pinned by a test that reds when the fix is undone. Details in `prd-3-phase1-reviews.md`.
+
+**M6 worklist, continued** (lead rulings):
+10. **PBMAC1 (reviewer D1, promoted: a demonstrated false claim naming a mechanism):** allow-list the MacData digest algorithm (SHA-1 and the SHA-2 family); anything else, PBMAC1 included, is `unsupportedProtection`. Add a PBMAC1 fixture test. The walker's type doc must then be true as written.
+11. **Total work (auditor delta 1 = reviewer D2):** besides the per-count cap, refuse a file with more than 4 password-protected items (shrouded key bags plus EncryptedData contents, counted across nesting) as `unsupportedProtection`; a normal export has one of each. Test at 4 and 5.
+12. The post-await `requireLoaded`/`requireReady` re-check: add a test only if it is cheap (a validation held while `load()` enters recovery); otherwise leave it, it is defensive.
+13. Doc nit (reviewer D3): `maximumElementDepth` bounds indefinite-length and constructed-OCTET-STRING nesting, not all structure.
+**Residual, accepted deliberately (auditor delta 2):** the count of a key bag inside encrypted content needs only the passphrase, which an attacker supplies with the file; one import can stall off the actor. Already in the PRD residuals; joins the out-of-process follow-up.
+tester-m6's delta report, when it lands, may add items.
+
+### A10 — 2026-09-27 13:40 EEST: M2 reported complete
+
+- coder-m2 at `1b8a446` (7 commits). Measured scoped gates EXIT=0 except one `task test` red at load ~180 (timing waits: `CredentialJourneyAcceptanceTests:94`, `AttemptGatingAcceptanceTests:177,189`, a 60 s time limit). Deviations to rule after review: signing by a helper-target script phase on a copy of the runner (native Xcode ad hoc signing measured unfit), slices 4-6 in one commit, `-Wl,-S` on the runner, the release-marker check as a `verify-app-bundle.sh` mode.
+- For M9 or the lead: `docs/installation.md` must say `swift test` needs the OpenConnect stack first (`task deps:openconnect`); M2 does not own that page.
+- Note: the runner pulls no stack member until M3 references OpenConnect symbols, so M2's link and no-build-path checks become meaningful at M3.
+
+### A11 — 2026-09-27 13:50 EEST: M4 runner-frame findings (`e1964b2`), M2 audit
+
+**M4 worklist, continued** (tester-m4 at `e1964b2`; details and kill inputs in `prd-3-phase1-reviews.md`):
+10. **Defect (Low, measured):** `RunnerFrameCodec.swift:326` compares the username with canonical-equivalence `==`; compare UTF-8 bytes, with the non-NFC authStart frame as the regression test.
+11. Blocking test gaps: T3 secret keys on frame types that carry none; T10 an escaped later chunk poisons on all four runner secret paths; T8 the canonical endpoint-host check; T15 EINTR retried in `readSome` (a signal-interrupted read must not end the engine); T22 `answers` object members never become Strings.
+12. Non-blocking: T24 make the oversized-write test fail fast (peer reads or O_NONBLOCK) instead of hanging; T16 a partial-write test if cheap.
+13. **Ruling (L2 parity):** make `RunnerSecrets` (and anything else holding a runner secret accumulator) `~Copyable`, as `RequestSecrets` is on the XPC side; the PRD asks for move-only secret-bearing runner frames, and a Copyable owner lets copies share in-flight secret cells.
+
+**M2 audit** (auditor-m2 at `1b8a446`, nothing Blocking): the M2 worklist waits for reviewer-m2 and tester-m2. Items already known: the build lock's pid is written after `mkdir`, so an interrupted build can leave a lock every later build waits on forever (Low, measured).
+
+### A12 — 2026-09-27 14:00 EEST: M5 slices 3-7 audit
+
+**M5 worklist, continued** (auditor-m5 at `8f34e2b`, holds at `1bb00ac`; nothing Blocking; demos in `prd-3-phase1-reviews.md`):
+8. M1 (Medium): reserve an engine's host addresses under the supervisor lock at check time (release on apply failure or teardown), with the auditor's two-engine interleaving as the test.
+9. M2 (Medium): an `invalidated` latch in the router, set under its lock by `connectionInvalidated()`; `startEngine` refuses a start on an invalidated connection. Test: invalidate, then start → no engine left running.
+10. M3 (Medium): run the reserved-range sweep at helper start in degraded mode too (a corrupt journal); per-record teardown stays skipped. Test: corrupt journal + planted survivor → swept.
+11. L1: a `getifaddrs` failure fails the address check (end the engine), not "no addresses".
+12. L2: fix or remove the dead `.engineStart` branch and its false comment in the router.
+13. L3: report a partial PID match (a diagnostic the helper can surface), as the PRD says.
+Do these now, before the M4 rebase.
+
+### A13 — 2026-09-27 14:10 EEST: M2 review round (`1b8a446`)
+
+reviewer-m2, auditor-m2 and tester-m2 at `1b8a446`: nothing Blocking in behaviour; M2 full gate EXIT=0 (lead read the log). Deviations accepted: script-phase signing of a runner copy, merged slices 4-6, `-Wl,-S`, the `--release-package` mode. Details in `prd-3-phase1-reviews.md`.
+
+**Lead ruling on docs outside M2's list (reviewer B2):** M2 is authorized to correct the build and test instructions in `README.md` (Quick Start, Development), `docs/installation.md` (Build from source and the SwiftPM test note) and `Configurations/README.md` (the Integration recipe): `task deps:openconnect` before `swift test`, and the pkg-config/devbox and Rosetta 2 requirements. Setup facts only; no other doc changes (M9 owns the rest of `docs/`).
+
+**M2 worklist** (new commits; cite the item):
+1. R B1: the false `build-unsigned-app.sh` comment (the runner target's product is linker-signed without the runtime; only the helper's Sign-phase copy is (adhoc,runtime)); restore the removed `CODE_SIGNING_ALLOWED/REQUIRED=NO` override or state why it is gone.
+2. R B2: the doc corrections authorized above.
+3. Build lock (auditor Low 1-2, reviewer N6): write the pid atomically (temp dir then rename) or treat a pid-less lock older than a bound as stale; a test for the pid-less lock (auditor's demo) and the two-waiter case if cheap.
+4. Tester S1-S4: a planted control for each (helper marker, x86_64 hash in app and helper, bundled LICENSES.md, nested verify in `--check-signing-order`); then CONTRIBUTING's "a planted control for each OpenConnect runner assertion" is true.
+5. Generated identity (auditor b = reviewer N3): the generator fails the build if the values it writes would make `RunnerCodeIdentity(...)` throw, so a silently nil identity cannot pass app:verify.
+6. `stack_is_complete` rejects a zero-byte library (tester N5); `cache_key` fails when `xcodebuild -version` fails (tester N4); the cold build uses a bounded `make -j` (tester N6).
+7. CI (reviewer N5): a preflight step in the stack job that checks pkg-config, Rosetta 2 (x86_64 self-test) and jq before the build.
+8. Integration strip (reviewer N1): set `COPY_PHASE_STRIP = NO` on the app target so an embedded signed runner is never stripped.
+9. Overclaiming prose (reviewer): the `build-openconnect.sh` "bundle check scans the runner for any build path" comment and `LICENSES.md`'s "is linked against … as static libraries" state what holds today (the runner references no stack code until M3). The "unsigned product" wording in `generate-runner-identity.sh` becomes "linker-signed".
+**Carried to M9 (no M2 action):** the Integration Sign phase's keychain access from the user-script sandbox; signed-mode verifier controls; the `#error` guard not covering RunnerTrust's package-debug define (only the signed lane's marker check guards a future mis-mapping); the Xcode Release app's marker absence; the codesign `--entitlements` error-as-empty path.
+
+### A14 — 2026-09-27 14:25 EEST: M5 delta audit (`73dbc31`)
+
+auditor-m5: M1-M3, L1, L2 closed, each re-demonstrated. **M5 worklist, continued:**
+14. Run the reserved-range sweep on the `.unverifiableStore` branch too (a root helper whose store fails to open currently skips it), with a test through the non-root seams.
+**Ruling on L3:** the in-memory partial-match reports satisfy Phase 1; surfacing them (a diagnostic over the wire or a log) is carried to M8/M9 with the diagnostics view.
+
+### A15 — 2026-09-27 14:40 EEST: M6 delta test; M4 gate note
+
+- **M6 worklist, continued** (tester-m6 at `0ec424d`, nothing Blocking): 14. adopt the proposed delta tests (path in the lead's dispatch; they kill B15-B23, A2, A3: trailing bytes, high tag, primitive indefinite, length-byte count, length within parent, safe-contents and segment depth, the element-depth guard whose removal crashes the process with SIGBUS on a nested 30 KB file, and the post-validation re-check). G3 (a decoy comment defeats the memory-only source guard) is accepted as the floor of a presence check.
+- **M4 gate at `0a200b9` (lead read the member logs):** `check:public-content` EXIT=201 — M4 tests use private-network literals (`10.x` addresses and routes in `EnginePayloadCodecTests.swift` ~:391-395, `fe80::1%en0` in `RequestDecodeTests.swift:227`). The M4 worklist gets: use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32; a link-local zone case may use `fe80::1%lo0` only if the scanner allows it, otherwise express it without a private-looking literal).
+
+### A16 — 2026-09-27 14:50 EEST: M4 review round (`0a200b9`)
+
+reviewer-m4 and auditor-m4 at `0a200b9`: no behavioural Blocking. Details in `prd-3-phase1-reviews.md`. **M4 worklist, continued** (new commits; cite the item):
+14. **Public-content red (lead, measured):** replace private-network literals in tests with documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32); `task check:public-content` must pass.
+15. **SIGPIPE (auditor N1 = reviewer N2, Medium):** `RunnerFrameIO` sets SO_NOSIGPIPE on the descriptor itself before writing (checking setsockopt's result, refusing to write if it fails), so every caller is covered; test with a closed peer and no option preset.
+16. **Partial writes (reviewer B1/N1):** add the signal-interrupted partial-write test (reviewer's recipe), in one `.serialized` suite with `aSignalDuringReadIsRetried`, stopping signals once the writer exits; the file header's claim then holds.
+17. **Doc (reviewer B2):** `RequestSecrets` (and the runner slots) say a refused chunk poisons the accumulator and is wiped when the sink drops, not "at once". Reviewer N7: `readFrame` doc names the scratch buffer.
+18. **Unnegotiated session (reviewer N3):** version 0 maps to `notNegotiated`, not `unknownOperation`.
+19. **Grammar (reviewer N4, auditor B1):** one duplicate-key rule — compare keys by bytes after unescaping everywhere (plain objects and skipped values); pin the leading-U+FEFF behaviour of the new parser with a test.
+20. **Gate (auditor N2, authorized edit):** extend `Scripts/check-noncopyable-secrets.sh` Rule A transitively so a type storing a listed container can itself be listed and checked; list `RunnerChunkSlot` and `RunnerSecrets`; add a planted control (a `String` field in a listed owner must fail). Fix the `secret_containers` heading (entries are no longer all Copyable).
+22. **Answer offsets (tester-m4 L2, Blocking test gap):** a formResponse with distinct texts ["first-answer", "2", 1,024 × "z", "fourth"] plus a selection, asserting each `withText(for:)`; the offset-folding mutant must red.
+21. **Dead path (reviewer N6):** `decodeRequestFrame` stays `package` (A1), but add a source-scan assertion that nothing under `Sources/` or `App/` calls it.
+**Carried:** auditor B2 (wiping XPC's delivered `Data` in the helper) to M5 as a note, no action required in Phase 1.
+
+### A17 — 2026-09-27 15:05 EEST: M2 delta round (`b075133`)
+
+**M2 worklist, continued** (auditor-m2 at `b075133`):
+10. **Build lock (Low, measured by replay):** replace the pid-file lock with a kernel-released lock, `/usr/bin/lockf -k` around the build (flock semantics; released when the process dies), and drop the pid files, staleness checks, reaping and the 60 s bound. When the install rename finds a complete stack already in place, discard your own work and succeed. Correct the "costs only a duplicate build" comment. Update `test:openconnect-build-lock` to cover a killed holder and three concurrent waiters (one build, all succeed).
+reviewer-m2 and tester-m2 delta reports may add items.
+
+### A18 — 2026-09-27 15:15 EEST: M5 tester findings (`9aeec3a`)
+
+**M5 worklist, continued** (tester-m5; nothing Blocking):
+15. Adopt the tester's proposed patch (path in the lead's dispatch; merge the conflicting hunk by hand at your tip): 17 mutants it kills.
+16. A stop that arrives after launch and before `tunnelStart` must not send the cookie and passphrase: check for a requested stop before building `tunnelStart` (the tester's S3 test asserts no `tunnelStart` was sent).
+17. The root-context fallback kill re-reads the start time too (capture it in the listing and compare just before the kill), as A1 ruled.
+18. `ConnectionBindingTests.swift:79`: make the first-reply wait robust under load (a generous bound or an event, not a 5 s race); it failed at load ~120.
+19. After the M4 rebase: the routing flip goes through `router.handle` over the bound connection (engine.start registers under that connection's token; engine.status dispatches), killing B2/B3; plus the flood test (already owed).
+**Integration note (lead):** after M5 merges, every worktree with an older `.build` must run `swift package clean` (the umbrella modulemap does not pick up the new C header incrementally).
+
+### A19 — 2026-09-27 15:20 EEST: M6 final delta (`aba5d2f`)
+
+reviewer-m6: D1 and D2 closed; every legitimate single-identity export tried passes, including a macOS Keychain export. **Lead ruling on N2:** keep the 4-item cap. A profile uses one client identity, so a multi-identity file is ambiguous anyway; M8's error text for `unsupportedProtection` tells the user to export only the one certificate. **M6 worklist, last items:** 15. `ClientIdentityError.unsupportedProtection` doc names both new triggers (MAC digest outside the allow-list; more than `maximumProtectedItems` protected items, e.g. a multi-identity export). 16. Residual lines say the nested key bags' count and number are hidden. Then M6 takes the gate token (after M4 releases it).
+- A17 addendum (reviewer-m2 delta): B1, B2 closed (docs followed on a clean PATH, all steps exit 0). Its D1/D2 lock findings are covered by item 10's `lockf` rework. **Carried to M3's brief:** remove the `ThirdParty/LICENSES.md` sentence "Until the runner calls into OpenConnect (PRD #3 M3)…" when M3 links the stack, and say "the embedded runner" rather than "the runner target".
+
+### A20 — 2026-09-27 16:05 EEST: usage-limit pause; M4 TSan hang
+
+- A usage limit stopped several teammates at ~14:18 EEST (tester-m5, tester-m2, coder-m2 reported it); all were resumed at 16:05 by standalone messages.
+- **M4 `test:tsan` at `0a200b9` hung ~2 h** (log unchanged from 13:55; the stack sample shows a thread stuck in TSan's `ThreadCreateCallback` → `ThreadRegistry::CreateThread`; sample kept in the lead's scratchpad as `m4-tsan-hang.sample.txt`). The lead killed exactly its three PIDs (task, swift-test, swiftpm-testing-helper; cwd verified as the M4 worktree). Not yet attributed: the next `test:tsan` on M4's post-A16 tip decides; a recurrence is a finding to investigate (which test creates threads at that point), not a flake.
+- Gate order from here: M4 finishes its remaining members and releases the token → M6 full gate on `e17737f` → M2 after A17 item 10 → M4 after A16 → M5 after the M4 merge and rebase.
+- A20 addendum: auditor-m2 at `115462e`: the `lockf` rework closes the two-holder finding (live-process replays). The remaining Low (a daemonising build child would hold fd 9) is accepted: no current build command daemonises (measured). **M2 is review-complete**; it takes the gate token after M6.
+
+### A21 — 2026-09-27 16:15 EEST: M5 tester at `80184d4`
+
+tester-m5: nothing Blocking; all earlier kills hold; A12/A14/A18 fixes pinned. **M5 worklist, continued:** 20. adopt the tester's `80184d4` patch (path in the lead's dispatch): the live-invalidation tail kills R3 (engine.start registered under a fresh token), and moving the lowest-free-descriptor test into an exit test restores the C6 kill, which a parallel neighbour made inert. **Residuals accepted:** a stop between the pre-send check and the send; PID reuse between the fallback's re-read and `kill(2)`. Both go into the M5 report's residual list.
+
+### A22 — 2026-09-27 16:55 EEST: M4 delta audit
+
+auditor-m4 at `5f45dbb`: N1 (SIGPIPE) closed; N2 closed for `String`. **M4 worklist, last item (authorized script edit, as A16 item 20):** 23. `Scripts/check-noncopyable-secrets.sh` forbids an Array whose element is `UInt8`, `Int8` or `CChar` as a stored field of any root or listed container (a scalar `UInt8` stays allowed), with a planted control; today a `[UInt8]` field passes in `RequestSecrets` and `RunnerChunkSlot` (measured). Land it after the running gate finishes; it is a script-only change, so re-run `task check:move-only-secrets` (and its controls) on the new tip instead of a second full gate.
+- A22 addendum (tester-m4 final recheck at `5f45dbb`): L2 and T16 closed. **M4 item 24 (Blocking test gap):** pin that secret members count toward the 32-member limit (32 plain + "cookie" → invalidFrame; 31 + "cookie" → invalidRequest; 32 plain → generic). Test-only; land with item 23 after the gate, then re-run the codec suites.
+- A22 addendum 2 (reviewer-m4 delta at `5f45dbb`): B1, B2, N1-N7 closed. **M4 item 25 (test robustness):** the signalled-write test asserts a partial write is in progress (FIONREAD on the peer > 0) before the first signal, and the writer thread waits for the test to finish signalling before it exits (no `pthread_kill` on an exited thread). Test-only; lands with items 23-24.
+
+### A23 — 2026-09-27 17:25 EEST: M4 TSan "hang" is a crash in the in-place parser (BLOCKING)
+
+- M4's `test:tsan` at `5f45dbb` stalled again; coder-m4's watchdog stopped it and saved `.logs/gate-5f45dbb-tsan-sample-879.txt` in the M4 worktree. The lead read the sample: one thread took a **deadly signal inside `InPlaceJSONParser.parse` (+832)**, under `__tsan::ExternalAccess`, reached from `semanticErrorSurfacesAsProtocolError` (`PrivilegedHelperClientTests.swift:103-105`) → `WireEnvelopeCodec.decodeRequestFrame` → `StrictJSONParser.parse` → `Data.withUnsafeBytes`. TSan's crash reporter then deadlocked while symbolizing (`HandleDeadlySignal` → `ReportDeadlySignal` → `Symbolizer` → dyld lock → `TraceSwitchPartImpl` → `os_unfair_lock`), and every other thread blocked on TSan's slot lock. So the run never finished and never printed the report. The first "hang" at `0a200b9` fits the same pattern (every thread in TSan internals) but was not diagnosed.
+- **Inferred, not yet proven:** a memory-access fault in the parser (an out-of-bounds or dangling pointer read) that an uninstrumented build tolerates silently. The parser reads attacker-controlled input in the root helper, so this is Blocking until explained.
+- **M4 worklist, item 26 (Blocking, before anything else):** reproduce and root-cause. Suggested instruments, cheapest first: (a) `swift test --sanitize=address --filter` on the codec, runner and client suites (ASan names an out-of-bounds or use-after-free precisely, and does not deadlock the same way); (b) `swift test --sanitize=thread --filter semanticErrorSurfacesAsProtocolError` alone, with `TSAN_OPTIONS=symbolize=0` so the report prints instead of deadlocking; (c) read `InPlaceJSONParser.parse` around its unsafe-buffer access and every pointer that outlives its `withUnsafeBytes` closure. Report the mechanism, the fix, and a regression test that fails without the fix (under ASan if that is the only instrument that sees it). Items 23-25 follow.
+- A23 update (coder-m4, measured): ASan over the codec/client/runner suites is clean (189 tests, no report); TSan with `symbolize=0` reproduces 3/3 as a "Swift access race" (sometimes "SEGV on unknown address 0x255554020000") at `InPlaceJSONParser.swift:106` (`parseValue(..., sink: &sink)`) on the `decodeRequestFrame` path, with a different non-stack "variable" address each run. Inferred mechanism: the inout `sink` there is the empty struct `NoSecretPaths`; Swift may pass an arbitrary non-stack address for an inout of a zero-sized type, which TSan records as a shared write and faults on when computing its shadow. The `decodeRequest` path (sinks with storage) never appears. Not an out-of-bounds read as far as ASan can see. Approved fix: give `NoSecretPaths` one stored byte, regression test parsing concurrently through `StrictJSONParser`, proven red without the fix and clean 5/5 with it under focused TSan.
+- A23 resolution (coder-m4 at `4e94861`, measured): `24ac90f` gives `NoSecretPaths` one stored byte; the new `ConcurrentParseTests` (2,000 concurrent parses) fail 2/2 under TSan without it (reports at the `sink: &sink` sites, one fixed non-stack address shared by all threads) and the focused TSan suites run clean 5/5 with it; ASan clean. The fix exposed a real data race in the coder's own signal-test handler, fixed in `28dbc9f` (handler writes to a non-blocking pipe). Items 23 (`5c610a5`, byte-array fields refused in all spellings, planted controls), 24 (`4e94861`) and 25 (`28dbc9f`, partial write proven in progress via SO_NREAD before signalling) done. Mechanism of the TSan artefact remains inferred. Next: all gate members at `4e94861` (full-suite `test:tsan`), tester-m4 recheck.
+- A23 addendum (tester-m4 at `4e94861`): the A23 red/green reproduces independently; DK3 killed. **Lead ruling on the byte-array rule's holes:** the move-only gate is a text scan and cannot close every way to store bytes, as the launch-scan ruling (A5) already found; its scope is byte arrays in their natural spellings. **M4 item 27:** add Optional elements (`[UInt8?]`, `Array<UInt8?>`) to the rule, with a planted control (tester B08, which is a byte array under the rule's own wording). Record in the rule's comment that other integer containers (`[Int: UInt8]`, byte tuples, `[UInt32]`) are out of the scan's scope and left to review and the move-only types. Land after the running gate members finish; re-run `task check:move-only-secrets`.

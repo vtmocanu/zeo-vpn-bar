@@ -1,6 +1,30 @@
 #!/bin/bash
 set -euo pipefail
 
+adhoc_marker='ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
+
+fail() {
+    printf 'bundle verification failed: %s\n' "$1" >&2
+    exit 1
+}
+
+# `--release-package BUILD_DIR`: after `swift build -c release`, the RunnerTrust
+# objects must not carry the ad hoc verifier's marker. The type names are the
+# positive control that the scan reads the right objects.
+if [[ "${1:-}" == '--release-package' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: verify-app-bundle.sh --release-package BUILD_DIR'
+    objects="$2/release/RunnerTrust.build"
+    [[ -f "$objects/RunnerVerifier.swift.o" ]] || fail "no release RunnerTrust objects under $objects"
+    text="$(strings -a "$objects"/*.o)"
+    grep -F -- 'RunnerVerificationFailure' <<<"$text" >/dev/null \
+        || fail 'release RunnerTrust objects lack positive control RunnerVerificationFailure'
+    if grep -F -- "$adhoc_marker" <<<"$text" >/dev/null; then
+        fail "release RunnerTrust objects contain $adhoc_marker"
+    fi
+    printf '%s\n' 'Release RunnerTrust marker verification passed.'
+    exit 0
+fi
+
 signature_mode='unsigned'
 expected_team_id=''
 if [[ "${1:-}" == '--signed' ]]; then
@@ -21,6 +45,8 @@ app_info="$app/Contents/Info.plist"
 app_executable="$app/Contents/MacOS/ZeoVPNBar"
 helper="$app/Contents/Resources/$helper_id"
 daemon_plist="$app/Contents/Library/LaunchDaemons/$helper_id.plist"
+runner_id='io.github.vtmocanu.zeo-vpn-bar.openconnect-runner'
+runner="$app/Contents/Helpers/$runner_id"
 forbidden_entitlements=(
     com.apple.security.get-task-allow
     com.apple.security.cs.disable-library-validation
@@ -29,11 +55,6 @@ forbidden_entitlements=(
     com.apple.security.cs.disable-executable-page-protection
     com.apple.security.cs.allow-jit
 )
-
-fail() {
-    printf 'bundle verification failed: %s\n' "$1" >&2
-    exit 1
-}
 
 if [[ "$signature_mode" == 'signed' && ! "$expected_team_id" =~ ^[A-Z0-9]{10}$ ]]; then
     fail 'signed verification requires a canonical Team ID'
@@ -193,9 +214,86 @@ if [[ "$signature_mode" == 'unsigned' ]] \
     fail 'unsigned products link live daemon registration APIs'
 fi
 
+# One `key=value` line of `codesign -d --verbose=4` output.
+signature_field() {
+    local details="$1"
+    local key="$2"
+    local line
+    while IFS= read -r line; do
+        if [[ "$line" == "$key="* ]]; then
+            printf '%s' "${line#"$key="}"
+            return 0
+        fi
+    done <<<"$details"
+    return 0
+}
+
+# The OpenConnect runner: the only file in Contents/Helpers, universal, and
+# per slice signed with the hardened runtime, no entitlements and a 40-hex
+# CDHash; ad hoc with no Team ID when unsigned, the Team ID when signed.
+[[ -f "$runner" && -x "$runner" && ! -L "$runner" ]] || fail 'OpenConnect runner is missing from Contents/Helpers'
+[[ "$(ls -A "$app/Contents/Helpers")" == "$runner_id" ]] || fail 'Contents/Helpers holds more than the runner'
+require_universal "$runner"
+codesign --verify --strict "$runner" 2>/dev/null || fail 'runner signature does not verify'
+if [[ "$signature_mode" == 'unsigned' ]]; then
+    expected_runner_flags='(adhoc,runtime)'
+    expected_runner_team='not set'
+else
+    expected_runner_flags='(runtime)'
+    expected_runner_team="$expected_team_id"
+fi
+runner_hashes=()
+for arch in arm64 x86_64; do
+    details="$(codesign -d --verbose=4 --arch "$arch" "$runner" 2>&1)" || fail "runner $arch slice is not signed"
+    [[ "$(signature_field "$details" Identifier)" == "$runner_id" ]] || fail "runner $arch slice has an unexpected identifier"
+    [[ "$(signature_field "$details" TeamIdentifier)" == "$expected_runner_team" ]] \
+        || fail "runner $arch slice has an unexpected Team ID"
+    code_directory="$(grep '^CodeDirectory ' <<<"$details" || true)"
+    [[ "$code_directory" =~ flags=0x[0-9a-f]+(\([a-z,-]*\)) ]] || fail "runner $arch slice has no code directory flags"
+    [[ "${BASH_REMATCH[1]}" == "$expected_runner_flags" ]] \
+        || fail "runner $arch slice flags are ${BASH_REMATCH[1]}, expected $expected_runner_flags"
+    cdhash="$(signature_field "$details" CDHash)"
+    [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || fail "runner $arch slice has no 40-hex CDHash"
+    [[ -z "$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" ]] \
+        || fail "runner $arch slice has entitlements"
+    runner_hashes+=("$cdhash")
+done
+
+# No build-machine path in the runner: not the repository, the home directory
+# (which holds the OpenConnect stack cache), or any root outside the system
+# directories. The search reads the raw bytes, symbol table included, which
+# `strings` does not.
+repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for fragment in "$repository_root/" "$HOME/"; do
+    if LC_ALL=C grep -a -F -q -- "$fragment" "$runner"; then
+        fail 'runner contains a build-machine path (the repository or home directory)'
+    fi
+done
+if perl -0777 -ne 'exit(m{(?<![A-Za-z0-9._/-])/(?:Users|Volumes|opt|usr/local|nix/store|private/var/folders|var/folders|private/tmp|tmp)/} ? 0 : 1)' "$runner"; then
+    fail 'runner contains a build-machine path (a non-system directory)'
+fi
+
+# The licence inventory and texts ship verbatim.
+bundled_licenses="$app/Contents/Resources/ThirdPartyLicenses"
+cmp -s "$repository_root/ThirdParty/LICENSES.md" "$bundled_licenses/LICENSES.md" \
+    || fail 'bundled LICENSES.md is missing or differs from ThirdParty/LICENSES.md'
+diff -r "$repository_root/ThirdParty/licenses" "$bundled_licenses/licenses" >/dev/null \
+    || fail 'bundled licence texts are missing or differ from ThirdParty/licenses'
+
 # The in-memory Keychain double lives in a test-only target; neither product
-# may carry it.
-require_slice_strings "$app_executable" InMemoryCredentialBackend SystemKeychainBackend PrivilegedHelperClient
-require_slice_strings "$helper" InMemoryCredentialBackend LeaseCoordinator
+# may carry it. Both carry the runner's CDHashes, compiled in from the
+# generated identity, in every slice. The ad hoc verifier's marker is the
+# unsigned build's positive control and must be absent from a signed build.
+app_controls=(SystemKeychainBackend PrivilegedHelperClient "${runner_hashes[@]}")
+helper_controls=(LeaseCoordinator "${runner_hashes[@]}")
+if [[ "$signature_mode" == 'unsigned' ]]; then
+    app_controls+=("$adhoc_marker")
+    helper_controls+=("$adhoc_marker")
+else
+    require_slice_strings "$app_executable" "$adhoc_marker" SystemKeychainBackend
+    require_slice_strings "$helper" "$adhoc_marker" LeaseCoordinator
+fi
+require_slice_strings "$app_executable" InMemoryCredentialBackend "${app_controls[@]}"
+require_slice_strings "$helper" InMemoryCredentialBackend "${helper_controls[@]}"
 
 printf '%s\n' 'Bundle verification passed.'

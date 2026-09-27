@@ -87,14 +87,26 @@ public enum RequestPayloadDecoders {
         return CancelUnregisterRequest(operationID: try requireOperationID(payload))
     }
 
-    /// Stub, failing closed: always throws `internalFailure`.
+    /// Decodes the lease tuple and attempt of an `engine.status`, with the same
+    /// field rules as the lease operations.
     public static func decodeEngineStatus(_ payload: JSONValue) throws -> EngineStatusRequest {
-        throw CodecSemanticError(.internalFailure)
+        try requireExactKeys(payload, .engineStatus)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let attemptID = try requireAttemptID(payload)
+        let capability = try requireCapability(payload)
+        return EngineStatusRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
     }
 
-    /// Stub, failing closed: always throws `internalFailure`.
+    /// Decodes the lease tuple and attempt of an `engine.stop`, with the same
+    /// field rules as the lease operations.
     public static func decodeEngineStop(_ payload: JSONValue) throws -> EngineStopRequest {
-        throw CodecSemanticError(.internalFailure)
+        try requireExactKeys(payload, .engineStop)
+        let profileID = try requireProfileID(payload)
+        let leaseID = try requireLeaseID(payload)
+        let attemptID = try requireAttemptID(payload)
+        let capability = try requireCapability(payload)
+        return EngineStopRequest(profileID: profileID, leaseID: leaseID, capability: capability, attemptID: attemptID)
     }
 
     // MARK: Field helpers
@@ -127,6 +139,16 @@ public enum RequestPayloadDecoders {
             throw CodecSemanticError(.invalidArgument)
         }
         return leaseID
+    }
+
+    private static func requireAttemptID(_ payload: JSONValue) throws -> AttemptID {
+        guard let value = payload.member("attemptID") else {
+            throw CodecSemanticError(.invalidRequest)
+        }
+        guard let attemptID = CodecScalars.attemptID(from: value) else {
+            throw CodecSemanticError(.invalidArgument)
+        }
+        return attemptID
     }
 
     private static func requireCapability(_ payload: JSONValue) throws -> LeaseCapability {

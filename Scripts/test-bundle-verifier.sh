@@ -67,7 +67,14 @@ planted_executable() {
     lipo -create "$temp_dir/planted-arm64" "$temp_dir/planted-x86_64" -output "$destination"
 }
 
-controls='SystemKeychainBackend PrivilegedHelperClient'
+# The positive controls the verifier requires in every app slice: the service
+# names, the runner's CDHashes and the ad hoc marker.
+built_runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+runner_hash_list=''
+for arch in arm64 x86_64; do
+    runner_hash_list+=" $(codesign -d --verbose=4 --arch "$arch" "$built_runner" 2>&1 | sed -n 's/^CDHash=//p')"
+done
+controls="SystemKeychainBackend PrivilegedHelperClient$runner_hash_list ZEOVPN-ADHOC-RUNNER-VERIFIER-v1"
 double_app="$temp_dir/Double.app"
 cp -R "$app" "$double_app"
 planted_executable "$double_app/Contents/MacOS/ZeoVPNBar" "$controls" "$controls InMemoryCredentialBackend"
@@ -80,4 +87,168 @@ cp -R "$app" "$blind_app"
 planted_executable "$blind_app/Contents/MacOS/ZeoVPNBar" 'PrivilegedHelperClient' 'PrivilegedHelperClient'
 expect_rejected "$blind_app" 'lacks positive control SystemKeychainBackend' 'slice without positive controls'
 
-printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, and slice string controls passed.'
+# OpenConnect runner controls. Each mutates one property of a copy of the built
+# bundle and must fail at that property's assertion.
+runner_id='io.github.vtmocanu.zeo-vpn-bar.openconnect-runner'
+runner_path="Contents/Helpers/$runner_id"
+adhoc_marker='ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
+
+# A fresh copy of the built bundle for one control.
+mutant() {
+    local name="$1"
+    rm -rf "${temp_dir:?}/$name.app"
+    cp -R "$app" "$temp_dir/$name.app"
+    printf '%s' "$temp_dir/$name.app"
+}
+
+# A universal ad hoc runner with the hardened runtime and the runner's
+# identifier that is not the built runner, holding the given string.
+planted_runner() {
+    local destination="$1"
+    local words="$2"
+    shift 2
+    local arch
+    for arch in arm64 x86_64; do
+        printf '__attribute__((used)) static const char planted[] = "%s";\nint main(void) { return 0; }\n' "$words" \
+            >"$temp_dir/runner-$arch.c"
+        xcrun clang -arch "$arch" -o "$temp_dir/runner-$arch" "$temp_dir/runner-$arch.c"
+    done
+    lipo -create "$temp_dir/runner-arm64" "$temp_dir/runner-x86_64" -output "$destination"
+    codesign -f -s - -i "$runner_id" "$@" "$destination" 2>/dev/null
+}
+
+# Replaces every occurrence of `from` in a binary with a same-length string,
+# in every slice.
+patch_bytes() {
+    local file="$1"
+    local from="$2"
+    local to="$3"
+    [[ "${#from}" -eq "${#to}" ]] || fail 'patch strings differ in length'
+    grep -F -- "$from" "$file" >/dev/null || fail "patch source $from is not in $file"
+    FROM="$from" TO="$to" perl -0777 -pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$file"
+}
+
+candidate="$(mutant NoRunner)"
+rm "$candidate/$runner_path"
+expect_rejected "$candidate" 'OpenConnect runner is missing from Contents/Helpers' 'missing runner'
+
+candidate="$(mutant ExtraHelper)"
+cp "$candidate/$runner_path" "$candidate/Contents/Helpers/extra"
+expect_rejected "$candidate" 'Contents/Helpers holds more than the runner' 'extra file beside the runner'
+
+candidate="$(mutant ThinRunner)"
+lipo -thin arm64 "$app/$runner_path" -output "$candidate/$runner_path"
+expect_rejected "$candidate" 'does not contain exactly two architectures' 'single-architecture runner'
+
+candidate="$(mutant ModifiedRunner)"
+patch_bytes "$candidate/$runner_path" 'OpenConnectRunner' 'OPENCONNECTRUNNER'
+expect_rejected "$candidate" 'runner signature does not verify' 'runner modified after signing'
+
+candidate="$(mutant NoRuntime)"
+codesign -f -s - -i "$runner_id" "$candidate/$runner_path" 2>/dev/null
+expect_rejected "$candidate" 'flags are (adhoc), expected (adhoc,runtime)' 'runner without the hardened runtime'
+
+candidate="$(mutant WrongIdentifier)"
+codesign -f -s - -o runtime -i io.example.runner "$candidate/$runner_path" 2>/dev/null
+expect_rejected "$candidate" 'slice has an unexpected identifier' 'runner with another identifier'
+
+candidate="$(mutant EntitledRunner)"
+plutil -create xml1 "$temp_dir/runner.entitlements"
+plutil -insert 'com\.apple\.security\.cs\.allow-jit' -bool YES "$temp_dir/runner.entitlements"
+codesign -f -s - -o runtime -i "$runner_id" --entitlements "$temp_dir/runner.entitlements" \
+    "$candidate/$runner_path" 2>/dev/null
+expect_rejected "$candidate" 'slice has entitlements' 'runner with entitlements'
+
+candidate="$(mutant OtherRunner)"
+planted_runner "$candidate/$runner_path" 'an unrelated runner' -o runtime
+expect_rejected "$candidate" 'lacks positive control' 'runner the constants were not generated from'
+grep -F "slice of $candidate/Contents/MacOS/ZeoVPNBar lacks positive control" "$log" >/dev/null \
+    || fail 'unrelated runner failed outside the app hash assertion'
+
+# The first slice of the helper that carries the hash loses it.
+arm64_hash="$(codesign -d --verbose=4 --arch arm64 "$app/$runner_path" 2>&1 | sed -n 's/^CDHash=//p')"
+[[ "$arm64_hash" =~ ^[0-9a-f]{40}$ ]] || fail 'could not read the built runner arm64 CDHash'
+candidate="$(mutant HelperWithoutHash)"
+patch_bytes "$candidate/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
+    "$arm64_hash" "$(printf '%040d' 0)"
+expect_rejected "$candidate" "lacks positive control $arm64_hash" 'helper without the runner hash'
+
+candidate="$(mutant AppWithoutMarker)"
+patch_bytes "$candidate/Contents/MacOS/ZeoVPNBar" "$adhoc_marker" 'ZEOVPN-XXXXX-RUNNER-VERIFIER-v1'
+expect_rejected "$candidate" "lacks positive control $adhoc_marker" 'unsigned app without the ad hoc marker'
+grep -F "slice of $candidate/Contents/MacOS/ZeoVPNBar lacks" "$log" >/dev/null \
+    || fail 'app without the marker failed outside the app assertion'
+
+candidate="$(mutant HelperWithoutMarker)"
+patch_bytes "$candidate/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
+    "$adhoc_marker" 'ZEOVPN-XXXXX-RUNNER-VERIFIER-v1'
+expect_rejected "$candidate" "lacks positive control $adhoc_marker" 'unsigned helper without the ad hoc marker'
+grep -F "slice of $candidate/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper lacks" "$log" >/dev/null \
+    || fail 'helper without the marker failed outside the helper assertion'
+
+# The x86_64 hash is required too, in the app and in the helper.
+x86_64_hash="$(codesign -d --verbose=4 --arch x86_64 "$app/$runner_path" 2>&1 | sed -n 's/^CDHash=//p')"
+[[ "$x86_64_hash" =~ ^[0-9a-f]{40}$ ]] || fail 'could not read the built runner x86_64 CDHash'
+for executable in Contents/MacOS/ZeoVPNBar Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper; do
+    candidate="$(mutant WithoutX86Hash)"
+    patch_bytes "$candidate/$executable" "$x86_64_hash" "$(printf '%040d' 0)"
+    expect_rejected "$candidate" "lacks positive control $x86_64_hash" "$executable without the x86_64 runner hash"
+    grep -F "slice of $candidate/$executable lacks" "$log" >/dev/null \
+        || fail "$executable without the x86_64 hash failed outside its own assertion"
+done
+
+candidate="$(mutant PrefixRunner)"
+planted_runner "$candidate/$runner_path" "$HOME/Library/Caches/zeo-vpn-bar/openconnect/stack/lib" -o runtime
+expect_rejected "$candidate" 'runner contains a build-machine path (the repository or home directory)' 'runner with a build path'
+
+candidate="$(mutant OptRunner)"
+planted_runner "$candidate/$runner_path" '/opt/example/lib/libexample.a' -o runtime
+expect_rejected "$candidate" 'runner contains a build-machine path (a non-system directory)' 'runner with a non-system path'
+
+# A debug map lives in the symbol table, which `strings` does not read: an
+# object built with -g leaves its absolute path in an N_OSO entry.
+candidate="$(mutant DebugMapRunner)"
+for arch in arm64 x86_64; do
+    printf 'int main(void) { return 0; }\n' >"$temp_dir/debug-map.c"
+    xcrun clang -g -arch "$arch" -c -o "$temp_dir/debug-map-$arch.o" "$temp_dir/debug-map.c"
+    xcrun clang -arch "$arch" -o "$temp_dir/debug-map-$arch" "$temp_dir/debug-map-$arch.o"
+done
+lipo -create "$temp_dir/debug-map-arm64" "$temp_dir/debug-map-x86_64" -output "$candidate/$runner_path"
+codesign -f -s - -o runtime -i "$runner_id" "$candidate/$runner_path" 2>/dev/null
+if strings -a "$candidate/$runner_path" | grep -F "$temp_dir" >/dev/null; then
+    fail 'the debug-map control path is visible to strings, so it does not test the symbol table'
+fi
+expect_rejected "$candidate" 'runner contains a build-machine path' 'runner with a debug map'
+
+candidate="$(mutant ChangedLicenses)"
+printf '\n' >>"$candidate/Contents/Resources/ThirdPartyLicenses/licenses/gnutls/COPYING.LESSERv2"
+expect_rejected "$candidate" 'bundled licence texts are missing or differ' 'changed licence text'
+
+candidate="$(mutant ChangedInventory)"
+printf '\n' >>"$candidate/Contents/Resources/ThirdPartyLicenses/LICENSES.md"
+expect_rejected "$candidate" 'bundled LICENSES.md is missing or differs' 'changed licence inventory'
+
+# Release RunnerTrust objects: planted object files stand in for a build.
+release_objects="$temp_dir/release-build/release/RunnerTrust.build"
+mkdir -p "$release_objects"
+planted_object() {
+    printf '__attribute__((used)) static const char planted[] = "%s";\n' "$1" >"$temp_dir/object.c"
+    xcrun clang -c -o "$release_objects/RunnerVerifier.swift.o" "$temp_dir/object.c"
+}
+planted_object 'RunnerVerificationFailure'
+"$root/Scripts/verify-app-bundle.sh" --release-package "$temp_dir/release-build" >/dev/null \
+    || fail 'clean release objects were rejected'
+planted_object "RunnerVerificationFailure $adhoc_marker"
+expect_rejected_release() {
+    local message="$1"
+    local label="$2"
+    if "$root/Scripts/verify-app-bundle.sh" --release-package "$temp_dir/release-build" >"$log" 2>&1; then
+        fail "$label was accepted"
+    fi
+    grep -F -- "$message" "$log" >/dev/null || fail "$label failed outside the expected assertion: $(cat "$log")"
+}
+expect_rejected_release "contain $adhoc_marker" 'release objects with the ad hoc marker'
+planted_object 'RunnerVerifier'
+expect_rejected_release 'lack positive control RunnerVerificationFailure' 'release objects without the control'
+
+printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, slice string, runner, licence and release marker controls passed.'

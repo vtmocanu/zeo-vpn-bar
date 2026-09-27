@@ -69,10 +69,37 @@ validate_target() {
         || fail "$target Release configuration enables fake helper transport"
     [[ "$release_conditions" != *' ZEO_SIGNED_INTEGRATION '* ]] \
         || fail "$target Release configuration enables signed Integration transport"
+    [[ "$release_conditions" != *' ZEOVPN_ADHOC_RUNNER '* ]] \
+        || fail "$target Release configuration compiles the ad hoc runner verifier"
 }
 
 validate_target ZeoVPNBarApp
 validate_target ZeoVPNHelperDaemon
+
+# The runner target never signs its own product: the helper target signs a copy
+# (Scripts/generate-runner-identity.sh sign), so the copy the app embeds and the
+# constants both come from the one signature.
+for configuration in Development Integration Release; do
+    runner_settings="$(xcodebuild \
+        -project "$project" \
+        -target OpenConnectRunner \
+        -configuration "$configuration" \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id")"
+    [[ "$(setting_value "$runner_settings" CODE_SIGNING_ALLOWED)" == 'NO' ]] \
+        || fail "OpenConnectRunner $configuration configuration signs its own product"
+    # Copy-phase stripping stays off, so no copy phase can rewrite the signed
+    # runner the app embeds (whether Xcode would strip a signed binary is not
+    # measured).
+    app_settings="$(xcodebuild \
+        -project "$project" \
+        -target ZeoVPNBarApp \
+        -configuration "$configuration" \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id")"
+    [[ "$(setting_value "$app_settings" COPY_PHASE_STRIP)" == 'NO' ]] \
+        || fail "ZeoVPNBarApp $configuration configuration strips copied binaries"
+done
 
 signed_scheme="$root/ZeoVPNBar.xcodeproj/xcshareddata/xcschemes/ZeoVPNBar-SignedIntegration.xcscheme"
 if grep -F 'LLDB' "$signed_scheme" >/dev/null; then
