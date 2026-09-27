@@ -286,3 +286,8 @@ Non-blocking:
 - `SocketTunnelChannel.swift:18-20` discards `fcntl(FD_CLOEXEC)` and `setsockopt(SO_NOSIGPIPE)` results but fails closed (every send goes through `writeFrame`; demo: closed runner end → three sends throw EPIPE in 0.6 ms, no SIGPIPE, no spin; then `endOfStream`); nothing retries. Suggestion: check both results and throw from `makeChannel` (→ `launchFailed`).
 - e561845 and bbdcc7b hold (read).
 - Low (prose): `ConnectionBindingTests.swift:172-173` "…which the codec seam may still stub" is false since the M4 merge.
+
+## tester-m5 — M5 final at `1aac121`: nothing Blocking
+
+- Gates: build, move-only, build:release, `--build-tests` PASS; filtered helper + RunnerTrust 230 / 27 PASS (flood, routing-over-connection and the flipped routing tests by name).
+- Mutants: B2, B3, R4 killed through `router.handle`; R7 (answer invalidRequest where the flip expects internalFailure) killed, so both flipped lines are live; FB1 (fresh budget per read) killed by the frozen-clock flood tests, with the advancing-clock control passing. **FB2 survived:** treating a frame violation like end of stream still ends `engineCrashed` via the reap-timeout default, so the flood test cannot see the missing immediate kill. Proposed test `aFrameViolationKillsTheRunnerWithoutWaitingForTheReapTimeout` (reap timeout 40 s; violation must SIGKILL and exit within 10 s) kills FB2 2/2; patch in the lead's scratchpad as `tester-m5-proposed-1aac121.patch`.
