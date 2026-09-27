@@ -223,6 +223,7 @@ struct ClientIdentityImportTests {
         let base = Fixtures.makeBase()
         let fifo = base.appendingPathComponent("pipe.p12")
         #expect(mkfifo(fifo.path, 0o600) == 0)
+        releaseBlockedReaders(of: fifo)
         let started = Date()
         #expect(throws: ClientIdentityError.notRegularFile) { _ = try ClientIdentityFileReader.read(at: fifo) }
         #expect(Date().timeIntervalSince(started) < 2)
