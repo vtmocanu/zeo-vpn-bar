@@ -19,7 +19,9 @@
 - tester-m4: dispatched at `e4869df`
 - tester-m5: dispatched at `dfd4de3`
 - auditor-p1 (M5 slices 1-2): reported at `dfd4de3` — nothing Blocking; N-A pin single `execve`, N-B make `zeovpn_move_descriptors` static; M9 notes (see `prd-3-phase1-reviews.md`)
-- tester-m6, reviewer-m6, auditor-m6: dispatched at `07ae60c` (M6 complete as reported; range `49cff79..07ae60c`)
+- tester-m6: dispatched at `07ae60c`
+- auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
+- reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
 - tester-m2: pending — after M2's first reported commit
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -213,3 +215,26 @@ Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md`.
 1. N-A: pin that `execve(` occurs exactly once in `launch.c`, inside `zeovpn_launch_tunnel` (scan assertion or source-reading test).
 2. N-B: make `zeovpn_move_descriptors` `static`; test invalid moves through the probe.
 3. Carried to M9 (no M5 action): the sweep's effect, and `setuid` to an engine UID with survivors present under `RLIMIT_NPROC=1`.
+
+### A5 — 2026-09-27 12:45 EEST: M6 review round, M4 chunk findings
+
+Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6, tester-m4 at `4ceae14`). The PRD gains a decision-log row and two residuals in the same commit.
+
+**User decision (2026-09-27): bound PKCS#12 import work.** auditor-m6 measured a crafted `.p12` (MAC iteration count rewritten to 50,000,000) holding `importClientIdentity` for 98 s on the ProfileStore actor, any passphrase. Ruling: M6 walks the PFX DER before calling Security and refuses any visible MAC or PBES2/PBKDF2/PKCS#12-PBE iteration count above 1,000,000 (a count it cannot parse is a refusal, not a pass), and runs the Security call off the ProfileStore actor so the store keeps serving. Residual: a key bag nested inside an encrypted SafeContents hides its count until the passphrase is applied; recorded in the PRD and joined to the out-of-process follow-up.
+
+**M6 worklist** (add as new commits, cite the item):
+1. **U-m6 HIGH:** the DER pre-walk and iteration cap above, with a planted file per count location (MAC, EncryptedData algorithm, shrouded key bag in plain SafeContents) just above and at the cap; and validation off the actor, with a test that another store call completes while a validation is held (use an injected validator that blocks, never a real slow file in CI).
+2. R N3: `readClientIdentity` and `removeClientIdentity` must not follow a symlinked `identities/` directory: open it `O_DIRECTORY | O_NOFOLLOW` and use `openat`/`unlinkat`, like the sweep; a test per operation.
+3. R N2: a test that editing profile B to reference A's identity fails `identityInUse` and leaves the file unchanged.
+4. R N4-N6: docs: add the explicit-EC crash and the nested-count residual to `PKCS12Validation`'s residual list; `wrongPassphrase` also covers a damaged container; `mapBackendExtension` wording.
+5. Optional (nits): the two unreachable catches in `ClientIdentityFileReader`; fsync the store directory after creating `identities/`.
+6. Re-run the scoped gates after the fixes; the full gate needs the token.
+
+**Carried to M7/M8 (no M6 action):** R N1: `AppModel+Store.swift` saveDraft `.edit` rebuilds the profile without `existing.backendExtension`; once the UI configures extensions, an edit drops the extension and the sweep deletes the released identity. Also: callers of `upsert` must catch `ClientIdentityError`.
+
+**M4 worklist, continued** (tester-m4 at `4ceae14`; A4's M4 items still stand):
+5. Blocking test gaps: C1 "AC", "AE", "AI" and C2 "AAC" → `nonCanonicalTrailingBits`; C18 `[full, 4,092 × "A", full]` → `invalidLength`.
+6. Non-blocking: C8 `poison` keeps the first failure (test); C3 the "…BeforeWriting" test asserts the builder count is unchanged.
+7. `4ceae14` alone fails `check:move-only-secrets` (fixed in `563eef4`); no action, since commits are not amended; the unit merges as a whole.
+
+**Rulings on coder-m4's reported deviations (at `bed5765`):** (1) wiping through the storage from `withUnsafeBytes` instead of `withUnsafeMutableBytes` supersedes A1.4's wording, because the mutable form copies when the transport retains the `Data` (R N6), and the tests pin it; (2) `StrictJSONParser` delegating to the new in-place parser is accepted pending review (one grammar); (3) error classes per field match A4 item 4.
