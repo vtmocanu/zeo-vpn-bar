@@ -3,8 +3,10 @@ import VPNCore
 
 /// Serializes and reconstructs the schema-v1 profiles file.
 ///
-/// Encoding emits all six profile keys always (extensions as explicit `null`)
-/// using the canonical encoder. Decoding never trusts field values: it maps the
+/// Encoding emits all six profile keys always, using the canonical encoder.
+/// An OpenConnect extension is written as its versioned envelope with every
+/// payload key present (optional ones as `null`); an absent extension and the
+/// network-policy extension are written as `null`. Decoding never trusts field values: it maps the
 /// parsed tree back through VPNCore's throwing initializers, so every host,
 /// port, name, count, duplicate, and extension rule is enforced by VPNCore, not
 /// re-implemented here.
@@ -52,9 +54,72 @@ enum ProfilesCodec {
             try container.encode(profile.displayName, forKey: .displayName)
             try container.encode(profile.backend.rawValue, forKey: .backend)
             try container.encode(profile.endpoints.map(PersistedEndpoint.init), forKey: .endpoints)
-            // M1 emits and accepts only null extensions.
-            try container.encodeNil(forKey: .backendExtension)
+            switch profile.backendExtension {
+            case .openConnect(let settings)?:
+                try container.encode(PersistedExtension(settings), forKey: .backendExtension)
+            case nil:
+                try container.encodeNil(forKey: .backendExtension)
+            }
+            // No network-policy extension is defined: refuse to write one
+            // rather than silently dropping it.
+            guard profile.networkPolicyExtension == nil else {
+                throw EncodingError.invalidValue(
+                    profile.id,
+                    EncodingError.Context(
+                        codingPath: encoder.codingPath,
+                        debugDescription: "no network-policy extension is defined"
+                    )
+                )
+            }
             try container.encodeNil(forKey: .networkPolicyExtension)
+        }
+    }
+
+    /// The `{"payload": …, "schemaVersion": …}` envelope of an OpenConnect
+    /// extension.
+    private struct PersistedExtension: Encodable {
+        let settings: OpenConnectSettings
+
+        init(_ settings: OpenConnectSettings) {
+            self.settings = settings
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case payload
+            case schemaVersion
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(PersistedOpenConnectPayload(settings), forKey: .payload)
+            try container.encode(OpenConnectSettings.schemaVersion, forKey: .schemaVersion)
+        }
+    }
+
+    private struct PersistedOpenConnectPayload: Encodable {
+        let settings: OpenConnectSettings
+
+        init(_ settings: OpenConnectSettings) {
+            self.settings = settings
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case authGroup
+            case clientIdentityID
+            case gpEntry
+            case engineProtocol = "protocol"
+            case serverPins
+            case username
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(settings.authGroup?.rawValue, forKey: .authGroup)
+            try container.encode(settings.clientIdentityID?.rawValue, forKey: .clientIdentityID)
+            try container.encode(settings.gpEntry?.rawValue, forKey: .gpEntry)
+            try container.encode(settings.engineProtocol.rawValue, forKey: .engineProtocol)
+            try container.encode(settings.serverPins.map(\.rawValue), forKey: .serverPins)
+            try container.encode(settings.username?.rawValue, forKey: .username)
         }
     }
 
@@ -124,6 +189,8 @@ enum ProfilesCodec {
                     return .failure(.duplicateID)
                 } catch ProfileStoreError.profileLimitExceeded {
                     return .failure(.tooManyProfiles)
+                } catch ClientIdentityError.identityInUse {
+                    return .failure(.validationFailed(.duplicateClientIdentity))
                 } catch {
                     return .failure(.malformedJSON)
                 }
@@ -147,11 +214,13 @@ enum ProfilesCodec {
         else {
             return .failure(.validationFailed(.invalidBackend))
         }
-        // A v1 file carrying a non-null extension is undecodable: reject it,
-        // never pass it through and never rewrite the primary.
-        guard case .null? = object["backendExtension"] else {
-            return .failure(.validationFailed(.unsupportedExtension))
+        let backendExtension: BackendExtension?
+        switch mapBackendExtension(object["backendExtension"]) {
+        case .success(let decoded): backendExtension = decoded
+        case .failure(let reason): return .failure(reason)
         }
+        // No network-policy extension is defined: a non-null one is
+        // undecodable, never passed through, and the primary is never rewritten.
         guard case .null? = object["networkPolicyExtension"] else {
             return .failure(.validationFailed(.unsupportedExtension))
         }
@@ -170,13 +239,91 @@ enum ProfilesCodec {
                 id: id,
                 displayName: displayName,
                 backend: backend,
-                endpoints: endpoints
+                endpoints: endpoints,
+                backendExtension: backendExtension
             )
             return .success(profile)
         } catch let error as VPNProfileValidationError {
             return .failure(.validationFailed(mapProfileError(error)))
         } catch {
             return .failure(.malformedJSON)
+        }
+    }
+
+    /// Maps the `backendExtension` value: `null`, or the OpenConnect envelope
+    /// at extension schema version 1 with exactly the frozen payload keys. Key
+    /// shape failures are `unknownKeys`; another extension version is
+    /// `unsupportedExtension`; a value VPNCore rejects is `invalidExtension`.
+    /// Whether the backend may carry the extension is VPNProfile's rule.
+    private static func mapBackendExtension(_ value: JSONValue?) -> Result<BackendExtension?, RecoveryReport.Reason> {
+        switch value {
+        case .null?:
+            return .success(nil)
+        case .object(let envelope)?:
+            guard Set(envelope.keys) == Set(VPNProfileContract.extensionKeys) else { return .failure(.unknownKeys) }
+            guard case .number(let versionToken)? = envelope["schemaVersion"],
+                  integerValue(from: versionToken) == Int(OpenConnectSettings.schemaVersion)
+            else {
+                return .failure(.validationFailed(.unsupportedExtension))
+            }
+            guard case .object(let payload)? = envelope["payload"] else {
+                return .failure(.validationFailed(.invalidExtension))
+            }
+            guard Set(payload.keys) == Set(OpenConnectSettings.payloadKeys) else { return .failure(.unknownKeys) }
+            guard let settings = mapOpenConnectSettings(payload) else {
+                return .failure(.validationFailed(.invalidExtension))
+            }
+            return .success(.openConnect(settings))
+        default:
+            return .failure(.validationFailed(.invalidExtension))
+        }
+    }
+
+    /// Rebuilds the settings through VPNCore's validating initializers; any
+    /// wrong type, grammar failure or settings rule yields nil.
+    private static func mapOpenConnectSettings(_ payload: [String: JSONValue]) -> OpenConnectSettings? {
+        guard case .string(let protocolToken)? = payload["protocol"],
+              let engineProtocol = OpenConnectProtocol(rawValue: protocolToken),
+              case .array(let rawPins)? = payload["serverPins"]
+        else {
+            return nil
+        }
+        var pins: [ServerPin] = []
+        for rawPin in rawPins {
+            guard case .string(let token) = rawPin, let pin = ServerPin(rawValue: token) else { return nil }
+            pins.append(pin)
+        }
+        guard case .some(let gpEntry) = mapOptional(payload["gpEntry"], GlobalProtectEntry.init(rawValue:)),
+              case .some(let authGroup) = mapOptional(payload["authGroup"], OpenConnectAuthGroup.init(rawValue:)),
+              case .some(let username) = mapOptional(payload["username"], VPNUsername.init(rawValue:)),
+              case .some(let identity) = mapOptional(payload["clientIdentityID"], ClientIdentityID.init(rawValue:))
+        else {
+            return nil
+        }
+        return try? OpenConnectSettings(
+            engineProtocol: engineProtocol,
+            gpEntry: gpEntry,
+            authGroup: authGroup,
+            username: username,
+            serverPins: pins,
+            clientIdentityID: identity
+        )
+    }
+
+    /// `null` maps to `.some(nil)`; a string the initializer accepts maps to
+    /// `.some(value)`; anything else, including a missing key, maps to nil.
+    private static func mapOptional<Value>(
+        _ value: JSONValue?,
+        _ make: (String) -> Value?
+    ) -> Value?? {
+        switch value {
+        case .null?:
+            return .some(nil)
+        case .string(let raw)?:
+            guard let mapped = make(raw) else { return nil }
+            return .some(mapped)
+        default:
+            return nil
         }
     }
 

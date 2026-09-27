@@ -2,7 +2,8 @@ import VPNCore
 
 /// An in-memory catalog of validated profiles that preserves insertion order and
 /// enforces the store-level invariants absent from the domain initializer:
-/// a maximum profile count and unique identity across the catalog.
+/// a maximum profile count, unique identity across the catalog, and at most one
+/// profile referencing any imported client identity.
 struct ProfileCatalog: Equatable {
     private(set) var profiles: [VPNProfile] = []
     private var identities: Set<String> = []
@@ -15,6 +16,7 @@ struct ProfileCatalog: Equatable {
         guard !identities.contains(profile.id.rawValue) else {
             throw ProfileStoreError.duplicateProfileID
         }
+        try requireUnreferencedIdentity(of: profile)
         profiles.append(profile)
         identities.insert(profile.id.rawValue)
     }
@@ -22,6 +24,7 @@ struct ProfileCatalog: Equatable {
     /// Replaces an existing profile in place, or appends a new one.
     mutating func upsert(_ profile: VPNProfile) throws {
         if let index = profiles.firstIndex(where: { $0.id == profile.id }) {
+            try requireUnreferencedIdentity(of: profile)
             profiles[index] = profile
         } else {
             try insertUnique(profile)
@@ -36,5 +39,32 @@ struct ProfileCatalog: Equatable {
 
     func contains(_ id: ProfileID) -> Bool {
         identities.contains(id.rawValue)
+    }
+
+    /// The profile referencing `identity`, if any.
+    func profile(referencing identity: ClientIdentityID) -> VPNProfile? {
+        profiles.first { $0.clientIdentityID == identity }
+    }
+
+    /// Throws `identityInUse` when a profile other than `profile` references
+    /// the client identity `profile` references.
+    private func requireUnreferencedIdentity(of profile: VPNProfile) throws {
+        guard let identity = profile.clientIdentityID,
+              let holder = self.profile(referencing: identity),
+              holder.id != profile.id
+        else {
+            return
+        }
+        throw ClientIdentityError.identityInUse
+    }
+}
+
+extension VPNProfile {
+    /// The imported client identity this profile references, if any.
+    var clientIdentityID: ClientIdentityID? {
+        switch backendExtension {
+        case .openConnect(let settings)?: settings.clientIdentityID
+        case nil: nil
+        }
     }
 }

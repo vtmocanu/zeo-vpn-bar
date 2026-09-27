@@ -139,12 +139,12 @@ func rejectsEmptyEndpointsFromVPNCore() {
 }
 
 @Test
-func rejectsNonNullExtensionInV1() {
+func rejectsAnExtensionWhosePayloadIsNotAnObject() {
     let json = rootJSON(profiles: [profileObjectJSON(
         id: Fixtures.idA,
         backendExtension: #"{"payload":"AA","schemaVersion":1}"#
     )])
-    #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .validationFailed(.unsupportedExtension))
+    #expect(ProfilesCodec.decodeStrict(Data(json.utf8)).failureReason == .validationFailed(.invalidExtension))
 }
 
 @Test
