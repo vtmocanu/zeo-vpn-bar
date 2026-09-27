@@ -14,7 +14,7 @@
 - fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only; A1 check at `b9ac172` (D1-D3, 6.0.3 probe); A2 Swift-floor check at `42d6e3f` (CONFIRMED)
 - Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
 - coder-m1: reported at `fa094b6` (8 commits; 14 gate targets EXIT=0 individually at `13424f7`, no single full pass yet); A5 dispatched
-- tester-m1: reported at `85ea902` (every stub fails closed; grammars match spec except numeric hosts; committed suite at 85ea902 caught 0/48 mutants, predates the test commits); re-run at `fa094b6` pending
+- tester-m1: reported at `85ea902` (every stub fails closed; grammars match spec except numeric hosts; committed suite at 85ea902 caught 0/48 mutants, predates the test commits); re-run at `fa094b6`: 9 of 48 mutants survive (4 equivalent, 5 → A6 item 3)
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
 
@@ -1218,3 +1218,25 @@ Round on the coder's commits `85ea902..fa094b6` by R (two reviews), U (two audit
 - T's mutation re-run at fa094b6 (pending) may add test rows; the lead sends those as a separate pointer when they arrive.
 
 Notes for later milestones (no M1 action): M2 sets the runner target's signing explicitly (its Integration configuration would sign it if built directly; R NB3). M6 fixes `ProfileStore.upsert` of a configured OpenConnect profile failing as `writeVerificationFailed` (T; fails closed, misleading code). M4 bounds the builder capacity before calling it even once it throws (T).
+
+### A6 — 2026-09-27 09:30 EEST: A5 verification findings (final coder worklist)
+
+State: one uninterrupted `task gate` PASSED at `ad25b1a` (`.logs/gate-ad25b1a.log`, EXIT=0, 690 tests; lead read the log); `task check:private-content` EXIT=0 at `9836a68`. U: A5 items 1-2 landed (alias chains of 3/10/31 caught; every earlier evade line now flagged; scope ruling in the doc comment). R: item 3 behaves as specified in both types, all three new checks mutation-pinned, every non-blocking item landed. T: the 48-mutant re-run at `fa094b6` against the committed suite leaves the survivors in item 3 below.
+
+#### Blocking
+
+1. **`forkpty`** (U F1, measured, inside the ruled scope): `#include <util.h>` … `pid_t child = forkpty(&master, 0, 0, 0);` in `Sources/ZeoVPNHelperLaunch/` builds and the scan stays green; Swift also accepts `_ = forkpty(&m, nil, nil, nil)`. Fix: add `forkpty` to the call and value alternatives (`v?fork|rfork|forkpty`); planted controls `pid_t c = forkpty(&m, 0, 0, 0);` and `let f = forkpty`.
+2. **Prose that A5 item 3 made false** (R B1): `docs/configuration.md:13` ("IPv4 and IPv6 literals normalize to their standard textual form") and `prds/1-secure-application-foundation.md` endpoint bullets (around :221/:223, "Normalize IPv4 and IPv6 literals with `inet_pton` and `inet_ntop`") now contradict `VPNEndpoint`: non-canonical IPv4 literals are refused, not normalized, and hostnames whose final label is all digits or any label starting with `0x` are refused. Fix: correct both, keeping PRD #1's text as history plus a dated note pointing at PRD #3; add a PRD #3 decision-log row dated 2026-09-27, Owner "User": "Refuse numeric host forms the resolver reads as IPv4 (all-digit final label, `0x` labels) in `VPNEndpoint` and `EngineConnectURL`; IPv4 only as a canonical literal", impact "a legitimate label beginning with `0x` is also refused; a canonical IPv4 with a trailing dot is refused".
+3. **Mutants the committed suite still misses** (T, measured at `fa094b6`: each mutant built, full suite green). Add tests that turn each red, taking the cases from T's files in the tester's scratchpad `hostile-tests/` directory (absolute path in the lead's dispatch message, never in a tracked file) (the mutation itself is the `.perl` file of the same name under that scratchpad's `mutfa/` directory); show each mutant red at a named line in your report:
+   - `user-len-preNFC` and `user-no-NFC`: the username 128-byte limit is applied after NFC and the stored value is NFC (T's cases: 64 NFD "é" = 192 raw bytes accepted; 42x U+0958 = 126 raw bytes, 252 after NFC, rejected);
+   - `registry-overwrite`: installing a different `RunnerCodeIdentity` after install traps (T used an exit test, `processExitsWith: .failure`);
+   - `manifest-encodes-identity`: encoding `removeClientIdentity` into a v2 manifest throws, and a store delete with that step leaves the profile and an empty manifest;
+   - `router-status-dispatch`: a router with a coordinator behind it, so an undispatched `engine.status`/`engine.stop` is caught.
+   (T classes `pin-finalchar`, `pin-reencode`, `pin-both`, `url-userinfo` as equivalent mutants; no test needed.)
+
+#### Non-blocking
+
+- U: the alias expansion fails the gate when it has not converged after its last pass, instead of stopping quietly at depth 32 (a cycle cannot compile, so the "cycle guard" comment should say depth limit).
+- U: add `SMJobBless`, `SMLoginItemSetEnabled` to the launch list and `objc_lookUpClass`, `objc_getRequiredClass`, `NSProtocolFromString`, `CFBundleGetFunctionPointerForName`, `CFBundleGetFunctionPointersForNames` to the reflective ban, each with a planted control; confirm the tree and `openconnect.h` stay clean.
+
+Finish: one uninterrupted `task gate` at the final SHA (log + exit code in the same command), then report.
