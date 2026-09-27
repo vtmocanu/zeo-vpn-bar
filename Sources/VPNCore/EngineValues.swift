@@ -91,7 +91,7 @@ public struct DNSDomain: RawRepresentable, Hashable, Sendable {
 ///
 /// 1...2,048 bytes of 0x21...0x7E other than `"` and `\`; the scheme is exactly
 /// `https://`; the authority has no userinfo; the host is a canonical
-/// hostname or IPv4 literal, or a bracketed canonical IPv6 literal without a
+/// hostname (never a legacy numeric address form) or IPv4 literal, or a bracketed canonical IPv6 literal without a
 /// zone; an optional port is 1...65535 (default 443); a path may follow; any
 /// query or fragment is rejected.
 public struct EngineConnectURL: RawRepresentable, Hashable, Sendable {

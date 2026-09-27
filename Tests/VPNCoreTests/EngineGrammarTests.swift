@@ -200,6 +200,22 @@ struct EngineValueGrammarTests {
         }
     }
 
+    /// Forms the system resolver reads as an IPv4 address are not hostnames.
+    @Test(arguments: ["2130706433", "\(127).1", "0x7f000001", "0X7F000001", "0177.0.0.1", "host.0x10", "vpn.example.123"])
+    func numericAddressFormsAreNotHostnames(_ host: String) {
+        #expect(EngineConnectURL(rawValue: "https://" + host + "/") == nil)
+        #expect((try? VPNEndpoint(host: host, port: 443)).map(\.host) != host.lowercased())
+        #expect(throws: VPNEndpointValidationError.invalidHost) { try VPNEndpoint(host: host, port: 443) }
+    }
+
+    @Test
+    func digitLeadingHostnamesStillPass() throws {
+        #expect(EngineConnectURL(rawValue: "https://1password.example.com/")?.host == "1password.example.com")
+        #expect(try VPNEndpoint(host: "1password.example.com", port: 443).host == "1password.example.com")
+        #expect(try VPNEndpoint(host: "vpn1.example.com", port: 443).host == "vpn1.example.com")
+        #expect(try VPNEndpoint(host: "192.0.2.10", port: 443).host == "192.0.2.10")
+    }
+
     @Test
     func diagnosticLines() {
         #expect(EngineDiagnosticLine(rawValue: "tls handshake complete") != nil)

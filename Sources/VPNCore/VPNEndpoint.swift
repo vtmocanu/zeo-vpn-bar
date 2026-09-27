@@ -53,7 +53,9 @@ public struct VPNEndpoint: Hashable, Sendable {
         }
 
         let labels = hostname.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.allSatisfy(isValidDNSLabel) else {
+        guard labels.allSatisfy(isValidDNSLabel),
+              !isNumericAddressForm(labels)
+        else {
             throw VPNEndpointValidationError.invalidHost
         }
 
@@ -74,6 +76,17 @@ public struct VPNEndpoint: Hashable, Sendable {
         return bytes.allSatisfy { isASCIIAlphanumeric($0) || $0 == 45 }
     }
 
+    /// A name the system resolver would read as an IPv4 address in a legacy
+    /// form (`2130706433`, `127.1`, `0x7f000001`): its final label is all
+    /// digits, or a label starts with `0x`. An IPv4 address must be written as
+    /// a canonical literal instead.
+    static func isNumericAddressForm(_ labels: [Substring]) -> Bool {
+        if let last = labels.last, last.utf8.allSatisfy({ (48...57).contains($0) }) {
+            return true
+        }
+        return labels.contains { $0.lowercased().hasPrefix("0x") }
+    }
+
     private static func isASCIIAlphanumeric(_ byte: UInt8) -> Bool {
         (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
     }
@@ -89,10 +102,14 @@ public struct VPNEndpoint: Hashable, Sendable {
         guard inet_ntop(AF_INET, &address, &output, socklen_t(output.count)) != nil else {
             return nil
         }
-        return String(
+        let canonical = String(
             decoding: output.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) },
             as: UTF8.self
         )
+        // A leading zero reads as octal to the system resolver but as decimal
+        // here, so only the canonical form is an IPv4 literal; anything else
+        // falls through to the hostname rules, which refuse numeric forms.
+        return canonical == host ? canonical : nil
     }
 
     private static func normalizeIPv6(_ host: String) -> String? {
