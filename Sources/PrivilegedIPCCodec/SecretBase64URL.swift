@@ -155,11 +155,14 @@ package enum SecretChunks {
         (maximumBytes + chunkBytes - 1) / chunkBytes
     }
 
-    /// Writes `bytes` as a JSON array of chunk strings.
+    /// Writes `bytes` as a JSON array of chunk strings. An empty secret has
+    /// no encoding (every chunk carries at least one byte) and throws
+    /// `invalidLength` before anything is written.
     package static func write<Sink: ByteSink & ~Copyable>(
         _ bytes: UnsafeRawBufferPointer,
         into sink: inout Sink
     ) throws {
+        guard !bytes.isEmpty else { throw SecretEncodingError.invalidLength }
         try sink.write(UInt8(ascii: "["))
         var start = 0
         repeat {

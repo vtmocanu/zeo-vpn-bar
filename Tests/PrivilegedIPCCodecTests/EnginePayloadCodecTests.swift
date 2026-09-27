@@ -10,6 +10,7 @@ import VPNCore
 
 private let requestIDString = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 private let idString = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+private let leaseString = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 private let attemptString = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 private let zeroCapability = String(repeating: "A", count: 43)
 
@@ -19,7 +20,7 @@ private func tuplePayload(_ overrides: [String: JSONValue] = [:], removing: Stri
     var members: [String: JSONValue] = [
         "attemptID": .string(attemptString),
         "capability": .string(zeroCapability),
-        "leaseID": .string(idString),
+        "leaseID": .string(leaseString),
         "profileID": .string(idString),
     ]
     for (key, value) in overrides { members[key] = value }
@@ -81,14 +82,19 @@ private let sampleMetadataJSON = """
 struct EngineRequestPayloadTests {
     @Test
     func statusAndStopDecodeTheLeaseTupleAndAttempt() throws {
-        let status = try RequestPayloadDecoders.decodeEngineStatus(tuplePayload())
+        // Distinct values per field, so a swapped field is caught (A4 item 1, S4/S5).
+        let capability = Base64URLCodec.encode((0..<32).map { UInt8($0) })
+        let payload = tuplePayload(["capability": .string(capability)])
+        let status = try RequestPayloadDecoders.decodeEngineStatus(payload)
         #expect(status.profileID.rawValue == idString)
-        #expect(status.leaseID.rawValue == idString)
+        #expect(status.leaseID.rawValue == leaseString)
         #expect(status.attemptID.rawValue == attemptString)
-        #expect(status.withCapabilityBytes { Array($0) } == [UInt8](repeating: 0, count: 32))
-        let stop = try RequestPayloadDecoders.decodeEngineStop(tuplePayload())
+        #expect(status.withCapabilityBytes { Array($0) } == (0..<32).map { UInt8($0) })
+        let stop = try RequestPayloadDecoders.decodeEngineStop(payload)
+        #expect(stop.profileID.rawValue == idString)
+        #expect(stop.leaseID.rawValue == leaseString)
         #expect(stop.attemptID.rawValue == attemptString)
-        #expect(stop.withCapabilityBytes { Array($0) } == [UInt8](repeating: 0, count: 32))
+        #expect(stop.withCapabilityBytes { Array($0) } == (0..<32).map { UInt8($0) })
     }
 
     @Test(arguments: [PrivilegedIPCOperation.engineStatus, .engineStop])
@@ -222,6 +228,9 @@ struct EngineResultPayloadTests {
         }
         #expect(throws: malformed) { _ = try ResultPayloadDecoders.decodeEngineStart(.object(["engineState": .string("Starting")])) }
         #expect(throws: malformed) { _ = try ResultPayloadDecoders.decodeEngineStop(.object(["engineState": .null])) }
+        #expect(throws: malformed) {
+            _ = try ResultPayloadDecoders.decodeEngineStop(.object(["engineState": .string("stopping"), "extra": .null]))
+        }
         #expect(throws: malformed) { _ = try ResultPayloadDecoders.decodeEngineStop(.null) }
     }
 
@@ -255,6 +264,13 @@ struct EngineResultPayloadTests {
         #expect(throws: malformed) { try decode(["engineState": .string("starting"), "metadata": metadata]) }
         #expect(throws: Never.self) { try decode(["metadata": metadata]) }
         #expect(throws: malformed) { try decode(["metadata": .object([:])]) }
+        // Extra keys in the assignments, through the status result (A4 item 1, S14/S15).
+        guard case .object(var withExtra) = metadata else { return }
+        withExtra["ipv4"] = .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0"), "extra": .null])
+        #expect(throws: malformed) { try decode(["metadata": .object(withExtra)]) }
+        guard case .object(var withExtraV6) = metadata else { return }
+        withExtraV6["ipv6"] = .object(["address": .string("2001:db8::2"), "prefixLength": .number("64"), "extra": .null])
+        #expect(throws: malformed) { try decode(["metadata": .object(withExtraV6)]) }
         #expect(throws: malformed) { try decode(["diagnostics": .string("x")]) }
         #expect(throws: malformed) { try decode(["diagnostics": .array([.string("")])]) }
         #expect(throws: malformed) { try decode(["diagnostics": .array([.string("tab\there")])]) }
@@ -302,6 +318,40 @@ struct EngineMetadataCodecTests {
         #expect(EngineMetadataCodec.decode(ipv4Payload) == ipv4Only)
     }
 
+    /// Two entries per list keep their order on the wire and back (A4 item 2).
+    @Test
+    func listsKeepTheirOrder() throws {
+        let metadata = try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: literal("10.8.0.2"), netmask: literal("255.255.255.0")),
+            ipv6: IPv6Assignment(address: literal("2001:db8::2"), prefixLength: 64),
+            mtu: 1_400,
+            dnsServers: [literal("10.8.0.54"), literal("10.8.0.53")],
+            defaultDomain: nil,
+            splitDNSDomains: [domain("zeta.example.com"), domain("alpha.example.com")],
+            ipv4SplitInclude: [prefix("10.9.0.0/16"), prefix("10.0.0.0/8")],
+            ipv4SplitExclude: [prefix("10.9.9.0/24"), prefix("10.1.0.0/16")],
+            ipv6SplitInclude: [prefix("2001:db8:2::/48"), prefix("2001:db8:1::/48")],
+            ipv6SplitExclude: [prefix("2001:db8:2:2::/64"), prefix("2001:db8:1:1::/64")],
+            gatewayAddress: literal("203.0.113.1"),
+            overflow: false
+        )
+        let payload = EngineMetadataCodec.payload(metadata)
+        let wire = text(CanonicalJSONWriter.data(from: payload))
+        #expect(wire.contains(#""dnsServers":["10.8.0.54","10.8.0.53"]"#))
+        #expect(wire.contains(#""splitDNSDomains":["zeta.example.com","alpha.example.com"]"#))
+        #expect(wire.contains(#""ipv4SplitInclude":["10.9.0.0/16","10.0.0.0/8"]"#))
+        #expect(wire.contains(#""ipv4SplitExclude":["10.9.9.0/24","10.1.0.0/16"]"#))
+        #expect(wire.contains(#""ipv6SplitInclude":["2001:db8:2::/48","2001:db8:1::/48"]"#))
+        #expect(wire.contains(#""ipv6SplitExclude":["2001:db8:2:2::/64","2001:db8:1:1::/64"]"#))
+        #expect(EngineMetadataCodec.decode(payload) == metadata)
+
+        let lines = try ["second line", "first line"].map { try #require(EngineDiagnosticLine(rawValue: $0)) }
+        let status = try EngineStatusResult(engineState: .up, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: lines)
+        let statusPayload = PayloadEncoders.engineStatusResultPayload(status)
+        #expect(text(CanonicalJSONWriter.data(from: statusPayload)).hasPrefix(#"{"diagnostics":["second line","first line"]"#))
+        #expect(try ResultPayloadDecoders.decodeEngineStatus(statusPayload) == status)
+    }
+
     @Test
     func rejectsKeySetAndTypeErrors() throws {
         #expect(try decodes([:]))
@@ -312,6 +362,11 @@ struct EngineMetadataCodecTests {
         #expect(!(try decodes(["dnsServers": .string("10.8.0.53")])))
         #expect(!(try decodes(["dnsServers": .null])))
         #expect(!(try decodes(["ipv4": .object(["address": .string("10.8.0.2")])])))
+        #expect(!(try decodes(["ipv4": .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0"), "extra": .null])])))
+        #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("64"), "extra": .null])])))
+        // Positive controls for the two shapes above.
+        #expect(try decodes(["ipv4": .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0")])]))
+        #expect(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("64")])]))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .string("64")])])))
         #expect(!(try decodes(["gatewayAddress": .null])))
         #expect(EngineMetadataCodec.decode(.array([])) == nil)

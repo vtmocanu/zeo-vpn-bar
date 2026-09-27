@@ -80,6 +80,10 @@ struct SecretChunkTests {
         // "AB" carries 0x00 plus four set trailing bits; "AAB" two.
         #expect(throws: SecretEncodingError.nonCanonicalTrailingBits) { _ = try decoded("AB") }
         #expect(throws: SecretEncodingError.nonCanonicalTrailingBits) { _ = try decoded("AAB") }
+        // Every non-zero pattern in the unused bits (A5 item 5, C1/C2).
+        for text in ["AC", "AE", "AI", "AAC"] {
+            #expect(throws: SecretEncodingError.nonCanonicalTrailingBits, "\(text)") { _ = try decoded(text) }
+        }
         // Positive controls: the canonical spellings of the same lengths.
         #expect(try decoded("AA") == [0])
         #expect(try decoded("AAA") == [0, 0])
@@ -90,7 +94,38 @@ struct SecretChunkTests {
     @Test
     func decodeRespectsTheBuilderCapacityBeforeWriting() throws {
         #expect(throws: SecretEncodingError.tooLarge) { _ = try decoded("AAAA", capacity: 2) }
+        // Nothing is appended before the size check refuses (A5 item 6, C3).
+        var builder = try SecretBytesBuilder(capacity: 3)
+        try builder.append(0x01)
+        #expect(throws: SecretEncodingError.tooLarge) {
+            try Array("AAAA".utf8).withUnsafeBytes { try SecretBase64URL.decode($0, into: &builder) }
+        }
+        #expect(builder.count == 1)
         #expect(try decoded("AAAA", capacity: 3) == [0, 0, 0])
+    }
+
+    @Test
+    func poisonKeepsTheFirstFailureAndStopsDecoding() throws {
+        // A5 item 6, C8.
+        var accumulator = try SecretChunkAccumulator(maximumBytes: 1_024)
+        accumulator.poison(.invalidCharacter)
+        accumulator.poison(.tooLarge)
+        Array("AA".utf8).withUnsafeBytes { accumulator.append(chunk: $0) }
+        #expect(accumulator.failure == .invalidCharacter)
+        switch accumulator.finish() {
+        case .success: Issue.record("expected the first failure")
+        case .failure(let error): #expect(error == .invalidCharacter)
+        }
+    }
+
+    @Test
+    func writingZeroBytesIsRefused() {
+        // A4 item 3: an empty secret has no SecretChunks encoding.
+        var sink = Collector()
+        #expect(throws: SecretEncodingError.invalidLength) {
+            try [UInt8]().withUnsafeBytes { try SecretChunks.write($0, into: &sink) }
+        }
+        #expect(sink.bytes.isEmpty)
     }
 
     @Test(arguments: [1, 3_071, 3_072, 3_073, 6_144, 30_720])
@@ -125,6 +160,8 @@ struct SecretChunkTests {
         #expect(try accumulate([Array(repeating: UInt8(ascii: "A"), count: 1_367)], maximumBytes: 1_024) == .failure(.tooLarge))
         #expect(try accumulate([Array(repeating: UInt8(ascii: "A"), count: 1_366)], maximumBytes: 1_024) == .success([UInt8](repeating: 0, count: 1_024)))
         #expect(try accumulate([Array("AB".utf8)], maximumBytes: 1_024) == .failure(.nonCanonicalTrailingBits))
+        // A full chunk after a short one (A5 item 5, C18).
+        #expect(try accumulate([full, Array(repeating: UInt8(ascii: "A"), count: 4_092), full], maximumBytes: 30_720) == .failure(.invalidLength))
         // The first failure sticks.
         #expect(try accumulate([Array("A=".utf8), Array("AB".utf8)], maximumBytes: 1_024) == .failure(.invalidCharacter))
     }
