@@ -2,28 +2,30 @@
 # Xcode Run Script phases for the OpenConnect runner, in two modes.
 #
 # `sign` (helper target, before the constants): copies the runner target's
-# unsigned product to SignedOpenConnectRunner/ and signs the copy, ad hoc in
+# product, which only the linker has signed (arm64 (adhoc,linker-signed),
+# x86_64 not signed), to SignedOpenConnectRunner/ and signs the copy, ad hoc in
 # Development and with the helper's signing identity in Integration, always
 # with the hardened runtime, the runner identifier and no entitlements.
-# Release leaves the copy unsigned. The app embeds this copy. Xcode lets a
-# dependent target's script phases run as soon as the dependency's unsigned
-# product exists, before that target's own code-signing step, so the runner
-# target does not sign itself: this phase is the only signer, and both the
-# constants and the embedded copy come from its signature.
+# Release leaves the copy as the linker signed it. The app embeds this copy.
+# Xcode lets a dependent target's script phases run as soon as the
+# dependency's linked product exists, before that target's own code-signing
+# step, so the runner target does not sign itself: this phase is the only
+# signer, and both the constants and the embedded copy come from its
+# signature.
 #
 # `generate` (helper and app targets): reads the signed copy's signature and
 # writes GeneratedRunnerIdentity.swift, which the target compiles and its
 # main.swift installs into RunnerTrust. Never committed.
 #
-# Declared inputs: this script, then the runner (unsigned for `sign`, the
-# signed copy for `generate`). Declared output: the signed copy, or the
-# generated Swift file in DERIVED_FILE_DIR.
+# Declared inputs: this script, then the runner (the linked product for
+# `sign`, the signed copy for `generate`). Declared output: the signed copy,
+# or the generated Swift file in DERIVED_FILE_DIR.
 #
 # Development: the runner must be ad hoc signed with the hardened runtime and
 # no Team ID. Integration: it must carry the build's Team ID and the hardened
 # runtime. Both: no entitlements, and one 40-hex CDHash per architecture.
-# Release is unsigned, so it gets no identity and every runner verification
-# fails closed.
+# Release carries no signature to trust, so it gets no identity and every
+# runner verification fails closed.
 set -euo pipefail
 
 runner_identifier='io.github.vtmocanu.zeo-vpn-bar.openconnect-runner'
@@ -160,6 +162,21 @@ case "$configuration" in
         ;;
 esac
 
+# What is written must satisfy RunnerTrust's own rules (RunnerIdentity.swift:
+# RunnerCodeDirectoryHash(hex:) takes exactly 40 lowercase hex characters, and
+# RunnerCodeIdentity takes a nil Team ID or 10 characters of A-Z and 0-9 and
+# needs both architectures). Otherwise the generated `try?` would produce nil,
+# the executable would install nothing, and every runner verification would
+# fail at run time. Checked here on exactly the values written, so the build
+# fails instead.
+if [[ "$configuration" != 'Release' ]]; then
+    [[ "${#hash_lines[@]}" -eq 4 && "${hash_lines[0]}" == 'arm64' && "${hash_lines[2]}" == 'x86_64' ]] \
+        || fail 'the generated identity needs exactly one hash for arm64 and one for x86_64'
+    [[ "${hash_lines[1]}" =~ ^[0-9a-f]{40}$ && "${hash_lines[3]}" =~ ^[0-9a-f]{40}$ ]] \
+        || fail 'a generated hash is not 40 lowercase hex characters'
+    [[ -z "$team_id" || "$team_id" =~ ^[A-Z0-9]{10}$ ]] || fail 'the generated Team ID is not 10 of A-Z and 0-9'
+fi
+
 # Written in TEMP_DIR: the script sandbox allows writes there and to the
 # declared output only.
 generated="${TEMP_DIR:?}/GeneratedRunnerIdentity.swift.partial"
@@ -176,7 +193,7 @@ generated="${TEMP_DIR:?}/GeneratedRunnerIdentity.swift.partial"
         'enum GeneratedRunnerIdentity {'
     if [[ "${#hash_lines[@]}" -eq 0 ]]; then
         printf '%s\n' \
-            '    /// Release builds are unsigned: no identity, so runner verification fails closed.' \
+            '    /// Release builds carry no signature to trust: no identity, so runner verification fails closed.' \
             '    static let identity: RunnerCodeIdentity? = nil'
     else
         if [[ -n "$team_id" ]]; then
