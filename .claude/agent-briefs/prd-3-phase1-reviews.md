@@ -220,3 +220,11 @@ Non-blocking:
 - N2 (product call, measured): a 4-identity Keychain export (5 items) is refused; a 3-identity export would pass (inferred). Raise the cap (~8) or make M8's text say "export only the one certificate".
 - N3 (nit): residual lines should say the nested key bags' count **and number** are hidden.
 - Verified: depth doc accurate and pinned; the post-validation re-check is now a real gate (mutation); 60,000 seeded mutations, no crash.
+
+## reviewer-m2 — M2 delta at `b075133`: B1, B2 closed
+
+- B1 closed (comment true; overrides restored; app:build and app:verify pass). B2 closed, measured by following README's Development block on a clean PATH (`env -i`, PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin): devbox install, swift build, `task deps:openconnect`, `swift test` (702 / 70, 1 known issue), `build-unsigned-app.sh`, `verify-app-bundle.sh` all 0; Quick Start, `docs/installation.md`, `Configurations/README.md` use the same steps; `--check-prerequisites` fails bare and passes with the devbox PATH; every doc sentence checked true; only the authorized docs plus CONTRIBUTING and LICENSES changed.
+- Gates at `b075133` (throwaway): test:openconnect-build-lock (16 s), app:verifier-controls (new controls), check:signed-verifier-controls (nested-modified control), check:integration-settings (COPY_PHASE_STRIP), check:public-content all 0.
+- D1 (measured, deterministic interleaving): the pid-less-lock branch reaps without re-reading the pid (another waiter can take the lock between) → two holders; trigger needs foreign content in a >60 s pid-less lock. D2: two overlapping builds of one key: the second's install fails red instead of reusing the stack, and its cleanup `rm -rf "$lock"` may remove another process's lock; comment imprecise. (Both superseded by A17 item 10.)
+- D3: `ThirdParty/LICENSES.md` "Until the runner calls into OpenConnect (PRD #3 M3), the linker takes none of their code" ships in the bundle and expires at M3 — M3 must remove it; "The runner target (`Contents/Helpers/...`)" names the embedded product (nit).
+- Nit: the generator's bash re-check duplicates `RunnerIdentity.swift`'s rules (named in its comment).
