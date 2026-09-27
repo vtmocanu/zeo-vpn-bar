@@ -22,7 +22,7 @@
 - tester-m6: reported at `07ae60c` — nothing Blocking; 38/41 mutants killed with its proposed tests; items in A6
 - auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
 - reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
-- tester-m2: pending — after M2's first reported commit
+- reviewer-m2, auditor-m2, tester-m2: dispatched at `1b8a446` (M2 complete as reported; range `49cff79..1b8a446`); coder-m2 holds the gate token
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
 
@@ -274,3 +274,9 @@ auditor-m6 and reviewer-m6 at `0ec424d`: nothing Blocking; the A5 HIGH is closed
 13. Doc nit (reviewer D3): `maximumElementDepth` bounds indefinite-length and constructed-OCTET-STRING nesting, not all structure.
 **Residual, accepted deliberately (auditor delta 2):** the count of a key bag inside encrypted content needs only the passphrase, which an attacker supplies with the file; one import can stall off the actor. Already in the PRD residuals; joins the out-of-process follow-up.
 tester-m6's delta report, when it lands, may add items.
+
+### A10 — 2026-09-27 13:40 EEST: M2 reported complete
+
+- coder-m2 at `1b8a446` (7 commits). Measured scoped gates EXIT=0 except one `task test` red at load ~180 (timing waits: `CredentialJourneyAcceptanceTests:94`, `AttemptGatingAcceptanceTests:177,189`, a 60 s time limit). Deviations to rule after review: signing by a helper-target script phase on a copy of the runner (native Xcode ad hoc signing measured unfit), slices 4-6 in one commit, `-Wl,-S` on the runner, the release-marker check as a `verify-app-bundle.sh` mode.
+- For M9 or the lead: `docs/installation.md` must say `swift test` needs the OpenConnect stack first (`task deps:openconnect`); M2 does not own that page.
+- Note: the runner pulls no stack member until M3 references OpenConnect symbols, so M2's link and no-build-path checks become meaningful at M3.
