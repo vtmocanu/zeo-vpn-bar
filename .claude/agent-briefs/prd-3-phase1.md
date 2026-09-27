@@ -16,7 +16,11 @@
 - coder-seam: reported at `49cff79` (S; 7 files; scoped gates EXIT=0; full gate red once at test:tsan with no TSan report, retry green)
 - reviewer-p1 (S review): reported at `49cff79` — stubs fail closed on every reachable path (client rejects null result), marker absent from release, retention claim holds (all measured); B1 one false doc sentence (fixed by the lead in A3); N1-N5
 - coder-m2 / coder-m4 / coder-m5 / coder-m6: dispatched at `49cff79` (worktrees `../zeo-vpn-bar-p3-m{2,4,5,6}`)
-- tester: pending — dispatched per unit after that unit's first commit
+- tester-m4: dispatched at `e4869df`
+- tester-m5: dispatched at `dfd4de3`
+- auditor-p1 (M5 slices 1-2): reported at `dfd4de3` — nothing Blocking; N-A pin single `execve`, N-B make `zeovpn_move_descriptors` static; M9 notes (see `prd-3-phase1-reviews.md`)
+- tester-m6, reviewer-m6, auditor-m6: dispatched at `07ae60c` (M6 complete as reported; range `49cff79..07ae60c`)
+- tester-m2: pending — after M2's first reported commit
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
 
@@ -186,3 +190,26 @@ Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R =
 - **Residual, accepted:** nothing gates the store in `RunnerIdentityRegistry.install` that retains the marker, because no gate builds `-O` with dead stripping and the ad hoc define; Development retains the marker without it. The store is belt-and-braces. (R N2)
 
 **User decision (2026-09-27): the PKCS#12 import crash is a recorded residual for Phase 1.** coder-m6 measured on this host that `SecPKCS12Import` with `kSecImportToMemoryOnly`, given a `.p12` whose EC key carries explicit curve parameters and the correct passphrase, raises an uncaught `NSInvalidArgumentException` inside Security (`SecKeyCopyExternalRepresentation called with NULL SecKeyRef`) and aborts the process; a wrong passphrase returns -25293 without crashing; RSA and named-curve EC import cleanly. Swift cannot catch it. The consequence is a user-triggered app crash that, through connection-bound teardown, also stops every running engine. M6 keeps in-app validation, tests with RSA and named-curve fixtures only, and states the residual in its report; the PRD records it under "Recorded residuals". The follow-up moves validation out of process (a validate mode in the unprivileged runner, which loads the file through GnuTLS anyway); that changes a frozen contract and becomes its own amendment.
+
+### Crossings
+
+- crossed: coder-m6 — gate-token grant (sent with an FYI line) — recovered by standalone re-send
+
+### A4 — 2026-09-27 12:20 EEST: host load, first unit findings (M4, M5)
+
+Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md`.
+
+**Host load rule (all teammates, now):** load average measured 141 on 10 cores at 12:13 EEST with four coders and five validators compiling at once; timing tests turn flaky and gate results stop meaning anything under that. From now: run direct SwiftPM commands with `--jobs 3`; mutation work runs `swift test --jobs 3 --filter <the unit's suites>`, with at most one full `task test` per SHA; remove build products of throwaway worktrees when done; the full `task gate` still needs the gate token.
+
+**Known flake, second sighting:** `ProfileEditingTests.swift:149` `renameDuringAttempt` (`appliesOnNextConnect` false). tester-m4's reading (inferred): the test waits on the engine session while `appliesOnNextConnect` reads runtime state that updates asynchronously. Outside Phase 1's files (UI, M8). Report each recurrence; nobody edits it in Phase 1.
+
+**M4 worklist** (tester-m4 at `e4869df`; add as new commits, cite the item):
+1. Blocking test gaps (code correct, suite does not pin it): S4/S5 distinct profileID, leaseID and attemptID in the status/stop request fixtures with per-field asserts; S7 an extra-key case for the stop result decoder; S14/S15 extra-key cases for `ipv4Assignment` and `ipv6Assignment`, directly and through `decodeEngineStatus`.
+2. Non-blocking: two distinct entries per list with wire-order asserts (diagnostics, dnsServers, splitDNSDomains, split prefixes).
+3. For `4ceae14` (tester's prediction, to confirm): trailing-bit cases "AC", "AI", "AAC"; the "…BeforeWriting" test asserts the builder count is unchanged after the throw; `SecretChunks.write` refuses 0 bytes or documents that callers guarantee ≥1.
+4. Ruling: status/stop request errors keep the existing lease-operation convention (wrong-typed ID → `invalidArgument`); A1.4 rule 3 governs engine.start only.
+
+**M5 worklist** (auditor-p1 at `dfd4de3`, nothing Blocking):
+1. N-A: pin that `execve(` occurs exactly once in `launch.c`, inside `zeovpn_launch_tunnel` (scan assertion or source-reading test).
+2. N-B: make `zeovpn_move_descriptors` `static`; test invalid moves through the probe.
+3. Carried to M9 (no M5 action): the sweep's effect, and `setuid` to an engine UID with survivors present under `RLIMIT_NPROC=1`.
