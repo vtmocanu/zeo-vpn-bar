@@ -20,8 +20,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Builds the pinned OpenConnect stack (Scripts/build-openconnect.sh) once
+  # per cache key. The key hashes the script, the pins, the licence texts and
+  # the toolchain, so an unchanged stack is restored instead of rebuilt. The
+  # jobs that link the stack restore the same entry and fail on a miss.
+  # pkg-config comes from the runner image here, not from devbox.json; the
+  # build log records its version and path.
+  openconnect-stack:
+    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    runs-on: macos-26
+    # Pin the compiler to the local gate's Xcode build (17F42); an image that
+    # drops it fails loudly instead of silently changing compilers.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
+      - name: Compute the stack cache key
+        id: key
+        run: printf 'key=%s\n' "$(Scripts/build-openconnect.sh --print-key)" >> "$GITHUB_OUTPUT"
+      - name: Restore the OpenConnect stack
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
+          key: openconnect-stack-${{ steps.key.outputs.key }}
+      - name: Build the OpenConnect stack
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: task deps:openconnect
+      - name: Save the OpenConnect stack
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ steps.key.outputs.key }}
+          key: openconnect-stack-${{ steps.key.outputs.key }}
+
   swiftpm:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
     runs-on: macos-26
     # Pin the compiler to the local gate's Xcode build (17F42); an image that
     # drops it fails loudly instead of silently changing compilers.
@@ -37,6 +82,12 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Record the toolchain
         run: task toolchain:version
+      - name: Restore the OpenConnect stack
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
+          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
+          fail-on-cache-miss: true
       - name: Build modules
         run: task build
       - name: Run unit tests
@@ -111,6 +162,7 @@ jobs:
 
   live-xpc-build:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
     runs-on: macos-26
     # Pin the compiler to the local gate's Xcode build (17F42); an image that
     # drops it fails loudly instead of silently changing compilers.
@@ -126,11 +178,18 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Record the toolchain
         run: task toolchain:version
+      - name: Restore the OpenConnect stack
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
+          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
+          fail-on-cache-miss: true
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
 
   thread-sanitizer:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
     runs-on: macos-26
     # Pin the compiler to the local gate's Xcode build (17F42); an image that
     # drops it fails loudly instead of silently changing compilers.
@@ -146,6 +205,12 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Record the toolchain
         run: task toolchain:version
+      - name: Restore the OpenConnect stack
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
+          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
+          fail-on-cache-miss: true
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # A red run without one is the known 5-second wait-budget flake under host load.
       - name: Run unit tests under Thread Sanitizer
@@ -204,6 +269,7 @@ jobs:
 
   xcode-bundle:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    needs: openconnect-stack
     runs-on: macos-26
     # Pin the compiler to the local gate's Xcode build (17F42); an image that
     # drops it fails loudly instead of silently changing compilers.
@@ -219,6 +285,12 @@ jobs:
         run: Scripts/ci-install-task.sh
       - name: Record the toolchain
         run: task toolchain:version
+      - name: Restore the OpenConnect stack
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/zeo-vpn-bar/openconnect/stack-${{ needs.openconnect-stack.outputs.key }}
+          key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
+          fail-on-cache-miss: true
       - name: Verify Integration build settings
         run: task check:integration-settings
       - name: Test signed verifier entitlement controls
