@@ -34,24 +34,35 @@ private func negotiateFrame() -> Data {
     Data("{\"operation\":\"negotiate\",\"payload\":{\"supportedProtocolVersions\":[1,2]},\"protocolVersion\":0,\"requestID\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"wireEnvelopeVersion\":1}".utf8)
 }
 
-/// Sends one frame and waits for the reply.
-private func perform(_ connection: NSXPCConnection, _ frame: Data) -> Data? {
-    let done = DispatchSemaphore(value: 0)
-    let box = ReplyBox()
-    let proxy = connection.remoteObjectProxyWithErrorHandler { _ in done.signal() } as? PrivilegedIPCService
-    proxy?.perform(frame) { data, _ in
-        box.set(data)
-        done.signal()
+/// Sends one frame and suspends until XPC calls exactly one of the reply
+/// or the error handler.
+private func perform(_ connection: NSXPCConnection, _ frame: Data) async -> Data? {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+        let once = ResumeOnce(continuation)
+        let proxy = connection.remoteObjectProxyWithErrorHandler { _ in once.resume(nil) } as? PrivilegedIPCService
+        guard let proxy else {
+            once.resume(nil)
+            return
+        }
+        proxy.perform(frame) { data, _ in once.resume(data) }
     }
-    _ = done.wait(timeout: .now() + 5)
-    return box.value
 }
 
-private final class ReplyBox: @unchecked Sendable {
+private final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
-    private var data: Data?
-    func set(_ value: Data?) { lock.withLock { data = value } }
-    var value: Data? { lock.withLock { data } }
+    private var continuation: CheckedContinuation<Data?, Never>?
+
+    init(_ continuation: CheckedContinuation<Data?, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Data?) {
+        let pending = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        pending?.resume(returning: value)
+    }
 }
 
 @Suite("Helper: connection-bound engine teardown")
@@ -61,7 +72,7 @@ struct ConnectionBindingTests {
     /// stopped with `helperStopped`, while another connection's engine runs
     /// on.
     @Test
-    func invalidatingAConnectionStopsItsEngines() throws {
+    func invalidatingAConnectionStopsItsEngines() async throws {
         let sandbox = try LeaseStoreSandbox()
         let harness = EngineHarness()
         let coordinator = LeaseCoordinator(
@@ -76,7 +87,7 @@ struct ConnectionBindingTests {
         client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
         client.resume()
 
-        let reply = try #require(perform(client, negotiateFrame()))
+        let reply = try #require(await perform(client, negotiateFrame()))
         guard case .success = try WireEnvelopeCodec.decodeResponseFrame(reply).body else {
             Issue.record("negotiation over the bound connection failed")
             return
@@ -92,10 +103,10 @@ struct ConnectionBindingTests {
             Issue.record("start refused")
             return
         }
-        _ = eventually { harness.processes.launches.count == 2 }
+        _ = await eventually { harness.processes.launches.count == 2 }
 
         client.invalidate()
-        #expect(eventually {
+        #expect(await eventually {
             engineStatus(supervisor, leaseA, profileA, attempt(1))?.engineState == .exited
         })
         #expect(engineStatus(supervisor, leaseA, profileA, attempt(1))?.exitReason == .helperStopped)

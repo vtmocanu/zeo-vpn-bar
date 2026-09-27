@@ -10,19 +10,21 @@ import VPNCore
 // a signal, or starts a process: a "runner" is a scripted event queue and a
 // fake process ID.
 
-/// Polls `condition` until it holds or `timeout` passes.
+/// Polls `condition` until it holds or `timeout` passes. It suspends
+/// between polls rather than blocking, so a waiting test never holds a
+/// thread of the shared test pool.
 func eventually(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(10),
     sourceLocation: SourceLocation = #_sourceLocation,
     _ condition: () -> Bool
-) -> Bool {
+) async -> Bool {
     let deadline = ContinuousClock.now.advanced(by: timeout)
     while !condition() {
         guard ContinuousClock.now < deadline else {
             Issue.record("condition not reached in time", sourceLocation: sourceLocation)
             return false
         }
-        Thread.sleep(forTimeInterval: 0.005)
+        try? await Task.sleep(for: .milliseconds(5))
     }
     return true
 }
