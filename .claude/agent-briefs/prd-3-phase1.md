@@ -247,3 +247,9 @@ Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6
   8. Turn the FIFO test's hang into a clean red: a watchdog that opens the FIFO for writing after 3 s (tester measured "(→ 3.0016) < 2.0" with O_NONBLOCK removed).
   9. Guard `kSecImportToMemoryOnly` against removal: a source-reading test that the option is passed on the import call (its removal would write the login keychain and no behavioural test can safely observe it).
 - Carried to M7: tester-m6 N6 (a pending `removeClientIdentity` step plus a new reference to the same ID fails `identityInUse` on every retry).
+
+### A7 — 2026-09-27 13:05 EEST: M4 findings at `bed5765`
+
+**M4 worklist, continued** (tester-m4 at `bed5765`; earlier items stand; each kill input is in `prd-3-phase1-reviews.md`):
+8. Blocking test gaps (code correct, suite blind): R7 an escaped chunk element after a valid chunk poisons the identity (`[full, "AA"]`, `["AA","AA"]` → invalidArgument); R8 chunk elements are charged as nodes (128 chunks + 7 × 128 padding → invalidFrame); R9/R10/R11 the element, member and depth limits on skipped wrong-typed secret values (`[0 × 129]`, 33 members, 8 nested arrays → invalidFrame); R12/R13 the per-string limit counts decoded escape bytes (2,049 × `é`, 1,366 × `€`, 1,025 surrogate pairs → invalidFrame; 2,048 × `é` passes).
+9. Non-blocking: R15 a response echoing another operation → malformedResponse; K01 as a committed test (a transport that bridges the frame to `NSData` and keeps it sees zeros after the call).
