@@ -57,6 +57,7 @@ struct EngineStartupRecoveryTests {
         ))
         let coordinator = coordinator(sandbox, harness)
         #expect(harness.processes.killedFromHelper == [recordedProcess.processID])
+        #expect(coordinator.engineSupervisor.journaledProcessReports.isEmpty)
         #expect(harness.processes.sweptUIDs == [34_000])
         let snapshot = try journalSnapshot(sandbox)
         #expect(snapshot.leases.first?.engine == nil)
@@ -78,8 +79,12 @@ struct EngineStartupRecoveryTests {
         let sandbox = try prepared(journal())
         let harness = EngineHarness()
         harness.processes.setInspected(inspected)
-        _ = coordinator(sandbox, harness)
+        let coordinator = coordinator(sandbox, harness)
         #expect(harness.processes.killedFromHelper.isEmpty)
+        // A12 item 13: reported instead of signalled.
+        let reports = coordinator.engineSupervisor.journaledProcessReports
+        #expect(reports.map(\.processID) == [recordedProcess.processID])
+        #expect(reports.first?.mismatched.isEmpty == false)
         #expect(harness.processes.sweptUIDs == [34_000])
         #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
     }
@@ -108,5 +113,20 @@ struct EngineStartupRecoveryTests {
         second.processes.setSurvivors([9_999], for: 34_050)
         _ = coordinator(stubborn, second)
         #expect(try journalSnapshot(stubborn).quarantinedIdentities == [34_050])
+    }
+
+    /// A12 item 10: a corrupt journal still gets the range sweep; nothing is
+    /// torn down per record and the journal is not rewritten.
+    @Test
+    func aCorruptJournalStillSweepsTheRange() throws {
+        let sandbox = try prepared("{not json", identityFile: false)
+        let harness = EngineHarness()
+        harness.processes.setSurvivors([7_000], for: 34_000)
+        let before = sandbox.journalBytes()
+        let coordinator = coordinator(sandbox, harness)
+        #expect(coordinator.currentHealth().mode == .quiescing)
+        #expect(harness.processes.sweptUIDs == [34_000])
+        #expect(harness.processes.killedFromHelper.isEmpty)
+        #expect(sandbox.journalBytes() == before)
     }
 }

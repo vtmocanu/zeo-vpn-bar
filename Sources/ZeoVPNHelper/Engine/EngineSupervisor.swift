@@ -28,6 +28,7 @@ final class EngineSupervisor: @unchecked Sendable {
     /// cross-engine check and released at its teardown, so two engines can
     /// never both pass the check for one address.
     private var addressReservations: [ObjectIdentifier: Set<IPAddressLiteral>] = [:]
+    private var reports: [JournaledProcessReport] = []
     private let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
 
@@ -209,18 +210,29 @@ final class EngineSupervisor: @unchecked Sendable {
         for entry in journaled {
             tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
         }
-        let stillJournaled = Set(ledger.journaledEngineIdentities())
-        for uid in LeaseJournalSnapshot.engineIdentities where !stillJournaled.contains(uid) {
+        sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
+    }
+
+    /// Helper start with a journal that cannot be trusted: no record can be
+    /// torn down, but the range sweep does not depend on the journal, so
+    /// every reserved UID with no directory record is still swept. Nothing
+    /// is quarantined, since the degraded journal is never rewritten.
+    func sweepReservedRangeWhileDegraded() {
+        sweepReservedRange(excluding: [], ledger: nil)
+    }
+
+    private func sweepReservedRange(excluding held: Set<UInt32>, ledger: (any EngineLeaseLedger)?) {
+        for uid in LeaseJournalSnapshot.engineIdentities where !held.contains(uid) {
             guard environment.directory.lookup(uid) == .noRecord else { continue }
-            let quarantined = ledger.isQuarantined(uid)
+            let quarantined = ledger?.isQuarantined(uid) ?? false
             if let listed = try? environment.processes.processes(ownedBy: uid), listed.isEmpty {
-                if quarantined { _ = ledger.releaseQuarantine(uid) }
+                if quarantined { _ = ledger?.releaseQuarantine(uid) }
                 continue
             }
             if sweep(uid: uid, gid: uid) {
-                if quarantined { _ = ledger.releaseQuarantine(uid) }
+                if quarantined { _ = ledger?.releaseQuarantine(uid) }
             } else if !quarantined {
-                _ = ledger.quarantine(uid)
+                _ = ledger?.quarantine(uid)
             }
         }
     }
@@ -696,16 +708,35 @@ final class EngineSupervisor: @unchecked Sendable {
     /// process ID, start time, a UID inside the range equal to the journaled
     /// one, and the staged executable path all match.
     private func signalJournaledProcess(_ process: EngineProcessIdentity, uid: UInt32) {
-        guard let inspected = environment.processes.inspect(process.processID),
-              inspected.identity == process,
-              LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID),
-              inspected.effectiveUID == uid,
-              inspected.executablePath == environment.staging.stagedRunnerLocation
-        else {
+        // A process that is gone matches nothing and is not worth a report.
+        guard let inspected = environment.processes.inspect(process.processID) else { return }
+        var mismatched: [JournaledProcessReport.Fact] = []
+        if inspected.identity != process { mismatched.append(.startTime) }
+        if !LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID) || inspected.effectiveUID != uid {
+            mismatched.append(.uid)
+        }
+        if inspected.executablePath != environment.staging.stagedRunnerLocation { mismatched.append(.executablePath) }
+        guard mismatched.isEmpty else {
+            // Not signalled; reported instead (PRD "Stop and teardown").
+            record(JournaledProcessReport(processID: process.processID, mismatched: mismatched))
             return
         }
         environment.processes.kill(process.processID)
     }
+
+    private func record(_ report: JournaledProcessReport) {
+        lock.withLock {
+            reports.append(report)
+            if reports.count > Self.maximumReports { reports.removeFirst(reports.count - Self.maximumReports) }
+        }
+    }
+
+    private static let maximumReports = 16
+
+    /// Journaled processes that matched only some recorded facts and were
+    /// not signalled, newest last, at most 16. Kept in memory for the helper
+    /// to surface; no operation reports them on the wire yet.
+    var journaledProcessReports: [JournaledProcessReport] { lock.withLock { reports } }
 
     /// A quarantined UID returns to the pool once a sweep finds it empty.
     private func releaseSweptQuarantine(ledger: any EngineLeaseLedger) {
@@ -719,3 +750,16 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 }
 
+
+/// A journaled process ID that matched only some of the recorded facts, so
+/// the helper did not signal it.
+struct JournaledProcessReport: Equatable, Sendable {
+    enum Fact: Equatable, Sendable {
+        case startTime
+        case uid
+        case executablePath
+    }
+
+    let processID: Int32
+    let mismatched: [Fact]
+}

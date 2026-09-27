@@ -171,6 +171,10 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private func degrade(_ store: LeaseStore) {
         degradation = .invalidJournal(store)
         mode = .quiescing
+        // The journal cannot say which engines ran, but the range sweep does
+        // not need it: every reserved UID without a directory record is
+        // still swept before anything is served.
+        engineSupervisor.sweepReservedRangeWhileDegraded()
     }
 
     // MARK: Health
