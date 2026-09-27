@@ -25,7 +25,9 @@
 #      container (so a type that holds secrets only through a listed container
 #      can be listed and checked);
 #    - Rule B: every stored property and enum payload of a root or listed
-#      container names only permitted types;
+#      container names only permitted types, and none is an array of bytes
+#      (`[UInt8]`, `[Int8]`, `[CChar]`, in any Array spelling or through a
+#      typealias), although a scalar `UInt8` is permitted;
 #    - owners (types that store a container but no root) need not be listed;
 #      an unlisted owner is not checked, so the rule terminates.
 #    Every instance property counts as stored except the computed members
@@ -394,8 +396,9 @@ done
 # Stored-field rule (header item 4).
 #
 # members.jq turns symbol graphs into one record per instance property and enum
-# case: its owner's full path, the member name, and the full names of every
-# type identifier in its declaration, with typealiases expanded.
+# case: its owner's full path, the member name, the full names of every type
+# identifier in its declaration, with typealiases expanded, and whether the
+# declaration (or a typealias it names, to any depth) spells an array of bytes.
 cat >"$temp_dir/members.jq" <<'JQ'
 [.[].symbols[]] as $syms
 | ($syms | map({key: .identifier.precise, value: (.pathComponents | join("."))}) | from_entries) as $names
@@ -407,10 +410,20 @@ cat >"$temp_dir/members.jq" <<'JQ'
 # compile). A chain still unexpanded after the last pass fails the gate.
 | def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique)
   | if any(.[]; $aliases[.] != null) then error("typealias chain deeper than 32 levels") else . end;
-  [$syms[]
+  def spelled: [.declarationFragments[].spelling] | join("");
+  def bytearray: test("(\\[|Array<|ArraySlice<)\\s*(Swift\\.)?(UInt8|Int8|CChar)\\s*(\\]|>)");
+  ($syms | map(select(.kind.identifier == "swift.typealias")
+                | {key: (.pathComponents | join(".")), value: {direct: (spelled | bytearray), ids: ids}})
+   | from_entries) as $aliasinfo
+# Aliases that spell a byte array, directly or through another such alias.
+| (reduce range(0; 32) as $_ ($aliasinfo | to_entries | map(select(.value.direct) | .key);
+     . as $known | ($known + ($aliasinfo | to_entries
+       | map(select(any(.value.ids[]; . as $i | $known | index($i))) | .key))) | unique)) as $bytealiases
+| [$syms[]
    | select(.kind.identifier == "swift.property" or .kind.identifier == "swift.enum.case")
    | {owner: (.pathComponents[:-1] | join(".")),
       member: (.pathComponents[-1] | split("(")[0]),
+      bytes: ((spelled | bytearray) or any(ids[]; . as $i | $bytealiases | index($i))),
       ids: (ids | expand)}]
 | unique
 JQ
@@ -439,9 +452,8 @@ def has($x): any(.[]; . == $x);
    | select(.owner as $o | ($roots | has($o)) or ($containers | has($o)))
    | select((.owner + "." + .member) as $m | $exceptions | has($m) | not)
    | . as $s
-   | .ids[]
-   | select(. as $i | $allowed | has($i) | not)
-   | "\($s.owner).\($s.member) stores \(.)")
+   | (.ids[] | select(. as $i | $allowed | has($i) | not) | "\($s.owner).\($s.member) stores \(.)"),
+     (select($s.bytes) | "\($s.owner).\($s.member) stores a byte array"))
 JQ
 
 json_list() {
@@ -586,6 +598,21 @@ final class ProbeOwner {
     var task: Task<Void, Never>? = nil
 }
 
+// A listed container with byte arrays in each spelling, which must each be
+// reported, and a scalar UInt8, which must not.
+public typealias ProbeBytes = [UInt8]
+public typealias ProbeBytesAgain = ProbeBytes
+
+final class ProbeByteArrays {
+    var secret: SecretBytes? = nil
+    var sugared: [UInt8] = []
+    var generic: Array<UInt8> = []
+    var signed: [Int8]? = nil
+    var chars: ContiguousArray<CChar> = []
+    var aliased: ProbeBytesAgain = []
+    var scalar: UInt8 = 0
+}
+
 // A listed owner: listed through the transitive rule, so its String field
 // must be reported, and it must not be reported as storing no root.
 final class ProbeListedOwner {
@@ -602,8 +629,13 @@ xcrun swift-symbolgraph-extract \
     || fail 'stored-field control: symbol graph extraction failed for the probe module'
 probe_violations="$(stored_field_violations "$probe/graphs" \
     "$(json_list "${base_roots[@]}" ProbeCharsRoot ProbeEnumRoot)" \
-    "$(json_list ProbeListedContainer ProbeListedOwner)" '[]')"
+    "$(json_list ProbeListedContainer ProbeListedOwner ProbeByteArrays)" '[]')"
 for expected in \
+    'ProbeByteArrays.sugared stores a byte array' \
+    'ProbeByteArrays.generic stores a byte array' \
+    'ProbeByteArrays.signed stores a byte array' \
+    'ProbeByteArrays.aliased stores a byte array' \
+    'ProbeByteArrays.chars stores a byte array' \
     'ProbeListedOwner.name stores String' \
     'ProbeCharsRoot.raw stores CChar' \
     'ProbeEnumRoot.text stores String' \
@@ -618,6 +650,8 @@ for expected in \
     grep -Fx -- "$expected" <<<"$probe_violations" >/dev/null \
         || fail "stored-field control: missed \"$expected\" (got: $(tr '\n' ';' <<<"$probe_violations"))"
 done
+! grep -F 'ProbeByteArrays.scalar' <<<"$probe_violations" >/dev/null \
+    || fail 'stored-field control: a scalar UInt8 was reported as a byte array'
 ! grep -Fx 'listed container stores no root: ProbeListedOwner' <<<"$probe_violations" >/dev/null \
     || fail 'stored-field control: the transitive rule rejected a listed owner'
 ! grep -E '(^|[^A-Za-z])ProbeOwner' <<<"$probe_violations" >/dev/null \
