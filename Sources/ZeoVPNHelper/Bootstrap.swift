@@ -24,24 +24,6 @@ public enum ZeoVPNHelperBootstrap {
 }
 
 #if ZEOVPN_LIVE_XPC
-/// Serves one connection by forwarding frames to a per-connection router.
-///
-/// Not compiled in CI. The exported object exposes only `perform(_:withReply:)`;
-/// no other capability is vended.
-private final class HelperConnectionExport: NSObject, PrivilegedIPCService {
-    private let router: HelperRequestRouter
-
-    init(router: HelperRequestRouter) {
-        self.router = router
-        super.init()
-    }
-
-    func perform(_ request: Data, withReply reply: @escaping (Data?, NSError?) -> Void) {
-        let (data, error) = router.handle(request)
-        reply(data, error)
-    }
-}
-
 private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     // Stored state is an immutable listener and the one lease coordinator, which
     // serializes its own state; each accepted connection gets its own router.
@@ -69,10 +51,7 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
         _ listener: NSXPCListener,
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
-        let interface = NSXPCInterface(with: PrivilegedIPCService.self)
-        connection.exportedInterface = interface
-        connection.exportedObject = HelperConnectionExport(router: HelperServiceFactory.makeRouter(sharing: coordinator))
-        connection.resume()
+        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator))
         return true
     }
 }

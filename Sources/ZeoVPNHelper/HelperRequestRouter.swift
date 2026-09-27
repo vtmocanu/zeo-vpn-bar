@@ -13,18 +13,35 @@ import PrivilegedIPCCodec
 /// Only `negotiate` and `health` are serviced natively. Lease, lifecycle and
 /// engine operations are recognized (so they are never `unknownOperation` on a
 /// session that has them), gated on negotiation, protocol version and the
-/// operation's introducing version, then routed to the coordinator seam.
-/// Engine operations answer `internalFailure` until engine supervision lands.
+/// operation's introducing version, then routed: lease and lifecycle
+/// operations to the coordinator seam, engine operations to the engine
+/// supervisor. A router built without a supervisor answers engine operations
+/// with `internalFailure`.
+///
+/// Each router serves one connection and carries that connection's token:
+/// every engine it starts is registered to the token before `starting` is
+/// answered, and `connectionInvalidated()` stops them.
 public final class HelperRequestRouter: @unchecked Sendable {
     private let helperVersions: SupportedProtocolVersions
     private let healthProvider: HelperHealthProviding
     private let coordinator: PrivilegedOperationCoordinating?
+    private let engineSupervisor: EngineSupervisor?
+    /// The connection this router serves.
+    let connection = EngineConnectionToken()
     private let lock = NSLock()
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
 
-    public init(
+    public convenience init(
         healthProvider: HelperHealthProviding = FoundationHealthProvider(),
         coordinator: PrivilegedOperationCoordinating? = nil
+    ) {
+        self.init(healthProvider: healthProvider, coordinator: coordinator, engineSupervisor: nil)
+    }
+
+    init(
+        healthProvider: HelperHealthProviding,
+        coordinator: PrivilegedOperationCoordinating?,
+        engineSupervisor: EngineSupervisor?
     ) {
         // The helper's supported list is frozen in the wire contract and is a
         // valid non-empty ascending set, so construction cannot fail.
@@ -33,6 +50,13 @@ public final class HelperRequestRouter: @unchecked Sendable {
         )) ?? Self.fallbackVersions
         self.healthProvider = healthProvider
         self.coordinator = coordinator
+        self.engineSupervisor = engineSupervisor
+    }
+
+    /// Stops every engine this router's connection started. Called when the
+    /// connection is invalidated; never waits and may be called again.
+    public func connectionInvalidated() {
+        engineSupervisor?.stopEngines(startedBy: connection)
     }
 
     private static let fallbackVersions = try! SupportedProtocolVersions([1])
@@ -52,8 +76,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
                 protocolVersion: frame.protocolVersion,
                 operation: .known(.engineStart)
             )
-            _ = consume frame
-            return (route(header, .engineStart), nil)
+            return (startEngine(header, frame.takeRequest()), nil)
         case .refused(let refused):
             let header = FrameHeader(
                 requestID: refused.requestID,
@@ -176,20 +199,8 @@ public final class HelperRequestRouter: @unchecked Sendable {
     /// version, then the operation's introducing version, then the refused
     /// code or dispatch.
     private func handleGated(_ frame: FrameHeader, operation: PrivilegedIPCOperation, _ disposition: Disposition) -> Data {
-        guard negotiatedVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
-            return failure(
-                frame,
-                operation: operation,
-                version: PrivilegedIPCWireContract.negotiationProtocolVersion,
-                code: .notNegotiated
-            )
-        }
-        guard frame.protocolVersion == negotiatedVersion else {
-            return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
-        }
-        guard negotiatedVersion >= operation.introducedInProtocolVersion else {
-            // Byte-identical to an older helper's answer to an unknown token.
-            return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
+        if let refusal = gate(frame, operation: operation) {
+            return refusal
         }
 
         let payload: JSONValue
@@ -207,8 +218,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
         case .engineStart:
             // A decoded engine.start never arrives as a generic payload.
             return failure(frame, operation: operation, version: negotiatedVersion, code: .invalidRequest)
-        case .engineStatus, .engineStop:
-            return failure(frame, operation: operation, version: negotiatedVersion, code: .internalFailure)
+        case .engineStatus:
+            return engineStatus(frame, payload)
+        case .engineStop:
+            return engineStop(frame, payload)
         default:
             break
         }
@@ -228,6 +241,98 @@ public final class HelperRequestRouter: @unchecked Sendable {
             operation: operation,
             body: body
         )
+    }
+
+    /// Negotiation, then the frame's version, then the operation's
+    /// introducing version. Nil when the frame passes.
+    private func gate(_ frame: FrameHeader, operation: PrivilegedIPCOperation) -> Data? {
+        guard negotiatedVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
+            return failure(
+                frame,
+                operation: operation,
+                version: PrivilegedIPCWireContract.negotiationProtocolVersion,
+                code: .notNegotiated
+            )
+        }
+        guard frame.protocolVersion == negotiatedVersion else {
+            return failure(frame, operation: operation, version: negotiatedVersion, code: .protocolVersionMismatch)
+        }
+        guard negotiatedVersion >= operation.introducedInProtocolVersion else {
+            // Byte-identical to an older helper's answer to an unknown token.
+            return failure(frame, operation: .error, version: negotiatedVersion, code: .unknownOperation)
+        }
+        return nil
+    }
+
+    // MARK: Engine operations
+
+    /// A decoded `engine.start`: the same gate as every lease operation, then
+    /// the supervisor, which registers the engine to this connection before
+    /// answering `starting` and never waits. A refused request is dropped,
+    /// and so wiped, here.
+    private func startEngine(_ frame: FrameHeader, _ request: consuming EngineStartRequest) -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        if let refusal = gate(frame, operation: .engineStart) {
+            return refusal
+        }
+        guard let engineSupervisor else {
+            return failure(frame, operation: .engineStart, version: negotiatedVersion, code: .internalFailure)
+        }
+        switch engineSupervisor.start(request, connection: connection) {
+        case .success(let result):
+            return success(frame, operation: .engineStart, version: negotiatedVersion, result: PayloadEncoders.engineStartResultPayload(result))
+        case .failure(let code):
+            return failure(frame, operation: .engineStart, version: negotiatedVersion, code: code)
+        }
+    }
+
+    private func engineStatus(_ frame: FrameHeader, _ payload: JSONValue) -> Data {
+        let request: EngineStatusRequest
+        do {
+            request = try RequestPayloadDecoders.decodeEngineStatus(payload)
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: .invalidRequest)
+        }
+        guard let engineSupervisor else {
+            return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: .internalFailure)
+        }
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let answer = request.withCapabilityBytes {
+            engineSupervisor.status(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
+        }
+        switch answer {
+        case .success(let result):
+            return success(frame, operation: .engineStatus, version: negotiatedVersion, result: PayloadEncoders.engineStatusResultPayload(result))
+        case .failure(let code):
+            return failure(frame, operation: .engineStatus, version: negotiatedVersion, code: code)
+        }
+    }
+
+    private func engineStop(_ frame: FrameHeader, _ payload: JSONValue) -> Data {
+        let request: EngineStopRequest
+        do {
+            request = try RequestPayloadDecoders.decodeEngineStop(payload)
+        } catch let error as CodecSemanticError {
+            return failure(frame, operation: .engineStop, version: negotiatedVersion, code: error.code)
+        } catch {
+            return failure(frame, operation: .engineStop, version: negotiatedVersion, code: .invalidRequest)
+        }
+        guard let engineSupervisor else {
+            return failure(frame, operation: .engineStop, version: negotiatedVersion, code: .internalFailure)
+        }
+        let (profileID, leaseID, attemptID) = (request.profileID, request.leaseID, request.attemptID)
+        let answer = request.withCapabilityBytes {
+            engineSupervisor.stop(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: $0)
+        }
+        switch answer {
+        case .success(let result):
+            return success(frame, operation: .engineStop, version: negotiatedVersion, result: PayloadEncoders.engineStopResultPayload(result))
+        case .failure(let code):
+            return failure(frame, operation: .engineStop, version: negotiatedVersion, code: code)
+        }
     }
 
     /// The payload to decode, or the code decode already decided.
