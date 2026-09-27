@@ -5,8 +5,9 @@ import VPNCore
 
 /// Engine calls (operation protocol v2). Each takes a consuming move-only
 /// request, encodes it straight into wipeable storage (never a `JSONValue`),
-/// and sends it once. On a session negotiated below the operation's protocol
-/// version, the call throws `unknownOperation` locally and sends nothing.
+/// and sends it once. Before negotiation the call throws `notNegotiated`, and
+/// on a session negotiated below the operation's protocol version it throws
+/// `unknownOperation`, as the helper would answer; either way nothing is sent.
 extension PrivilegedHelperClient {
     public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
         try requireVersion(for: .engineStart)
@@ -50,6 +51,9 @@ extension PrivilegedHelperClient {
     // MARK: Helpers
 
     private func requireVersion(for operation: PrivilegedIPCOperation) throws {
+        guard selectedProtocolVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
+            throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .notNegotiated))
+        }
         guard selectedProtocolVersion >= operation.introducedInProtocolVersion else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))
         }

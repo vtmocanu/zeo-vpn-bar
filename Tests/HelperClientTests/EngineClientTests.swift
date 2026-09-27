@@ -167,7 +167,11 @@ struct EngineClientTests {
         let transport = RetainingTransport(responder: fakeHelper(selected: 1))
         let client = try PrivilegedHelperClient(transport: transport)
         let unknown = PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))
-        await #expect(throws: unknown) { _ = try await client.startEngine(startRequest()) }
+        // Before negotiation, the helper's own answer for that state (A16 item 18).
+        let notNegotiated = PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .notNegotiated))
+        await #expect(throws: notNegotiated) { _ = try await client.startEngine(startRequest()) }
+        await #expect(throws: notNegotiated) { _ = try await client.engineStatus(statusRequest()) }
+        await #expect(throws: notNegotiated) { _ = try await client.stopEngine(stopRequest()) }
         #expect(transport.retained.isEmpty)
         try await client.negotiate()
         #expect(transport.retained.count == 1)
@@ -289,13 +293,13 @@ private extension RequestFrameResult {
 /// A dual-stack metadata record.
 private func sampleMetadata() throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
-        ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "10.8.0.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
+        ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "198.51.100.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
         ipv6: nil,
         mtu: 1_400,
-        dnsServers: [#require(IPAddressLiteral(rawValue: "10.8.0.53"))],
+        dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))],
         defaultDomain: #require(DNSDomain(rawValue: "example.com")),
         splitDNSDomains: [],
-        ipv4SplitInclude: [#require(IPPrefix(rawValue: "10.0.0.0/8"))],
+        ipv4SplitInclude: [#require(IPPrefix(rawValue: "192.0.2.0/24"))],
         ipv4SplitExclude: [],
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
