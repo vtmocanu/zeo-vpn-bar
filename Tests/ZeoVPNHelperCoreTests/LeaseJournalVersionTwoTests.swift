@@ -134,19 +134,19 @@ struct LeaseJournalVersionTwoTests {
         #expect(try journalSnapshot(sandbox).leases.map(\.leaseID).contains(syntheticLeaseID(1)))
     }
 
-    /// Engine records and the quarantine list survive a load and a later
-    /// write untouched.
+    /// Without engine support (the unavailable seams) a journaled engine
+    /// found at startup is still cleared, and its UID, which nothing could
+    /// sweep, stays quarantined with the earlier quarantine.
     @Test
-    func theCoordinatorKeepsEngineRecordsAcrossWrites() throws {
+    func startupFailsClosedWithoutEngineSupport() throws {
         let sandbox = try LeaseStoreSandbox()
         try sandbox.prepareRoot()
         try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + syntheticLeaseID(1).rawValue)
         try sandbox.writeJournal(journal(engines: [engineJSON(process: (4_242, 10, 0))], quarantine: "[34005]"))
-        let before = try journalSnapshot(sandbox)
         let coordinator = sandbox.coordinator()
-        _ = try createLease(coordinator, profileB, operationID(50))
+        #expect(coordinator.currentHealth().mode == .active)
         let after = try journalSnapshot(sandbox)
-        #expect(after.leases.first { $0.leaseID == syntheticLeaseID(1) }?.engine == before.leases.first?.engine)
-        #expect(after.quarantinedIdentities == [34_005])
+        #expect(after.leases.first?.engine == nil)
+        #expect(Set(after.quarantinedIdentities) == [34_000, 34_005])
     }
 }

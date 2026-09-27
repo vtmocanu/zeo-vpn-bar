@@ -168,20 +168,56 @@ final class EngineSupervisor: @unchecked Sendable {
         return true
     }
 
-    /// Tears down an engine known only from the journal (after a helper
-    /// restart, or a teardown whose journal write failed).
+    /// Tears down an engine known only from the journal (after a teardown
+    /// whose journal write failed), on its own thread.
     func recoverJournaledEngine(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine) {
         let first = lock.withLock { recovering.insert(leaseID).inserted }
         guard first else { return }
         environment.scheduler.run { [self] in
             defer { _ = lock.withLock { recovering.remove(leaseID) } }
             guard let ledger else { return }
-            if let process = record.process {
-                signalJournaledProcess(process, uid: record.engineUID)
+            tearDownJournaled(leaseID: leaseID, record: record, ledger: ledger)
+        }
+    }
+
+    /// Signals the journaled process only when every recorded fact still
+    /// matches, sweeps the UID whatever the process ID, unlinks
+    /// `client.p12` and clears the record (quarantining the UID if the sweep
+    /// found survivors).
+    private func tearDownJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, ledger: any EngineLeaseLedger) {
+        if let process = record.process {
+            signalJournaledProcess(process, uid: record.engineUID)
+        }
+        let swept = sweep(uid: record.engineUID, gid: record.engineGID)
+        _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
+        _ = ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID)
+    }
+
+    /// Helper start, before any request is served: tears down every
+    /// journaled engine (the previous helper's interfaces went with its
+    /// descriptors), then sweeps every reserved UID that has no user or
+    /// group record and no journaled engine. A lookup error skips the UID. A
+    /// UID is listed first and swept only when a process runs under it; a
+    /// quarantined UID found empty is released, and one that keeps
+    /// survivors is quarantined.
+    func recoverAtStartup(journaled: [(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine)]) {
+        guard let ledger else { return }
+        for entry in journaled {
+            tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
+        }
+        let stillJournaled = Set(ledger.journaledEngineIdentities())
+        for uid in LeaseJournalSnapshot.engineIdentities where !stillJournaled.contains(uid) {
+            guard environment.directory.lookup(uid) == .noRecord else { continue }
+            let quarantined = ledger.isQuarantined(uid)
+            if let listed = try? environment.processes.processes(ownedBy: uid), listed.isEmpty {
+                if quarantined { _ = ledger.releaseQuarantine(uid) }
+                continue
             }
-            let swept = sweep(uid: record.engineUID, gid: record.engineGID)
-            _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
-            _ = ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID)
+            if sweep(uid: uid, gid: uid) {
+                if quarantined { _ = ledger.releaseQuarantine(uid) }
+            } else if !quarantined {
+                _ = ledger.quarantine(uid)
+            }
         }
     }
 

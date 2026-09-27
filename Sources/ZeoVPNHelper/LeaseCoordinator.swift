@@ -156,6 +156,11 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 engine: $0.engine
             )
         }
+        // The previous helper's engines: tear them down and sweep the
+        // reserved range before anything is served.
+        engineSupervisor.recoverAtStartup(journaled: leases.compactMap { lease in
+            lease.engine.map { (leaseID: lease.leaseID, record: $0) }
+        })
         // Finish removals interrupted after their intent was journaled. A
         // failure leaves the lease cleanup-pending for a later retry.
         for leaseID in leases.filter({ $0.phase == .removing }).map(\.leaseID) {
@@ -710,6 +715,25 @@ extension LeaseCoordinator: EngineLeaseLedger {
         lock.lock()
         defer { lock.unlock() }
         return quarantinedIdentities.contains(uid)
+    }
+
+    func quarantine(_ uid: UInt32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(), LeaseJournalSnapshot.engineIdentities.contains(uid) else { return false }
+        guard !quarantinedIdentities.contains(uid) else { return true }
+        quarantinedIdentities.append(uid)
+        guard persist(store) else {
+            quarantinedIdentities.removeLast()
+            return false
+        }
+        return true
+    }
+
+    func journaledEngineIdentities() -> [UInt32] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.compactMap(\.engine?.engineUID)
     }
 
     func releaseQuarantine(_ uid: UInt32) -> Bool {

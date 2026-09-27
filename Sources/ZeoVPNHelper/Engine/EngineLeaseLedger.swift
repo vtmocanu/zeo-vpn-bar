@@ -61,6 +61,10 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// quarantined in the same write.
     func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool
     func isQuarantined(_ uid: UInt32) -> Bool
+    /// Keeps a UID out of the pool until a later sweep finds it empty.
+    func quarantine(_ uid: UInt32) -> Bool
+    /// UIDs of engines still in the journal.
+    func journaledEngineIdentities() -> [UInt32]
     /// Returns a UID to the pool after a sweep confirmed it empty.
     func releaseQuarantine(_ uid: UInt32) -> Bool
 }

@@ -1,0 +1,112 @@
+import Darwin
+import Foundation
+import PrivilegedIPC
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+// Helper start with engines left in the journal by a previous helper, and the
+// sweep of the reserved range. Doubles only: no signal is sent.
+
+private let recordedAttempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000001")!
+private let recordedProcess = EngineProcessIdentity(processID: 4_242, startSeconds: 1_700_000_000, startMicroseconds: 7)
+
+private func journal(uid: Int = 34_000, quarantine: [Int] = []) -> String {
+    let engine = "{\"attemptID\":\"\(recordedAttempt.rawValue)\",\"engineGID\":\(uid),\"engineUID\":\(uid),\"interfaceUnit\":256,"
+        + "\"processID\":\(recordedProcess.processID),\"processStartMicroseconds\":\(recordedProcess.startMicroseconds),"
+        + "\"processStartSeconds\":\(recordedProcess.startSeconds)}"
+    let lease = "{\"createOperationID\":\"\(operationID(1).rawValue)\",\"engine\":\(engine),\"leaseID\":\"\(syntheticLeaseID(1).rawValue)\","
+        + "\"phase\":\"active\",\"profileID\":\"\(profileA.rawValue)\"}"
+    return "{\"leases\":[\(lease)],\"mode\":\"active\",\"quarantinedIdentities\":[\(quarantine.map(String.init).joined(separator: ","))],"
+        + "\"schemaVersion\":2,\"tombstones\":[]}"
+}
+
+private func prepared(_ text: String, identityFile: Bool = true) throws -> LeaseStoreSandbox {
+    let sandbox = try LeaseStoreSandbox()
+    try sandbox.prepareRoot()
+    let directory = sandbox.leasesPath + "/" + syntheticLeaseID(1).rawValue
+    try sandbox.makePrivateDirectory(directory)
+    if identityFile {
+        try Data([1, 2, 3]).write(to: URL(fileURLWithPath: directory + "/client.p12"))
+    }
+    try sandbox.writeJournal(text)
+    return sandbox
+}
+
+private func coordinator(_ sandbox: LeaseStoreSandbox, _ harness: EngineHarness) -> LeaseCoordinator {
+    LeaseCoordinator(
+        root: sandbox.root,
+        expectedOwnerUID: getuid(),
+        random: sandbox.random,
+        fileSystem: sandbox.fileSystem,
+        engineEnvironment: harness.environment()
+    )
+}
+
+@Suite("Helper: engine recovery at helper start")
+struct EngineStartupRecoveryTests {
+    /// Every recorded fact matches: the process is signalled from the
+    /// helper's context, the UID swept, `client.p12` unlinked, the record
+    /// cleared, and the lease can then be removed.
+    @Test
+    func aJournaledEngineIsSignalledSweptAndCleared() throws {
+        let sandbox = try prepared(journal())
+        let harness = EngineHarness()
+        harness.processes.setInspected(InspectedProcess(
+            effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: harness.staging.stagedRunnerLocation
+        ))
+        let coordinator = coordinator(sandbox, harness)
+        #expect(harness.processes.killedFromHelper == [recordedProcess.processID])
+        #expect(harness.processes.sweptUIDs == [34_000])
+        let snapshot = try journalSnapshot(sandbox)
+        #expect(snapshot.leases.first?.engine == nil)
+        #expect(snapshot.quarantinedIdentities.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: sandbox.leasesPath + "/" + syntheticLeaseID(1).rawValue + "/client.p12"))
+        #expect(try recoverOutcome(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .removed)
+    }
+
+    /// A process ID that matches only some of the recorded facts is not
+    /// signalled; the UID sweep still runs.
+    @Test(arguments: [
+        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: EngineProcessIdentity(processID: 4_242, startSeconds: 1, startMicroseconds: 7), executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
+        InspectedProcess(effectiveUID: 501, realUID: 501, identity: recordedProcess, executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
+        InspectedProcess(effectiveUID: 34_001, realUID: 34_001, identity: recordedProcess, executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
+        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: "/usr/bin/other"),
+        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: nil),
+    ])
+    func aPartialMatchIsNotSignalled(inspected: InspectedProcess) throws {
+        let sandbox = try prepared(journal())
+        let harness = EngineHarness()
+        harness.processes.setInspected(inspected)
+        _ = coordinator(sandbox, harness)
+        #expect(harness.processes.killedFromHelper.isEmpty)
+        #expect(harness.processes.sweptUIDs == [34_000])
+        #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
+    }
+
+    /// The range sweep: only UIDs with no user or group record and a process
+    /// running under them are swept; a lookup error skips the UID; an empty
+    /// quarantined UID is released and one that keeps survivors is
+    /// quarantined.
+    @Test
+    func theReservedRangeIsSweptWhereProcessesRun() throws {
+        let sandbox = try prepared(journal(quarantine: [34_020]), identityFile: false)
+        let harness = EngineHarness()
+        harness.directory.lock.withLock {
+            harness.directory.answers = [34_011: .recordExists, 34_012: .lookupFailed]
+        }
+        for uid: UInt32 in [34_010, 34_011, 34_012] {
+            harness.processes.setSurvivors([Int32(uid) + 1_000], for: uid)
+        }
+        _ = coordinator(sandbox, harness)
+        #expect(harness.processes.sweptUIDs == [34_000, 34_010])
+        #expect(try journalSnapshot(sandbox).quarantinedIdentities.isEmpty)
+
+        let stubborn = try prepared(journal(), identityFile: false)
+        let second = EngineHarness()
+        second.processes.stubbornSurvivors = true
+        second.processes.setSurvivors([9_999], for: 34_050)
+        _ = coordinator(stubborn, second)
+        #expect(try journalSnapshot(stubborn).quarantinedIdentities == [34_050])
+    }
+}
