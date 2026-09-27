@@ -81,13 +81,13 @@ private func tunnelStart(identity: Bool, cookie: [UInt8] = cookie) throws -> Tun
 
 private func metadata() throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
-        ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "10.8.0.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
+        ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "198.51.100.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
         ipv6: nil,
         mtu: 1_400,
-        dnsServers: [#require(IPAddressLiteral(rawValue: "10.8.0.53"))],
+        dnsServers: [#require(IPAddressLiteral(rawValue: "198.51.100.53"))],
         defaultDomain: nil,
         splitDNSDomains: [#require(DNSDomain(rawValue: "example.com"))],
-        ipv4SplitInclude: [#require(IPPrefix(rawValue: "10.0.0.0/8"))],
+        ipv4SplitInclude: [#require(IPPrefix(rawValue: "192.0.2.0/24"))],
         ipv4SplitExclude: [],
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
@@ -97,8 +97,8 @@ private func metadata() throws -> EngineNetworkMetadata {
 }
 
 private let metadataJSON = """
-{"defaultDomain":null,"dnsServers":["10.8.0.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"10.8.0.2","netmask":"255.255.255.0"},\
-"ipv4SplitExclude":[],"ipv4SplitInclude":["10.0.0.0/8"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"mtu":1400,\
+{"defaultDomain":null,"dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1","ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},\
+"ipv4SplitExclude":[],"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":null,"ipv6SplitExclude":[],"ipv6SplitInclude":[],"mtu":1400,\
 "overflow":false,"splitDNSDomains":["example.com"]}
 """
 
@@ -436,6 +436,33 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError(tunnelStartFrame(["cookie": "[\"\(full)\",\"\(atCap)\"]"])) == nil)
     }
 
+    /// A16 item 22: each answer's text comes back with its own bytes, whatever
+    /// the lengths before it in the shared builder.
+    @Test
+    func distinctAnswerTextsKeepTheirOwnBytes() throws {
+        let texts: [(String, [UInt8])] = [
+            ("f1", Array("first-answer".utf8)),
+            ("f2", Array("2".utf8)),
+            ("f3", [UInt8](repeating: UInt8(ascii: "z"), count: 1_024)),
+            ("f4", Array("fourth".utf8)),
+        ]
+        var response = ChallengeResponse(promptID: try prompt(5))
+        for (name, text) in texts {
+            try response.setText(SecretBytes(copying: text), for: field(name))
+        }
+        try response.setSelection(7, for: field("f5"))
+        let frame = try RunnerFrameCodec.encode(AuthRunnerRequest.formResponse(response))
+        let decoded = try decodeAuthRequest(frame)
+        guard case .formResponse(let answers) = consume decoded else {
+            Issue.record("expected formResponse")
+            return
+        }
+        for (name, text) in texts {
+            #expect(answers.withText(for: try field(name)) { Array($0) } == text, "\(name)")
+        }
+        #expect(answers.selection(for: try field("f5")) == 7)
+    }
+
     /// A11 item 11 (T3): a secret key on a frame type that carries none.
     @Test
     func secretKeysOnTypesThatCarryNoneAreInvalidBody() {
@@ -532,7 +559,7 @@ struct RunnerFrameMaximalTests {
             try #require(DNSDomain(rawValue: String(longDomain.dropLast(2)) + String(format: "%02d", index)))
         }
         let record = try EngineNetworkMetadata(
-            ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "100.100.100.100")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.255"))),
+            ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "198.51.100.100")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.255"))),
             ipv6: IPv6Assignment(address: #require(IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")), prefixLength: 128),
             mtu: 9_000,
             dnsServers: try ["2001:db8:ffff:ffff:ffff:ffff:ffff:fff1", "2001:db8:ffff:ffff:ffff:ffff:ffff:fff2", "2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"].map {

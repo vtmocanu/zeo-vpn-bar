@@ -6,7 +6,8 @@ import VPNCore
 
 // Frame I/O over a real socket pair: prefix checks before allocation, the
 // budget charged per prefix, end of stream at every position, partial reads
-// and writes, and I/O errors.
+// and writes (including a write cut short by a signal), SIGPIPE suppression,
+// and I/O errors.
 
 /// A connected stream socket pair with SIGPIPE suppressed on both ends.
 private final class SocketPair: @unchecked Sendable {
@@ -51,25 +52,33 @@ private final class SocketPair: @unchecked Sendable {
 /// Counts SIGUSR2 deliveries; written only by the signal handler.
 nonisolated(unsafe) private var signalDeliveries: Int32 = 0
 
-/// Hands a reader thread's identity and result to the test.
-private final class BlockedReader: @unchecked Sendable {
+/// Runs `body` on its own thread with SIGUSR2 unblocked (the test harness may
+/// start threads with it blocked) and hands the thread and its result to the
+/// test, which signals the thread while it is blocked.
+private final class SignalledThread<Value: Sendable>: @unchecked Sendable {
     private let condition = NSCondition()
     private var thread: pthread_t?
-    private var outcome: Result<[UInt8], any Error>?
+    private var outcome: Result<Value, any Error>?
 
-    func started(_ thread: pthread_t) {
-        condition.withLock {
-            self.thread = thread
-            condition.broadcast()
-        }
+    init(_ body: @escaping @Sendable () throws -> Value) {
+        Thread {
+            var unblock = sigset_t()
+            sigemptyset(&unblock)
+            sigaddset(&unblock, SIGUSR2)
+            pthread_sigmask(SIG_UNBLOCK, &unblock, nil)
+            self.condition.withLock {
+                self.thread = pthread_self()
+                self.condition.broadcast()
+            }
+            let result = Result { try body() }
+            self.condition.withLock {
+                self.outcome = result
+                self.condition.broadcast()
+            }
+        }.start()
     }
 
-    func finished(_ outcome: Result<[UInt8], any Error>) {
-        condition.withLock {
-            self.outcome = outcome
-            condition.broadcast()
-        }
-    }
+    var isFinished: Bool { condition.withLock { outcome != nil } }
 
     func waitForThread() -> pthread_t? {
         condition.withLock {
@@ -79,13 +88,26 @@ private final class BlockedReader: @unchecked Sendable {
         }
     }
 
-    func waitForResult() -> Result<[UInt8], any Error>? {
+    func waitForResult() -> Result<Value, any Error>? {
         condition.withLock {
             let deadline = Date(timeIntervalSinceNow: 5)
             while outcome == nil, condition.wait(until: deadline) {}
             return outcome
         }
     }
+}
+
+/// Installs a counting SIGUSR2 handler without `SA_RESTART`, so each delivery
+/// makes a blocked read(2) or write(2) return early; returns the restorer.
+private func installInterruptingHandler() -> () -> Void {
+    signalDeliveries = 0
+    var action = sigaction()
+    action.__sigaction_u.__sa_handler = { _ in signalDeliveries += 1 }
+    action.sa_flags = 0
+    sigemptyset(&action.sa_mask)
+    var previous = sigaction()
+    sigaction(SIGUSR2, &action, &previous)
+    return { sigaction(SIGUSR2, &previous, nil) }
 }
 
 private func prefix(_ length: UInt32) -> [UInt8] {
@@ -190,47 +212,6 @@ struct RunnerFrameIOTests {
         #expect(throws: RunnerProtocolError.endOfStream) { _ = try read(pair.right) }
     }
 
-    /// A signal that interrupts a blocked read is retried, not reported
-    /// (A11 item 11, T15): the handler is installed without `SA_RESTART`, so
-    /// each delivery makes read(2) fail with EINTR.
-    @Test
-    func aSignalDuringReadIsRetried() throws {
-        signalDeliveries = 0
-        var action = sigaction()
-        action.__sigaction_u.__sa_handler = { _ in signalDeliveries += 1 }
-        action.sa_flags = 0
-        sigemptyset(&action.sa_mask)
-        var previous = sigaction()
-        sigaction(SIGUSR2, &action, &previous)
-        defer { sigaction(SIGUSR2, &previous, nil) }
-
-        let pair = try SocketPair()
-        let reader = BlockedReader()
-        let thread = Thread {
-            // The test harness may start threads with SIGUSR2 blocked.
-            var unblock = sigset_t()
-            sigemptyset(&unblock)
-            sigaddset(&unblock, SIGUSR2)
-            pthread_sigmask(SIG_UNBLOCK, &unblock, nil)
-            reader.started(pthread_self())
-            let outcome = Result { try read(pair.right) }
-            reader.finished(outcome)
-        }
-        thread.start()
-        let target = try #require(reader.waitForThread())
-        usleep(50_000)
-        for _ in 0..<6 {
-            pthread_kill(target, SIGUSR2)
-            usleep(10_000)
-        }
-        let body = Array("{}".utf8)
-        pair.send(prefix(UInt32(body.count)) + body, on: pair.left)
-        let outcome = try #require(reader.waitForResult())
-        #expect(try outcome.get() == body)
-        // The handler ran, so read(2) really was interrupted.
-        #expect(signalDeliveries > 0)
-    }
-
     @Test
     func descriptorErrorsAreIOFailures() throws {
         var budget = RunnerStreamBudget()
@@ -245,5 +226,120 @@ struct RunnerFrameIOTests {
         #expect(throws: RunnerProtocolError.ioFailure(errno: EPIPE)) {
             try RunnerFrameIO.writeFrame(SecretBytes(copying: [0x7B, 0x7D]), to: pair.left, stream: .helperToTunnel)
         }
+    }
+
+    /// A16 item 15: the writer sets SO_NOSIGPIPE itself. With no option preset
+    /// and the peer gone, macOS refuses to set it (EINVAL), so nothing is
+    /// written; with it preset the write reports EPIPE (above). Either way
+    /// this process is still running to check it.
+    @Test
+    func aClosedPeerWithoutTheOptionIsRefusedNotSIGPIPE() throws {
+        var descriptors: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        defer { Darwin.close(descriptors[0]) }
+        Darwin.close(descriptors[1])
+        var option: Int32 = -1
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        getsockopt(descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &option, &size)
+        #expect(option == 0)
+        #expect(throws: RunnerProtocolError.ioFailure(errno: EINVAL)) {
+            try RunnerFrameIO.writeFrame(SecretBytes(copying: [0x7B, 0x7D]), to: descriptors[0], stream: .helperToTunnel)
+        }
+    }
+
+    /// The option is set on a live socket that lacks it, before the first
+    /// write.
+    @Test
+    func theWriterSetsTheOptionOnALiveSocket() throws {
+        var descriptors: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        defer {
+            Darwin.close(descriptors[0])
+            Darwin.close(descriptors[1])
+        }
+        try RunnerFrameIO.writeFrame(SecretBytes(copying: [0x7B, 0x7D]), to: descriptors[0], stream: .helperToTunnel)
+        var option: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        getsockopt(descriptors[0], SOL_SOCKET, SO_NOSIGPIPE, &option, &size)
+        #expect(option != 0)
+        #expect(try read(descriptors[1], stream: .helperToTunnel) == [0x7B, 0x7D])
+    }
+
+    /// A descriptor on which SO_NOSIGPIPE cannot be set gets nothing written.
+    @Test
+    func aDescriptorThatCannotSuppressSIGPIPEIsRefused() throws {
+        var descriptors: [Int32] = [0, 0]
+        #expect(pipe(&descriptors) == 0)
+        defer {
+            Darwin.close(descriptors[0])
+            Darwin.close(descriptors[1])
+        }
+        #expect(throws: RunnerProtocolError.ioFailure(errno: ENOTSOCK)) {
+            try RunnerFrameIO.writeFrame(SecretBytes(copying: [0x7B, 0x7D]), to: descriptors[1], stream: .helperToTunnel)
+        }
+        _ = fcntl(descriptors[0], F_SETFL, O_NONBLOCK)
+        var byte: UInt8 = 0
+        #expect(Darwin.read(descriptors[0], &byte, 1) == -1)
+        #expect(errno == EAGAIN)
+    }
+}
+
+/// Both tests install a process-wide SIGUSR2 handler, so they run one at a
+/// time (A16 item 16).
+@Suite("Runner protocol: frame I/O under signals", .serialized)
+struct RunnerFrameIOSignalTests {
+    /// A signal that interrupts a blocked read is retried, not reported
+    /// (A11 item 11, T15).
+    @Test
+    func aSignalDuringReadIsRetried() throws {
+        let restore = installInterruptingHandler()
+        defer { restore() }
+        let pair = try SocketPair()
+        let reader = SignalledThread { try read(pair.right) }
+        let target = try #require(reader.waitForThread())
+        usleep(50_000)
+        for _ in 0..<6 {
+            pthread_kill(target, SIGUSR2)
+            usleep(10_000)
+        }
+        let body = Array("{}".utf8)
+        pair.send(prefix(UInt32(body.count)) + body, on: pair.left)
+        let outcome = try #require(reader.waitForResult())
+        #expect(try outcome.get() == body)
+        // The handler ran, so read(2) really was interrupted.
+        #expect(signalDeliveries > 0)
+    }
+
+    /// A signal that cuts a blocked write short keeps what was written and
+    /// writes the rest (A16 item 16, reviewer's recipe): a cap-sized body with
+    /// no reader fills the socket buffer, the signal makes write(2) return a
+    /// partial count, later ones EINTR, and the frame still arrives whole.
+    @Test
+    func aSignalDuringWriteKeepsThePartialWrite() throws {
+        let restore = installInterruptingHandler()
+        defer { restore() }
+        let pair = try SocketPair()
+        let body = (0..<RunnerStream.helperToTunnel.maximumFrameBytes).map { UInt8(truncatingIfNeeded: $0 &* 7) }
+        let writerDescriptor = pair.left
+        let writer = SignalledThread {
+            try RunnerFrameIO.writeFrame(SecretBytes(copying: body), to: writerDescriptor, stream: .helperToTunnel)
+        }
+        let target = try #require(writer.waitForThread())
+        usleep(50_000)
+        for _ in 0..<6 where !writer.isFinished {
+            pthread_kill(target, SIGUSR2)
+            usleep(10_000)
+        }
+        #expect(signalDeliveries > 0)
+        // Drain; stop signalling once the writer exits. A writer that took a
+        // partial write for a whole one finishes early; closing its end then
+        // ends the read instead of hanging it.
+        let readerDescriptor = pair.right
+        let reader = SignalledThread { try read(readerDescriptor, stream: .helperToTunnel) }
+        let written = try #require(writer.waitForResult())
+        try written.get()
+        pair.close(pair.left)
+        let outcome = try #require(reader.waitForResult())
+        #expect(try outcome.get() == body)
     }
 }

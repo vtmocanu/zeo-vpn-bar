@@ -565,7 +565,8 @@ enum CodecValue {
 // MARK: Secret paths
 
 /// One SecretChunks member of a runner frame, decoded as it is parsed into
-/// its own builder.
+/// its own builder. A refused chunk only poisons the accumulator; its bytes
+/// are wiped when the slot drops with the envelope, after decode returns.
 struct RunnerChunkSlot: ~Copyable {
     let maximumBytes: Int
     private(set) var presence = SecretPresence.absent
@@ -635,7 +636,9 @@ struct RunnerAnswerText: Sendable {
 
 /// Every `answers[*].text` of one frame, decoded in document order into one
 /// shared builder of 16 x 1,024 bytes, each answer under its own cap. An
-/// answer's secret is copied out of it once, into its own storage.
+/// answer's secret is copied out of it once, into its own storage. A refused
+/// answer's bytes stay in the shared builder until it drops with the
+/// envelope, after decode returns.
 struct RunnerAnswerTexts: ~Copyable {
     static let capacity = GatewayAuthForm.maximumFields * ChallengeResponse.maximumAnswerBytes
 

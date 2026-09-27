@@ -13,8 +13,10 @@ public enum RunnerFrameIO {
 
     /// Reads the 4-byte prefix, charges `budget` (throwing `limitExceeded`),
     /// and rejects N == 0 or N > `stream.maximumFrameBytes`, all before
-    /// allocating; then fills one ``SecretBytesBuilder`` of capacity N with
-    /// read(2), retrying EINTR. Returns the body without the prefix. End of
+    /// allocating; then reads the body with read(2), retrying EINTR, through
+    /// the fixed staging buffer (``readChunkBytes``, wiped after each read)
+    /// into one ``SecretBytesBuilder`` of capacity N. Returns the body without
+    /// the prefix. End of
     /// file before a complete frame throws `endOfStream`; other read errors
     /// throw `ioFailure`.
     ///
@@ -55,17 +57,39 @@ public enum RunnerFrameIO {
     /// partial writes. The body must be 1...`stream.maximumFrameBytes` bytes
     /// (`frameLengthInvalid` otherwise, before anything is written). The
     /// prefix and body are written separately, so the body is never copied.
+    ///
+    /// It first makes sure `SO_NOSIGPIPE` is set on the descriptor, setting it
+    /// when it is not, so a peer that has gone away yields
+    /// `ioFailure(errno: EPIPE)` instead of a SIGPIPE that would end the
+    /// writing process. If the option cannot be read or set, nothing is
+    /// written and the call throws `ioFailure` with that call's errno: EBADF
+    /// or ENOTSOCK for a descriptor that is not a socket, and EINVAL for a
+    /// socket whose peer has already closed (measured on macOS 26).
     public static func writeFrame(_ body: borrowing SecretBytes, to descriptor: Int32, stream: RunnerStream) throws {
         let length = body.count
         guard (1...stream.maximumFrameBytes).contains(length) else {
             throw RunnerProtocolError.frameLengthInvalid
         }
+        try suppressSIGPIPE(descriptor)
         var prefix = UInt32(length).bigEndian
         try withUnsafeBytes(of: &prefix) { try writeFully(descriptor, $0) }
         try body.withUnsafeBytes { try writeFully(descriptor, $0) }
     }
 
     // MARK: Descriptor loops
+
+    private static func suppressSIGPIPE(_ descriptor: Int32) throws {
+        var current: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &current, &size) == 0 else {
+            throw RunnerProtocolError.ioFailure(errno: errno)
+        }
+        guard current == 0 else { return }
+        var on: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw RunnerProtocolError.ioFailure(errno: errno)
+        }
+    }
 
     /// Fills exactly `count` bytes; end of file first is `endOfStream`.
     private static func readFully(_ descriptor: Int32, into destination: UnsafeMutableRawPointer, count: Int) throws {
