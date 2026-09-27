@@ -15,9 +15,12 @@ The app builds profile persistence, Keychain-backed credential storage, and prof
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
 cd zeo-vpn-bar
-Scripts/build-unsigned-app.sh
+devbox install
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" Scripts/build-unsigned-app.sh
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
+
+The first build also builds the pinned OpenConnect stack (about 10 minutes; cached per user afterwards). It needs `pkg-config`, which `devbox install` provides, and Rosetta 2 on Apple Silicon for the stack's x86_64 self-test.
 
 The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it cannot register or contact the daemon: the live transport sits behind a compilation condition no build configuration defines, and the helper binary itself is a no-op without it. The debug-only fake in-process transport compiles into this build, but the app does not construct or use it.
 
@@ -39,10 +42,13 @@ Routes, DNS policy, credentials, and backend-specific options are intentionally 
 
 ## Development
 
-SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler.
+SwiftPM builds and tests the reusable modules. The committed Xcode project is the canonical app and helper assembler. The tests link the OpenConnect stack, so `task deps:openconnect` builds or reuses it before `swift test`.
 
 ```bash
+devbox install
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
 swift build
+task deps:openconnect
 swift test
 Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
