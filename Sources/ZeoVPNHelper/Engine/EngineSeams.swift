@@ -1,0 +1,168 @@
+import Darwin
+import EngineRunnerProtocol
+import Foundation
+import PrivilegedIPC
+import VPNCore
+
+// The engine supervisor's seams. Each production implementation needs root
+// (a control socket, an identity drop, signals to other users' processes);
+// tests inject doubles, so the supervisor's decisions run as the desktop
+// user while the privileged behaviour is proven in the privileged lane.
+
+/// Stages the runner copy the helper executes.
+protocol RunnerStaging: Sendable {
+    /// Where the staged copy lives, whether or not it is staged yet.
+    var stagedRunnerLocation: String { get }
+    /// The staged copy's absolute path, staging it first when needed. Throws
+    /// when staging fails; a later call tries again.
+    func stagedRunnerPath() throws -> String
+    /// Verifies the staged copy at its final path with the runner rules.
+    func verifyStagedRunner(at path: String) throws
+}
+
+enum TunnelInterfaceError: Error, Equatable {
+    /// The explicit unit is taken (`EBUSY`).
+    case unitBusy
+    /// The name read back does not match the unit.
+    case unexpectedName
+    case failed(errno: Int32)
+}
+
+/// A helper-created tunnel interface, held open for the engine's life.
+protocol TunnelInterface: AnyObject, Sendable {
+    var name: TunnelInterfaceName { get }
+    /// A fresh duplicate of the control descriptor for the runner. The
+    /// caller closes it once the launch returned.
+    func duplicateDescriptor() throws -> Int32
+    /// Applies the IPv4 address as a point-to-point /32, the IPv6 address as
+    /// a /128, and the MTU.
+    func applyHostAddresses(ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16) throws
+    /// Removes what `applyHostAddresses` applied. Idempotent.
+    func removeHostAddresses()
+    /// Closes the control descriptor; the interface detaches once no process
+    /// holds it. Idempotent.
+    func close()
+}
+
+protocol TunnelInterfaceProvider: Sendable {
+    /// Connects a control socket with `sc_unit` = unit + 1 and reads the
+    /// name back.
+    func openInterface(unit: Int) throws -> any TunnelInterface
+}
+
+/// Addresses assigned to interfaces the supervisor does not own.
+protocol InterfaceAddressTable: Sendable {
+    /// Nil when the table cannot be read; the caller then fails closed.
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral>?
+}
+
+/// Whether a user or group record exists for a number, by lookups that
+/// report errors (`getpwuid_r`, `getgrgid_r`).
+enum IdentityRecordLookup: Equatable, Sendable {
+    case noRecord
+    case recordExists
+    case lookupFailed
+}
+
+protocol EngineIdentityDirectory: Sendable {
+    /// Checks both the user and the group record for `identity`.
+    func lookup(_ identity: UInt32) -> IdentityRecordLookup
+}
+
+/// How a child ended.
+enum ChildExit: Equatable, Sendable {
+    case exited(Int32)
+    case signaled(Int32)
+}
+
+/// What the helper reads about a process before signalling it from its own
+/// context.
+struct InspectedProcess: Equatable, Sendable {
+    let effectiveUID: UInt32
+    let realUID: UInt32
+    let identity: EngineProcessIdentity
+    /// The executable path, when it can be read.
+    let executablePath: String?
+}
+
+/// The launch request for one tunnel runner.
+struct TunnelLaunch: Sendable {
+    let executablePath: String
+    let uid: UInt32
+    let gid: UInt32
+    let socketDescriptor: Int32
+    let tunnelDescriptor: Int32
+    let identityDescriptor: Int32?
+}
+
+protocol EngineProcessControl: Sendable {
+    /// Starts the runner through the launch shim. Returns its process ID.
+    func launchTunnel(_ launch: TunnelLaunch) throws -> Int32
+    /// Starts a sweeper for one engine identity through the launch shim.
+    func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32
+    /// Reaps a child that has exited (`WNOHANG`); nil while it runs.
+    func pollExit(_ processID: Int32) -> ChildExit?
+    /// Sends SIGKILL to an unreaped child of the helper.
+    func killChild(_ processID: Int32)
+    /// Every process whose effective or real UID is `uid`.
+    func processes(ownedBy uid: UInt32) throws -> [Int32]
+    func inspect(_ processID: Int32) -> InspectedProcess?
+    /// Sends SIGKILL to a process that is not the helper's child.
+    func kill(_ processID: Int32)
+}
+
+/// The helper's end of one runner's socket pair.
+protocol TunnelChannel: AnyObject, Sendable {
+    func send(_ command: consuming TunnelRunnerCommand) throws
+    /// Blocks for the next event. Throws at end of stream or on any frame
+    /// violation.
+    func nextEvent() throws -> TunnelRunnerEvent
+    /// Closes the helper's end. Idempotent; a blocked `nextEvent` then
+    /// returns.
+    func close()
+}
+
+protocol TunnelChannelFactory: Sendable {
+    /// A connected pair: the helper's channel and the descriptor the runner
+    /// inherits, which the caller closes after the launch.
+    func makeChannel() throws -> (channel: any TunnelChannel, runnerDescriptor: Int32)
+}
+
+/// Runs each engine's work off the caller's thread, and delayed work.
+protocol EngineScheduler: Sendable {
+    /// Runs `work` on its own thread; it may block.
+    func run(_ work: @escaping @Sendable () -> Void)
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void)
+}
+
+/// Every seam the supervisor uses.
+struct EngineEnvironment: Sendable {
+    var staging: any RunnerStaging
+    var interfaces: any TunnelInterfaceProvider
+    var addresses: any InterfaceAddressTable
+    var directory: any EngineIdentityDirectory
+    var processes: any EngineProcessControl
+    var channels: any TunnelChannelFactory
+    var scheduler: any EngineScheduler
+    /// How long a stop waits for the runner before SIGKILL, below the app's
+    /// 15-second disconnect timeout.
+    var stopTimeout: Duration = .seconds(5)
+    /// How long the helper waits for a sweeper or a killed child.
+    var reapTimeout: Duration = .seconds(5)
+    var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+}
+
+/// A thread per engine; delayed work on a global queue.
+struct ThreadEngineScheduler: EngineScheduler {
+    func run(_ work: @escaping @Sendable () -> Void) {
+        let thread = Thread(block: work)
+        thread.name = "engine"
+        thread.start()
+    }
+
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
+        let components = delay.components
+        let nanoseconds = Int(components.seconds) * 1_000_000_000 + Int(components.attoseconds / 1_000_000_000)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(nanoseconds), execute: work)
+    }
+}

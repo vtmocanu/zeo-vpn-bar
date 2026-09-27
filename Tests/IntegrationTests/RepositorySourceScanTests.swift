@@ -177,6 +177,17 @@ struct RepositorySourceScanTests {
         #expect(Self.violations(files) == [])
     }
 
+    /// PRD #3 M5: the helper's launch shim exists and the launch rule finds
+    /// exactly its allowlisted tokens there, so the allowlist entry is live.
+    @Test("the helper launch shim exists and matches exactly its launch allowlist")
+    func helperLaunchShimMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelperLaunch/launch.c"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.launchRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.launchRule]?[path])
+    }
+
     /// Positive control: each planted line trips exactly the rule it names,
     /// and a lookalike identifier trips none.
     @Test("control: every rule fires on a planted token", arguments: [

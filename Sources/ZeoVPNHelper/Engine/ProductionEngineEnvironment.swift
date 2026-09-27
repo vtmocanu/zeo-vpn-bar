@@ -1,0 +1,47 @@
+import Darwin
+import EngineRunnerProtocol
+import Foundation
+
+/// Where the bundled runner is, relative to the helper executable: the
+/// helper is `Contents/Resources/<helper>` and the runner
+/// `Contents/Helpers/<runner>` in the same bundle.
+enum BundledRunnerLocation {
+    static func runner(forHelperAt helperPath: String) -> String? {
+        var parts = helperPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard helperPath.hasPrefix("/"), parts.count >= 4,
+              parts[parts.count - 2] == "Resources", parts[parts.count - 3] == "Contents",
+              !parts.contains("."), !parts.contains("..")
+        else {
+            return nil
+        }
+        parts.removeLast(2)
+        return (parts + ["Helpers", EngineRunnerProtocolContract.executableName]).joined(separator: "/")
+    }
+
+    /// The running helper's own executable, from the kernel.
+    static func currentHelperExecutable() -> String? {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(getpid(), &path, UInt32(path.count))
+        guard length > 0 else { return nil }
+        return String(decoding: path.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+}
+
+extension EngineEnvironment {
+    /// The root helper's seams. Without a bundled runner beside the helper,
+    /// staging fails and every start ends with `runnerUntrusted`.
+    static func production(runnerSource: String? = nil) -> EngineEnvironment {
+        let source = runnerSource
+            ?? BundledRunnerLocation.currentHelperExecutable().flatMap(BundledRunnerLocation.runner(forHelperAt:))
+            ?? ""
+        return EngineEnvironment(
+            staging: RunnerStager(source: source, directory: RunnerStager.productionDirectory, owner: 0, group: 0),
+            interfaces: POSIXTunnelInterfaces(),
+            addresses: POSIXInterfaceAddressTable(),
+            directory: POSIXEngineIdentityDirectory(),
+            processes: POSIXEngineProcesses(),
+            channels: SocketTunnelChannels(),
+            scheduler: ThreadEngineScheduler()
+        )
+    }
+}
