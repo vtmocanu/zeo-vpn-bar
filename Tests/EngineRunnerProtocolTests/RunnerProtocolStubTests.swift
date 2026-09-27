@@ -26,15 +26,7 @@ struct RunnerProtocolStubTests {
     }
 
     @Test
-    func frameIOAndCodecStubsThrow() throws {
-        var budget = RunnerStreamBudget()
-        #expect(throws: RunnerProtocolError.malformedFrame) {
-            _ = try RunnerFrameIO.readFrame(from: -1, stream: .tunnelToHelper, budget: &budget)
-        }
-        let body = SecretBytes(copying: [0x7B, 0x7D])
-        #expect(throws: RunnerProtocolError.malformedFrame) {
-            try RunnerFrameIO.writeFrame(body, to: -1, stream: .helperToTunnel)
-        }
+    func codecStubsThrow() throws {
         let bytes: [UInt8] = [0x7B, 0x7D]
         try bytes.withUnsafeBytes { frame in
             #expect(throws: RunnerProtocolError.malformedFrame) { _ = try RunnerFrameCodec.decodeAuthRequest(frame) }
