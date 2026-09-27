@@ -88,6 +88,17 @@ for configuration in Development Integration Release; do
         DEVELOPMENT_TEAM="$fixture_team_id")"
     [[ "$(setting_value "$runner_settings" CODE_SIGNING_ALLOWED)" == 'NO' ]] \
         || fail "OpenConnectRunner $configuration configuration signs its own product"
+    # Copy-phase stripping stays off, so no copy phase can rewrite the signed
+    # runner the app embeds (whether Xcode would strip a signed binary is not
+    # measured).
+    app_settings="$(xcodebuild \
+        -project "$project" \
+        -target ZeoVPNBarApp \
+        -configuration "$configuration" \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id")"
+    [[ "$(setting_value "$app_settings" COPY_PHASE_STRIP)" == 'NO' ]] \
+        || fail "ZeoVPNBarApp $configuration configuration strips copied binaries"
 done
 
 signed_scheme="$root/ZeoVPNBar.xcodeproj/xcshareddata/xcschemes/ZeoVPNBar-SignedIntegration.xcscheme"

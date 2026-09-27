@@ -504,6 +504,7 @@
 			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -521,6 +522,7 @@
 			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -538,6 +540,7 @@
 			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
