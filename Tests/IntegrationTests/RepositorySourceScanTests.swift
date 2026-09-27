@@ -48,18 +48,18 @@ struct RepositorySourceScanTests {
         Rule(
             name: launchRule,
             patterns: [
-                #"\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript|OSAScript|NSUserScriptTask|NSUserAppleScriptTask|NSUserAutomatorTask|SMJobSubmit|wordexp)\b"#,
+                #"\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript|OSAScript|NSUserScriptTask|NSUserAppleScriptTask|NSUserAutomatorTask|SMJobSubmit|SMJobBless|SMLoginItemSetEnabled|wordexp)\b"#,
                 // Any mention, including the type names and `let s = posix_spawnp`.
                 #"\b_{0,2}posix_spawn\w*"#,
                 #"\b_{0,2}f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)(?=\s*\()"#,
-                #"\b_{0,2}(system|popen|v?fork|rfork)(?=\s*\()"#,
+                #"\b_{0,2}(system|popen|v?fork|rfork|forkpty)(?=\s*\()"#,
                 // Excludes exactly the ServiceManagement API.
                 #"(?<!SMAppService\.)\bdaemon(?=\s*\()"#,
                 #"\bsyscall\s*\(\s*SYS_(execve|fork|vfork|posix_spawn)"#,
                 #"\bAuthorizationExecuteWithPrivileges\b"#,
                 #"\bLSOpen\w*"#,
                 // Value position: the bare identifier used as a function value.
-                #"(?<!\w)(?<tok>_{0,2}(f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)|v?fork|rfork|popen))\b(?!\s*\()"#,
+                #"(?<!\w)(?<tok>_{0,2}(f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)|v?fork|rfork|forkpty|popen))\b(?!\s*\()"#,
                 // `system` and `daemon` as C function values, anchored on the
                 // context so the word in prose does not match.
                 #"(?:[=,(:?]|\breturn)\s*&?\s*(?:[A-Za-z_]\w*\s*\.\s*)?(?<tok>system|daemon)\b(?!\s*\()"#,
@@ -69,7 +69,7 @@ struct RepositorySourceScanTests {
         // Any mention: a looked-up symbol or class defeats every name rule above.
         Rule(
             name: reflectiveRule,
-            patterns: [#"\b(dlsym|dlopen|NSClassFromString|NSSelectorFromString|objc_getClass|objc_msgSend)\b"#]
+            patterns: [#"\b(dlsym|dlopen|NSClassFromString|NSSelectorFromString|NSProtocolFromString|objc_getClass|objc_lookUpClass|objc_getRequiredClass|objc_msgSend|CFBundleGetFunctionPointerForName|CFBundleGetFunctionPointersForNames)\b"#]
         ),
     ]
 
@@ -258,6 +258,16 @@ struct RepositorySourceScanTests {
         ("let s = NSSelectorFromString(name)", "reflective lookup"),
         ("let c = objc_getClass(name)", "reflective lookup"),
         ("objc_msgSend(target, selector)", "reflective lookup"),
+        // A6.
+        ("pid_t c = forkpty(&m, 0, 0, 0);", "process or app launch"),
+        ("let f = forkpty", "process or app launch"),
+        ("SMJobBless(kSMDomainSystemLaunchd, label, auth, &error)", "process or app launch"),
+        ("SMLoginItemSetEnabled(identifier, true)", "process or app launch"),
+        ("let c = objc_lookUpClass(name)", "reflective lookup"),
+        ("let c = objc_getRequiredClass(name)", "reflective lookup"),
+        ("let p = NSProtocolFromString(name)", "reflective lookup"),
+        ("let f = CFBundleGetFunctionPointerForName(bundle, name)", "reflective lookup"),
+        ("CFBundleGetFunctionPointersForNames(bundle, names, pointers)", "reflective lookup"),
         ("let spawn = posix_spawnp", "process or app launch"),
         ("var fa: posix_spawn_file_actions_t? = nil", "process or app launch"),
         ("let run = execve", "process or app launch"),

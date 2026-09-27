@@ -379,8 +379,10 @@ cat >"$temp_dir/members.jq" <<'JQ'
             | ((if .preciseIdentifier then $names[.preciseIdentifier] else null end) // .spelling)];
   ($syms | map(select(.kind.identifier == "swift.typealias") | {key: (.pathComponents | join(".")), value: ids})
    | from_entries) as $aliases
-# Expands typealiases to a fixed point; the depth guard stops a cycle.
-| def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique);
+# Expands typealiases to a fixed point within a depth limit (a cycle cannot
+# compile). A chain still unexpanded after the last pass fails the gate.
+| def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique)
+  | if any(.[]; $aliases[.] != null) then error("typealias chain deeper than 32 levels") else . end;
   [$syms[]
    | select(.kind.identifier == "swift.property" or .kind.identifier == "swift.enum.case")
    | {owner: (.pathComponents[:-1] | join(".")),
@@ -420,7 +422,11 @@ json_list() {
 # roots, containers and marked containers given as JSON arrays.
 stored_field_violations() {
     local directory="$1" roots="$2" containers="$3" marked="$4"
-    jq -s -f "$temp_dir/members.jq" "$directory"/*.symbols.json >"$directory/members.json"
+    if ! jq -s -f "$temp_dir/members.jq" "$directory"/*.symbols.json >"$directory/members.json" 2>"$directory/members.err"; then
+        # Printed as a violation, so the caller fails closed.
+        printf 'members query failed: %s\n' "$(head -1 "$directory/members.err")"
+        return
+    fi
     jq -r -f "$temp_dir/rules.jq" "$directory/members.json" \
         --argjson roots "$roots" --argjson containers "$containers" --argjson marked "$marked" \
         --argjson permitted "$(json_list "${permitted_types[@]}")" \
@@ -576,6 +582,25 @@ for expected in \
 done
 ! grep -F 'ProbeOwner' <<<"$probe_violations" >/dev/null \
     || fail "stored-field control: an owner was required in a list: $(grep -F ProbeOwner <<<"$probe_violations")"
+# The alias expansion fails, rather than stopping quietly, on a chain deeper
+# than its depth limit.
+deep="$temp_dir/deep-alias"
+mkdir -p "$deep/modules" "$deep/graphs"
+{
+    printf 'import VPNCore\npublic typealias ProbeDeep0 = SecretBytes\n'
+    for level in $(seq 1 40); do printf 'public typealias ProbeDeep%d = ProbeDeep%d\n' "$level" "$((level - 1))"; done
+    printf 'final class ProbeDeepHolder {\n    var blob: ProbeDeep40? = nil\n}\n'
+} >"$deep/Deep.swift"
+xcrun swiftc -emit-module -parse-as-library -module-name ZeoProbeDeepAlias -target "$target" -I "$modules" \
+    -emit-module-path "$deep/modules/ZeoProbeDeepAlias.swiftmodule" "$deep/Deep.swift" >"$deep/build.log" 2>&1 \
+    || fail "deep-alias control: probe module did not build: $(grep -F 'error:' "$deep/build.log" | head -3)"
+xcrun swift-symbolgraph-extract \
+    -module-name ZeoProbeDeepAlias -I "$deep/modules" -I "$modules" -sdk "$sdk" -target "$target" \
+    -minimum-access-level private -output-dir "$deep/graphs" >>"$deep/build.log" 2>&1 \
+    || fail 'deep-alias control: symbol graph extraction failed'
+grep -F 'members query failed' <<<"$(stored_field_violations "$deep/graphs" "$(json_list "${base_roots[@]}")" '[]' '[]')" >/dev/null \
+    || fail 'deep-alias control: an unconverged typealias chain did not fail the query'
+
 # Rule A both ways: a listed type that stores no root fails.
 grep -Fx 'listed container stores no root: ProbeNotAContainer' <<<"$(stored_field_violations "$probe/graphs" \
     "$(json_list "${base_roots[@]}")" "$(json_list ProbeNotAContainer)" '[]')" >/dev/null \
