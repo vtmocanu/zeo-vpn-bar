@@ -259,3 +259,9 @@ Non-blocking:
 - N2 CLOSED for String (re-planted: gate red "RunnerSecrets.auditorShadowText stores String").
 - **N3 (Low-Medium, measured; predates M4):** the gate lets any listed container store `[UInt8]`: with only `[UInt8]` fields planted in `RunnerChunkSlot` and in `RequestSecrets`, the gate passed (EXIT 0). Rule B checks type names separately and `Array` and `UInt8` are both permitted. The PRD's "no String, Data or byte-array field" is false for byte arrays. Fix: forbid Array of UInt8/Int8/CChar inside roots and listed containers, with a planted control.
 - Read, no issue: byte-based duplicate keys plus the canonical-equivalence tree check; notNegotiated before the version gate; new RequestSecrets/RunnerChunkSlot docs accurate. Suites 189 / 19 pass.
+
+## tester-m4 — M4 final recheck at `5f45dbb`
+
+- Gates: build, move-only (11 containers), build:release PASS; unit suites 189 / 19 PASS; 45 probes PASS (SIGPIPE P01-P04 with a counting handler: 0 SIGPIPEs in every ordering; byte-based duplicate keys incl. KELVIN SIGN, NFC/NFD, raw vs escaped, `﻿` prefix; `﻿cookie` not a secret path).
+- Killed at named tests: L2 (`RunnerFrameCodecTests:461`), T16 (`RunnerFrameIOTests:317`), SP1, SP2, notNegotiated, DK1, DK2, R8-R13 re-run.
+- **DK3 (Blocking test gap, new in `052b7ab`):** the member limit counting only tree members (`members.count`) stops secret members counting toward 32 (A1.4 rule 2); 93 codec tests stay green. Kill: health payload with 32 plain members + "cookie" → invalidFrame (mutant: invalidRequest); 31 + cookie → invalidRequest; 32 plain → generic.
