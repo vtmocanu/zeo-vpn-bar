@@ -48,6 +48,46 @@ private final class SocketPair: @unchecked Sendable {
     }
 }
 
+/// Counts SIGUSR2 deliveries; written only by the signal handler.
+nonisolated(unsafe) private var signalDeliveries: Int32 = 0
+
+/// Hands a reader thread's identity and result to the test.
+private final class BlockedReader: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var thread: pthread_t?
+    private var outcome: Result<[UInt8], any Error>?
+
+    func started(_ thread: pthread_t) {
+        condition.withLock {
+            self.thread = thread
+            condition.broadcast()
+        }
+    }
+
+    func finished(_ outcome: Result<[UInt8], any Error>) {
+        condition.withLock {
+            self.outcome = outcome
+            condition.broadcast()
+        }
+    }
+
+    func waitForThread() -> pthread_t? {
+        condition.withLock {
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while thread == nil, condition.wait(until: deadline) {}
+            return thread
+        }
+    }
+
+    func waitForResult() -> Result<[UInt8], any Error>? {
+        condition.withLock {
+            let deadline = Date(timeIntervalSinceNow: 5)
+            while outcome == nil, condition.wait(until: deadline) {}
+            return outcome
+        }
+    }
+}
+
 private func prefix(_ length: UInt32) -> [UInt8] {
     [UInt8(length >> 24), UInt8((length >> 16) & 0xFF), UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF)]
 }
@@ -135,6 +175,9 @@ struct RunnerFrameIOTests {
     @Test
     func writeRefusesAnEmptyOrOversizedBodyBeforeWriting() throws {
         let pair = try SocketPair()
+        // Non-blocking, so a writer that let an oversized body through fails
+        // fast instead of waiting on a peer that never reads (A11 item 12, T24).
+        _ = fcntl(pair.left, F_SETFL, fcntl(pair.left, F_GETFL) | O_NONBLOCK)
         #expect(throws: RunnerProtocolError.frameLengthInvalid) {
             try RunnerFrameIO.writeFrame(SecretBytes(copying: []), to: pair.left, stream: .helperToTunnel)
         }
@@ -145,6 +188,47 @@ struct RunnerFrameIOTests {
         // Nothing reached the peer.
         pair.close(pair.left)
         #expect(throws: RunnerProtocolError.endOfStream) { _ = try read(pair.right) }
+    }
+
+    /// A signal that interrupts a blocked read is retried, not reported
+    /// (A11 item 11, T15): the handler is installed without `SA_RESTART`, so
+    /// each delivery makes read(2) fail with EINTR.
+    @Test
+    func aSignalDuringReadIsRetried() throws {
+        signalDeliveries = 0
+        var action = sigaction()
+        action.__sigaction_u.__sa_handler = { _ in signalDeliveries += 1 }
+        action.sa_flags = 0
+        sigemptyset(&action.sa_mask)
+        var previous = sigaction()
+        sigaction(SIGUSR2, &action, &previous)
+        defer { sigaction(SIGUSR2, &previous, nil) }
+
+        let pair = try SocketPair()
+        let reader = BlockedReader()
+        let thread = Thread {
+            // The test harness may start threads with SIGUSR2 blocked.
+            var unblock = sigset_t()
+            sigemptyset(&unblock)
+            sigaddset(&unblock, SIGUSR2)
+            pthread_sigmask(SIG_UNBLOCK, &unblock, nil)
+            reader.started(pthread_self())
+            let outcome = Result { try read(pair.right) }
+            reader.finished(outcome)
+        }
+        thread.start()
+        let target = try #require(reader.waitForThread())
+        usleep(50_000)
+        for _ in 0..<6 {
+            pthread_kill(target, SIGUSR2)
+            usleep(10_000)
+        }
+        let body = Array("{}".utf8)
+        pair.send(prefix(UInt32(body.count)) + body, on: pair.left)
+        let outcome = try #require(reader.waitForResult())
+        #expect(try outcome.get() == body)
+        // The handler ran, so read(2) really was interrupted.
+        #expect(signalDeliveries > 0)
     }
 
     @Test
