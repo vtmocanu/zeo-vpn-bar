@@ -9,11 +9,13 @@ private let pinB = "pin-sha256:" + String(repeating: "B", count: 42) + "A="
 private let identityA = "5555aaaa-5555-4555-8555-55555555bbbb"
 
 private func anyConnectSettings(identity: String? = identityA) throws -> OpenConnectSettings {
-    try OpenConnectSettings(
+    let authGroup = try #require(OpenConnectAuthGroup(rawValue: "Employees"))
+    let username = try #require(VPNUsername(rawValue: "user.a"))
+    return try OpenConnectSettings(
         engineProtocol: .anyConnect,
         gpEntry: nil,
-        authGroup: #require(OpenConnectAuthGroup(rawValue: "Employees")),
-        username: #require(VPNUsername(rawValue: "user.a")),
+        authGroup: authGroup,
+        username: username,
         serverPins: [#require(ServerPin(rawValue: pinA)), #require(ServerPin(rawValue: pinB))],
         clientIdentityID: identity.map { try #require(ClientIdentityID(rawValue: $0)) }
     )
