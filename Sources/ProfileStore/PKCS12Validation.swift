@@ -21,8 +21,9 @@ import VPNCore
 ///   with the right passphrase, makes `SecPKCS12Import` raise an Objective-C
 ///   exception that aborts the process (measured on macOS 26.7; accepted for
 ///   Phase 1, 2026-09-27);
-/// - the iteration count of a shrouded key bag inside an encrypted
-///   `SafeContents` is not visible before decryption, so it is not bounded.
+/// - the iteration counts and the number of shrouded key bags inside an
+///   encrypted `SafeContents` are not visible before decryption, so neither
+///   is bounded.
 enum PKCS12Validation {
     static var isAvailable: Bool {
         if #available(macOS 15, *) { return true }

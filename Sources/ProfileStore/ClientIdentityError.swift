@@ -38,8 +38,11 @@ public enum ClientIdentityError: Error, Equatable, Sendable {
     /// validation for an unbounded time.
     case iterationCountTooHigh
     /// The file is protected in a way whose work cannot be bounded before
-    /// decoding: an unrecognised encryption or key-derivation algorithm, or
-    /// public-key integrity or envelope protection.
+    /// decoding: an unrecognised encryption or key-derivation algorithm; a
+    /// MAC digest other than SHA-1 or the SHA-2 family (PBMAC1 included);
+    /// more than ``PKCS12IterationBound/maximumProtectedItems``
+    /// password-protected items, as in a file exporting several identities;
+    /// or public-key integrity or envelope protection.
     case unsupportedProtection
     /// Validation failed with another Security framework status.
     case validationFailed(status: Int32)

@@ -26,9 +26,10 @@ import Darwin
 /// protected items than the cap, a malformed length or an unparseable integer
 /// is refused.
 ///
-/// Residual: a shrouded key bag inside an `EncryptedData` content is
-/// encrypted, so its count is visible only after the passphrase is applied,
-/// inside the Security framework.
+/// Residual: shrouded key bags inside an `EncryptedData` content are
+/// encrypted, so both their iteration counts and how many there are become
+/// visible only after the passphrase is applied, inside the Security
+/// framework; neither is bounded here.
 enum PKCS12IterationBound {
     static let maximumIterations: UInt64 = 1_000_000
     /// Password-protected items accepted in one file.
