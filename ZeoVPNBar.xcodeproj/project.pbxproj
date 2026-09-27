@@ -15,6 +15,13 @@
 		B10000000000000000000006 /* ZeoVPNHelperCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000002 /* ZeoVPNHelperCore */; };
 		B10000000000000000000007 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000000F /* main.swift */; };
 		B10000000000000000000008 /* OpenConnectRunnerCore in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000003 /* OpenConnectRunnerCore */; };
+		B10000000000000000000009 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner in Embed OpenConnect Runner */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner */; };
+		B1000000000000000000000A /* licenses in Embed Third-Party Licenses */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* licenses */; };
+		B1000000000000000000000B /* LICENSES.md in Embed Third-Party Licenses */ = {isa = PBXBuildFile; fileRef = A10000000000000000000012 /* LICENSES.md */; };
+		B1000000000000000000000C /* RunnerTrust in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000004 /* RunnerTrust */; };
+		B1000000000000000000000D /* RunnerTrust in Frameworks */ = {isa = PBXBuildFile; productRef = F10000000000000000000005 /* RunnerTrust */; };
+		B1000000000000000000000E /* GeneratedRunnerIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* GeneratedRunnerIdentity.swift */; };
+		B1000000000000000000000F /* GeneratedRunnerIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* GeneratedRunnerIdentity.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -24,6 +31,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = T10000000000000000000002;
 			remoteInfo = ZeoVPNHelperDaemon;
+		};
+		D10000000000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T10000000000000000000003;
+			remoteInfo = OpenConnectRunner;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -50,6 +64,29 @@
 			name = "Embed LaunchDaemon Plist";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C10000000000000000000003 /* Embed OpenConnect Runner */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				B10000000000000000000009 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner in Embed OpenConnect Runner */,
+			);
+			name = "Embed OpenConnect Runner";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000000000000000000004 /* Embed Third-Party Licenses */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = ThirdPartyLicenses;
+			dstSubfolderSpec = 7;
+			files = (
+				B1000000000000000000000B /* LICENSES.md in Embed Third-Party Licenses */,
+				B1000000000000000000000A /* licenses in Embed Third-Party Licenses */,
+			);
+			name = "Embed Third-Party Licenses";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -69,6 +106,10 @@
 		A1000000000000000000000C /* ZeoVPNBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ZeoVPNBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000000F /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		A10000000000000000000010 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000011 /* licenses */ = {isa = PBXFileReference; lastKnownFileType = folder; path = licenses; sourceTree = "<group>"; };
+		A10000000000000000000012 /* LICENSES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = LICENSES.md; sourceTree = "<group>"; };
+		A10000000000000000000013 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "SignedOpenConnectRunner/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000014 /* GeneratedRunnerIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedRunnerIdentity.swift; sourceTree = DERIVED_FILE_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -77,6 +118,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000005 /* ZeoVPNBarUI in Frameworks */,
+				B1000000000000000000000C /* RunnerTrust in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,6 +127,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000006 /* ZeoVPNHelperCore in Frameworks */,
+				B1000000000000000000000D /* RunnerTrust in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -105,8 +148,18 @@
 				G10000000000000000000002 /* App */,
 				G10000000000000000000005 /* Resources */,
 				G10000000000000000000006 /* Configurations */,
+				G10000000000000000000009 /* ThirdParty */,
 				G10000000000000000000007 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		G10000000000000000000009 /* ThirdParty */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000012 /* LICENSES.md */,
+				A10000000000000000000011 /* licenses */,
+			);
+			path = ThirdParty;
 			sourceTree = "<group>";
 		};
 		G10000000000000000000002 /* App */ = {
@@ -115,6 +168,7 @@
 				G10000000000000000000003 /* ZeoVPNBarApp */,
 				G10000000000000000000004 /* ZeoVPNHelperDaemon */,
 				G10000000000000000000008 /* OpenConnectRunner */,
+				A10000000000000000000014 /* GeneratedRunnerIdentity.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -139,6 +193,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000000000000000000000F /* main.swift */,
+				A10000000000000000000013 /* io.github.vtmocanu.zeo-vpn-bar.openconnect-runner */,
 			);
 			path = OpenConnectRunner;
 			sourceTree = "<group>";
@@ -184,10 +239,13 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = L10000000000000000000002 /* Build configuration list for PBXNativeTarget "ZeoVPNBarApp" */;
 			buildPhases = (
+				P10000000000000000000008 /* Generate Runner Identity */,
 				P10000000000000000000003 /* Sources */,
 				P10000000000000000000001 /* Frameworks */,
 				C10000000000000000000001 /* Embed Privileged Helper */,
 				C10000000000000000000002 /* Embed LaunchDaemon Plist */,
+				C10000000000000000000003 /* Embed OpenConnect Runner */,
+				C10000000000000000000004 /* Embed Third-Party Licenses */,
 			);
 			buildRules = (
 			);
@@ -197,6 +255,7 @@
 			name = ZeoVPNBarApp;
 			packageProductDependencies = (
 				F10000000000000000000001 /* ZeoVPNBarUI */,
+				F10000000000000000000004 /* RunnerTrust */,
 			);
 			productName = ZeoVPNBar;
 			productReference = A1000000000000000000000C /* ZeoVPNBar.app */;
@@ -207,16 +266,20 @@
 			buildConfigurationList = L10000000000000000000003 /* Build configuration list for PBXNativeTarget "ZeoVPNHelperDaemon" */;
 			buildPhases = (
 				P10000000000000000000005 /* Validate Signing Configuration */,
+				P1000000000000000000000A /* Sign OpenConnect Runner */,
+				P10000000000000000000009 /* Generate Runner Identity */,
 				P10000000000000000000004 /* Sources */,
 				P10000000000000000000002 /* Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D10000000000000000000006 /* PBXTargetDependency */,
 			);
 			name = ZeoVPNHelperDaemon;
 			packageProductDependencies = (
 				F10000000000000000000002 /* ZeoVPNHelperCore */,
+				F10000000000000000000005 /* RunnerTrust */,
 			);
 			productName = "io.github.vtmocanu.zeo-vpn-bar.helper";
 			productReference = A1000000000000000000000B /* io.github.vtmocanu.zeo-vpn-bar.helper */;
@@ -307,6 +370,69 @@
 			shellPath = /bin/bash;
 			shellScript = "\"$SRCROOT/Scripts/validate-signing-configuration.sh\"";
 		};
+		P10000000000000000000008 /* Generate Runner Identity */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/generate-runner-identity.sh",
+				"$(BUILT_PRODUCTS_DIR)/SignedOpenConnectRunner/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner",
+			);
+			name = "Generate Runner Identity";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/GeneratedRunnerIdentity.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/Scripts/generate-runner-identity.sh\" generate";
+		};
+		P10000000000000000000009 /* Generate Runner Identity */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/generate-runner-identity.sh",
+				"$(BUILT_PRODUCTS_DIR)/SignedOpenConnectRunner/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner",
+			);
+			name = "Generate Runner Identity";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/GeneratedRunnerIdentity.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/Scripts/generate-runner-identity.sh\" generate";
+		};
+		P1000000000000000000000A /* Sign OpenConnect Runner */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/generate-runner-identity.sh",
+				"$(BUILT_PRODUCTS_DIR)/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner",
+			);
+			name = "Sign OpenConnect Runner";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/SignedOpenConnectRunner/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/Scripts/generate-runner-identity.sh\" sign";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -315,6 +441,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000001 /* main.swift in Sources */,
+				B1000000000000000000000E /* GeneratedRunnerIdentity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -323,6 +450,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000002 /* main.swift in Sources */,
+				B1000000000000000000000F /* GeneratedRunnerIdentity.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -341,6 +469,11 @@
 			isa = PBXTargetDependency;
 			target = T10000000000000000000002 /* ZeoVPNHelperDaemon */;
 			targetProxy = D10000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		D10000000000000000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T10000000000000000000003 /* OpenConnectRunner */;
+			targetProxy = D10000000000000000000005 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -460,6 +593,10 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-S",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				SKIP_INSTALL = YES;
@@ -470,6 +607,12 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
 			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-S",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				SKIP_INSTALL = YES;
@@ -480,6 +623,10 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
 			buildSettings = {
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-Wl,-S",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				PRODUCT_NAME = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner";
 				SKIP_INSTALL = YES;
@@ -553,6 +700,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = K10000000000000000000001 /* XCLocalSwiftPackageReference "." */;
 			productName = OpenConnectRunnerCore;
+		};
+		F10000000000000000000004 /* RunnerTrust */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = K10000000000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = RunnerTrust;
+		};
+		F10000000000000000000005 /* RunnerTrust */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = K10000000000000000000001 /* XCLocalSwiftPackageReference "." */;
+			productName = RunnerTrust;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
