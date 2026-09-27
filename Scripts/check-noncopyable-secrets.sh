@@ -143,6 +143,8 @@ computed_members=(
     SecretBytes.count                  # reads the buffer's count
     SecretBytesBuilder.count           # reads the buffer's count
     SecretBytesBuilder.capacity        # reads the buffer's capacity
+    SecretBytes.storageIdentity        # ObjectIdentifier of the buffer, for tests
+    SecretBytesBuilder.storageIdentity # ObjectIdentifier of the buffer, for tests
     LeaseCapability.redactedSummary    # constant "<redacted>"
     LeaseCapabilityError.localizedDescription  # Error's default description
     AttemptSecrets.slots               # keys of `cells`

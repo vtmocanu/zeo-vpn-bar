@@ -151,7 +151,7 @@ public struct EngineStartRequest: ~Copyable, Sendable {
 
     /// The wire cookie grammar: 1...4,096 bytes of 0x21...0x7E other than `"`
     /// and `\`. Throws ``EngineRequestError/invalidCookie``.
-    public static func validateCookie(_ cookie: borrowing SecretBytes) throws {
+    package static func validateCookie(_ cookie: borrowing SecretBytes) throws {
         let valid = cookie.withUnsafeBytes { bytes in
             (1...EngineWireLimits.cookieMaximumBytes).contains(bytes.count)
                 && bytes.allSatisfy { (0x21...0x7E).contains($0) && $0 != 0x22 && $0 != 0x5C }

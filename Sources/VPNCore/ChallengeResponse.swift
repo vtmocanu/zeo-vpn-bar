@@ -5,6 +5,8 @@ public enum ChallengeResponseError: Error, Equatable, Sendable {
     case tooManyAnswers
     case answerTooLong
     case emptyAnswer
+    /// A select answer's option index is outside 0...63.
+    case invalidSelection
 }
 
 /// Holds one text answer so it can live in a dictionary. The secret is wiped
@@ -39,9 +41,12 @@ public struct ChallengeResponse: ~Copyable, @unchecked Sendable {
         texts[field] = ChallengeAnswerCell(value)
     }
 
-    /// Answers a select field with an option index.
+    /// Answers a select field with an option index (0...63).
     public mutating func setSelection(_ index: UInt8, for field: GatewayAuthFieldName) throws {
         try admit(field)
+        guard Int(index) < GatewayAuthForm.maximumOptionsPerField else {
+            throw ChallengeResponseError.invalidSelection
+        }
         selections[field] = index
     }
 

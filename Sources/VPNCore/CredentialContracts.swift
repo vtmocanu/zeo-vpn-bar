@@ -127,6 +127,8 @@ private final class WipeableByteBuffer: @unchecked Sendable {
 
 public enum SecretBytesBuilderError: Error, Equatable, Sendable {
     case capacityExceeded
+    /// The requested capacity is outside 0...``SecretBytesBuilder/maximumCapacity``.
+    case invalidCapacity
 }
 
 /// A fixed-capacity, move-only secret under construction. It is filled in
@@ -140,15 +142,22 @@ public struct SecretBytesBuilder: ~Copyable, @unchecked Sendable {
     private var storage: WipeableByteBuffer
 
     /// One allocation of exactly `capacity` bytes (plus the terminator byte);
-    /// it never grows. `capacity` must be within 0...65,536.
-    public init(capacity: Int) {
-        precondition((0...Self.maximumCapacity).contains(capacity), "secret capacity out of range")
+    /// it never grows. Throws `invalidCapacity` outside 0...65,536, so a bad
+    /// size never traps the calling process.
+    public init(capacity: Int) throws {
+        guard (0...Self.maximumCapacity).contains(capacity) else {
+            throw SecretBytesBuilderError.invalidCapacity
+        }
         storage = WipeableByteBuffer(capacity: capacity)
     }
 
     public var count: Int { storage.count }
 
     public var capacity: Int { storage.capacity }
+
+    /// The identity of the underlying allocation, for tests that pin that
+    /// `finish()` hands it over without a copy.
+    var storageIdentity: ObjectIdentifier { ObjectIdentifier(storage) }
 
     public mutating func append(_ byte: UInt8) throws {
         var value = byte
@@ -181,6 +190,9 @@ public struct SecretBytes: ~Copyable, @unchecked Sendable {
     }
 
     public var count: Int { storage.count }
+
+    /// The identity of the underlying allocation (see ``SecretBytesBuilder``).
+    var storageIdentity: ObjectIdentifier { ObjectIdentifier(storage) }
 
     public borrowing func withUnsafeBytes<Result>(
         _ body: (UnsafeRawBufferPointer) throws -> Result

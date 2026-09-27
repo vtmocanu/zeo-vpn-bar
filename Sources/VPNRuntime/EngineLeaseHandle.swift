@@ -135,6 +135,7 @@ public final class EngineLeaseHandle: @unchecked Sendable {
             )
         } catch {
             // Unreachable: the parameters already passed the same grammar.
+            assertionFailure("engine start parameters failed the grammar they were built with")
             return .failed(.protocolError(.invalidArgument))
         }
         return await service.engineStart(request)

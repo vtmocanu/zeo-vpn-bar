@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import VPNCore
+@testable import VPNCore
 
 // Neutral values only: example hosts, documentation address ranges, and pins
 // built from fixed patterns.
@@ -420,10 +420,14 @@ struct GatewayAuthFormTests {
         #expect(throws: ChallengeResponseError.answerTooLong) {
             try response.setText(SecretBytes(copying: [UInt8](repeating: 1, count: 1_025)), for: other)
         }
+        let select = try #require(GatewayAuthFieldName(rawValue: "select"))
+        #expect(throws: ChallengeResponseError.invalidSelection) { try response.setSelection(64, for: select) }
+        try response.setSelection(63, for: select)
+        #expect(response.selection(for: select) == 63)
         try response.setSelection(4, for: other)
         #expect(response.selection(for: other) == 4)
-        #expect(response.answeredFields == [name, other])
-        for index in 2..<16 {
+        #expect(response.answeredFields == [name, other, select])
+        for index in 3..<16 {
             try response.setSelection(0, for: #require(GatewayAuthFieldName(rawValue: "f\(index)")))
         }
         #expect(throws: ChallengeResponseError.tooManyAnswers) {
@@ -436,7 +440,7 @@ struct GatewayAuthFormTests {
 struct SecretBuilderTests {
     @Test
     func builderFillsToCapacityAndFinishesWithoutCopy() throws {
-        var builder = SecretBytesBuilder(capacity: 4)
+        var builder = try SecretBytesBuilder(capacity: 4)
         #expect(builder.capacity == 4)
         try builder.append(1)
         try [UInt8]([2, 3, 4]).withUnsafeBytes { try builder.append(contentsOf: $0) }
@@ -452,17 +456,33 @@ struct SecretBuilderTests {
         #expect(secret.withUnsafeBytes { Array($0) } == [1, 2, 3, 4])
         #expect(SecretBytesBuilder.maximumCapacity == 65_536)
         // An unfinished builder is simply dropped (and wiped on release).
-        var dropped = SecretBytesBuilder(capacity: 8)
+        var dropped = try SecretBytesBuilder(capacity: 8)
         try dropped.append(9)
         _ = consume dropped
     }
 
     @Test
+    func builderCapacityOutOfRangeThrows() throws {
+        #expect(throws: SecretBytesBuilderError.invalidCapacity) { _ = try SecretBytesBuilder(capacity: -1) }
+        #expect(throws: SecretBytesBuilderError.invalidCapacity) { _ = try SecretBytesBuilder(capacity: 65_537) }
+        #expect(try SecretBytesBuilder(capacity: 0).capacity == 0)
+        #expect(try SecretBytesBuilder(capacity: 65_536).capacity == 65_536)
+    }
+
+    @Test
     func finishHandsOverTheSameAllocation() throws {
-        var builder = SecretBytesBuilder(capacity: 3)
+        var builder = try SecretBytesBuilder(capacity: 3)
         try [UInt8]([7, 8, 9]).withUnsafeBytes { try builder.append(contentsOf: $0) }
+        let before = builder.storageIdentity
         let secret = builder.finish()
+        #expect(secret.storageIdentity == before, "finish() must not copy into a new allocation")
+    }
+
+    @Test
+    func duplicateMakesADistinctAllocation() throws {
+        let secret = SecretBytes(copying: [7, 8, 9])
         let duplicate = secret.duplicate()
+        #expect(duplicate.storageIdentity != secret.storageIdentity)
         let original = secret.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
         let copy = duplicate.withUnsafeBytes { UInt(bitPattern: $0.baseAddress) }
         #expect(original != copy)

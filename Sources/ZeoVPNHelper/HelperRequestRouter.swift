@@ -64,8 +64,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
         }
     }
 
-    /// Semantic boundary. Always returns a bounded response envelope.
-    public func respond(to frame: DecodedRequestFrame) -> Data {
+    /// Semantic boundary for a secret-free frame. Always returns a bounded
+    /// response envelope. Internal: `handle(_:)` is the only public entry, so
+    /// every frame passes the secret-aware decode first.
+    func respond(to frame: DecodedRequestFrame) -> Data {
         route(
             FrameHeader(requestID: frame.requestID, protocolVersion: frame.protocolVersion, operation: frame.operation),
             .dispatch(frame.payload)
