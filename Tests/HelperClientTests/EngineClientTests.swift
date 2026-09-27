@@ -1,0 +1,258 @@
+import Foundation
+import PrivilegedIPC
+@testable import PrivilegedIPCCodec
+import Testing
+import VPNCore
+@testable import HelperClient
+
+// The client's engine calls: version gating without sending, results through
+// the real helper decode, error mapping, and the wipe of the one `Data` copy
+// of each secret-bearing frame. Sentinel values only.
+
+private let pinString = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+private let sentinelCookie = "sentinel-cookie-7f3a"
+
+/// A transport that keeps every request it is sent, as a transport that
+/// bridges or stores the `Data` would, and records its storage address.
+private final class RetainingTransport: PrivilegedIPCTransport, @unchecked Sendable {
+    typealias Responder = @Sendable (Data) throws -> Data
+
+    private let lock = NSLock()
+    private let responder: Responder
+    private var requests: [Data] = []
+    private var addresses: [Int] = []
+
+    init(responder: @escaping Responder) {
+        self.responder = responder
+    }
+
+    var retained: [Data] { lock.withLock { requests } }
+    var sentAddresses: [Int] { lock.withLock { addresses } }
+
+    func send(_ request: Data) async throws -> Data {
+        let address = request.withUnsafeBytes { Int(bitPattern: $0.baseAddress) }
+        lock.withLock {
+            requests.append(request)
+            addresses.append(address)
+        }
+        return try responder(request)
+    }
+}
+
+private enum TransportDown: Error { case down }
+
+/// A codec-level helper that negotiates `selected` and answers the engine
+/// operations through the real request decode.
+private func fakeHelper(
+    selected: UInt16 = 2,
+    status: EngineStatusResult? = nil,
+    override: (@Sendable (PrivilegedIPCOperation, RequestID) -> Data?)? = nil
+) -> RetainingTransport.Responder {
+    { request in
+        let decoded = WireEnvelopeCodec.decodeRequest(request)
+        let requestID: RequestID
+        let operation: PrivilegedIPCOperation
+        var startCookie: [UInt8]?
+        switch consume decoded {
+        case .generic(let frame):
+            guard case .known(let known) = frame.operation else { throw TransportDown.down }
+            requestID = frame.requestID
+            operation = known
+        case .engineStart(let frame):
+            requestID = frame.requestID
+            operation = .engineStart
+            startCookie = frame.takeRequest().withCookieBytes { Array($0) }
+        default:
+            throw TransportDown.down
+        }
+        if let replaced = override?(operation, requestID) { return replaced }
+        let result: JSONValue
+        switch operation {
+        case .negotiate:
+            let versions = try SupportedProtocolVersions([1, 2])
+            result = PayloadEncoders.negotiateResultPayload(
+                try NegotiateResult(selectedProtocolVersion: selected, supportedProtocolVersions: versions)
+            )
+        case .engineStart:
+            guard startCookie == Array(sentinelCookie.utf8) else { throw TransportDown.down }
+            result = PayloadEncoders.engineStartResultPayload(try EngineStartResult(engineState: .starting))
+        case .engineStatus:
+            let fallback = try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: [])
+            result = PayloadEncoders.engineStatusResultPayload(status ?? fallback)
+        case .engineStop:
+            result = PayloadEncoders.engineStopResultPayload(try EngineStopResult(engineState: .stopping))
+        default:
+            throw TransportDown.down
+        }
+        return WireEnvelopeCodec.encodeResponseFrame(
+            requestID: requestID,
+            protocolVersion: operation == .negotiate ? 0 : selected,
+            operation: operation,
+            body: .success(result)
+        )
+    }
+}
+
+private func startRequest() throws -> EngineStartRequest {
+    try EngineStartRequest(
+        profileID: ProfileID(),
+        leaseID: LeaseID(),
+        capability: LeaseCapability(copying: [UInt8](repeating: 0xC3, count: 32)),
+        attemptID: AttemptID(),
+        engineProtocol: .globalProtect,
+        connectURL: #require(EngineConnectURL(rawValue: "https://vpn.example.com")),
+        gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+        serverPin: #require(ServerPin(rawValue: pinString)),
+        cookie: SecretBytes(copying: Array(sentinelCookie.utf8)),
+        clientIdentity: nil
+    )
+}
+
+private func statusRequest() throws -> EngineStatusRequest {
+    EngineStatusRequest(
+        profileID: ProfileID(), leaseID: LeaseID(),
+        capability: try LeaseCapability(copying: [UInt8](repeating: 0xC3, count: 32)), attemptID: AttemptID()
+    )
+}
+
+private func stopRequest() throws -> EngineStopRequest {
+    EngineStopRequest(
+        profileID: ProfileID(), leaseID: LeaseID(),
+        capability: try LeaseCapability(copying: [UInt8](repeating: 0xC3, count: 32)), attemptID: AttemptID()
+    )
+}
+
+@Suite("Client: engine operations")
+struct EngineClientTests {
+    @Test
+    func engineCallsRoundTripThroughTheHelperDecode() async throws {
+        let line = try #require(EngineDiagnosticLine(rawValue: "tunnel up"))
+        let status = try EngineStatusResult(
+            engineState: .up,
+            interfaceName: #require(TunnelInterfaceName(rawValue: "utun300")),
+            metadata: sampleMetadata(),
+            exitReason: nil,
+            diagnostics: [line]
+        )
+        let transport = RetainingTransport(responder: fakeHelper(status: status))
+        let client = try PrivilegedHelperClient(transport: transport)
+        try await client.negotiate()
+        #expect(try await client.startEngine(startRequest()) == EngineStartResult(engineState: .starting))
+        #expect(try await client.engineStatus(statusRequest()) == status)
+        #expect(try await client.stopEngine(stopRequest()) == EngineStopResult(engineState: .stopping))
+        #expect(transport.retained.count == 4)
+    }
+
+    @Test
+    func aVersionOneOrUnnegotiatedSessionSendsNothing() async throws {
+        let transport = RetainingTransport(responder: fakeHelper(selected: 1))
+        let client = try PrivilegedHelperClient(transport: transport)
+        let unknown = PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))
+        await #expect(throws: unknown) { _ = try await client.startEngine(startRequest()) }
+        #expect(transport.retained.isEmpty)
+        try await client.negotiate()
+        #expect(transport.retained.count == 1)
+        await #expect(throws: unknown) { _ = try await client.startEngine(startRequest()) }
+        await #expect(throws: unknown) { _ = try await client.engineStatus(statusRequest()) }
+        await #expect(throws: unknown) { _ = try await client.stopEngine(stopRequest()) }
+        #expect(transport.retained.count == 1)
+    }
+
+    @Test
+    func helperErrorsAndMalformedResultsMap() async throws {
+        let transport = RetainingTransport(responder: fakeHelper(override: { operation, requestID in
+            switch operation {
+            case .engineStart:
+                WireEnvelopeCodec.encodeResponseFrame(
+                    requestID: requestID, protocolVersion: 2, operation: .engineStart,
+                    body: .failure(CodecErrorCatalog.payload(for: .conflict))
+                )
+            case .engineStatus:
+                WireEnvelopeCodec.encodeResponseFrame(
+                    requestID: requestID, protocolVersion: 2, operation: .engineStatus,
+                    body: .success(.object(["engineState": .string("up")]))
+                )
+            case .engineStop:
+                // Correlated to another request.
+                WireEnvelopeCodec.encodeResponseFrame(
+                    requestID: RequestID(), protocolVersion: 2, operation: .engineStop,
+                    body: .success(.object(["engineState": .string("stopping")]))
+                )
+            default:
+                nil
+            }
+        }))
+        let client = try PrivilegedHelperClient(transport: transport)
+        try await client.negotiate()
+        await #expect(throws: PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .conflict))) {
+            _ = try await client.startEngine(startRequest())
+        }
+        await #expect(throws: PrivilegedHelperClientError.malformedResponse) { _ = try await client.engineStatus(statusRequest()) }
+        await #expect(throws: PrivilegedHelperClientError.requestIDMismatch) { _ = try await client.stopEngine(stopRequest()) }
+    }
+
+    /// R N6: a transport that retains the `Data` still sees it wiped, at the
+    /// same storage address it was sent at, on success and on a throw.
+    @Test
+    func theSentFrameIsWipedInPlaceEvenWhenRetained() async throws {
+        let failing = RetainingTransport(responder: { request in
+            if WireEnvelopeCodec.decodeRequestFrame(request).isNegotiate {
+                return try fakeHelper()(request)
+            }
+            throw TransportDown.down
+        })
+        for (transport, throwsOnSend) in [(RetainingTransport(responder: fakeHelper()), false), (failing, true)] {
+            let client = try PrivilegedHelperClient(transport: transport)
+            try await client.negotiate()
+            if throwsOnSend {
+                await #expect(throws: PrivilegedHelperClientError.helperUnavailableOrUntrusted) {
+                    _ = try await client.startEngine(startRequest())
+                }
+            } else {
+                _ = try await client.startEngine(startRequest())
+            }
+            let frame = try #require(transport.retained.last)
+            let sentAddress = try #require(transport.sentAddresses.last)
+            #expect(frame.count > 100)
+            #expect(frame.withUnsafeBytes { Int(bitPattern: $0.baseAddress) } == sentAddress)
+            #expect(frame.allSatisfy { $0 == 0 }, "the retained frame still holds bytes")
+            // The negotiate frame is plain and is not wiped.
+            #expect(transport.retained.first?.allSatisfy { $0 == 0 } == false)
+        }
+    }
+
+    @Test
+    func wipeZeroesSharedStorageWithoutACopy() {
+        let original = Data((0..<256).map { UInt8($0) })
+        let alias = original
+        let address = alias.withUnsafeBytes { Int(bitPattern: $0.baseAddress) }
+        PrivilegedHelperClient.wipe(original)
+        #expect(alias.allSatisfy { $0 == 0 })
+        #expect(alias.withUnsafeBytes { Int(bitPattern: $0.baseAddress) } == address)
+    }
+}
+
+private extension RequestFrameResult {
+    var isNegotiate: Bool {
+        if case .decoded(let frame) = self, frame.operation == .known(.negotiate) { return true }
+        return false
+    }
+}
+
+/// A dual-stack metadata record.
+private func sampleMetadata() throws -> EngineNetworkMetadata {
+    try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: #require(IPAddressLiteral(rawValue: "10.8.0.2")), netmask: #require(IPAddressLiteral(rawValue: "255.255.255.0"))),
+        ipv6: nil,
+        mtu: 1_400,
+        dnsServers: [#require(IPAddressLiteral(rawValue: "10.8.0.53"))],
+        defaultDomain: #require(DNSDomain(rawValue: "example.com")),
+        splitDNSDomains: [],
+        ipv4SplitInclude: [#require(IPPrefix(rawValue: "10.0.0.0/8"))],
+        ipv4SplitExclude: [],
+        ipv6SplitInclude: [],
+        ipv6SplitExclude: [],
+        gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
+        overflow: false
+    )
+}

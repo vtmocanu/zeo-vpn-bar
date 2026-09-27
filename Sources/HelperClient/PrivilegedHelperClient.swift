@@ -1,6 +1,7 @@
 import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
+import VPNCore
 
 /// The unprivileged app's high-level client for the privileged helper.
 ///
@@ -75,6 +76,48 @@ public actor PrivilegedHelperClient {
         )
         guard frame.operation == operation else { throw PrivilegedHelperClientError.malformedResponse }
         return frame.body
+    }
+
+    /// Sends one secret-bearing frame and returns the response body.
+    ///
+    /// The transport takes `Data`, so the frame is copied exactly once into
+    /// `frame`, which is never stored elsewhere by the client. After `send`
+    /// returns or throws, `frame`'s bytes are wiped through its own storage:
+    /// a transport that kept a reference to the same `Data` sees the wipe
+    /// too, which a copy-on-write mutation would miss. The helper's own copy
+    /// and XPC's are the documented residual.
+    func sendSecretFrame(
+        _ secret: consuming SecretBytes,
+        requestID: RequestID,
+        operation: PrivilegedIPCOperation
+    ) async throws -> ResponseBody {
+        let frame = secret.withUnsafeBytes { Data($0) }
+        _ = consume secret
+        defer { Self.wipe(frame) }
+        let responseData: Data
+        do {
+            responseData = try await transport.send(frame)
+        } catch {
+            throw PrivilegedHelperClientError.helperUnavailableOrUntrusted
+        }
+        let response: DecodedResponseFrame
+        do {
+            response = try WireEnvelopeCodec.decodeResponseFrame(responseData)
+        } catch {
+            throw PrivilegedHelperClientError.malformedResponse
+        }
+        guard response.requestID == requestID else { throw PrivilegedHelperClientError.requestIDMismatch }
+        guard response.operation == operation else { throw PrivilegedHelperClientError.malformedResponse }
+        return response.body
+    }
+
+    /// Zeroes the bytes of `frame`'s storage in place, without triggering a
+    /// copy-on-write, so every `Data` sharing that storage is wiped.
+    static func wipe(_ frame: Data) {
+        frame.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress, !bytes.isEmpty else { return }
+            _ = memset_s(UnsafeMutableRawPointer(mutating: base), bytes.count, 0, bytes.count)
+        }
     }
 
     private func roundTrip(
