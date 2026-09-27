@@ -16,6 +16,13 @@ import Testing
 /// parenthesis stripped, compared exactly; every other token in those files,
 /// and every other rule, still applies to them. Launch identifiers are matched
 /// in call and in value position (assigned or passed as a function value).
+///
+/// Scope: the scan catches accidental and casual launch paths, the named
+/// launch APIs, and any mention of the reflective lookup primitives (symbol
+/// and class lookup by name, dynamic message sends). Deliberate obfuscation a
+/// text scan cannot see, such as C token pasting or names built at runtime,
+/// is out of scope; the controls for a launched process are code review, the
+/// runner's single-process limit, and the helper's per-identity sweep.
 @Suite("Security: repository-wide source ban")
 struct RepositorySourceScanTests {
     struct Rule {
@@ -27,6 +34,7 @@ struct RepositorySourceScanTests {
 
     static let launchRule = "process or app launch"
     static let adHocRule = "debug-only verifier condition"
+    static let reflectiveRule = "reflective lookup"
 
     static let rules: [Rule] = [
         Rule(
@@ -40,7 +48,7 @@ struct RepositorySourceScanTests {
         Rule(
             name: launchRule,
             patterns: [
-                #"\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript)\b"#,
+                #"\b(Process|NSTask|NSWorkspace|NSUserUnixTask|NSAppleScript|OSAScript|NSUserScriptTask|NSUserAppleScriptTask|NSUserAutomatorTask|SMJobSubmit|wordexp)\b"#,
                 // Any mention, including the type names and `let s = posix_spawnp`.
                 #"\b_{0,2}posix_spawn\w*"#,
                 #"\b_{0,2}f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)(?=\s*\()"#,
@@ -52,13 +60,17 @@ struct RepositorySourceScanTests {
                 #"\bLSOpen\w*"#,
                 // Value position: the bare identifier used as a function value.
                 #"(?<!\w)(?<tok>_{0,2}(f?exec(l|lp|le|v|vp|vP|vpe|ve|veat)|v?fork|rfork|popen))\b(?!\s*\()"#,
-                #"\bdlsym\s*\([^)]*"(exec\w*|fork|vfork|posix_spawn\w*|system|popen)""#,
                 // `system` and `daemon` as C function values, anchored on the
                 // context so the word in prose does not match.
                 #"(?:[=,(:?]|\breturn)\s*&?\s*(?:[A-Za-z_]\w*\s*\.\s*)?(?<tok>system|daemon)\b(?!\s*\()"#,
             ]
         ),
         Rule(name: adHocRule, patterns: [#"\bZEOVPN_ADHOC_RUNNER\b"#]),
+        // Any mention: a looked-up symbol or class defeats every name rule above.
+        Rule(
+            name: reflectiveRule,
+            patterns: [#"\b(dlsym|dlopen|NSClassFromString|NSSelectorFromString|objc_getClass|objc_msgSend)\b"#]
+        ),
     ]
 
     /// Tokens a rule permits in one exact path. Additions are authorized edits
@@ -232,7 +244,20 @@ struct RepositorySourceScanTests {
         ("AuthorizationExecuteWithPrivileges(auth, p, 0, a, nil)", "process or app launch"),
         ("let task = NSUserUnixTask(url: url)", "process or app launch"),
         ("let script = NSAppleScript(source: s)", "process or app launch"),
-        ("let f = dlsym(h, \"execve\")", "process or app launch"),
+        ("let f = dlsym(h, name)", "reflective lookup"),
+        // A5: launch APIs and reflective primitives the earlier rules missed.
+        ("wordexp(\"$(/usr/bin/true)\", &w, 0);", "process or app launch"),
+        ("let s = OSAScript(source: text)", "process or app launch"),
+        ("let t = try NSUserAppleScriptTask(url: url)", "process or app launch"),
+        ("let t = try NSUserScriptTask(url: url)", "process or app launch"),
+        ("let t = try NSUserAutomatorTask(url: url)", "process or app launch"),
+        ("SMJobSubmit(domain, job, nil, &error)", "process or app launch"),
+        ("void *f = dlsym(RTLD_DEFAULT, \"ex\" \"ecve\");", "reflective lookup"),
+        ("void *h = dlopen(path, RTLD_NOW);", "reflective lookup"),
+        ("let c = NSClassFromString(\"NST\" + \"ask\")", "reflective lookup"),
+        ("let s = NSSelectorFromString(name)", "reflective lookup"),
+        ("let c = objc_getClass(name)", "reflective lookup"),
+        ("objc_msgSend(target, selector)", "reflective lookup"),
         ("let spawn = posix_spawnp", "process or app launch"),
         ("var fa: posix_spawn_file_actions_t? = nil", "process or app launch"),
         ("let run = execve", "process or app launch"),
