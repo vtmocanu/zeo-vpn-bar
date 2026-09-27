@@ -251,9 +251,12 @@ enum ProfilesCodec {
     }
 
     /// Maps the `backendExtension` value: `null`, or the OpenConnect envelope
-    /// at extension schema version 1 with exactly the frozen payload keys. Key
-    /// shape failures are `unknownKeys`; another extension version is
-    /// `unsupportedExtension`; a value VPNCore rejects is `invalidExtension`.
+    /// at extension schema version 1 with exactly the frozen payload keys.
+    /// - An envelope or payload object with other keys is `unknownKeys`.
+    /// - A `schemaVersion` that is not the integer 1 (another number, or not
+    ///   a number) is `unsupportedExtension`.
+    /// - A value that is neither null nor an object, a payload that is not an
+    ///   object, and any payload value VPNCore rejects are `invalidExtension`.
     /// Whether the backend may carry the extension is VPNProfile's rule.
     private static func mapBackendExtension(_ value: JSONValue?) -> Result<BackendExtension?, RecoveryReport.Reason> {
         switch value {
