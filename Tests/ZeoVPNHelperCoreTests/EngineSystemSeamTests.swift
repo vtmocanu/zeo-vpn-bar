@@ -284,6 +284,23 @@ struct InterfaceSeamTests {
         #expect(table.assignedAddresses(excluding: nil)?.contains(IPAddressLiteral(rawValue: "::1")!) == true)
     }
 
+    /// A24 item 22: a descriptor that cannot be configured throws instead
+    /// of being used half-configured; the supervisor then ends the engine
+    /// with `launchFailed`.
+    @Test
+    func aChannelEndThatCannotBeConfiguredThrows() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        close(pair[0])
+        close(pair[1])
+        #expect(throws: RunnerProtocolError.ioFailure(errno: EBADF)) { try SocketTunnelChannels.configure(pair[0]) }
+        // A file is not a socket: the no-SIGPIPE option is refused.
+        let file = open("/dev/null", O_RDONLY)
+        try #require(file >= 0)
+        defer { close(file) }
+        #expect(throws: RunnerProtocolError.ioFailure(errno: ENOTSOCK)) { try SocketTunnelChannels.configure(file) }
+    }
+
     @Test
     func aChannelPairKeepsBothEndsCloseOnExec() throws {
         let (channel, runner) = try SocketTunnelChannels().makeChannel()

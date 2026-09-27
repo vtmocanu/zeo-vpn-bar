@@ -336,6 +336,21 @@ struct EngineStartFailureTests {
         #expect(try fixture.journalEngine(lease) == nil)
     }
 
+    /// A socket pair that cannot be made or configured ends the start with
+    /// `launchFailed` before anything is launched.
+    @Test
+    func aChannelErrorIsLaunchFailed() async throws {
+        let fixture = try EngineFixture()
+        fixture.harness.channels.failure = true
+        let lease = try fixture.lease(profileA, 1)
+        _ = try fixture.start(lease, profileA, attempt(1))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(fixture.exitReason(lease, profileA, attempt(1)) == .some(.launchFailed))
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(fixture.harness.interfaces.openedInterfaces.allSatisfy { $0.isClosed })
+        #expect(try fixture.journalEngine(lease) == nil)
+    }
+
     @Test
     func aLaunchErrorIsLaunchFailed() async throws {
         let fixture = try EngineFixture()

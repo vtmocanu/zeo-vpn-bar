@@ -12,14 +12,28 @@ struct SocketTunnelChannels: TunnelChannelFactory {
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
             throw RunnerProtocolError.ioFailure(errno: errno)
         }
-        var enabled: Int32 = 1
-        for descriptor in pair {
-            // The launch shim's move clears close-on-exec on the runner's
-            // copy only.
-            _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
-            _ = setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+        do {
+            for descriptor in pair {
+                try Self.configure(descriptor)
+            }
+        } catch {
+            pair.forEach { Darwin.close($0) }
+            throw error
         }
         return (SocketTunnelChannel(descriptor: pair[0], now: now), pair[1])
+    }
+
+    /// Close-on-exec (the launch shim's move clears it on the runner's copy
+    /// only) and no SIGPIPE on a write to a closed peer. A failure of either
+    /// throws, and the engine ends with `launchFailed`.
+    static func configure(_ descriptor: Int32) throws {
+        guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0 else {
+            throw RunnerProtocolError.ioFailure(errno: errno)
+        }
+        var enabled: Int32 = 1
+        guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw RunnerProtocolError.ioFailure(errno: errno)
+        }
     }
 }
 
