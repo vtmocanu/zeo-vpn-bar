@@ -21,6 +21,7 @@
 - auditor-p1 (M5 slices 1-2): reported at `dfd4de3` — nothing Blocking; N-A pin single `execve`, N-B make `zeovpn_move_descriptors` static; M9 notes (see `prd-3-phase1-reviews.md`)
 - tester-m6: reported at `07ae60c` — nothing Blocking; 38/41 mutants killed with its proposed tests; items in A6
 - **M6 MERGED** at `9fe0c3f` (branch tip `e17737f` verified as ancestor; full `task gate` EXIT=0 at `e17737f`, lead read the log); coder-m6 retired
+- **M2 MERGED** at `0cdb6a7` (branch tip `115462e` verified as ancestor; full `task gate` EXIT=0 at `115462e`, lead read the log); coder-m2 retired
 - auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
 - reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
 - reviewer-m2, auditor-m2, tester-m2: dispatched at `1b8a446` (M2 complete as reported; range `49cff79..1b8a446`); coder-m2 holds the gate token
