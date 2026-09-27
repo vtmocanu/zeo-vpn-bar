@@ -24,7 +24,7 @@ private func loadedStore(_ files: StoreFiles) async throws -> ProfileStore {
 }
 
 @Test
-func v1ManifestMigratesInMemoryWithAnEmptyLedgerAndIsRewrittenAsV2() async throws {
+func v1ManifestMigratesInMemoryWithAnEmptyLedgerAndIsRewrittenAsV3() async throws {
     let files = StoreFiles(base: Fixtures.makeBase())
     try files.writeProfiles(try ProfilesCodec.encode(Fixtures.catalog(Fixtures.profile(id: Fixtures.idB))))
     let v1 = Data(#"{"entries":[{"profileID":"\#(Fixtures.idA)","steps":[{"kind":"credentialSweep","slotID":null,"status":{"state":"pending"}}]}],"schemaVersion":1}"#.utf8)
@@ -39,7 +39,7 @@ func v1ManifestMigratesInMemoryWithAnEmptyLedgerAndIsRewrittenAsV2() async throw
 
     try await store.recordLeaseIntent(profileID: profileID(Fixtures.idB), operation: reference(Fixtures.operationID))
     let written = String(decoding: try Data(contentsOf: files.paths.manifestFile), as: UTF8.self)
-    #expect(written.contains(#""schemaVersion":2"#))
+    #expect(written.contains(#""schemaVersion":3"#))
     #expect(written.contains(#""leaseIntents":[{"operationID":"\#(Fixtures.operationID)","profileID":"\#(Fixtures.idB)"}]"#))
 }
 
@@ -103,7 +103,7 @@ func anOversizedLedgerEntersRecoveryWithTheOriginalByteIdentical() async throws 
 @Test
 func aFutureManifestVersionIsRejectedByteIdentical() async throws {
     let files = StoreFiles(base: Fixtures.makeBase())
-    let original = Data(#"{"entries":[],"leaseIntents":[],"schemaVersion":3}"#.utf8)
+    let original = Data(#"{"entries":[],"leaseIntents":[],"schemaVersion":4}"#.utf8)
     try files.writeManifest(original)
 
     let store = try await loadedStore(files)
