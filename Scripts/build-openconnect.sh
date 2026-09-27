@@ -33,7 +33,7 @@ fail() {
     exit 1
 }
 
-# Paths removed on exit: the build directory and this process's build lock.
+# Paths removed on exit: the build directory.
 # The system bash is 3.2, so an empty array is expanded with the `+` guard.
 cleanup_paths=()
 cleanup() {
@@ -440,7 +440,14 @@ build_stack() {
     self_test "$work/stack" "$work" "${pin_versions[4]}" "${architectures[@]}"
 
     printf '%s\n' "$key" >"$work/stack/.complete"
-    atomic_rename "$work/stack" "$stack" || fail "stack-$key appeared while this build ran"
+    # Under the build lock no other build of this key runs, so the target is
+    # normally absent. If a complete stack is there anyway (placed by hand, or
+    # by a build that did not take the lock), it wins and this build's copy is
+    # discarded.
+    if ! atomic_rename "$work/stack" "$stack"; then
+        stack_is_complete "$stack" "$key" || fail "stack-$key exists but is incomplete"
+        note "stack-$key is already in place; discarding this build's copy"
+    fi
     rm -rf "$work"
 }
 
@@ -451,74 +458,28 @@ atomic_rename() {
     /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$1" "$2"
 }
 
-# The pid recorded in a lock directory, or nothing.
-lock_owner() {
-    cat "$1/pid" 2>/dev/null || true
-}
-
 # Serialises builds of one key across worktrees: a second invocation waits for
 # the first to finish and then reuses its result.
 #
-# The lock directory holds its owner's pid from the moment it exists: it is
-# filled under a private name and renamed into place. A lock whose owner is
-# gone is first renamed to a private name and its pid re-read there, so a
-# waiter that saw the same dead owner cannot delete a lock another waiter has
-# taken since. A live lock caught that way is renamed back, or dropped if yet
-# another lock appeared meanwhile, which costs only a duplicate build. An
-# empty lock directory (without a pid, as an older version of this script
-# could leave one) is replaced by the first rename, since rename(2) replaces
-# an empty directory; a pid-less lock with other content is stale once it is
-# older than stale_lock_seconds.
-stale_lock_seconds=60
-lock_poll_seconds=5
+# The lock is a BSD flock(2) lock that /usr/bin/lockf takes on this shell's
+# descriptor 9, opened on stack-<key>.lock. The kernel releases it when the
+# last process holding the descriptor exits, so a killed build leaves no lock
+# behind and there is nothing to reap. Build commands started under the lock
+# inherit the descriptor; if only this shell is killed, the lock lasts until
+# they exit too. The lock file itself stays; its existence means nothing.
 with_build_lock() {
     local key="$1"
     local lock="$cache_root/stack-$key.lock"
-    local candidate="$lock.new.$$"
-    local reaped="$lock.reap.$$"
-    local waited=0
-    local owner age mtime
-    rm -rf "$candidate" "$reaped"
-    mkdir "$candidate"
-    printf '%s\n' "$$" >"$candidate/pid"
-    cleanup_paths+=("$candidate" "$reaped")
-    until atomic_rename "$candidate" "$lock"; do
-        owner="$(lock_owner "$lock")"
-        if [[ -z "$owner" ]]; then
-            if mtime="$(stat -f %m "$lock" 2>/dev/null)"; then
-                age=$(( $(date +%s) - mtime ))
-                if (( age > stale_lock_seconds )); then
-                    note "removing a build lock with no owner, ${age}s old"
-                    atomic_rename "$lock" "$reaped" && rm -rf "$reaped"
-                    continue
-                fi
-            fi
-        elif ! kill -0 "$owner" 2>/dev/null; then
-            if atomic_rename "$lock" "$reaped"; then
-                if [[ "$(lock_owner "$reaped")" == "$owner" ]]; then
-                    note "removing a stale build lock left by process $owner"
-                    rm -rf "$reaped"
-                else
-                    atomic_rename "$reaped" "$lock" || rm -rf "$reaped"
-                fi
-            fi
-            continue
-        fi
-        if (( waited % 60 == 0 )); then
-            note "waiting for another build of stack-$key (process ${owner:-unknown})"
-        fi
-        sleep "$lock_poll_seconds"
-        waited=$((waited + lock_poll_seconds))
-    done
-    cleanup_paths+=("$lock")
+    exec 9>>"$lock"
+    if ! /usr/bin/lockf -s -t 0 9; then
+        note "waiting for another build of stack-$key"
+        /usr/bin/lockf -s 9 || fail "could not lock $lock"
+    fi
     if ! stack_is_complete "$cache_root/stack-$key" "$key"; then
         rm -rf "$cache_root/stack-$key"
         build_stack "$key"
     fi
-    # Released here and never again on exit: once released, the lock path may
-    # belong to another process.
-    rm -rf "$lock"
-    cleanup_paths=()
+    exec 9>&-
 }
 
 # The tools a cold build needs beyond Xcode: pkg-config (devbox.json), jq (for

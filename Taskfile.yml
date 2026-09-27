@@ -91,7 +91,7 @@ tasks:
       - Scripts/verify-app-bundle.sh --release-package .build
 
   test:openconnect-build-lock:
-    desc: Test the OpenConnect stack build lock with stub builds (about 15 seconds)
+    desc: Test the OpenConnect stack build lock with stub builds (about 10 seconds)
     cmds:
       - Scripts/test-openconnect-build-lock.sh
 
