@@ -11,6 +11,11 @@ public enum ValidationFailureKind: Equatable, Sendable {
     case invalidPort
     case invalidProfileID
     case invalidBackend
+    /// The OpenConnect extension payload failed a type, grammar or settings
+    /// rule.
+    case invalidExtension
+    /// Two profiles reference the same imported client identity.
+    case duplicateClientIdentity
 }
 
 /// A secret-free description of why a load entered recovery.

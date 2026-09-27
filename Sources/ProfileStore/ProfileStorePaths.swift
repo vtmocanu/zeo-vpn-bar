@@ -1,4 +1,5 @@
 import Foundation
+import VPNCore
 
 /// Resolves the on-disk locations ProfileStore owns, from an injectable base.
 ///
@@ -47,6 +48,16 @@ public struct ProfileStorePaths: Sendable {
 
     var manifestBackupFile: URL {
         storeDirectory.appendingPathComponent("cleanup-manifest.backup.json")
+    }
+
+    /// The owner-only directory (0700) of imported client identities: one
+    /// 0600 file per identity, named by its ID.
+    var identitiesDirectory: URL {
+        storeDirectory.appendingPathComponent("identities", isDirectory: true)
+    }
+
+    func identityFile(_ id: ClientIdentityID) -> URL {
+        identitiesDirectory.appendingPathComponent(id.rawValue, isDirectory: false)
     }
 
     /// A timestamped quarantine location for a corrupt original preserved by a

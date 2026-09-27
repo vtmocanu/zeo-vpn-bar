@@ -39,8 +39,8 @@ public enum CleanupStep: Equatable, Sendable {
     case credentialSweep(slot: CredentialSlotID?, status: CleanupStepStatus)
     /// Recover a helper lease created by the originating operation.
     case helperLeaseRecover(operation: OperationReference, status: CleanupStepStatus)
-    /// Remove the app-owned client certificate copy. Needs manifest v3: a v2
-    /// manifest cannot encode it.
+    /// Remove the app-owned client certificate copy. Manifest v3 adds it; a
+    /// v1 or v2 file carrying it is corrupt.
     case removeClientIdentity(identity: ClientIdentityID, status: CleanupStepStatus)
 
     public var status: CleanupStepStatus {
@@ -149,9 +149,12 @@ struct CleanupManifest: Equatable {
 /// The full set of object keys is pinned so a test can assert the serialized
 /// manifest contains only these keys and thus no secret-bearing field.
 enum ManifestContract {
-    static let schemaVersion = 2
-    /// The one known older version: v1 has no lease ledger and migrates to v2
-    /// with `leaseIntents = []`. Writers only ever emit ``schemaVersion``.
+    static let schemaVersion = 3
+    /// The known older versions, migrated in memory. v2 has v3's root keys
+    /// and no `removeClientIdentity` step; v1 also has no lease ledger and
+    /// migrates with `leaseIntents = []`. Writers only ever emit
+    /// ``schemaVersion``.
+    static let ledgerSchemaVersion = 2
     static let legacySchemaVersion = 1
     static let rootKeys = ["entries", "leaseIntents", "schemaVersion"]
     static let legacyRootKeys = ["entries", "schemaVersion"]
@@ -161,12 +164,13 @@ enum ManifestContract {
     static let maximumLeaseIntents = 128
     static let credentialSweepKeys = ["kind", "slotID", "status"]
     static let helperLeaseRecoverKeys = ["kind", "operationID", "status"]
+    static let removeClientIdentityKeys = ["identityID", "kind", "status"]
     static let terminalStatusKeys = ["state"]
     static let failedStatusKeys = ["code", "retryable", "state"]
 
     static let stepKindCredentialSweep = "credentialSweep"
     static let stepKindHelperLeaseRecover = "helperLeaseRecover"
-    /// Reserved for manifest v3, which writes and reads it.
+    /// Written and read only at v3 and later.
     static let stepKindRemoveClientIdentity = "removeClientIdentity"
     static let fieldIdentityID = "identityID"
 
@@ -178,7 +182,7 @@ enum ManifestContract {
     static let allObjectKeys: Set<String> = [
         "entries", "leaseIntents", "schemaVersion",
         "profileID", "steps",
-        "kind", "slotID", "operationID", "status",
+        "kind", "slotID", "operationID", "identityID", "status",
         "code", "retryable", "state",
     ]
 }
@@ -264,6 +268,7 @@ enum CleanupManifestCodec {
             case kind
             case slotID
             case operationID
+            case identityID
             case status
         }
 
@@ -282,15 +287,10 @@ enum CleanupManifestCodec {
                 try container.encode(ManifestContract.stepKindHelperLeaseRecover, forKey: .kind)
                 try container.encode(operation.rawValue, forKey: .operationID)
                 try container.encode(ManifestStatus(status), forKey: .status)
-            case .removeClientIdentity:
-                // Schema v2 has no such step kind; v3 adds it.
-                throw EncodingError.invalidValue(
-                    step,
-                    EncodingError.Context(
-                        codingPath: encoder.codingPath,
-                        debugDescription: "removeClientIdentity needs cleanup manifest schema v3"
-                    )
-                )
+            case .removeClientIdentity(let identity, let status):
+                try container.encode(ManifestContract.stepKindRemoveClientIdentity, forKey: .kind)
+                try container.encode(identity.rawValue, forKey: .identityID)
+                try container.encode(ManifestStatus(status), forKey: .status)
             }
         }
     }
@@ -323,8 +323,8 @@ enum CleanupManifestCodec {
 
     // MARK: Decoding
 
-    /// Maps a v2 root, or migrates the one known older version (v1, no ledger)
-    /// in memory. Any other version, including a future one, is corrupt; load
+    /// Maps a v3 root, or migrates a known older version (v2, or v1 with no
+    /// ledger) in memory. Any other version, including a future one, is corrupt; load
     /// never writes, so the original stays byte-identical.
     private static func mapManifest(_ value: JSONValue) throws -> CleanupManifest {
         guard case .object(let root) = value,
@@ -336,7 +336,7 @@ enum CleanupManifestCodec {
         }
         let rawIntents: [JSONValue]
         switch version {
-        case ManifestContract.schemaVersion:
+        case ManifestContract.schemaVersion, ManifestContract.ledgerSchemaVersion:
             guard Set(root.keys) == Set(ManifestContract.rootKeys),
                   case .array(let intents)? = root["leaseIntents"]
             else {
@@ -358,7 +358,7 @@ enum CleanupManifestCodec {
         var manifest = CleanupManifest()
         var seen: Set<String> = []
         for rawEntry in rawEntries {
-            let entry = try mapEntry(rawEntry)
+            let entry = try mapEntry(rawEntry, version: version)
             guard seen.insert(entry.profileID.rawValue).inserted else {
                 throw ProfileStoreError.manifestCorrupt
             }
@@ -387,7 +387,7 @@ enum CleanupManifestCodec {
         return LeaseIntent(profileID: profileID, operation: operation)
     }
 
-    private static func mapEntry(_ value: JSONValue) throws -> CleanupEntry {
+    private static func mapEntry(_ value: JSONValue, version: Int) throws -> CleanupEntry {
         guard case .object(let object) = value,
               Set(object.keys) == Set(ManifestContract.entryKeys),
               case .string(let idString)? = object["profileID"],
@@ -396,11 +396,13 @@ enum CleanupManifestCodec {
         else {
             throw ProfileStoreError.manifestCorrupt
         }
-        let steps = try rawSteps.map(mapStep)
+        let steps = try rawSteps.map { try mapStep($0, version: version) }
         return CleanupEntry(profileID: profileID, steps: steps)
     }
 
-    private static func mapStep(_ value: JSONValue) throws -> CleanupStep {
+    /// Maps one step. The step kinds a file may carry depend on its version:
+    /// `removeClientIdentity` exists only from v3.
+    private static func mapStep(_ value: JSONValue, version: Int) throws -> CleanupStep {
         guard case .object(let object) = value, case .string(let kind)? = object["kind"] else {
             throw ProfileStoreError.manifestCorrupt
         }
@@ -421,6 +423,16 @@ enum CleanupManifestCodec {
             }
             let status = try mapStatus(object["status"])
             return .helperLeaseRecover(operation: operation, status: status)
+        case ManifestContract.stepKindRemoveClientIdentity:
+            guard version >= ManifestContract.schemaVersion,
+                  Set(object.keys) == Set(ManifestContract.removeClientIdentityKeys),
+                  case .string(let identityString)? = object["identityID"],
+                  let identity = ClientIdentityID(rawValue: identityString)
+            else {
+                throw ProfileStoreError.manifestCorrupt
+            }
+            let status = try mapStatus(object["status"])
+            return .removeClientIdentity(identity: identity, status: status)
         default:
             throw ProfileStoreError.manifestCorrupt
         }
