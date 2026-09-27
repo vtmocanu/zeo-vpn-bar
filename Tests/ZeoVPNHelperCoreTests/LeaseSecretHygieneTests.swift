@@ -148,18 +148,32 @@ func capabilityAndVerifierNeverLeaveTheCreateReply() throws {
 
 @Test
 func journalEncodingIsAnAllowlist() throws {
+    let engine = LeaseJournalSnapshot.Engine(
+        attemptID: AttemptID(rawValue: "0000feed-0000-4000-8000-000000000001")!,
+        interfaceUnit: 256,
+        engineUID: 34_000,
+        engineGID: 34_000,
+        processID: 4_242,
+        processStartSeconds: 1_700_000_000,
+        processStartMicroseconds: 5
+    )
     let snapshot = LeaseJournalSnapshot(
-        schemaVersion: 1,
+        schemaVersion: 2,
         mode: .quiescing,
-        leases: [.init(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1), phase: .removing)],
-        tombstones: [.init(createOperationID: operationID(2), profileID: profileB)]
+        leases: [.init(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1), phase: .removing, engine: engine)],
+        tombstones: [.init(createOperationID: operationID(2), profileID: profileB)],
+        quarantinedIdentities: [34_001]
     )
     let object = try #require(
         try JSONSerialization.jsonObject(with: LeaseJournalCodec.encode(snapshot)) as? [String: Any]
     )
-    #expect(Set(object.keys) == ["schemaVersion", "mode", "leases", "tombstones"])
+    #expect(Set(object.keys) == ["schemaVersion", "mode", "leases", "tombstones", "quarantinedIdentities"])
     let lease = try #require((object["leases"] as? [[String: Any]])?.first)
-    #expect(Set(lease.keys) == ["leaseID", "profileID", "createOperationID", "phase"])
+    #expect(Set(lease.keys) == ["leaseID", "profileID", "createOperationID", "phase", "engine"])
+    let engineObject = try #require(lease["engine"] as? [String: Any])
+    #expect(Set(engineObject.keys) == [
+        "attemptID", "interfaceUnit", "engineUID", "engineGID", "processID", "processStartSeconds", "processStartMicroseconds",
+    ])
     let tombstone = try #require((object["tombstones"] as? [[String: Any]])?.first)
     #expect(Set(tombstone.keys) == ["createOperationID", "profileID"])
     #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(snapshot)) == snapshot)

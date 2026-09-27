@@ -38,6 +38,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         /// `nil` for a lease restored from the journal or whose capability was
         /// never delivered.
         var verifier: CapabilityVerifier?
+        /// The journaled engine record, when the lease owns an engine.
+        var engine: LeaseJournalSnapshot.Engine?
     }
 
     private enum RemovalOutcome {
@@ -60,6 +62,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private var mode: LeaseJournalSnapshot.Mode = .active
     private var leases: [TrackedLease] = []
     private var tombstones: [LeaseJournalSnapshot.Tombstone] = []
+    private var quarantinedIdentities: [UInt32] = []
 
     /// The production coordinator: the compiled-in root, owner UID 0, the system
     /// random source and POSIX primitives. A helper not running as root starts
@@ -127,13 +130,15 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         store.removeStaleTemporaryJournal()
         mode = snapshot.mode
         tombstones = snapshot.tombstones
+        quarantinedIdentities = snapshot.quarantinedIdentities
         leases = snapshot.leases.map {
             TrackedLease(
                 leaseID: $0.leaseID,
                 profileID: $0.profileID,
                 createOperationID: $0.createOperationID,
                 phase: $0.phase,
-                verifier: nil
+                verifier: nil,
+                engine: $0.engine
             )
         }
         // Finish removals interrupted after their intent was journaled. A
@@ -511,9 +516,16 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
             schemaVersion: LeaseJournalSnapshot.currentSchemaVersion,
             mode: mode,
             leases: leases.map {
-                .init(leaseID: $0.leaseID, profileID: $0.profileID, createOperationID: $0.createOperationID, phase: $0.phase)
+                .init(
+                    leaseID: $0.leaseID,
+                    profileID: $0.profileID,
+                    createOperationID: $0.createOperationID,
+                    phase: $0.phase,
+                    engine: $0.engine
+                )
             },
-            tombstones: tombstones
+            tombstones: tombstones,
+            quarantinedIdentities: quarantinedIdentities
         )
     }
 
