@@ -71,7 +71,9 @@ fi
 # The runner is nested code in Contents/Helpers, so the app's seal records
 # the runner's signature. A runner signature that changes after the app was
 # signed fails the app's strict verification ("nested code is modified or
-# invalid"); this is the signing-order check.
+# invalid"); this is the signing-order check. Nested code whose bytes change
+# without a new signature passes the app's verification and fails only its
+# own, so both run.
 require_signing_order() {
     local bundle="$1"
     local nested="$2"

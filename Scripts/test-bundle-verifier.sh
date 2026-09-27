@@ -176,10 +176,30 @@ expect_rejected "$candidate" "lacks positive control $arm64_hash" 'helper withou
 candidate="$(mutant AppWithoutMarker)"
 patch_bytes "$candidate/Contents/MacOS/ZeoVPNBar" "$adhoc_marker" 'ZEOVPN-XXXXX-RUNNER-VERIFIER-v1'
 expect_rejected "$candidate" "lacks positive control $adhoc_marker" 'unsigned app without the ad hoc marker'
+grep -F "slice of $candidate/Contents/MacOS/ZeoVPNBar lacks" "$log" >/dev/null \
+    || fail 'app without the marker failed outside the app assertion'
+
+candidate="$(mutant HelperWithoutMarker)"
+patch_bytes "$candidate/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
+    "$adhoc_marker" 'ZEOVPN-XXXXX-RUNNER-VERIFIER-v1'
+expect_rejected "$candidate" "lacks positive control $adhoc_marker" 'unsigned helper without the ad hoc marker'
+grep -F "slice of $candidate/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper lacks" "$log" >/dev/null \
+    || fail 'helper without the marker failed outside the helper assertion'
+
+# The x86_64 hash is required too, in the app and in the helper.
+x86_64_hash="$(codesign -d --verbose=4 --arch x86_64 "$app/$runner_path" 2>&1 | sed -n 's/^CDHash=//p')"
+[[ "$x86_64_hash" =~ ^[0-9a-f]{40}$ ]] || fail 'could not read the built runner x86_64 CDHash'
+for executable in Contents/MacOS/ZeoVPNBar Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper; do
+    candidate="$(mutant WithoutX86Hash)"
+    patch_bytes "$candidate/$executable" "$x86_64_hash" "$(printf '%040d' 0)"
+    expect_rejected "$candidate" "lacks positive control $x86_64_hash" "$executable without the x86_64 runner hash"
+    grep -F "slice of $candidate/$executable lacks" "$log" >/dev/null \
+        || fail "$executable without the x86_64 hash failed outside its own assertion"
+done
 
 candidate="$(mutant PrefixRunner)"
 planted_runner "$candidate/$runner_path" "$HOME/Library/Caches/zeo-vpn-bar/openconnect/stack/lib" -o runtime
-expect_rejected "$candidate" 'runner contains a build-machine path' 'runner with a build path'
+expect_rejected "$candidate" 'runner contains a build-machine path (the repository or home directory)' 'runner with a build path'
 
 candidate="$(mutant OptRunner)"
 planted_runner "$candidate/$runner_path" '/opt/example/lib/libexample.a' -o runtime
@@ -203,6 +223,10 @@ expect_rejected "$candidate" 'runner contains a build-machine path' 'runner with
 candidate="$(mutant ChangedLicenses)"
 printf '\n' >>"$candidate/Contents/Resources/ThirdPartyLicenses/licenses/gnutls/COPYING.LESSERv2"
 expect_rejected "$candidate" 'bundled licence texts are missing or differ' 'changed licence text'
+
+candidate="$(mutant ChangedInventory)"
+printf '\n' >>"$candidate/Contents/Resources/ThirdPartyLicenses/LICENSES.md"
+expect_rejected "$candidate" 'bundled LICENSES.md is missing or differs' 'changed licence inventory'
 
 # Release RunnerTrust objects: planted object files stand in for a build.
 release_objects="$temp_dir/release-build/release/RunnerTrust.build"
