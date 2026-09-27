@@ -66,13 +66,30 @@ struct EngineStartupRecoveryTests {
         #expect(try recoverOutcome(send(coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .removed)
     }
 
+    /// Staged runner generations without a holder are removed only once
+    /// the previous helper's journaled engine is cleared, after its process
+    /// was checked against its staged path.
+    @Test
+    func unheldGenerationsAreRemovedOnceThePreviousEngineIsCleared() throws {
+        let sandbox = try prepared(journal())
+        let harness = EngineHarness()
+        harness.processes.setInspected(InspectedProcess(
+            effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: fakeStagedRunner
+        ))
+        _ = coordinator(sandbox, harness)
+        #expect(harness.processes.killedFromHelper == [recordedProcess.processID])
+        #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
+        #expect(harness.staging.prunes == 1)
+    }
+
     /// A process ID that matches only some of the recorded facts is not
     /// signalled; the UID sweep still runs.
     @Test(arguments: [
-        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: EngineProcessIdentity(processID: 4_242, startSeconds: 1, startMicroseconds: 7), executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
-        InspectedProcess(effectiveUID: 501, realUID: 501, identity: recordedProcess, executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
-        InspectedProcess(effectiveUID: 34_001, realUID: 34_001, identity: recordedProcess, executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
+        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: EngineProcessIdentity(processID: 4_242, startSeconds: 1, startMicroseconds: 7), executablePath: fakeStagedRunner),
+        InspectedProcess(effectiveUID: 501, realUID: 501, identity: recordedProcess, executablePath: fakeStagedRunner),
+        InspectedProcess(effectiveUID: 34_001, realUID: 34_001, identity: recordedProcess, executablePath: fakeStagedRunner),
         InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: "/usr/bin/other"),
+        InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"),
         InspectedProcess(effectiveUID: 34_000, realUID: 34_000, identity: recordedProcess, executablePath: nil),
     ])
     func aPartialMatchIsNotSignalled(inspected: InspectedProcess) throws {

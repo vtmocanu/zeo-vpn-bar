@@ -9,15 +9,26 @@ import VPNCore
 // tests inject doubles, so the supervisor's decisions run as the desktop
 // user while the privileged behaviour is proven in the privileged lane.
 
-/// Stages the runner copy the helper executes.
+/// Stages the runner copies the helper executes. Each staging is a new
+/// generation under its own name; a name handed out is never renamed over,
+/// and its file stays until every holder released it.
 protocol RunnerStaging: Sendable {
-    /// Where the staged copy lives, whether or not it is staged yet.
-    var stagedRunnerLocation: String { get }
-    /// The staged copy's absolute path, staging it first when needed. Throws
-    /// when staging fails; a later call tries again.
+    /// Hands out the current generation's absolute path, staging a new
+    /// generation first when there is none, and counts the caller as a
+    /// holder until `releaseStagedRunner(at:)`. Throws when staging fails; a
+    /// later call tries again.
     func stagedRunnerPath() throws -> String
-    /// Verifies the staged copy at its final path with the runner rules.
+    /// Verifies the generation at `path` with the runner rules. A refusal
+    /// retires that generation, so the next hand-out stages a new one.
     func verifyStagedRunner(at path: String) throws
+    /// Drops one hold on the generation at `path`; a retired generation
+    /// with no holder is removed.
+    func releaseStagedRunner(at path: String)
+    /// Whether `path` names a generation in the staging directory.
+    func isStagedRunnerPath(_ path: String) -> Bool
+    /// Removes every generation without a holder, and leftover temporary
+    /// files.
+    func removeUnreferencedGenerations()
 }
 
 enum TunnelInterfaceError: Error, Equatable {

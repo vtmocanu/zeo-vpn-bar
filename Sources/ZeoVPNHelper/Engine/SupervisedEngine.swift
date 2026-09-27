@@ -25,6 +25,9 @@ final class SupervisedEngine: @unchecked Sendable {
     let profileID: ProfileID
     let attemptID: AttemptID
     let connection: EngineConnectionToken
+    /// The gateway address `engine.start` pinned. Runner metadata must
+    /// report exactly this one.
+    let gatewayAddress: IPAddressLiteral
     let handoff: EngineStartHandoff
 
     private let lock = NSLock()
@@ -33,6 +36,8 @@ final class SupervisedEngine: @unchecked Sendable {
     /// The first decided outcome wins; `.some(nil)` is a requested stop.
     private var decided: EngineExitReason??
     private var interface: (any TunnelInterface)?
+    /// The staged runner generation this engine holds.
+    private var stagedRunner: String?
     private var channel: (any TunnelChannel)?
     private var processID: Int32?
     private var reaped = false
@@ -48,12 +53,14 @@ final class SupervisedEngine: @unchecked Sendable {
         profileID: ProfileID,
         attemptID: AttemptID,
         connection: EngineConnectionToken,
+        gatewayAddress: IPAddressLiteral,
         handoff: EngineStartHandoff
     ) {
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
         self.connection = connection
+        self.gatewayAddress = gatewayAddress
         self.handoff = handoff
     }
 
@@ -122,6 +129,10 @@ final class SupervisedEngine: @unchecked Sendable {
 
     func recordReservation(_ intent: EngineIntent) {
         lock.withLock { reservation = intent }
+    }
+
+    func attach(stagedRunner path: String) {
+        lock.withLock { stagedRunner = path }
     }
 
     func attach(interface: any TunnelInterface) {
@@ -204,15 +215,19 @@ final class SupervisedEngine: @unchecked Sendable {
 
     var hasUnreapedChild: Bool { lock.withLock { processID != nil && !reaped } }
 
-    var launchedProcessID: Int32? { lock.withLock { processID } }
-
     // MARK: Teardown
 
     /// Takes the resources teardown releases.
-    func takeResources() -> (interface: (any TunnelInterface)?, channel: (any TunnelChannel)?, identityFileWritten: Bool) {
+    func takeResources() -> (
+        interface: (any TunnelInterface)?,
+        channel: (any TunnelChannel)?,
+        identityFileWritten: Bool,
+        stagedRunner: String?
+    ) {
         lock.withLock {
-            let taken = (interface, channel, identityFileWritten)
+            let taken = (interface, channel, identityFileWritten, stagedRunner)
             channel = nil
+            stagedRunner = nil
             return taken
         }
     }

@@ -18,8 +18,9 @@ public protocol HelperEngineService: Sendable {
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult>
 }
 
-/// No engine service: every call fails as unavailable. The default until the
-/// helper client serves engine operations.
+/// No engine service: every call fails as unavailable. The default until
+/// M7's OpenConnect adapter installs a service over the helper client's
+/// engine operations.
 public struct UnavailableHelperEngineService: HelperEngineService {
     public init() {}
 

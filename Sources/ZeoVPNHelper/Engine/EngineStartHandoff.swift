@@ -17,6 +17,7 @@ final class EngineStartHandoff: @unchecked Sendable {
         self.request = .some(request)
     }
 
+    /// Whether the request is still held. Exists for tests.
     var isHeld: Bool {
         lock.withLock {
             switch request {
