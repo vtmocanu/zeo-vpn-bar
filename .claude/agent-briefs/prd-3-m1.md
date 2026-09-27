@@ -13,8 +13,8 @@
 - auditor-m1: reported (design wave) at `1036972` — B1-B11 (SecretBytes copy-only, secret-path channels, gate blind to String fields and nested types, truncated pins, gateway-keyed stale rule, …), N1-N9; A1 audit at `b9ac172` (X1-X7); A2 verification at `42d6e3f` (V1, V2); A3 verification at `2e8f051` (W1, W2 → A4)
 - fact-checker-m1: reported (design wave) at `1036972` — PRD:330 REFUTED (7 doubles), PRD:365 REFUTED (debug app uses `UnavailableHelperTransport`), Swift 6.0 constructs VERIFIED on `swift:6.0.3`, `.define(.when(configuration: .debug))` measured ON in Development only; A1 check at `b9ac172` (D1-D3, 6.0.3 probe); A2 Swift-floor check at `42d6e3f` (CONFIRMED)
 - Reports: verbatim record in `.claude/agent-briefs/prd-3-m1-design-wave.md`
-- coder-m1: dispatched at `0e74604` (design frozen); sole writer in `../zeo-vpn-bar-prd-3`
-- tester-m1: pending — spawns after the coder's first commit (M1 changes contract-pinning tests and adds grammar tests)
+- coder-m1: reported at `fa094b6` (8 commits; 14 gate targets EXIT=0 individually at `13424f7`, no single full pass yet); A5 dispatched
+- tester-m1: reported at `85ea902` (every stub fails closed; grammars match spec except numeric hosts; committed suite at 85ea902 caught 0/48 mutants, predates the test commits); re-run at `fa094b6` pending
 - documenter: closed — M1 changes no user-facing behaviour; docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
 
@@ -1184,3 +1184,37 @@ Round on `2e8f051` by U only (items 1-3 were U's rules). U measured the two-tier
 5. Wording: A1.5's "about 8 KB" `tunnelStart` estimate is about 9.2 KB (U); still under 16,384.
 
 **Status: DESIGN FROZEN at the commit that adds A4.** After this, a design change is a new amendment and a new wave, not a message.
+
+### A5 — 2026-09-27 08:40 EEST: implementation-round findings (coder worklist)
+
+Round on the coder's commits `85ea902..fa094b6` by R (two reviews), U (two audits), T (tester, at 85ea902). Coder fixes land as NEW commits on top of `fa094b6` (no amends), each staged by explicit path. Validators: nothing Blocking in the contracts, stubs, switches, version skew, CI pin, runner target or docs (R measured 8/9 production mutants caught at 13424f7; U measured every A1.14/A4 control firing; T measured every M1 stub refusing and every grammar matching spec except item 3).
+
+**User decision, 2026-09-27:** tighten numeric-host handling in both `VPNEndpoint` (existing, PRD #1) and `EngineConnectURL` (item 3).
+
+**Lead ruling on the launch scan's scope** (terminates the scan arms race; record it in the scan's doc comment): the scan catches accidental and casual launch paths, named launch APIs, and any mention of the reflective lookup primitives. Deliberate obfuscation a text scan cannot see (C `##` token pasting, names built at runtime) is out of scope; the controls for a launched process are code review, the runner's `RLIMIT_NPROC = 1`, and the UID sweep.
+
+#### Blocking
+
+1. **Alias chains deeper than two** (U G1, measured with the gate's own `members.jq`/`rules.jq`): `BlobA = SecretBytes; BlobB = BlobA; BlobC = BlobB; final class AliasChainHolder { var blob: BlobC? = nil; var raw: [CChar] = [] }` yields `AliasChainHolder.blob ids=["BlobA"]` and no violation, because `members.jq` applies `ids | expand | expand`. Fix: expand aliases to a fixed point with a depth guard for cycles; add a three-level alias container to the planted controls.
+2. **Missing launch APIs and reflective primitives** (U G2, measured: a planted `Sources/ZeoVPNHelperLaunch/evade.c` and `Sources/VPNRuntime/Evade.swift` built and `RepositorySourceScanTests` stayed green). Fix, per the lead ruling above:
+   - name `wordexp`, `OSAScript`, `NSUserScriptTask`, `NSUserAppleScriptTask`, `NSUserAutomatorTask`, `SMJobSubmit` as launch tokens;
+   - ban ANY mention of `dlsym`, `dlopen`, `NSClassFromString`, `NSSelectorFromString`, `objc_getClass`, `objc_msgSend` in production sources (nothing uses them today; a future need becomes an allowlisted edit);
+   - planted controls for each (U's evade lines: `wordexp("$(/usr/bin/true)", &w, 0)`, `dlsym(RTLD_DEFAULT, "ex" "ecve")`, `NSClassFromString("NST" + "ask")`, `OSAScript(source: …)`, `NSUserAppleScriptTask(url:)`), and confirm `openconnect.h` v9.21 and every tracked Sources/App file stay clean;
+   - state the out-of-scope residual in the scan's doc comment.
+3. **Numeric hosts read as IPv4 by the resolver** (T, measured with `ping`: `2130706433`, `127.1`, `0x7f000001` all resolve to 127.0.0.1 and are accepted by `EngineConnectURL`; `EngineValues.swift:143` treats an all-numeric or hex label as a valid hostname label; `VPNEndpoint` has the same gap). Fix in both types: reject a hostname whose final label is all digits, or any label that starts with `0x`/`0X`; an IPv4 address must be written as a canonical IP literal. Tests with T's inputs plus `0177.0.0.1` (already rejected) and a legitimate digit-leading hostname such as `1password.example.com` that must still pass.
+4. **One full-pass gate.** No single `task gate` run has passed end to end yet. At the final SHA: one uninterrupted `task gate` (log + exit code in the same command) and `task check:private-content` (the pattern file is present).
+
+#### Non-blocking (land unless declined with a reason)
+
+- R NB-T1 (measured: mutant `finish()` copying into a new allocation SURVIVED 3/3): pin "finishes without a copy" with an internal storage-identity accessor asserted equal before and after `finish()`; rename or fix `finishHandsOverTheSameAllocation`, which only tests `duplicate()`.
+- R NB2: add a `swift --version` and `xcodebuild -version` step to every macOS CI job so O5's evidence is automatic.
+- R NB1: `negotiateSelectsHighestCommonVersion` offers literal `[1, 2]` → 2 and `[1]` → 1.
+- U: make `HelperRequestRouter.respond(to:)` non-public so `decodeRequest` is the only entry.
+- U: `SecretBytesBuilder.init(capacity:)` throws on an out-of-range capacity instead of trapping (a trap in the helper is a root crash).
+- R NB3 / T: `ChallengeResponse.setSelection` rejects index ≥ 64.
+- R NB4: the unreachable `makeRequest` throw path in `EngineLeaseHandle.start` gets an `assertionFailure` before its return.
+- U: consider `package` access for `EngineStartRequest.validateCookie`.
+- Coder follow-up: `CONTRIBUTING.md` gate table lists `build:release` and the `swiftpm-release` job (the lead updates `.claude/agent-team.md`).
+- T's mutation re-run at fa094b6 (pending) may add test rows; the lead sends those as a separate pointer when they arrive.
+
+Notes for later milestones (no M1 action): M2 sets the runner target's signing explicitly (its Integration configuration would sign it if built directly; R NB3). M6 fixes `ProfileStore.upsert` of a configured OpenConnect profile failing as `writeVerificationFailed` (T; fails closed, misleading code). M4 bounds the builder capacity before calling it even once it throws (T).
