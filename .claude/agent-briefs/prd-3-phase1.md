@@ -197,6 +197,7 @@ Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R =
 
 - crossed: coder-m6 — gate-token grant (sent with an FYI line) — recovered by standalone re-send
 - crossed: coder-m5 — "A4/A8 items open" nudge written against `8f34e2b` while `1bb00ac` already closed them — coder re-verified live HEAD and answered with evidence; no rework
+- crossed: tester-m5 — redirects to `8f34e2b`, `1bb00ac`, `73dbc31` arrived after it had started on `9aeec3a`; it reported at `9aeec3a` and asked for the next tip
 
 ### A4 — 2026-09-27 12:20 EEST: host load, first unit findings (M4, M5)
 
@@ -351,3 +352,13 @@ reviewer-m4 and auditor-m4 at `0a200b9`: no behavioural Blocking. Details in `pr
 **M2 worklist, continued** (auditor-m2 at `b075133`):
 10. **Build lock (Low, measured by replay):** replace the pid-file lock with a kernel-released lock, `/usr/bin/lockf -k` around the build (flock semantics; released when the process dies), and drop the pid files, staleness checks, reaping and the 60 s bound. When the install rename finds a complete stack already in place, discard your own work and succeed. Correct the "costs only a duplicate build" comment. Update `test:openconnect-build-lock` to cover a killed holder and three concurrent waiters (one build, all succeed).
 reviewer-m2 and tester-m2 delta reports may add items.
+
+### A18 — 2026-09-27 15:15 EEST: M5 tester findings (`9aeec3a`)
+
+**M5 worklist, continued** (tester-m5; nothing Blocking):
+15. Adopt the tester's proposed patch (path in the lead's dispatch; merge the conflicting hunk by hand at your tip): 17 mutants it kills.
+16. A stop that arrives after launch and before `tunnelStart` must not send the cookie and passphrase: check for a requested stop before building `tunnelStart` (the tester's S3 test asserts no `tunnelStart` was sent).
+17. The root-context fallback kill re-reads the start time too (capture it in the listing and compare just before the kill), as A1 ruled.
+18. `ConnectionBindingTests.swift:79`: make the first-reply wait robust under load (a generous bound or an event, not a 5 s race); it failed at load ~120.
+19. After the M4 rebase: the routing flip goes through `router.handle` over the bound connection (engine.start registers under that connection's token; engine.status dispatches), killing B2/B3; plus the flood test (already owed).
+**Integration note (lead):** after M5 merges, every worktree with an older `.build` must run `swift package clean` (the umbrella modulemap does not pick up the new C header incrementally).
