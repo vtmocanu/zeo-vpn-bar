@@ -77,6 +77,47 @@ struct EngineStreamEdgeTests {
     }
 }
 
+extension EngineStreamEdgeTests {
+    /// A frame violation kills the runner at once rather than leaving it to
+    /// the reap timeout, which here is far longer than the wait: an engine
+    /// whose stream merely ended would still be waiting.
+    @Test(.timeLimit(.minutes(1)))
+    func aFrameViolationKillsTheRunnerWithoutWaitingForTheReapTimeout() async throws {
+        let sandbox = try LeaseStoreSandbox()
+        let harness = EngineHarness()
+        var environment = harness.environment()
+        environment.reapTimeout = .seconds(40)
+        let coordinator = LeaseCoordinator(
+            root: sandbox.root,
+            expectedOwnerUID: getuid(),
+            random: sandbox.random,
+            fileSystem: sandbox.fileSystem,
+            engineEnvironment: environment
+        )
+        let lease = try createLease(coordinator, profileA, operationID(1))
+        let supervisor = coordinator.engineSupervisor
+        guard case .success = supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)), connection: EngineConnectionToken()) else {
+            Issue.record("start refused")
+            return
+        }
+        #expect(await eventually { harness.processes.launches.count == 1 })
+        let runner = try #require(harness.channels.runners.first)
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.pushViolation()
+        #expect(await eventually(timeout: .seconds(10)) { runner.exit == .signaled(SIGKILL) })
+        func state() -> EngineStatusResult? {
+            lease.capabilityBytes.withUnsafeBytes {
+                if case .success(let status) = supervisor.status(profileID: profileA, leaseID: lease.leaseID, attemptID: attempt(1), capability: $0) {
+                    return status
+                }
+                return nil
+            }
+        }
+        #expect(await eventually(timeout: .seconds(10)) { state()?.engineState == .exited })
+        #expect(state()?.exitReason == .engineCrashed)
+    }
+}
+
 @Suite("Helper: engine launch and sweep edges")
 struct EngineLaunchAndSweepEdgeTests {
     /// A launched runner that cannot be identified for journal phase 2 is
