@@ -99,7 +99,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         engineSupervisor.attach(ledger: self)
     }
 
-    /// Opens and reconciles the store at `root`. Test seam only.
+    /// Opens and reconciles the store at `root`: the production root path
+    /// (through `init()`) and the test seam.
     init(
         root: String,
         expectedOwnerUID: uid_t,
@@ -115,6 +116,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         guard let opened else {
             degradation = .unverifiableStore
             mode = .quiescing
+            // No store, so no journal, but the range sweep needs neither.
+            engineSupervisor.sweepReservedRangeWhileDegraded()
             return
         }
         load(from: opened)

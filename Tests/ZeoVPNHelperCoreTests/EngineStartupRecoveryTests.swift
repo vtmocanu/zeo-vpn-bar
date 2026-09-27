@@ -129,4 +129,19 @@ struct EngineStartupRecoveryTests {
         #expect(harness.processes.killedFromHelper.isEmpty)
         #expect(sandbox.journalBytes() == before)
     }
+
+    /// A14 item 14: a store that cannot be opened (here, a root that is not
+    /// the expected owner's private directory) still gets the range sweep.
+    @Test
+    func anUnverifiableStoreStillSweepsTheRange() throws {
+        let sandbox = try LeaseStoreSandbox()
+        try sandbox.prepareRoot()
+        #expect(chmod(sandbox.root, 0o755) == 0)
+        let harness = EngineHarness()
+        harness.processes.setSurvivors([7_000], for: 34_001)
+        let coordinator = coordinator(sandbox, harness)
+        #expect(coordinator.currentHealth().mode == .quiescing)
+        #expect(harness.processes.sweptUIDs == [34_001])
+        #expect(sandbox.journalBytes() == nil)
+    }
 }

@@ -213,10 +213,11 @@ final class EngineSupervisor: @unchecked Sendable {
         sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
     }
 
-    /// Helper start with a journal that cannot be trusted: no record can be
-    /// torn down, but the range sweep does not depend on the journal, so
-    /// every reserved UID with no directory record is still swept. Nothing
-    /// is quarantined, since the degraded journal is never rewritten.
+    /// Helper start with a journal that cannot be trusted, or a store that
+    /// cannot be opened: no record can be torn down, but the range sweep
+    /// does not depend on the journal, so every reserved UID with no
+    /// directory record is still swept. Nothing is quarantined, since a
+    /// degraded journal is never rewritten.
     func sweepReservedRangeWhileDegraded() {
         sweepReservedRange(excluding: [], ledger: nil)
     }
