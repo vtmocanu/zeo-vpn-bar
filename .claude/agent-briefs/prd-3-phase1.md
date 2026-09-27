@@ -291,3 +291,14 @@ tester-m6's delta report, when it lands, may add items.
 13. **Ruling (L2 parity):** make `RunnerSecrets` (and anything else holding a runner secret accumulator) `~Copyable`, as `RequestSecrets` is on the XPC side; the PRD asks for move-only secret-bearing runner frames, and a Copyable owner lets copies share in-flight secret cells.
 
 **M2 audit** (auditor-m2 at `1b8a446`, nothing Blocking): the M2 worklist waits for reviewer-m2 and tester-m2. Items already known: the build lock's pid is written after `mkdir`, so an interrupted build can leave a lock every later build waits on forever (Low, measured).
+
+### A12 — 2026-09-27 14:00 EEST: M5 slices 3-7 audit
+
+**M5 worklist, continued** (auditor-m5 at `8f34e2b`, holds at `1bb00ac`; nothing Blocking; demos in `prd-3-phase1-reviews.md`):
+8. M1 (Medium): reserve an engine's host addresses under the supervisor lock at check time (release on apply failure or teardown), with the auditor's two-engine interleaving as the test.
+9. M2 (Medium): an `invalidated` latch in the router, set under its lock by `connectionInvalidated()`; `startEngine` refuses a start on an invalidated connection. Test: invalidate, then start → no engine left running.
+10. M3 (Medium): run the reserved-range sweep at helper start in degraded mode too (a corrupt journal); per-record teardown stays skipped. Test: corrupt journal + planted survivor → swept.
+11. L1: a `getifaddrs` failure fails the address check (end the engine), not "no addresses".
+12. L2: fix or remove the dead `.engineStart` branch and its false comment in the router.
+13. L3: report a partial PID match (a diagnostic the helper can surface), as the PRD says.
+Do these now, before the M4 rebase.
