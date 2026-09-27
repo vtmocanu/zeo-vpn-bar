@@ -342,5 +342,6 @@ reviewer-m4 and auditor-m4 at `0a200b9`: no behavioural Blocking. Details in `pr
 18. **Unnegotiated session (reviewer N3):** version 0 maps to `notNegotiated`, not `unknownOperation`.
 19. **Grammar (reviewer N4, auditor B1):** one duplicate-key rule — compare keys by bytes after unescaping everywhere (plain objects and skipped values); pin the leading-U+FEFF behaviour of the new parser with a test.
 20. **Gate (auditor N2, authorized edit):** extend `Scripts/check-noncopyable-secrets.sh` Rule A transitively so a type storing a listed container can itself be listed and checked; list `RunnerChunkSlot` and `RunnerSecrets`; add a planted control (a `String` field in a listed owner must fail). Fix the `secret_containers` heading (entries are no longer all Copyable).
+22. **Answer offsets (tester-m4 L2, Blocking test gap):** a formResponse with distinct texts ["first-answer", "2", 1,024 × "z", "fourth"] plus a selection, asserting each `withText(for:)`; the offset-folding mutant must red.
 21. **Dead path (reviewer N6):** `decodeRequestFrame` stays `package` (A1), but add a source-scan assertion that nothing under `Sources/` or `App/` calls it.
 **Carried:** auditor B2 (wiping XPC's delivered `Data` in the helper) to M5 as a note, no action required in Phase 1.
