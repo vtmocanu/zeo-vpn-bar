@@ -1,0 +1,66 @@
+import Foundation
+import Security
+import VPNCore
+
+/// Checks that bytes are a PKCS#12 file the passphrase opens and that it holds
+/// a certificate with its private key, without importing anything into a
+/// keychain.
+///
+/// `kSecImportToMemoryOnly` exists from macOS 15; the SDK documents that
+/// without it `SecPKCS12Import` imports into the default keychain. On macOS 14
+/// no Security call is made and validation is refused.
+///
+/// Residuals: the encrypted file bytes (`CFData`) and the passphrase
+/// (`CFString`) are copied into Core Foundation memory this code cannot wipe,
+/// and the Security framework may hold the decrypted key in memory this code
+/// cannot wipe.
+enum PKCS12Validation {
+    static var isAvailable: Bool {
+        if #available(macOS 15, *) { return true }
+        return false
+    }
+
+    static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
+        guard #available(macOS 15, *) else { throw ClientIdentityError.importRequiresMacOS15 }
+        let password = try passphrase.withUnsafeBytes { bytes -> CFString in
+            let text = bytes.withMemoryRebound(to: UInt8.self) { units in
+                CFStringCreateWithBytes(
+                    kCFAllocatorDefault,
+                    units.baseAddress,
+                    units.count,
+                    CFStringBuiltInEncodings.UTF8.rawValue,
+                    false
+                )
+            }
+            guard let text else { throw ClientIdentityError.passphraseNotUTF8 }
+            return text
+        }
+        let data = contents.withUnsafeBytes { bytes in
+            bytes.withMemoryRebound(to: UInt8.self) { units in
+                CFDataCreate(kCFAllocatorDefault, units.baseAddress, units.count)
+            }
+        }
+        guard let data else { throw ClientIdentityError.validationFailed(status: errSecAllocate) }
+
+        let options = [
+            kSecImportExportPassphrase: password,
+            kSecImportToMemoryOnly: kCFBooleanTrue as Any,
+        ] as CFDictionary
+        var items: CFArray?
+        let status = SecPKCS12Import(data, options, &items)
+        switch status {
+        case errSecSuccess:
+            break
+        case errSecAuthFailed, errSecPkcs12VerifyFailure:
+            throw ClientIdentityError.wrongPassphrase
+        case errSecDecode, errSecUnknownFormat:
+            throw ClientIdentityError.notPKCS12
+        default:
+            throw ClientIdentityError.validationFailed(status: status)
+        }
+        let entries = (items as? [[String: Any]]) ?? []
+        guard entries.contains(where: { $0[kSecImportItemIdentity as String] != nil }) else {
+            throw ClientIdentityError.noIdentity
+        }
+    }
+}

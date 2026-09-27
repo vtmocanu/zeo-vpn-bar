@@ -59,14 +59,22 @@ enum POSIXFile {
     /// Creates a brand-new file (fails if one exists) with mode 0600, writes and
     /// fsyncs the bytes, and removes the partial file on any failure.
     static func writeNewFile(_ data: Data, to url: URL) throws {
+        try data.withUnsafeBytes { bytes in
+            try writeNewFile(bytes: bytes, to: url)
+        }
+    }
+
+    /// ``writeNewFile(_:to:)`` for bytes held outside `Data`, such as a
+    /// ``SecretBytes`` buffer.
+    static func writeNewFile(bytes: UnsafeRawBufferPointer, to url: URL) throws {
         let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
-            return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+            return open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
         }
         guard fd >= 0 else { throw ProfileStoreError.ioFailure(code: errno) }
         do {
             guard fchmod(fd, 0o600) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
-            try writeAll(fd: fd, data: data)
+            try writeAll(fd: fd, bytes: bytes)
             guard fsync(fd) == 0 else { throw ProfileStoreError.ioFailure(code: errno) }
             close(fd)
         } catch {
@@ -201,19 +209,16 @@ enum POSIXFile {
         return result == 0
     }
 
-    private static func writeAll(fd: Int32, data: Data) throws {
-        guard !data.isEmpty else { return }
-        try data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var total = 0
-            while total < raw.count {
-                let n = write(fd, base.advanced(by: total), raw.count - total)
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    throw ProfileStoreError.ioFailure(code: errno)
-                }
-                total += n
+    private static func writeAll(fd: Int32, bytes raw: UnsafeRawBufferPointer) throws {
+        guard let base = raw.baseAddress else { return }
+        var total = 0
+        while total < raw.count {
+            let n = write(fd, base.advanced(by: total), raw.count - total)
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ProfileStoreError.ioFailure(code: errno)
             }
+            total += n
         }
     }
 }
