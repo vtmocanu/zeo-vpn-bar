@@ -253,3 +253,12 @@ Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6
 **M4 worklist, continued** (tester-m4 at `bed5765`; earlier items stand; each kill input is in `prd-3-phase1-reviews.md`):
 8. Blocking test gaps (code correct, suite blind): R7 an escaped chunk element after a valid chunk poisons the identity (`[full, "AA"]`, `["AA","AA"]` → invalidArgument); R8 chunk elements are charged as nodes (128 chunks + 7 × 128 padding → invalidFrame); R9/R10/R11 the element, member and depth limits on skipped wrong-typed secret values (`[0 × 129]`, 33 members, 8 nested arrays → invalidFrame); R12/R13 the per-string limit counts decoded escape bytes (2,049 × `é`, 1,366 × `€`, 1,025 surrogate pairs → invalidFrame; 2,048 × `é` passes).
 9. Non-blocking: R15 a response echoing another operation → malformedResponse; K01 as a committed test (a transport that bridges the frame to `NSData` and keeps it sees zeros after the call).
+
+### A8 — 2026-09-27 13:15 EEST: M5 tester findings at `dfd4de3`
+
+**M5 worklist, continued** (tester-m5 at `dfd4de3`, nothing Blocking; A4 items stand; details in `prd-3-phase1-reviews.md`):
+3. Adopt the tester's proposed patch (path in the lead's dispatch message) or equivalent tests: added arm64e slice; trailing bytes fail the staged check (-67010); running child with entitlements; self-move invalid-move cases incl. count -1 and nil; lowest-free targets; signal reset and parent mask restore under a known mask; launch with an invalid descriptor refused without a child; range cases (34000, 33999) and (34128, 34000) for launch and sweeper.
+4. Test `zeovpn_launch_tunnel`'s own move table: build its moves in one static function shared with a probe entry that takes a `zeovpn_tunnel_launch`.
+5. The probe checks every signal's disposition (1..NSIG except KILL and STOP), not only SIGPIPE.
+6. Close descriptors up to the hard `RLIMIT_NOFILE` (or enumerate open descriptors), and bound the probe the same way (tester measured an fd above a lowered soft limit surviving).
+7. Unrelated flakes to report, not fix: `CleanupAcceptanceTests.swift:59` (timeout) and `ConcurrencyTests.swift:210` (7.08 s vs 4 s) under load.
