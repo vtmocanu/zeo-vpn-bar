@@ -19,7 +19,7 @@
 - tester-m4: dispatched at `e4869df`
 - tester-m5: dispatched at `dfd4de3`
 - auditor-p1 (M5 slices 1-2): reported at `dfd4de3` — nothing Blocking; N-A pin single `execve`, N-B make `zeovpn_move_descriptors` static; M9 notes (see `prd-3-phase1-reviews.md`)
-- tester-m6: dispatched at `07ae60c`
+- tester-m6: reported at `07ae60c` — nothing Blocking; 38/41 mutants killed with its proposed tests; items in A6
 - auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
 - reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
 - tester-m2: pending — after M2's first reported commit
@@ -238,3 +238,12 @@ Reports: `.claude/agent-briefs/prd-3-phase1-reviews.md` (reviewer-m6, auditor-m6
 7. `4ceae14` alone fails `check:move-only-secrets` (fixed in `563eef4`); no action, since commits are not amended; the unit merges as a whole.
 
 **Rulings on coder-m4's reported deviations (at `bed5765`):** (1) wiping through the storage from `withUnsafeBytes` instead of `withUnsafeMutableBytes` supersedes A1.4's wording, because the mutable form copies when the transport retains the `Data` (R N6), and the tests pin it; (2) `StrictJSONParser` delegating to the new in-place parser is accepted pending review (one grammar); (3) error classes per field match A4 item 4.
+
+### A6 — 2026-09-27 12:55 EEST: tester-m6 findings; M6 gate green
+
+- M6 full `task gate` at `07ae60c`: EXIT=0 first run, every step present, no ThreadSanitizer report (lead read `.logs/gate-07ae60c.log` in the M6 worktree).
+- **M6 worklist, continued** (tester-m6 at `07ae60c`, nothing Blocking; A5 items stand):
+  7. Adopt the tester's proposed file (path in the lead's dispatch message) or equivalent tests: `isAvailable` matches `ProcessInfo.isOperatingSystemAtLeast(15)` (a false answer silently skips the PKCS#12 suite); replace-path uniqueness (same as A5 item 3); import refused in profile recovery with a healthy manifest, nothing swept; the pre-existing 0755 `identities/` tightened; a connect-time FIFO read refused.
+  8. Turn the FIFO test's hang into a clean red: a watchdog that opens the FIFO for writing after 3 s (tester measured "(→ 3.0016) < 2.0" with O_NONBLOCK removed).
+  9. Guard `kSecImportToMemoryOnly` against removal: a source-reading test that the option is passed on the import call (its removal would write the login keychain and no behavioural test can safely observe it).
+- Carried to M7: tester-m6 N6 (a pending `removeClientIdentity` step plus a new reference to the same ID fails `identityInUse` on every retry).
