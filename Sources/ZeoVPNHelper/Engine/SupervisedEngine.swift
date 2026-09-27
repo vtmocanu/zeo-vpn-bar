@@ -25,6 +25,9 @@ final class SupervisedEngine: @unchecked Sendable {
     let profileID: ProfileID
     let attemptID: AttemptID
     let connection: EngineConnectionToken
+    /// The gateway address `engine.start` pinned. Runner metadata must
+    /// report exactly this one.
+    let gatewayAddress: IPAddressLiteral
     let handoff: EngineStartHandoff
 
     private let lock = NSLock()
@@ -50,12 +53,14 @@ final class SupervisedEngine: @unchecked Sendable {
         profileID: ProfileID,
         attemptID: AttemptID,
         connection: EngineConnectionToken,
+        gatewayAddress: IPAddressLiteral,
         handoff: EngineStartHandoff
     ) {
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
         self.connection = connection
+        self.gatewayAddress = gatewayAddress
         self.handoff = handoff
     }
 

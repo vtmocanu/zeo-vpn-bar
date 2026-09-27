@@ -72,6 +72,7 @@ final class EngineSupervisor: @unchecked Sendable {
             profileID: profileID,
             attemptID: attemptID,
             connection: connection,
+            gatewayAddress: request.gatewayAddress,
             handoff: EngineStartHandoff(request)
         )
         let registered: Bool = lock.withLock {
@@ -555,6 +556,10 @@ final class EngineSupervisor: @unchecked Sendable {
             case .tlsConnected:
                 _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
             case .up(let metadata):
+                guard metadata.gatewayAddress == engine.gatewayAddress else {
+                    violation(engine)
+                    return
+                }
                 switch reserveAddresses(metadata, for: engine) {
                 case .reserved:
                     break
@@ -583,6 +588,10 @@ final class EngineSupervisor: @unchecked Sendable {
             case .reconnecting:
                 engine.markReconnecting()
             case .reconnected(let metadata):
+                guard metadata.gatewayAddress == engine.gatewayAddress else {
+                    violation(engine)
+                    return
+                }
                 let applied = engine.appliedPair
                 guard metadata.ipv4?.address == applied?.ipv4, metadata.ipv6?.address == applied?.ipv6 else {
                     end(engine, .ipChangedOnReconnect)
@@ -614,9 +623,10 @@ final class EngineSupervisor: @unchecked Sendable {
         case unreadable
     }
 
-    /// The addresses to apply must not be another engine's or another
-    /// interface's. The check and the reservation happen under the
-    /// supervisor lock together.
+    /// The addresses to apply must not be another engine's, another
+    /// interface's, or the pinned gateway of this or any other live engine.
+    /// The check and the reservation happen under the supervisor lock
+    /// together.
     private func reserveAddresses(_ metadata: EngineNetworkMetadata, for engine: SupervisedEngine) -> AddressCheck {
         let addresses = Set([metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 })
         guard let onInterfaces = environment.addresses.assignedAddresses(excluding: engine.interfaceName) else {
@@ -625,7 +635,10 @@ final class EngineSupervisor: @unchecked Sendable {
         return lock.withLock {
             let key = ObjectIdentifier(engine)
             let held = addressReservations.filter { $0.key != key }.values.reduce(into: Set<IPAddressLiteral>()) { $0.formUnion($1) }
-            guard held.isDisjoint(with: addresses), onInterfaces.isDisjoint(with: addresses) else { return .taken }
+            let gateways = Set(engines.values.filter { !$0.isExited }.map(\.gatewayAddress)).union([engine.gatewayAddress])
+            guard held.isDisjoint(with: addresses), onInterfaces.isDisjoint(with: addresses), gateways.isDisjoint(with: addresses) else {
+                return .taken
+            }
             addressReservations[key] = addresses
             return .reserved
         }

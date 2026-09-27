@@ -44,9 +44,13 @@ struct EngineFixture {
         _ profile: ProfileID,
         _ attemptID: AttemptID,
         identity: Bool = false,
-        connection: EngineConnectionToken? = nil
+        connection: EngineConnectionToken? = nil,
+        gateway: IPAddressLiteral = fixtureGateway
     ) throws -> EngineServiceAnswer<EngineStartResult> {
-        supervisor.start(try startRequest(lease, profile: profile, attempt: attemptID, withIdentity: identity), connection: connection ?? self.connection)
+        supervisor.start(
+            try startRequest(lease, profile: profile, attempt: attemptID, withIdentity: identity, gateway: gateway),
+            connection: connection ?? self.connection
+        )
     }
 
     func status(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineServiceAnswer<EngineStatusResult> {

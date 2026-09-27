@@ -584,7 +584,8 @@ func startRequest(
     profile: ProfileID,
     attempt attemptID: AttemptID,
     withIdentity: Bool = false,
-    capabilityBytes: [UInt8]? = nil
+    capabilityBytes: [UInt8]? = nil,
+    gateway: IPAddressLiteral = fixtureGateway
 ) throws -> EngineStartRequest {
     let identity: EngineClientIdentity? = withIdentity
         ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
@@ -596,14 +597,18 @@ func startRequest(
         attemptID: attemptID,
         engineProtocol: withIdentity ? .anyConnect : .globalProtect,
         connectURL: EngineConnectURL(rawValue: "https://vpn.example.com")!,
-        gatewayAddress: fixtureGateway,
+        gatewayAddress: gateway,
         serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
         cookie: SecretBytes(copying: fixtureCookie),
         clientIdentity: identity
     )
 }
 
-func metadata(ipv4 address: String = "198.51.100.10", dns: [String] = ["198.51.100.53"]) throws -> EngineNetworkMetadata {
+func metadata(
+    ipv4 address: String = "198.51.100.10",
+    dns: [String] = ["198.51.100.53"],
+    gateway: IPAddressLiteral = fixtureGateway
+) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(
             address: IPAddressLiteral(rawValue: address)!,
@@ -618,7 +623,7 @@ func metadata(ipv4 address: String = "198.51.100.10", dns: [String] = ["198.51.1
         ipv4SplitExclude: [],
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
-        gatewayAddress: fixtureGateway,
+        gatewayAddress: gateway,
         overflow: false
     )
 }
