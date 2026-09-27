@@ -345,3 +345,9 @@ reviewer-m4 and auditor-m4 at `0a200b9`: no behavioural Blocking. Details in `pr
 22. **Answer offsets (tester-m4 L2, Blocking test gap):** a formResponse with distinct texts ["first-answer", "2", 1,024 × "z", "fourth"] plus a selection, asserting each `withText(for:)`; the offset-folding mutant must red.
 21. **Dead path (reviewer N6):** `decodeRequestFrame` stays `package` (A1), but add a source-scan assertion that nothing under `Sources/` or `App/` calls it.
 **Carried:** auditor B2 (wiping XPC's delivered `Data` in the helper) to M5 as a note, no action required in Phase 1.
+
+### A17 — 2026-09-27 15:05 EEST: M2 delta round (`b075133`)
+
+**M2 worklist, continued** (auditor-m2 at `b075133`):
+10. **Build lock (Low, measured by replay):** replace the pid-file lock with a kernel-released lock, `/usr/bin/lockf -k` around the build (flock semantics; released when the process dies), and drop the pid files, staleness checks, reaping and the 60 s bound. When the install rename finds a complete stack already in place, discard your own work and succeed. Correct the "costs only a duplicate build" comment. Update `test:openconnect-build-lock` to cover a killed holder and three concurrent waiters (one build, all succeed).
+reviewer-m2 and tester-m2 delta reports may add items.
