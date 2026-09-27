@@ -326,3 +326,8 @@ reviewer-m2, auditor-m2 and tester-m2 at `1b8a446`: nothing Blocking in behaviou
 auditor-m5: M1-M3, L1, L2 closed, each re-demonstrated. **M5 worklist, continued:**
 14. Run the reserved-range sweep on the `.unverifiableStore` branch too (a root helper whose store fails to open currently skips it), with a test through the non-root seams.
 **Ruling on L3:** the in-memory partial-match reports satisfy Phase 1; surfacing them (a diagnostic over the wire or a log) is carried to M8/M9 with the diagnostics view.
+
+### A15 — 2026-09-27 14:40 EEST: M6 delta test; M4 gate note
+
+- **M6 worklist, continued** (tester-m6 at `0ec424d`, nothing Blocking): 14. adopt the proposed delta tests (path in the lead's dispatch; they kill B15-B23, A2, A3: trailing bytes, high tag, primitive indefinite, length-byte count, length within parent, safe-contents and segment depth, the element-depth guard whose removal crashes the process with SIGBUS on a nested 30 KB file, and the post-validation re-check). G3 (a decoy comment defeats the memory-only source guard) is accepted as the floor of a presence check.
+- **M4 gate at `0a200b9` (lead read the member logs):** `check:public-content` EXIT=201 — M4 tests use private-network literals (`10.x` addresses and routes in `EnginePayloadCodecTests.swift` ~:391-395, `fe80::1%en0` in `RequestDecodeTests.swift:227`). The M4 worklist gets: use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32; a link-local zone case may use `fe80::1%lo0` only if the scanner allows it, otherwise express it without a private-looking literal).
