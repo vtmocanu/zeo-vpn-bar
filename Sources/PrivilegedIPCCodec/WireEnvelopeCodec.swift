@@ -51,7 +51,7 @@ public enum ResponseDecodeError: Error, Equatable, Sendable {
 /// helper.
 ///
 /// The transport/semantic split is deliberate and drawn at the envelope header,
-/// which decodes atomically. `decodeRequestFrame` returns a transport error when
+/// which decodes atomically. `decodeRequest` returns a transport error when
 /// the bytes are not one valid strict-JSON document (`invalidFrame`) or not a
 /// well-formed wire-v1 envelope (`unsupportedWireEnvelope`). "Well-formed" means
 /// the exact five envelope keys, `wireEnvelopeVersion` == 1, a canonical
@@ -65,7 +65,11 @@ public enum ResponseDecodeError: Error, Equatable, Sendable {
 public enum WireEnvelopeCodec {
     // MARK: Request decode (helper, untrusted input)
 
-    public static func decodeRequestFrame(_ data: Data) -> RequestFrameResult {
+    /// Decodes a request frame with every payload member as plain JSON.
+    /// Package-only: the helper's single entry point is `decodeRequest`, which
+    /// keeps secret paths out of the tree; tests use this one to inspect frames
+    /// they built themselves.
+    package static func decodeRequestFrame(_ data: Data) -> RequestFrameResult {
         // Charge the byte cap before touching the bytes as UTF-8.
         guard data.count <= PrivilegedIPCWireContract.maximumFrameBytes else {
             return .transportError(.invalidFrame)
@@ -76,7 +80,11 @@ public enum WireEnvelopeCodec {
         } catch {
             return .transportError(.invalidFrame)
         }
+        return decodeRequestHeader(root)
+    }
 
+    /// Applies the envelope header rules to a parsed request root.
+    static func decodeRequestHeader(_ root: JSONValue) -> RequestFrameResult {
         guard root.objectKeys == Set(PrivilegedIPCWireContract.envelopeKeys) else {
             return .transportError(.unsupportedWireEnvelope)
         }
@@ -232,72 +240,5 @@ public enum WireEnvelopeCodec {
     private static func isNull(_ value: JSONValue) -> Bool {
         if case .null = value { return true }
         return false
-    }
-}
-
-/// The payload members whose values are secrets on every frame, whatever its
-/// operation.
-enum SecretPath {
-    static let keys: Set<String> = ["certificatePassphrase", "cookie", "pkcs12Chunks"]
-}
-
-extension WireEnvelopeCodec {
-    /// Decodes an untrusted request frame.
-    ///
-    /// M1 stub, failing closed: it never returns `.engineStart`. A frame with
-    /// any secret key in its payload is refused (`unknownOperation` for an
-    /// unknown operation, `invalidRequest` otherwise), an `engine.start` is
-    /// refused with `invalidRequest`, and everything else decodes as today.
-    /// The secret-aware in-place parse replaces this body later; until then
-    /// only tests reach it with a secret key, and they use sentinel values.
-    public static func decodeRequest(_ data: Data) -> RequestFrameDecodeResult {
-        switch decodeRequestFrame(data) {
-        case .transportError(let code):
-            return .transportError(code)
-        case .decoded(let frame):
-            let hasSecretKey = frame.payload.objectKeys.map { !$0.isDisjoint(with: SecretPath.keys) } ?? false
-            if hasSecretKey || frame.operation == .known(.engineStart) {
-                let code: PrivilegedIPCErrorCode = frame.operation == .unknown ? .unknownOperation : .invalidRequest
-                return .refused(
-                    RefusedRequestFrame(
-                        requestID: frame.requestID,
-                        protocolVersion: frame.protocolVersion,
-                        operation: frame.operation,
-                        code: code
-                    )
-                )
-            }
-            return .generic(frame)
-        }
-    }
-
-    /// Encodes an `engine.start` request frame into wipeable storage. M1 stub:
-    /// always throws `internalFailure`.
-    public static func encodeEngineStartRequest(
-        requestID: RequestID,
-        protocolVersion: UInt16,
-        request: borrowing EngineStartRequest
-    ) throws -> SecretBytes {
-        throw CodecSemanticError(.internalFailure)
-    }
-
-    /// Encodes an `engine.status` request frame into wipeable storage. M1
-    /// stub: always throws `internalFailure`.
-    public static func encodeEngineStatusRequest(
-        requestID: RequestID,
-        protocolVersion: UInt16,
-        request: borrowing EngineStatusRequest
-    ) throws -> SecretBytes {
-        throw CodecSemanticError(.internalFailure)
-    }
-
-    /// Encodes an `engine.stop` request frame into wipeable storage. M1 stub:
-    /// always throws `internalFailure`.
-    public static func encodeEngineStopRequest(
-        requestID: RequestID,
-        protocolVersion: UInt16,
-        request: borrowing EngineStopRequest
-    ) throws -> SecretBytes {
-        throw CodecSemanticError(.internalFailure)
     }
 }

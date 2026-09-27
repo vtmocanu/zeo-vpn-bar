@@ -41,6 +41,11 @@ enum CodecScalars {
         return LeaseID(rawValue: raw)
     }
 
+    static func attemptID(from value: JSONValue) -> AttemptID? {
+        guard let raw = string(from: value) else { return nil }
+        return AttemptID(rawValue: raw)
+    }
+
     /// The canonical decimal token for an unsigned integer, for emission.
     static func numberToken(_ value: some FixedWidthInteger & UnsignedInteger) -> JSONValue {
         .number(String(value))

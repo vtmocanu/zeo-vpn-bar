@@ -20,12 +20,21 @@
 #    - a container is any other type with a stored property or enum payload
 #      that names a root among ANY of its type identifiers (so a generic
 #      `Holder<SecretBytes>` or a typealias of a root counts);
-#    - Rule A: every container is listed in secret_containers and every listed
-#      container is still one;
+#    - Rule A: every container is listed in secret_containers, and every
+#      listed container still stores a root or, transitively, another listed
+#      container (so a type that holds secrets only through a listed container
+#      can be listed and checked);
 #    - Rule B: every stored property and enum payload of a root or listed
-#      container names only permitted types;
-#    - owners (types that store a container but no root) are neither listed
-#      nor checked, so the rule terminates.
+#      container names only permitted types, and none is an array of bytes
+#      (`[UInt8]`, `[Int8]`, `[CChar]`, or their Optional elements such as
+#      `[UInt8?]`, in the sugar, Array, ContiguousArray or ArraySlice
+#      spelling or through a typealias), although a scalar `UInt8` is
+#      permitted. This is a text scan of declarations, so its scope is byte
+#      arrays in those natural spellings; other integer containers
+#      (`[Int: UInt8]`, byte tuples, `[UInt32]`) are out of its scope and
+#      left to review and to the move-only types themselves;
+#    - owners (types that store a container but no root) need not be listed;
+#      an unlisted owner is not checked, so the rule terminates.
 #    Every instance property counts as stored except the computed members
 #    listed below, each with a reason; a listed member that no longer exists
 #    fails the check.
@@ -82,8 +91,8 @@ secret_types=(
     EngineRunnerProtocol:TunnelRunnerCommand
 )
 
-# Copyable types that store a root: they get the stored-field check but no
-# must-not-compile fixtures.
+# Types, Copyable or move-only, that store a root or a listed container: they
+# get the stored-field check but no must-not-compile fixtures.
 secret_containers=(
     CredentialStore:StagedCandidate
     VPNRuntime:SecretCell
@@ -95,6 +104,21 @@ secret_containers=(
     # is listed to have its own fields checked instead of being trusted as an
     # opaque leaf.
     VPNRuntime:AttemptSecrets
+    # Internal, move-only: one request decode's secret paths, local to
+    # decodeRequest (PRD #3 M4).
+    PrivilegedIPCCodec:RequestSecrets
+    # Internal-to-package, move-only: decodes one SecretChunks array into a
+    # fixed-capacity builder (PRD #3 M4).
+    PrivilegedIPCCodec:SecretChunkAccumulator
+    # Internal, move-only: every answers[*].text of one runner frame in one
+    # shared builder (PRD #3 M4).
+    EngineRunnerProtocol:RunnerAnswerTexts
+    # Internal, move-only, listed through the transitive rule: they hold the
+    # runner secrets only through the listed SecretChunkAccumulator and
+    # RunnerAnswerTexts, and are checked so no String or byte-array field
+    # joins them (PRD #3 M4, auditor N2).
+    EngineRunnerProtocol:RunnerChunkSlot
+    EngineRunnerProtocol:RunnerSecrets
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -123,6 +147,12 @@ permitted_types=(
     NSLock
     # The service existential in EngineLeaseHandle.
     HelperEngineService
+    # Payload-free enums recording how a secret path appeared or why its
+    # encoding was refused; neither carries secret bytes (PRD #3 M4).
+    SecretPresence SecretEncodingError
+    # Chunk-layout counters and one answer's offsets and presence; no secret
+    # bytes (PRD #3 M4).
+    SecretChunkLayout RunnerAnswerText
 )
 
 # Members exempt from the permitted-type check, each with its reason.
@@ -150,6 +180,7 @@ computed_members=(
     AttemptSecrets.slots               # keys of `cells`
     EngineLeaseHandle.isRevoked        # reads `capability` under the lock
     ChallengeResponse.answeredFields   # keys of `texts` and `selections`
+    SecretChunkAccumulator.failure     # reads `layout.failure`
 )
 
 # Every production module, so a conformance added anywhere is seen. Must equal
@@ -370,8 +401,9 @@ done
 # Stored-field rule (header item 4).
 #
 # members.jq turns symbol graphs into one record per instance property and enum
-# case: its owner's full path, the member name, and the full names of every
-# type identifier in its declaration, with typealiases expanded.
+# case: its owner's full path, the member name, the full names of every type
+# identifier in its declaration, with typealiases expanded, and whether the
+# declaration (or a typealias it names, to any depth) spells an array of bytes.
 cat >"$temp_dir/members.jq" <<'JQ'
 [.[].symbols[]] as $syms
 | ($syms | map({key: .identifier.precise, value: (.pathComponents | join("."))}) | from_entries) as $names
@@ -383,10 +415,20 @@ cat >"$temp_dir/members.jq" <<'JQ'
 # compile). A chain still unexpanded after the last pass fails the gate.
 | def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique)
   | if any(.[]; $aliases[.] != null) then error("typealias chain deeper than 32 levels") else . end;
-  [$syms[]
+  def spelled: [.declarationFragments[].spelling] | join("");
+  def bytearray: test("(\\[|Array<|ArraySlice<)\\s*(Swift\\.)?(Optional<\\s*(Swift\\.)?)?(UInt8|Int8|CChar)\\s*\\??\\s*>?\\s*(\\]|>)");
+  ($syms | map(select(.kind.identifier == "swift.typealias")
+                | {key: (.pathComponents | join(".")), value: {direct: (spelled | bytearray), ids: ids}})
+   | from_entries) as $aliasinfo
+# Aliases that spell a byte array, directly or through another such alias.
+| (reduce range(0; 32) as $_ ($aliasinfo | to_entries | map(select(.value.direct) | .key);
+     . as $known | ($known + ($aliasinfo | to_entries
+       | map(select(any(.value.ids[]; . as $i | $known | index($i))) | .key))) | unique)) as $bytealiases
+| [$syms[]
    | select(.kind.identifier == "swift.property" or .kind.identifier == "swift.enum.case")
    | {owner: (.pathComponents[:-1] | join(".")),
       member: (.pathComponents[-1] | split("(")[0]),
+      bytes: ((spelled | bytearray) or any(ids[]; . as $i | $bytealiases | index($i))),
       ids: (ids | expand)}]
 | unique
 JQ
@@ -401,17 +443,22 @@ def has($x): any(.[]; . == $x);
    | map(select(.ids as $i | any($roots[]; . as $r | $i | has($r))) | .owner)
    | unique
    | map(select(. as $o | $roots | has($o) | not))) as $found
+# Listed containers that store a root, then, to a fixed point, those that
+# store another valid listed container.
+| def storesAny($types): . as $owner | $stored | any(.[]; .owner == $owner and any(.ids[]; . as $i | $types | has($i)));
+  ($containers | map(select(storesAny($roots)))) as $direct
+| (reduce range(0; 32) as $_ ($direct; . as $valid | ($valid + ($containers | map(select(storesAny($valid))))) | unique))
+  as $valid
 | ($roots + $containers + $permitted) as $allowed
 | ($found[] | select(. as $f | $containers | has($f) | not) | "unlisted container: \(.)"),
-  ($containers[] | select(. as $c | ($marked | has($c) | not) and ($found | has($c) | not))
+  ($containers[] | select(. as $c | ($marked | has($c) | not) and ($valid | has($c) | not))
    | "listed container stores no root: \(.)"),
   ($stored[]
    | select(.owner as $o | ($roots | has($o)) or ($containers | has($o)))
    | select((.owner + "." + .member) as $m | $exceptions | has($m) | not)
    | . as $s
-   | .ids[]
-   | select(. as $i | $allowed | has($i) | not)
-   | "\($s.owner).\($s.member) stores \(.)")
+   | (.ids[] | select(. as $i | $allowed | has($i) | not) | "\($s.owner).\($s.member) stores \(.)"),
+     (select($s.bytes) | "\($s.owner).\($s.member) stores a byte array"))
 JQ
 
 json_list() {
@@ -555,6 +602,30 @@ final class ProbeOwner {
     var name: String = ""
     var task: Task<Void, Never>? = nil
 }
+
+// A listed container with byte arrays in each spelling, which must each be
+// reported, and a scalar UInt8, which must not.
+public typealias ProbeBytes = [UInt8]
+public typealias ProbeBytesAgain = ProbeBytes
+
+final class ProbeByteArrays {
+    var secret: SecretBytes? = nil
+    var sugared: [UInt8] = []
+    var generic: Array<UInt8> = []
+    var signed: [Int8]? = nil
+    var chars: ContiguousArray<CChar> = []
+    var aliased: ProbeBytesAgain = []
+    var optionalElements: [UInt8?] = []
+    var optionalGeneric: Array<Optional<UInt8>>? = nil
+    var scalar: UInt8 = 0
+}
+
+// A listed owner: listed through the transitive rule, so its String field
+// must be reported, and it must not be reported as storing no root.
+final class ProbeListedOwner {
+    var box: ProbeListedContainer = ProbeListedContainer()
+    var name: String = ""
+}
 SWIFT
 xcrun swiftc -emit-module -parse-as-library -module-name ZeoProbeSecrets -target "$target" -I "$modules" \
     -emit-module-path "$probe/modules/ZeoProbeSecrets.swiftmodule" "$probe/Probe.swift" >"$probe/build.log" 2>&1 \
@@ -565,8 +636,16 @@ xcrun swift-symbolgraph-extract \
     || fail 'stored-field control: symbol graph extraction failed for the probe module'
 probe_violations="$(stored_field_violations "$probe/graphs" \
     "$(json_list "${base_roots[@]}" ProbeCharsRoot ProbeEnumRoot)" \
-    "$(json_list ProbeListedContainer)" '[]')"
+    "$(json_list ProbeListedContainer ProbeListedOwner ProbeByteArrays)" '[]')"
 for expected in \
+    'ProbeByteArrays.sugared stores a byte array' \
+    'ProbeByteArrays.generic stores a byte array' \
+    'ProbeByteArrays.signed stores a byte array' \
+    'ProbeByteArrays.aliased stores a byte array' \
+    'ProbeByteArrays.chars stores a byte array' \
+    'ProbeByteArrays.optionalElements stores a byte array' \
+    'ProbeByteArrays.optionalGeneric stores a byte array' \
+    'ProbeListedOwner.name stores String' \
     'ProbeCharsRoot.raw stores CChar' \
     'ProbeEnumRoot.text stores String' \
     'unlisted container: ProbeBoxClass' \
@@ -580,7 +659,11 @@ for expected in \
     grep -Fx -- "$expected" <<<"$probe_violations" >/dev/null \
         || fail "stored-field control: missed \"$expected\" (got: $(tr '\n' ';' <<<"$probe_violations"))"
 done
-! grep -F 'ProbeOwner' <<<"$probe_violations" >/dev/null \
+! grep -F 'ProbeByteArrays.scalar' <<<"$probe_violations" >/dev/null \
+    || fail 'stored-field control: a scalar UInt8 was reported as a byte array'
+! grep -Fx 'listed container stores no root: ProbeListedOwner' <<<"$probe_violations" >/dev/null \
+    || fail 'stored-field control: the transitive rule rejected a listed owner'
+! grep -E '(^|[^A-Za-z])ProbeOwner' <<<"$probe_violations" >/dev/null \
     || fail "stored-field control: an owner was required in a list: $(grep -F ProbeOwner <<<"$probe_violations")"
 # The alias expansion fails, rather than stopping quietly, on a chain deeper
 # than its depth limit.
