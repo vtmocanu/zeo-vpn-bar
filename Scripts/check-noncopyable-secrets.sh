@@ -26,8 +26,13 @@
 #      can be listed and checked);
 #    - Rule B: every stored property and enum payload of a root or listed
 #      container names only permitted types, and none is an array of bytes
-#      (`[UInt8]`, `[Int8]`, `[CChar]`, in any Array spelling or through a
-#      typealias), although a scalar `UInt8` is permitted;
+#      (`[UInt8]`, `[Int8]`, `[CChar]`, or their Optional elements such as
+#      `[UInt8?]`, in the sugar, Array, ContiguousArray or ArraySlice
+#      spelling or through a typealias), although a scalar `UInt8` is
+#      permitted. This is a text scan of declarations, so its scope is byte
+#      arrays in those natural spellings; other integer containers
+#      (`[Int: UInt8]`, byte tuples, `[UInt32]`) are out of its scope and
+#      left to review and to the move-only types themselves;
 #    - owners (types that store a container but no root) need not be listed;
 #      an unlisted owner is not checked, so the rule terminates.
 #    Every instance property counts as stored except the computed members
@@ -411,7 +416,7 @@ cat >"$temp_dir/members.jq" <<'JQ'
 | def expand: reduce range(0; 32) as $_ (.; map(. as $i | ($aliases[$i] // [$i])) | flatten | unique)
   | if any(.[]; $aliases[.] != null) then error("typealias chain deeper than 32 levels") else . end;
   def spelled: [.declarationFragments[].spelling] | join("");
-  def bytearray: test("(\\[|Array<|ArraySlice<)\\s*(Swift\\.)?(UInt8|Int8|CChar)\\s*(\\]|>)");
+  def bytearray: test("(\\[|Array<|ArraySlice<)\\s*(Swift\\.)?(Optional<\\s*(Swift\\.)?)?(UInt8|Int8|CChar)\\s*\\??\\s*>?\\s*(\\]|>)");
   ($syms | map(select(.kind.identifier == "swift.typealias")
                 | {key: (.pathComponents | join(".")), value: {direct: (spelled | bytearray), ids: ids}})
    | from_entries) as $aliasinfo
@@ -610,6 +615,8 @@ final class ProbeByteArrays {
     var signed: [Int8]? = nil
     var chars: ContiguousArray<CChar> = []
     var aliased: ProbeBytesAgain = []
+    var optionalElements: [UInt8?] = []
+    var optionalGeneric: Array<Optional<UInt8>>? = nil
     var scalar: UInt8 = 0
 }
 
@@ -636,6 +643,8 @@ for expected in \
     'ProbeByteArrays.signed stores a byte array' \
     'ProbeByteArrays.aliased stores a byte array' \
     'ProbeByteArrays.chars stores a byte array' \
+    'ProbeByteArrays.optionalElements stores a byte array' \
+    'ProbeByteArrays.optionalGeneric stores a byte array' \
     'ProbeListedOwner.name stores String' \
     'ProbeCharsRoot.raw stores CChar' \
     'ProbeEnumRoot.text stores String' \
