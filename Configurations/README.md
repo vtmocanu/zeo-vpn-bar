@@ -13,6 +13,9 @@ When an Apple Development fixture identity is available:
 ```bash
 cp Configurations/LocalSigning.xcconfig.example Configurations/LocalSigning.xcconfig
 Scripts/verify-integration-build-settings.sh
+devbox install
+export PATH="$PWD/.devbox/nix/profile/default/bin:$PATH"
+task deps:openconnect
 xcodebuild \
   -project ZeoVPNBar.xcodeproj \
   -scheme ZeoVPNBar-SignedIntegration \
@@ -24,4 +27,4 @@ Scripts/verify-signed-artifacts.sh DerivedData/Build/Products/Integration/ZeoVPN
 open DerivedData/Build/Products/Integration/ZeoVPNBar.app
 ```
 
-Replace the example Team ID locally and do not commit the override. These commands validate the signed fixture only. They do not authorize or prove daemon registration.
+`task deps:openconnect` builds or reuses the OpenConnect stack the runner links; an uncached build needs `pkg-config` from devbox and, on Apple Silicon, Rosetta 2. Replace the example Team ID locally and do not commit the override. These commands validate the signed fixture only. They do not authorize or prove daemon registration.
