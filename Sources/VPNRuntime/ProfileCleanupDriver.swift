@@ -73,8 +73,9 @@ struct ProfileCleanupDriver: Sendable {
                     failures.append(.helper(code))
                 }
             case .removeClientIdentity:
-                // Stub until the client identity store lands: nothing is
-                // removed, and the step stays owed as a retryable failure.
+                // Stub until M7's cleanup executor removes client identities
+                // through the client identity store: nothing is removed, and
+                // the step stays owed as a retryable failure.
                 status = .failed(retryable: true, code: Int(ENOTSUP))
                 failures.append(.clientIdentity(errno: ENOTSUP))
             }
