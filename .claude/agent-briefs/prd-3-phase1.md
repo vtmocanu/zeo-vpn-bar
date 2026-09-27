@@ -331,3 +331,16 @@ auditor-m5: M1-M3, L1, L2 closed, each re-demonstrated. **M5 worklist, continued
 
 - **M6 worklist, continued** (tester-m6 at `0ec424d`, nothing Blocking): 14. adopt the proposed delta tests (path in the lead's dispatch; they kill B15-B23, A2, A3: trailing bytes, high tag, primitive indefinite, length-byte count, length within parent, safe-contents and segment depth, the element-depth guard whose removal crashes the process with SIGBUS on a nested 30 KB file, and the post-validation re-check). G3 (a decoy comment defeats the memory-only source guard) is accepted as the floor of a presence check.
 - **M4 gate at `0a200b9` (lead read the member logs):** `check:public-content` EXIT=201 — M4 tests use private-network literals (`10.x` addresses and routes in `EnginePayloadCodecTests.swift` ~:391-395, `fe80::1%en0` in `RequestDecodeTests.swift:227`). The M4 worklist gets: use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32; a link-local zone case may use `fe80::1%lo0` only if the scanner allows it, otherwise express it without a private-looking literal).
+
+### A16 — 2026-09-27 14:50 EEST: M4 review round (`0a200b9`)
+
+reviewer-m4 and auditor-m4 at `0a200b9`: no behavioural Blocking. Details in `prd-3-phase1-reviews.md`. **M4 worklist, continued** (new commits; cite the item):
+14. **Public-content red (lead, measured):** replace private-network literals in tests with documentation ranges (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32); `task check:public-content` must pass.
+15. **SIGPIPE (auditor N1 = reviewer N2, Medium):** `RunnerFrameIO` sets SO_NOSIGPIPE on the descriptor itself before writing (checking setsockopt's result, refusing to write if it fails), so every caller is covered; test with a closed peer and no option preset.
+16. **Partial writes (reviewer B1/N1):** add the signal-interrupted partial-write test (reviewer's recipe), in one `.serialized` suite with `aSignalDuringReadIsRetried`, stopping signals once the writer exits; the file header's claim then holds.
+17. **Doc (reviewer B2):** `RequestSecrets` (and the runner slots) say a refused chunk poisons the accumulator and is wiped when the sink drops, not "at once". Reviewer N7: `readFrame` doc names the scratch buffer.
+18. **Unnegotiated session (reviewer N3):** version 0 maps to `notNegotiated`, not `unknownOperation`.
+19. **Grammar (reviewer N4, auditor B1):** one duplicate-key rule — compare keys by bytes after unescaping everywhere (plain objects and skipped values); pin the leading-U+FEFF behaviour of the new parser with a test.
+20. **Gate (auditor N2, authorized edit):** extend `Scripts/check-noncopyable-secrets.sh` Rule A transitively so a type storing a listed container can itself be listed and checked; list `RunnerChunkSlot` and `RunnerSecrets`; add a planted control (a `String` field in a listed owner must fail). Fix the `secret_containers` heading (entries are no longer all Copyable).
+21. **Dead path (reviewer N6):** `decodeRequestFrame` stays `package` (A1), but add a source-scan assertion that nothing under `Sources/` or `App/` calls it.
+**Carried:** auditor B2 (wiping XPC's delivered `Data` in the helper) to M5 as a note, no action required in Phase 1.
