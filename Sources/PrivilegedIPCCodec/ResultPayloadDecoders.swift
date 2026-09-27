@@ -118,6 +118,21 @@ public enum ResultPayloadDecoders {
         return CancelUnregisterResult(outcome: outcome)
     }
 
+    /// Stub, failing closed: always throws `internalFailure`.
+    public static func decodeEngineStart(_ value: JSONValue) throws -> EngineStartResult {
+        throw CodecSemanticError(.internalFailure)
+    }
+
+    /// Stub, failing closed: always throws `internalFailure`.
+    public static func decodeEngineStatus(_ value: JSONValue) throws -> EngineStatusResult {
+        throw CodecSemanticError(.internalFailure)
+    }
+
+    /// Stub, failing closed: always throws `internalFailure`.
+    public static func decodeEngineStop(_ value: JSONValue) throws -> EngineStopResult {
+        throw CodecSemanticError(.internalFailure)
+    }
+
     // MARK: Helpers
 
     private static func removalOutcome(_ value: JSONValue) throws -> LeaseRemovalOutcome {

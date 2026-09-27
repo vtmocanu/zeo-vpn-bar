@@ -60,6 +60,9 @@ public enum RunnerIdentityRegistry {
     private final class Storage: @unchecked Sendable {
         let lock = NSLock()
         var identity: RunnerCodeIdentity?
+        /// Written on every install and never read: the store keeps the ad
+        /// hoc build marker linked wherever `install` is.
+        var adHocBuildMarker: StaticString?
     }
 
     private static let storage = Storage()
@@ -69,6 +72,7 @@ public enum RunnerIdentityRegistry {
     public static func install(_ identity: RunnerCodeIdentity) {
         storage.lock.lock()
         defer { storage.lock.unlock() }
+        storage.adHocBuildMarker = RunnerVerifier.adHocBuildMarker
         if let existing = storage.identity {
             precondition(existing == identity, "runner identity already installed with a different value")
             return

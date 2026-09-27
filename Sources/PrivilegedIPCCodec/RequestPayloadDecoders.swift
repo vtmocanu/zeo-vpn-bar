@@ -87,6 +87,16 @@ public enum RequestPayloadDecoders {
         return CancelUnregisterRequest(operationID: try requireOperationID(payload))
     }
 
+    /// Stub, failing closed: always throws `internalFailure`.
+    public static func decodeEngineStatus(_ payload: JSONValue) throws -> EngineStatusRequest {
+        throw CodecSemanticError(.internalFailure)
+    }
+
+    /// Stub, failing closed: always throws `internalFailure`.
+    public static func decodeEngineStop(_ payload: JSONValue) throws -> EngineStopRequest {
+        throw CodecSemanticError(.internalFailure)
+    }
+
     // MARK: Field helpers
 
     private static func requireProfileID(_ payload: JSONValue) throws -> ProfileID {

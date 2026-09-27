@@ -24,8 +24,13 @@ public enum RunnerVerificationFailure: Error, Equatable, Sendable {
 public struct RunnerVerifier: Sendable {
     #if ZEOVPN_ADHOC_RUNNER
     public static let path = RunnerVerificationPath.adHoc
+    /// Frozen marker whose bytes identify an executable built with the ad hoc
+    /// path. `RunnerIdentityRegistry.install` stores it, so it stays in every
+    /// executable that calls `install`.
+    static let adHocBuildMarker: StaticString? = "ZEOVPN-ADHOC-RUNNER-VERIFIER-v1"
     #else
     public static let path = RunnerVerificationPath.signed
+    static let adHocBuildMarker: StaticString? = nil
     #endif
 
     private let identity: RunnerCodeIdentity
