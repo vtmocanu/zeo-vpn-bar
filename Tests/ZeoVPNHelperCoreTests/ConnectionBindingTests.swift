@@ -185,5 +185,13 @@ struct InvalidatedConnectionStartTests {
             return
         }
         #expect(payload.code == .internalFailure)
+
+        // The live connection's engine was registered to that connection:
+        // invalidating it stops the engine.
+        live.connectionInvalidated()
+        #expect(await eventually {
+            engineStatus(coordinator.engineSupervisor, leaseA, profileA, attempt(1))?.engineState == .exited
+        })
+        #expect(engineStatus(coordinator.engineSupervisor, leaseA, profileA, attempt(1))?.exitReason == .helperStopped)
     }
 }

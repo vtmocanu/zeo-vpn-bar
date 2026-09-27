@@ -100,24 +100,27 @@ struct LaunchShimTests {
 
     /// Targets at the two lowest free numbers: each source must be copied
     /// above the highest target, or a copy lands on a target and is closed.
-    @Test
-    func targetsAtTheLowestFreeNumbersArePlaced() throws {
-        let source = try pipeDescriptors()
-        let other = try pipeDescriptors()
-        defer { [source.read, source.write, other.read, other.write].forEach { close($0) } }
-        // Another test may open or close a descriptor in between, so the two
-        // numbers are the lowest free ones only most of the time; any two
-        // distinct free numbers keep the test valid for correct code.
-        let taken = [dup(source.read), dup(source.read)]
-        try #require(taken.allSatisfy { $0 > 2 })
-        taken.forEach { close($0) }
-        let moves = [
-            zeovpn_descriptor_move(source: source.read, target: taken.min()!),
-            zeovpn_descriptor_move(source: other.read, target: taken.max()!),
-        ]
-        let child = moves.withUnsafeBufferPointer { zeovpn_probe_child_setup($0.baseAddress, Int32($0.count)) }
-        try #require(child > 0)
-        #expect(exitStatus(child) == 0)
+    /// Run in its own process, where no other test can take the free
+    /// numbers between choosing them and the probe's fork.
+    @Test(.disabled(if: threadSanitizerIsActive, "exit-test children abort under ThreadSanitizer"))
+    func targetsAtTheLowestFreeNumbersArePlaced() async {
+        await #expect(processExitsWith: .success) {
+            var source: [Int32] = [0, 0]
+            var other: [Int32] = [0, 0]
+            guard pipe(&source) == 0, pipe(&other) == 0 else { exit(2) }
+            let taken = [dup(source[0]), dup(source[0])]
+            guard taken.allSatisfy({ $0 > 2 }), taken[1] > taken[0] else { exit(3) }
+            taken.forEach { close($0) }
+            let moves = [
+                zeovpn_descriptor_move(source: source[0], target: taken[0]),
+                zeovpn_descriptor_move(source: other[0], target: taken[1]),
+            ]
+            let child = moves.withUnsafeBufferPointer { zeovpn_probe_child_setup($0.baseAddress, Int32($0.count)) }
+            guard child > 0 else { exit(4) }
+            var status: Int32 = 0
+            guard waitpid(child, &status, 0) == child else { exit(5) }
+            exit(status == 0 ? 0 : 6)
+        }
     }
 
     /// The launch's own move table: socket to 3, tunnel to 4, identity to 5,
