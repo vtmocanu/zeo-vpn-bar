@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `5c5b005` (M1 complete; code at `da8a25e`; `origin/main` @ `c1b1d4d`). Branch unpushed.
 - **Integration branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Only the lead writes there during the design wave. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. The M1 brief `.claude/agent-briefs/prd-3-m1.md` (amendment A1, as revised by A2-A7) is the frozen contract spec every unit codes against. This brief is the Phase 1 run's spec layer: scope, seams, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** design frozen (A1). S landed at `49cff79`; the four units run in their worktrees, cut at `49cff79`. The brief lives on the integration branch only: unit coders read it at `../zeo-vpn-bar-prd-3/.claude/agent-briefs/prd-3-phase1.md`, never from their own checkout (which carries the `49cff79` copy).
+- **Status:** PHASE 1 COMPLETE on the integration branch at `fdb028b` (M2, M4, M5, M6, the seam and the integrated fixes merged; not pushed, not on `main`). Next: user decisions on merging to `main` and pushing; then M3.
 
 ## Roster
 
@@ -24,7 +24,7 @@
 - **M2 MERGED** at `0cdb6a7` (branch tip `115462e` verified as ancestor; full `task gate` EXIT=0 at `115462e`, lead read the log); coder-m2 retired
 - **M4 MERGED** at `919923a` (branch tip `3b4a98b` verified as ancestor; gate members at `4e94861` all EXIT=0 except test and test:tsan, whose only failures are the two routing tests M5 flips, full-suite TSan clean, lead read the logs; `3b4a98b` script-only, move-only EXIT=0); coder-m4, reviewer-m4, auditor-m4 retired. The integration branch carries the two expected routing reds until M5 merges.
 - **M5 MERGED** at `4ba910f` (branch tip `e83e9ab` verified as ancestor; full `task gate` EXIT=0 at `c017884`, 974 tests, TSan clean, lead read the log; `7957729` and `e83e9ab` add the checked channel setup and tests, `task test` EXIT=0 with 977 tests); coder-m5 retired. All four units are in.
-- integrated pass: pending — reviewer-int + auditor-int over `5c5b005..4ba910f`, and one full `task gate` on the integration tip after `swift package clean` (lead-run)
+- integrated pass: DONE — full `task gate` EXIT=0 on the merged branch at `db21667` (977 tests, TSan clean, lead-run) and `check:private-content` EXIT=0; reviewer-int nothing Blocking; auditor-int B1 (staged-runner swap) and B2 (runner-supplied gateway) Medium, fixed in the A25 round by coder-int, re-audited CLOSED; **fix round MERGED** at `fdb028b` (tip `716be9b`, full `task gate` EXIT=0, 990 tests, TSan clean; no code difference between `716be9b` and the merge). reviewer-int, auditor-int, coder-int retired.
 - auditor-m6: reported at `07ae60c` — HIGH unbounded PKCS#12 iteration work (98 s measured; user ruling in A5); rest held
 - reviewer-m6: reported at `07ae60c` — nothing Blocking; N1 (M7/M8: saveDraft edit drops the extension) , N2 untested replacement-path uniqueness, N3 symlinked `identities/` followed by read/remove, N4-N6 docs
 - reviewer-m2, auditor-m2, tester-m2: dispatched at `1b8a446` (M2 complete as reported; range `49cff79..1b8a446`); coder-m2 holds the gate token
