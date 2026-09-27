@@ -312,3 +312,11 @@ Non-blocking:
 - N5: the move-only gate does not check `RunnerEnvelope` or `SupervisedEngine` (owners of listed containers, by design).
 - Below the bar: the helper may be able to wipe XPC's delivered `Data`; M6 accepts a 0-byte passphrase that could never connect; degraded journal leaves a stale encrypted client.p12 in its 0700 lease directory until removal; ~9.2 KB tunnelStart vs 8 KB socket buffer blocks the engine thread until the stop-timeout kill (bounded).
 - Probe file kept in the lead's scratchpad: `auditor-int-AuditIntProbeTests.swift`.
+
+## auditor-int — re-check at `716be9b`: B1 and B2 CLOSED
+
+- B1 (measured, real stager, real ad hoc binaries, real verifier; only E2's refusal timed): E3's generation survives E2's late refusal, E4 is handed E3's generation, a prune while held keeps it, E3's path runs GENUINE, the impostor generation is removed after release. New interleavings hold (prune between hand-out and verify and before exec; late refusal of the current generation while held). 29 tests EXIT 0. Mechanisms read: holders counted under the stager lock; retire only the verified name; RENAME_EXCL; park on failed clearEngine; prune only at clean start or after the last journaled record, never degraded.
+- Widened `signalJournaledProcess` path match: no new risk (PID, start time and UID still required; only `<name>.<16 hex>`; a pre-upgrade fixed-name runner is reported, not signalled, and the UID sweep kills it).
+- B2 closed (read + the coder's tests).
+- Ruling: accept the one-directional gateway residual (DoS to the later engine only; optional fix: check the pinned gateway against reservations and applied addresses before `tunnelStart`, ending `gatewayRouteUnusable`).
+- Scans at `716be9b`: scan:secrets EXIT 0 (407 commits); check:private-content EXIT 0 (409 commits, 45 controls); private/prior-art grep 0.

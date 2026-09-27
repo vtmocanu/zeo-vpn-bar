@@ -338,6 +338,7 @@ Every gateway-derived string shown in the app (form messages, banners, labels, o
 - A stop that arrives between the supervisor's last pre-send check and sending `tunnelStart` still lets the start go out; the stop follows at once. The secrets reach only the verified runner that attempt launched, which is then stopped and swept.
 - The ad hoc marker is retained by a store in `RunnerIdentityRegistry.install`, which no gate checks under optimisation with dead stripping; Development builds retain it regardless.
 - The generated identity file's `#error` sees the executables' compilation conditions, not `RunnerTrust`'s package-debug define, so only the signed lane's marker-absence check would catch a future mapping of a signed configuration to the package debug build.
+- The gateway exclusion is one-directional: an engine whose pinned gateway equals an address another engine has already applied is not refused at start. Its connection to that gateway then ends locally and its full-pin TLS check refuses whatever answers, so it fails without leaking anything (denial of service to that engine only). A pre-launch check of the pinned gateway against applied addresses would close it.
 - Downgrading to a helper that only understands journal schema v1 puts that helper in degraded mode; downgrade is unsupported and release notes say so.
 
 ## External facts resolved
