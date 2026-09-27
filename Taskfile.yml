@@ -74,6 +74,12 @@ tasks:
     cmds:
       - swift build
 
+  toolchain:version:
+    desc: Print the Swift and Xcode versions in use (CI records them in every macOS job)
+    cmds:
+      - swift --version
+      - xcodebuild -version
+
   build:release:
     desc: Build the Swift package modules in the release configuration
     cmds:

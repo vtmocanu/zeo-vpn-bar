@@ -35,6 +35,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Build modules
         run: task build
       - name: Run unit tests
@@ -60,6 +62,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Build modules in the release configuration
         run: task build:release
 
@@ -78,6 +82,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Check move-only secret wrappers
         run: task check:move-only-secrets
 
@@ -98,6 +104,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Check the internal unregister and live seam are unreachable from another module
         run: task check:forged-removal
 
@@ -116,6 +124,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
 
@@ -134,6 +144,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
       # A red run without one is the known 5-second wait-budget flake under host load.
       - name: Run unit tests under Thread Sanitizer
@@ -205,6 +217,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Record the toolchain
+        run: task toolchain:version
       - name: Verify Integration build settings
         run: task check:integration-settings
       - name: Test signed verifier entitlement controls
