@@ -126,22 +126,22 @@ public enum PayloadEncoders {
         .object(["outcome": .string(result.outcome.rawValue)])
     }
 
-    /// Stub, failing closed: always `.null`, which a client rejects as a
-    /// malformed success response.
     public static func engineStartResultPayload(_ result: EngineStartResult) -> JSONValue {
-        .null
+        .object(["engineState": .string(result.engineState.rawValue)])
     }
 
-    /// Stub, failing closed: always `.null`, which a client rejects as a
-    /// malformed success response.
     public static func engineStatusResultPayload(_ result: EngineStatusResult) -> JSONValue {
-        .null
+        .object([
+            "diagnostics": .array(result.diagnostics.map { .string($0.rawValue) }),
+            "engineState": .string(result.engineState.rawValue),
+            "exitReason": result.exitReason.map { .string($0.rawValue) } ?? .null,
+            "interfaceName": result.interfaceName.map { .string($0.rawValue) } ?? .null,
+            "metadata": result.metadata.map(EngineMetadataCodec.payload) ?? .null,
+        ])
     }
 
-    /// Stub, failing closed: always `.null`, which a client rejects as a
-    /// malformed success response.
     public static func engineStopResultPayload(_ result: EngineStopResult) -> JSONValue {
-        .null
+        .object(["engineState": .string(result.engineState.rawValue)])
     }
 
     // MARK: Helpers

@@ -118,22 +118,76 @@ public enum ResultPayloadDecoders {
         return CancelUnregisterResult(outcome: outcome)
     }
 
-    /// Stub, failing closed: always throws `internalFailure`.
     public static func decodeEngineStart(_ value: JSONValue) throws -> EngineStartResult {
-        throw CodecSemanticError(.internalFailure)
+        try requireExactKeys(value, .engineStart)
+        do {
+            return try EngineStartResult(engineState: try engineState(value))
+        } catch {
+            throw ResponseDecodeError.malformed
+        }
     }
 
-    /// Stub, failing closed: always throws `internalFailure`.
     public static func decodeEngineStatus(_ value: JSONValue) throws -> EngineStatusResult {
-        throw CodecSemanticError(.internalFailure)
+        try requireExactKeys(value, .engineStatus)
+        let state = try engineState(value)
+        guard let interfaceValue = value.member("interfaceName"),
+              let interfaceName = nullable(interfaceValue, { CodecScalars.string(from: $0).flatMap(TunnelInterfaceName.init(rawValue:)) }),
+              let reasonValue = value.member("exitReason"),
+              let exitReason = nullable(reasonValue, { CodecScalars.string(from: $0).flatMap(EngineExitReason.init(rawValue:)) }),
+              let metadataValue = value.member("metadata"),
+              let metadata = nullable(metadataValue, EngineMetadataCodec.decode),
+              case .array(let rawDiagnostics)? = value.member("diagnostics"),
+              rawDiagnostics.count <= EngineWireLimits.diagnosticsMaximumLines
+        else {
+            throw ResponseDecodeError.malformed
+        }
+        var diagnostics: [EngineDiagnosticLine] = []
+        diagnostics.reserveCapacity(rawDiagnostics.count)
+        for raw in rawDiagnostics {
+            guard let line = CodecScalars.string(from: raw).flatMap(EngineDiagnosticLine.init(rawValue:)) else {
+                throw ResponseDecodeError.malformed
+            }
+            diagnostics.append(line)
+        }
+        do {
+            return try EngineStatusResult(
+                engineState: state,
+                interfaceName: interfaceName,
+                metadata: metadata,
+                exitReason: exitReason,
+                diagnostics: diagnostics
+            )
+        } catch {
+            throw ResponseDecodeError.malformed
+        }
     }
 
-    /// Stub, failing closed: always throws `internalFailure`.
     public static func decodeEngineStop(_ value: JSONValue) throws -> EngineStopResult {
-        throw CodecSemanticError(.internalFailure)
+        try requireExactKeys(value, .engineStop)
+        do {
+            return try EngineStopResult(engineState: try engineState(value))
+        } catch {
+            throw ResponseDecodeError.malformed
+        }
     }
 
     // MARK: Helpers
+
+    private static func engineState(_ value: JSONValue) throws -> EngineState {
+        guard let token = value.member("engineState").flatMap(CodecScalars.string(from:)),
+              let state = EngineState(rawValue: token) else {
+            throw ResponseDecodeError.malformed
+        }
+        return state
+    }
+
+    /// `.some(nil)` for JSON null, `.some(value)` for a valid value, nil when
+    /// invalid.
+    private static func nullable<Element>(_ value: JSONValue, _ element: (JSONValue) -> Element?) -> Element?? {
+        if case .null = value { return .some(nil) }
+        guard let decoded = element(value) else { return nil }
+        return .some(decoded)
+    }
 
     private static func removalOutcome(_ value: JSONValue) throws -> LeaseRemovalOutcome {
         guard let token = value.member("outcome").flatMap(CodecScalars.string(from:)),
