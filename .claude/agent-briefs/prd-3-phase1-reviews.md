@@ -236,3 +236,10 @@ Non-blocking:
 - Old pid-file lock (superseded by `lockf`, A17 item 10): reap-without-re-read and plain rm survived the committed test (killed by a deterministic probe); 6-waiter crowd on a dead owner: builds=1 in 16/20 rounds, a failing duplicate in 3.
 - Cache refusals: zero-byte libraries (each of 6), arm64-only or x86_64-only libraries, garbage library → never reused; `lipo -archs` normalises order (measured). cache_key with a broken xcodebuild → rc=1. `--check-prerequisites`: present → 0; no pkg-config, fake Rosetta failure, no jq, extra argument → rc=1 with the right messages. COPY_PHASE_STRIP enforced for Integration and Release (Development already NO). Generator writes the real hashes; its new re-check is redundant by construction (a guard against future edits).
 - Not reached: a cold build (`-j 4`), CI steps, signed/Integration lanes, docs on a fresh clone.
+
+## auditor-m2 — M2 lock rework at `115462e`: nothing Blocking
+
+- scan:secrets pass (361 commits); private-name grep 1 false positive ("anyway" in a comment).
+- Live-process replays (scratch cache_roots): T1 three waiters, holder's process group SIGKILLed mid-build → exactly one more build, the third reuses it, both survivors exit 0; T1b holder shell only killed → the orphaned build child keeps fd 9, next waiter waits ~5 s then builds once (matches the comment). Two-holder finding closed.
+- Low (measured): a detached child inheriting fd 9 keeps the lock after the build (synthetic `nohup sleep 20 &` → next build waited 20 s). Real commands probed (tar, shasum, dump-package|jq, clang both architectures, lipo, Rosetta, gmp configure + `make -j3`) leave no holder; other components inferred the same. Availability only. Optional hardening: FD_CLOEXEC on fd 9 or let `lockf -k` hold it; never `build_stack 9>&-`.
+- Verified (read): lockf(1) fd form is flock; `-t 0` fallback; append-only open; release by `exec 9>&-`; install fallback keeps an existing stack only if complete; single holder makes the pre-build `rm -rf` safe; a leftover lock directory fails closed.
