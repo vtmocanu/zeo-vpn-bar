@@ -89,8 +89,8 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
         set { lock.withLock { applyFailsValue = newValue } }
     }
 
-    init(unit: Int) {
-        name = TunnelInterfaceName(rawValue: "utun\(unit)")!
+    init(unit: Int, name: String? = nil) {
+        self.name = TunnelInterfaceName(rawValue: name ?? "utun\(unit)")!
     }
 
     var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)? { lock.withLock { appliedValue } }
@@ -123,6 +123,13 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
     private var gateValue: Gate?
     private var attempts: [Int] = []
     private var opened: [FakeInterface] = []
+    private var names: [Int: String] = [:]
+
+    /// The name a unit's interface reports instead of its own.
+    var misnamedUnits: [Int: String] {
+        get { lock.withLock { names } }
+        set { lock.withLock { names = newValue } }
+    }
 
     var busyUnits: Set<Int> {
         get { lock.withLock { busy } }
@@ -142,7 +149,7 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
         return try lock.withLock {
             attempts.append(unit)
             if busy.contains(unit) { throw TunnelInterfaceError.unitBusy }
-            let interface = FakeInterface(unit: unit)
+            let interface = FakeInterface(unit: unit, name: names[unit])
             opened.append(interface)
             return interface
         }
@@ -333,6 +340,27 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     private var launchUIDs: [Int32: UInt32] = [:]
     private var launchFailureValue = false
     private var stubbornValue = false
+    private var listingFailureValue = false
+    private var uninspectableValue = false
+    private var launchGateValue: Gate?
+
+    /// Every process listing throws.
+    var listingFailure: Bool {
+        get { lock.withLock { listingFailureValue } }
+        set { lock.withLock { listingFailureValue = newValue } }
+    }
+
+    /// A launched runner cannot be inspected.
+    var uninspectableLaunches: Bool {
+        get { lock.withLock { uninspectableValue } }
+        set { lock.withLock { uninspectableValue = newValue } }
+    }
+
+    /// Holds a launch after the process exists and before its ID returns.
+    var launchGate: Gate? {
+        get { lock.withLock { launchGateValue } }
+        set { lock.withLock { launchGateValue = newValue } }
+    }
 
     var launchFailure: Bool {
         get { lock.withLock { launchFailureValue } }
@@ -365,15 +393,17 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     func runner(for processID: Int32) -> FakeRunner? { lock.withLock { launchedRunners[processID] } }
 
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
-        try lock.withLock {
+        let (processID, gate) = try lock.withLock {
             if launchFailureValue { throw TunnelInterfaceError.failed(errno: EAGAIN) }
             nextID += 1
             launchedLaunches.append(launch)
             launchUIDs[nextID] = launch.uid
             // The runner is the channel made just before the launch.
             launchedRunners[nextID] = channels.runners.last
-            return nextID
+            return (nextID, launchGateValue)
         }
+        gate?.wait()
+        return processID
     }
 
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
@@ -400,13 +430,16 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     }
 
     func processes(ownedBy uid: UInt32) throws -> [Int32] {
-        lock.withLock { survivorsValue[uid] ?? [] }
+        try lock.withLock {
+            if listingFailureValue { throw TunnelInterfaceError.failed(errno: EIO) }
+            return survivorsValue[uid] ?? []
+        }
     }
 
     func inspect(_ processID: Int32) -> InspectedProcess? {
         lock.withLock {
             if let inspected = inspectedValue[processID] { return inspected }
-            guard let uid = launchUIDs[processID] else { return nil }
+            guard let uid = launchUIDs[processID], !uninspectableValue else { return nil }
             return InspectedProcess(
                 effectiveUID: uid,
                 realUID: uid,

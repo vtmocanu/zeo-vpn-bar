@@ -194,6 +194,8 @@ struct EngineEventStreamTests {
         [TunnelRunnerEvent.reconnecting],
         [.metadata(try! metadata())],
         [.tlsConnected, .tlsConnected],
+        [.tlsConnected, .up(try! metadata()), .up(try! metadata())],
+        [.tlsConnected, .up(try! metadata()), .metadata(try! metadata())],
     ])
     func anOutOfOrderFrameIsEngineCrashed(events: [TunnelRunnerEvent]) async throws {
         let fixture = try EngineFixture()
@@ -291,6 +293,7 @@ struct EngineTeardownTests {
         let second = try fixture.lease(profileB, 2)
         _ = try await fixture.startUp(second, profileB, attempt(2), address: "198.51.100.11")
         #expect(fixture.harness.processes.launches.last?.uid == 34_001)
+        #expect(try journalSnapshot(fixture.sandbox).quarantinedIdentities == [34_000], "a failed sweep keeps the quarantine")
         _ = fixture.stop(second, profileB, attempt(2))
         #expect(await eventually { fixture.state(second, profileB, attempt(2)) == .exited })
 

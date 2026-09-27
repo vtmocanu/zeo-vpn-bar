@@ -146,6 +146,34 @@ struct RunnerStagingTests {
         #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.verifyStagedRunner(at: sandbox.stagedPath) }
     }
 
+    /// Each rule on its own: an ancestor writable by its group or not
+    /// searchable by others, a staging directory with any mode but 0755,
+    /// and a staged file in another group are each refused.
+    @Test
+    func theWalkRefusesEachRuleOnItsOwn() throws {
+        let sandbox = try StagingSandbox()
+        try sandbox.writeSource([1])
+        let stager = sandbox.stager()
+        _ = try stager.stagedRunnerPath()
+        try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true)
+
+        for (path, bad) in [(sandbox.base, mode_t(0o775)), (sandbox.base, 0o750), (sandbox.directory, 0o711)] {
+            let good = try #require(mode(path))
+            #expect(chmod(path, bad) == 0)
+            #expect(throws: RunnerStagingError.unsafeDirectory, "\(path) at \(String(bad, radix: 8))") {
+                try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true)
+            }
+            #expect(chmod(path, good) == 0)
+        }
+
+        var groups = [gid_t](repeating: 0, count: 64)
+        let count = Int(getgroups(Int32(groups.count), &groups))
+        let other = groups.prefix(max(count, 0)).first { $0 != getgid() }
+        try #require(other != nil, "the desktop user belongs to a second group")
+        #expect(chown(sandbox.stagedPath, getuid(), other!) == 0)
+        #expect(throws: RunnerStagingError.stagedFileUnsafe) { try stager.checkComponents(of: sandbox.stagedPath, leafIsFile: true) }
+    }
+
     /// The production staging directory sits outside the helper's private
     /// store root, and on this host every existing ancestor is root-owned,
     /// not group- or other-writable, and searchable by others, which the
