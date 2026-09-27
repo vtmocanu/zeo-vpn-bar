@@ -6,7 +6,7 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 // Operation-protocol skew and check order for the engine operations. Sentinel
-// values only: the M1 decode stub parses secret keys before refusing them.
+// values only.
 
 private let requestIDString = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 private let idString = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -73,18 +73,20 @@ struct EngineOperationRoutingTests {
         }
     }
 
+    /// A router built without an engine supervisor answers every decoded
+    /// engine operation with `internalFailure`.
     @Test
-    func aVersionTwoSessionReachesTheStubs() throws {
+    func aVersionTwoSessionWithoutASupervisorRefusesEngineOperations() throws {
         let router = try negotiated([1, 2])
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 2))), operation: .engineStatus, version: 2, code: .internalFailure)
         expect(try decode(router.handle(raw("engine.stop", statusPayload, version: 2))), operation: .engineStop, version: 2, code: .internalFailure)
-        expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .invalidRequest)
+        expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .internalFailure)
         // The frame version is checked before the operation's version gate.
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 1))), operation: .engineStatus, version: 2, code: .protocolVersionMismatch)
     }
 
-    /// With a coordinator behind the router, the engine stubs still answer
-    /// themselves: nothing reaches the lease coordinator.
+    /// With a coordinator behind the router, engine operations still never
+    /// reach the lease coordinator.
     @Test
     func engineOperationsNeverReachTheLeaseCoordinator() throws {
         let coordinator = CountingCoordinator()
@@ -93,7 +95,7 @@ struct EngineOperationRoutingTests {
         _ = try decode(router.handle(raw("negotiate", list, version: 0)))
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 2))), operation: .engineStatus, version: 2, code: .internalFailure)
         expect(try decode(router.handle(raw("engine.stop", statusPayload, version: 2))), operation: .engineStop, version: 2, code: .internalFailure)
-        expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .invalidRequest)
+        expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .internalFailure)
         #expect(coordinator.calls == 0)
     }
 

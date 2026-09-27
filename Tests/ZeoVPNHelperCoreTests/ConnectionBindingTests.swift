@@ -195,3 +195,144 @@ struct InvalidatedConnectionStartTests {
         #expect(engineStatus(coordinator.engineSupervisor, leaseA, profileA, attempt(1))?.exitReason == .helperStopped)
     }
 }
+
+// MARK: Engine operations through the router, with the real codec
+
+private let engineRequestID = RequestID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+
+private func frame(_ secret: consuming SecretBytes) -> Data {
+    secret.withUnsafeBytes { Data($0) }
+}
+
+private func startFrame(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) throws -> Data {
+    let request = try startRequest(lease, profile: profile, attempt: attemptID)
+    return frame(try WireEnvelopeCodec.encodeEngineStartRequest(requestID: engineRequestID, protocolVersion: 2, request: request))
+}
+
+private func statusFrame(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) throws -> Data {
+    let request = EngineStatusRequest(
+        profileID: profile,
+        leaseID: lease.leaseID,
+        capability: try LeaseCapability(copying: lease.capabilityBytes),
+        attemptID: attemptID
+    )
+    return frame(try WireEnvelopeCodec.encodeEngineStatusRequest(requestID: engineRequestID, protocolVersion: 2, request: request))
+}
+
+private func stopFrame(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) throws -> Data {
+    let request = EngineStopRequest(
+        profileID: profile,
+        leaseID: lease.leaseID,
+        capability: try LeaseCapability(copying: lease.capabilityBytes),
+        attemptID: attemptID
+    )
+    return frame(try WireEnvelopeCodec.encodeEngineStopRequest(requestID: engineRequestID, protocolVersion: 2, request: request))
+}
+
+private func successResult(_ reply: Data?, _ operation: PrivilegedIPCOperation) throws -> JSONValue {
+    let decoded = try WireEnvelopeCodec.decodeResponseFrame(try #require(reply))
+    #expect(decoded.operation == operation)
+    #expect(decoded.protocolVersion == (operation == .negotiate ? 0 : 2))
+    guard case .success(let result) = decoded.body else {
+        Issue.record("expected success for \(operation.rawValue)")
+        throw LeaseTestError.unexpectedBody
+    }
+    return result
+}
+
+@Suite("Helper: engine operations through the bound connection")
+struct EngineRoutingOverConnectionTests {
+    /// A18 item 19: engine.start and engine.status sent as real frames over
+    /// a real XPC connection reach the supervisor through the bound router;
+    /// the engine is registered to that connection, so invalidating it
+    /// stops the engine. The results decode with the real result decoders.
+    @Test(.timeLimit(.minutes(1)))
+    func startAndStatusOverTheConnectionAndStopOnInvalidation() async throws {
+        let sandbox = try LeaseStoreSandbox()
+        let harness = EngineHarness()
+        let coordinator = LeaseCoordinator(
+            root: sandbox.root,
+            expectedOwnerUID: getuid(),
+            random: sandbox.random,
+            fileSystem: sandbox.fileSystem,
+            engineEnvironment: harness.environment()
+        )
+        let server = BindingListener(coordinator: coordinator)
+        let client = NSXPCConnection(listenerEndpoint: server.listener.endpoint)
+        client.remoteObjectInterface = NSXPCInterface(with: PrivilegedIPCService.self)
+        client.resume()
+        _ = try successResult(await perform(client, negotiateFrame()), .negotiate)
+        let lease = try createLease(coordinator, profileA, operationID(1))
+
+        let started = try ResultPayloadDecoders.decodeEngineStart(
+            try successResult(await perform(client, try startFrame(lease, profileA, attempt(1))), .engineStart)
+        )
+        #expect(started.engineState == .starting)
+        #expect(await eventually(timeout: .seconds(50)) { harness.processes.launches.count == 1 })
+        let runner = try #require(harness.channels.runners.first)
+        _ = await eventually(timeout: .seconds(50)) { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+
+        var status = try ResultPayloadDecoders.decodeEngineStatus(
+            try successResult(await perform(client, try statusFrame(lease, profileA, attempt(1))), .engineStatus)
+        )
+        for _ in 0..<500 where status.engineState != .up {
+            try await Task.sleep(for: .milliseconds(10))
+            status = try ResultPayloadDecoders.decodeEngineStatus(
+                try successResult(await perform(client, try statusFrame(lease, profileA, attempt(1))), .engineStatus)
+            )
+        }
+        #expect(status.engineState == .up)
+        #expect(status.interfaceName?.rawValue == "utun256")
+        #expect(status.metadata == (try metadata()))
+        #expect(status.exitReason == nil)
+
+        client.invalidate()
+        #expect(await eventually(timeout: .seconds(50)) {
+            engineStatus(coordinator.engineSupervisor, lease, profileA, attempt(1))?.engineState == .exited
+        })
+        #expect(engineStatus(coordinator.engineSupervisor, lease, profileA, attempt(1))?.exitReason == .helperStopped)
+        server.listener.invalidate()
+    }
+
+    /// engine.stop through the router answers with the real result encoder,
+    /// and a stop of an exited engine answers exited. An unknown attempt is
+    /// notFound through the codec too.
+    @Test(.timeLimit(.minutes(1)))
+    func stopThroughTheRouter() async throws {
+        let sandbox = try LeaseStoreSandbox()
+        let harness = EngineHarness()
+        let coordinator = LeaseCoordinator(
+            root: sandbox.root,
+            expectedOwnerUID: getuid(),
+            random: sandbox.random,
+            fileSystem: sandbox.fileSystem,
+            engineEnvironment: harness.environment()
+        )
+        let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+        _ = try successResult(router.handle(negotiateFrame()).0, .negotiate)
+        let lease = try createLease(coordinator, profileA, operationID(1))
+        _ = try successResult(router.handle(try startFrame(lease, profileA, attempt(1))).0, .engineStart)
+        #expect(await eventually(timeout: .seconds(50)) { harness.processes.launches.count == 1 })
+
+        let stopped = try ResultPayloadDecoders.decodeEngineStop(
+            try successResult(router.handle(try stopFrame(lease, profileA, attempt(1))).0, .engineStop)
+        )
+        #expect(stopped.engineState == .stopping || stopped.engineState == .exited)
+        #expect(await eventually(timeout: .seconds(50)) {
+            engineStatus(coordinator.engineSupervisor, lease, profileA, attempt(1))?.engineState == .exited
+        })
+        let again = try ResultPayloadDecoders.decodeEngineStop(
+            try successResult(router.handle(try stopFrame(lease, profileA, attempt(1))).0, .engineStop)
+        )
+        #expect(again.engineState == .exited)
+
+        let unknown = try WireEnvelopeCodec.decodeResponseFrame(try #require(router.handle(try statusFrame(lease, profileA, attempt(9))).0))
+        guard case .failure(let payload) = unknown.body else {
+            Issue.record("expected notFound")
+            return
+        }
+        #expect(payload.code == .notFound)
+    }
+}
