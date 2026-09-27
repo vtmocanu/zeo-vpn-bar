@@ -36,6 +36,20 @@ struct RunnerVerifierStubTests {
         #expect(throws: RunnerVerificationFailure.requirementInvalid) { try signed.verifyRunningProcess(getpid()) }
     }
 
+    /// Installing a different identity after the first is a programming
+    /// error and traps; run in a child process.
+    @Test
+    func aSecondDifferentInstallTraps() async {
+        await #expect(processExitsWith: .failure) {
+            let hashes = [
+                RunnerArchitecture.arm64: RunnerCodeDirectoryHash(hex: String(repeating: "a", count: 40))!,
+                .x86_64: RunnerCodeDirectoryHash(hex: String(repeating: "b", count: 40))!,
+            ]
+            RunnerIdentityRegistry.install(try! RunnerCodeIdentity(teamID: "ABCDE12345", codeDirectoryHashes: hashes))
+            RunnerIdentityRegistry.install(try! RunnerCodeIdentity(teamID: "ZZZZZ12345", codeDirectoryHashes: hashes))
+        }
+    }
+
     @Test
     func theRegistryIsWriteOnce() throws {
         // This test target never installs another identity, so the first

@@ -116,9 +116,20 @@ struct OpenConnectSettingsGrammarTests {
     @Test
     func usernameGrammar() throws {
         #expect(VPNUsername(rawValue: "user@example.com")?.rawValue == "user@example.com")
-        // Stored NFC.
+        // Stored NFC. Compare bytes: String equality is canonical, so it
+        // would not tell NFD from NFC.
         let decomposed = "e\u{301}"
-        #expect(VPNUsername(rawValue: decomposed)?.rawValue == "\u{E9}")
+        #expect(VPNUsername(rawValue: decomposed).map { Array($0.rawValue.utf8) } == Array("\u{E9}".utf8))
+        // The 128-byte bound applies after NFC: 64 NFD characters are 192 raw
+        // bytes but 128 composed, and 42 U+0958 are 126 raw bytes but 252
+        // after NFC (the scalar is excluded from composition).
+        let nfd = String(repeating: "e\u{301}", count: 64)
+        #expect(nfd.utf8.count == 192)
+        #expect(VPNUsername(rawValue: nfd).map { Array($0.rawValue.utf8) } == Array(String(repeating: "\u{E9}", count: 64).utf8))
+        #expect(VPNUsername(rawValue: String(repeating: "e\u{301}", count: 65)) == nil)
+        let expanding = String(repeating: "\u{0958}", count: 42)
+        #expect(expanding.utf8.count == 126)
+        #expect(VPNUsername(rawValue: expanding) == nil)
         #expect(VPNUsername(rawValue: String(repeating: "u", count: 128)) != nil)
         #expect(VPNUsername(rawValue: String(repeating: "u", count: 129)) == nil)
         // 64 two-byte scalars is 128 bytes; one more exceeds the byte bound.

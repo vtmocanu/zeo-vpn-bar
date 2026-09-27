@@ -83,6 +83,20 @@ struct EngineOperationRoutingTests {
         expect(try decode(router.handle(raw("engine.status", statusPayload, version: 1))), operation: .engineStatus, version: 2, code: .protocolVersionMismatch)
     }
 
+    /// With a coordinator behind the router, the engine stubs still answer
+    /// themselves: nothing reaches the lease coordinator.
+    @Test
+    func engineOperationsNeverReachTheLeaseCoordinator() throws {
+        let coordinator = CountingCoordinator()
+        let router = HelperRequestRouter(coordinator: coordinator)
+        let list = "{\"supportedProtocolVersions\":[1,2]}"
+        _ = try decode(router.handle(raw("negotiate", list, version: 0)))
+        expect(try decode(router.handle(raw("engine.status", statusPayload, version: 2))), operation: .engineStatus, version: 2, code: .internalFailure)
+        expect(try decode(router.handle(raw("engine.stop", statusPayload, version: 2))), operation: .engineStop, version: 2, code: .internalFailure)
+        expect(try decode(router.handle(raw("engine.start", startPayload, version: 2))), operation: .engineStart, version: 2, code: .invalidRequest)
+        #expect(coordinator.calls == 0)
+    }
+
     @Test
     func anUnnegotiatedEngineOperationIsNotNegotiated() throws {
         let router = HelperRequestRouter()
@@ -119,5 +133,23 @@ struct EngineOperationRoutingTests {
         // A lease operation with a secret key: gated like any other, then refused.
         expect(try decode(session.handle(raw("lease.query", "{\"cookie\":\"x\"}", version: 2))), operation: .leaseQuery, version: 2, code: .invalidRequest)
         expect(try decode(session.handle(raw("lease.query", "{\"cookie\":\"x\"}", version: 1))), operation: .leaseQuery, version: 2, code: .protocolVersionMismatch)
+    }
+}
+
+/// A coordinator seam that only counts calls.
+private final class CountingCoordinator: PrivilegedOperationCoordinating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var calls: Int { lock.withLock { count } }
+
+    func handle(
+        operation: PrivilegedIPCOperation,
+        payload: JSONValue,
+        requestID: RequestID,
+        negotiatedVersion: UInt16
+    ) -> ResponseBody {
+        lock.withLock { count += 1 }
+        return .success(.object([:]))
     }
 }
