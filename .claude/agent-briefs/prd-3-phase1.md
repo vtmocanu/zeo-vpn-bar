@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `5c5b005` (M1 complete; code at `da8a25e`; `origin/main` @ `c1b1d4d`). Branch unpushed.
 - **Integration branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Only the lead writes there during the design wave. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. The M1 brief `.claude/agent-briefs/prd-3-m1.md` (amendment A1, as revised by A2-A7) is the frozen contract spec every unit codes against. This brief is the Phase 1 run's spec layer: scope, seams, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** design frozen (A1). Seam commit S in progress on the integration branch (coder-seam is the only writer there). No unit worktree exists yet.
+- **Status:** design frozen (A1). S landed at `49cff79`; the four units run in their worktrees, cut at `49cff79`. The brief lives on the integration branch only: unit coders read it at `../zeo-vpn-bar-prd-3/.claude/agent-briefs/prd-3-phase1.md`, never from their own checkout (which carries the `49cff79` copy).
 
 ## Roster
 
@@ -13,8 +13,9 @@
 - reviewer-p1: reported (design wave) at `5c5b005` — B1 flood-test sentence false (budget 32/s burst 64); B2 no codec API for engine status/stop payloads and results; B3 move-only gate script unowned; B4 M4 decode reddens two M5-owned router tests; B5 making `decodeRequestFrame` internal needs IntegrationTests edits; B6 invalidMetadata vs structural metadata rules; N1-N9
 - auditor-p1: reported (design wave) at `d4ccf80` — B1 staged runner not executable after the drop (0700 root dir); N1-N14; connection-bound teardown proven in no lane; macOS 14 PKCS#12 validation needs a user decision (N12)
 - fact-checker-p1: reported (design wave) at `d4ccf80` — F1 runner cannot open root 0600 `client.p12` via `/dev/fd/N` (permission re-checked; offset shared); F2 OpenConnect configure needs pkg-config and a `--with-vpnc-script` placeholder; F3 gmp x86_64 needs `--with-pic`, and asm fails 3 self-tests under Rosetta (`--disable-assembly` passes); F4 getpwuid wording refuted; pins, SHA-256s and licence gaps recorded
-- coder-seam: pending — seam commit S (A1), on the integration branch
-- coder-m2 / coder-m4 / coder-m5 / coder-m6: not spawned (after S lands)
+- coder-seam: reported at `49cff79` (S; 7 files; scoped gates EXIT=0; full gate red once at test:tsan with no TSan report, retry green)
+- reviewer-p1 (S review): dispatched at `49cff79`
+- coder-m2 / coder-m4 / coder-m5 / coder-m6: dispatched at `49cff79` (worktrees `../zeo-vpn-bar-p3-m{2,4,5,6}`)
 - tester: pending — dispatched per unit after that unit's first commit
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
 - release / spec-keeper / web-ux / tui-ux: not in roster
@@ -169,3 +170,11 @@ Reports: `.claude/agent-briefs/prd-3-phase1-design-wave.md` (U = auditor-p1, R =
   - Modes 0700/0600 via `fchmod` after an `O_EXCL` create; the removal API re-checks that no live profile references the file; the upsert `writeVerificationFailed` fix.
 
 **Status: DESIGN FROZEN at the commit that adds A1.** After this, a design change is a new amendment and a new wave, not a message.
+
+### A2 — 2026-09-27 11:35 EEST: S landed (lead)
+
+- S is `49cff79`: the seven A1 functions with no renames; the marker is `RunnerVerifier.adHocBuildMarker: StaticString?` (internal, in `RunnerVerifier.swift` because the source scan allows the flag name only there), stored by `RunnerIdentityRegistry.install` into a write-only field. coder-seam measured: at `-O` with dead stripping the store is what retains the marker; today's Development app link retains it anyway (`-rdynamic`, no-dead-strip); absent from release RunnerTrust objects.
+- **Correction to A1 S item 1** (coder-seam, measured): there is no router result check. The router sends `.success(.null)` unchanged; the fail-closed point is the client, `WireEnvelopeCodec.decodeResponseBody`, which rejects status ok with a null result as `ResponseDecodeError.malformed`. M4's real result decoders throw `ResponseDecodeError.malformed` like the existing ones, not `CodecSemanticError`.
+- Stub-pinning tests M4 flips: `Tests/PrivilegedIPCCodecTests/EnginePayloadStubTests.swift` (8 tests). `Tests/RunnerTrustTests/AdHocBuildMarkerTests.swift` pins the literal and stays.
+- Gate observation: `test:tsan` red once at `ProfileEditingTests.swift:149` (`renameDuringAttempt`, `appliesOnNextConnect` false) with no ThreadSanitizer report, green on retry. That is an expectation failure, not the documented 5 s wait flake. Every unit reports any recurrence with the log path; nobody edits that test.
+- **Gate token:** a unit asks the lead before a full `task gate`; one full gate runs on the host at a time.
