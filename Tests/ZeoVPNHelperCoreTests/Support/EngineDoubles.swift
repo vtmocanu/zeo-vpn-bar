@@ -343,6 +343,8 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
     private var listingFailureValue = false
     private var uninspectableValue = false
     private var launchGateValue: Gate?
+    private var inspectGateValue: Gate?
+    private var inspectionQueue: [Int32: [InspectedProcess]] = [:]
 
     /// Every process listing throws.
     var listingFailure: Bool {
@@ -436,8 +438,31 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
         }
     }
 
+    /// Answers for successive inspections of a process, used before the
+    /// fixed `setInspected` answer.
+    func queueInspections(_ answers: [InspectedProcess], for processID: Int32) {
+        lock.withLock { inspectionQueue[processID] = answers }
+    }
+
+    /// Holds the first inspection of a launched runner (journal phase 2).
+    var inspectGate: Gate? {
+        get { lock.withLock { inspectGateValue } }
+        set { lock.withLock { inspectGateValue = newValue } }
+    }
+
     func inspect(_ processID: Int32) -> InspectedProcess? {
-        lock.withLock {
+        let gate: Gate? = lock.withLock {
+            guard launchUIDs[processID] != nil else { return nil }
+            defer { inspectGateValue = nil }
+            return inspectGateValue
+        }
+        gate?.wait()
+        return lock.withLock {
+            if var queued = inspectionQueue[processID], !queued.isEmpty {
+                let next = queued.removeFirst()
+                inspectionQueue[processID] = queued
+                return next
+            }
             if let inspected = inspectedValue[processID] { return inspected }
             guard let uid = launchUIDs[processID], !uninspectableValue else { return nil }
             return InspectedProcess(

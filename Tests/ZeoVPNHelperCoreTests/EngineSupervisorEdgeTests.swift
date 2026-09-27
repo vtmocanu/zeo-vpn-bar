@@ -112,6 +112,54 @@ struct EngineLaunchAndSweepEdgeTests {
         #expect(runner.sentCommands.isEmpty)
     }
 
+    /// A18 item 16: a stop after the launch and before `tunnelStart` (here
+    /// while journal phase 2 inspects the runner) ends the runner; it never
+    /// receives the cookie or passphrase.
+    @Test
+    func aStopAfterTheLaunchAndBeforeTheStartSendsNoSecrets() async throws {
+        let fixture = try EngineFixture(stopTimeout: .seconds(30))
+        let gate = Gate()
+        fixture.harness.processes.inspectGate = gate
+        let lease = try fixture.lease(profileA, 1)
+        _ = try fixture.start(lease, profileA, attempt(1), identity: true)
+        #expect(await eventually { gate.hasWaiter })
+        _ = fixture.stop(lease, profileA, attempt(1))
+        gate.release()
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        let runner = try #require(await fixture.launchedRunner())
+        #expect(runner.sentCommands.isEmpty)
+        #expect(runner.receivedCookie == nil)
+        #expect(runner.receivedPassphrase == nil)
+        #expect(runner.exit == .signaled(SIGKILL))
+    }
+
+    /// A18 item 17: a listed process whose start time differs when re-read
+    /// just before the signal is a reused process ID and is not signalled.
+    @Test
+    func theFallbackSkipsAProcessWhoseStartTimeChanged() async throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        _ = try await fixture.startUp(lease, profileA, attempt(1))
+        fixture.harness.processes.stubbornSurvivors = true
+        fixture.harness.processes.setSurvivors([7_004, 7_005], for: 34_000)
+        let listed = InspectedProcess(
+            effectiveUID: 34_000, realUID: 34_000,
+            identity: EngineProcessIdentity(processID: 7_004, startSeconds: 1, startMicroseconds: 0), executablePath: nil
+        )
+        let reused = InspectedProcess(
+            effectiveUID: 34_000, realUID: 34_000,
+            identity: EngineProcessIdentity(processID: 7_004, startSeconds: 2, startMicroseconds: 0), executablePath: nil
+        )
+        fixture.harness.processes.queueInspections([listed, reused], for: 7_004)
+        fixture.harness.processes.setInspected(InspectedProcess(
+            effectiveUID: 34_000, realUID: 34_000,
+            identity: EngineProcessIdentity(processID: 7_005, startSeconds: 1, startMicroseconds: 0), executablePath: nil
+        ))
+        _ = fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
+        #expect(fixture.harness.processes.killedFromHelper == [7_005])
+    }
+
     /// A process still under the engine UID only by its real UID is
     /// signalled by the fallback.
     @Test

@@ -384,6 +384,14 @@ final class EngineSupervisor: @unchecked Sendable {
             return true
         }
 
+        // Stopped after the launch and before the start: the runner never
+        // receives the cookie or passphrase. A stop arriving after this
+        // check is answered by markStartSent below, after the start.
+        guard !engine.shouldAbandon else {
+            engine.handoff.drop()
+            engine.killChild(environment.processes)
+            return true
+        }
         do {
             if let command = try engine.handoff.makeTunnelStart() {
                 try channel.send(command)
@@ -692,13 +700,20 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         guard var survivors = try? environment.processes.processes(ownedBy: uid) else { return false }
         if survivors.isEmpty, sweeperCompleted { return true }
-        // Fallback from the helper's own context: re-read each process's UID
-        // just before signalling, and signal only those still under it.
-        for processID in survivors {
-            if let inspected = environment.processes.inspect(processID),
-               inspected.effectiveUID == uid || inspected.realUID == uid {
-                environment.processes.kill(processID)
+        // Fallback from the helper's own context. Each process is read when
+        // listed and re-read just before the signal; it is signalled only if
+        // its start time is unchanged (the same process, not a reused ID)
+        // and it is still under the UID. The residual is a reuse between the
+        // re-read and the signal.
+        let listed = survivors.compactMap { environment.processes.inspect($0) }
+        for first in listed where first.effectiveUID == uid || first.realUID == uid {
+            guard let current = environment.processes.inspect(first.identity.processID),
+                  current.identity == first.identity,
+                  current.effectiveUID == uid || current.realUID == uid
+            else {
+                continue
             }
+            environment.processes.kill(first.identity.processID)
         }
         guard let remaining = try? environment.processes.processes(ownedBy: uid) else { return false }
         survivors = remaining
