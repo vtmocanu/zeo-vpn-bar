@@ -436,6 +436,53 @@ struct RunnerFrameCodecRejectionTests {
         #expect(tunnelCommandError(tunnelStartFrame(["cookie": "[\"\(full)\",\"\(atCap)\"]"])) == nil)
     }
 
+    /// A11 item 11 (T3): a secret key on a frame type that carries none.
+    @Test
+    func secretKeysOnTypesThatCarryNoneAreInvalidBody() {
+        #expect(authEventError(envelope("diagnostic", "{\"cookie\":[\"AA\"],\"line\":\"x\"}")) == .invalidBody)
+        #expect(authEventError(envelope("failed", "{\"code\":\"cancelled\",\"loginPassword\":null}")) == .invalidBody)
+        #expect(authEventError(envelope("succeeded", """
+        {"connectURL":"https://vpn.example.com/gw","cookie":["\(b64(cookie))"],"gatewayAddress":"203.0.113.1",\
+        "loginPassword":["AA"],"matchedPin":"\(pinString)"}
+        """)) == .invalidBody)
+        #expect(authRequestError(envelope("cancel", "{\"certificatePassphrase\":null}")) == .invalidBody)
+        #expect(authRequestError(envelope("formResponse", "{\"answers\":[],\"cookie\":[\"AA\"],\"promptID\":1}")) == .invalidBody)
+        #expect(tunnelCommandError(envelope("stop", "{\"cookie\":[\"AA\"]}")) == .invalidBody)
+        #expect(tunnelEventError(envelope("exited", "{\"code\":\"engineExited\",\"loginPassword\":[\"AA\"]}")) == .invalidBody)
+        #expect(tunnelCommandError(tunnelStartFrame(["loginPassword": "[\"AA\"]"])) == .invalidBody)
+    }
+
+    /// A11 item 11 (T10): an escaped chunk after a valid one poisons every
+    /// runner secret path.
+    @Test
+    func anEscapedLaterChunkPoisonsEverySecretPath() throws {
+        let poisoned = "[\"AA\",\"\\u0041A\"]"
+        #expect(tunnelCommandError(tunnelStartFrame(["cookie": poisoned])) == .secretEncodingInvalid)
+        #expect(tunnelCommandError(tunnelStartFrame(["certificatePassphrase": poisoned, "protocol": "\"anyConnect\""])) == .secretEncodingInvalid)
+        let start = try RunnerFrameCodec.encode(AuthRunnerRequest.authStart(try authStart(identity: false)))
+        let startText = text(start).replacingOccurrences(of: "\"loginPassword\":[\"\(b64(password))\"]", with: "\"loginPassword\":\(poisoned)")
+        #expect(startText != text(start))
+        #expect(authRequestError(startText) == .secretEncodingInvalid)
+        let answer = envelope("formResponse", "{\"answers\":[{\"field\":\"code\",\"selection\":null,\"text\":\(poisoned)}],\"promptID\":3}")
+        #expect(authRequestError(answer) == .secretEncodingInvalid)
+    }
+
+    /// A11 items 10 and 11 (T8): a username or endpoint host is accepted only
+    /// in its stored spelling, so each value has one encoding.
+    @Test
+    func onlyCanonicalSpellingsDecode() throws {
+        let start = text(try RunnerFrameCodec.encode(AuthRunnerRequest.authStart(try authStart(identity: false))))
+        #expect(authRequestError(start) == nil)
+        let nfd = start.replacingOccurrences(of: "\"username\":\"user@example.com\"", with: "\"username\":\"cafe\u{301}\"")
+        #expect(nfd != start)
+        #expect(authRequestError(nfd) == .invalidBody)
+        let nfc = start.replacingOccurrences(of: "\"username\":\"user@example.com\"", with: "\"username\":\"caf\u{E9}\"")
+        #expect(authRequestError(nfc) == nil)
+        let trailingDot = start.replacingOccurrences(of: "\"host\":\"vpn.example.com\"", with: "\"host\":\"vpn.example.com.\"")
+        #expect(trailingDot != start)
+        #expect(authRequestError(trailingDot) == .invalidBody)
+    }
+
     @Test
     func formResponseAnswerRules() {
         func frame(_ answers: String) -> String { envelope("formResponse", "{\"answers\":[\(answers)],\"promptID\":3}") }
@@ -586,6 +633,18 @@ struct RunnerFrameMaximalTests {
 struct RunnerFrameSecretParseTests {
     private func strings(_ frame: borrowing SecretBytes, stream: RunnerStream, types: Set<String>) throws -> Int {
         try frame.withUnsafeBytes { try RunnerEnvelope.decode($0, stream: stream, types: types).materializedStrings }
+    }
+
+    /// A11 item 11 (T22): the members of an `answers` object are skipped as
+    /// secrets; only its keys become Strings.
+    @Test
+    func answersObjectMembersNeverBecomeStrings() throws {
+        let frame = Array(envelope("formResponse", "{\"answers\":{\"a\":\"sentinel\",\"b\":[\"x\"]},\"promptID\":3}").utf8)
+        // 3 envelope keys, type, frameVersion, 2 body keys, promptID, and the keys "a" and "b".
+        let count = try frame.withUnsafeBytes {
+            try RunnerEnvelope.decode($0, stream: .appToAuth, types: ["formResponse"]).materializedStrings
+        }
+        #expect(count == 10)
     }
 
     @Test

@@ -101,6 +101,9 @@ secret_containers=(
     # Internal-to-package, move-only: decodes one SecretChunks array into a
     # fixed-capacity builder (PRD #3 M4).
     PrivilegedIPCCodec:SecretChunkAccumulator
+    # Internal, move-only: every answers[*].text of one runner frame in one
+    # shared builder (PRD #3 M4).
+    EngineRunnerProtocol:RunnerAnswerTexts
 )
 
 # Listed containers that store no root, each with the root member that stores
@@ -132,6 +135,9 @@ permitted_types=(
     # Payload-free enums recording how a secret path appeared or why its
     # encoding was refused; neither carries secret bytes (PRD #3 M4).
     SecretPresence SecretEncodingError
+    # Chunk-layout counters and one answer's offsets and presence; no secret
+    # bytes (PRD #3 M4).
+    SecretChunkLayout RunnerAnswerText
 )
 
 # Members exempt from the permitted-type check, each with its reason.
@@ -159,6 +165,7 @@ computed_members=(
     AttemptSecrets.slots               # keys of `cells`
     EngineLeaseHandle.isRevoked        # reads `capability` under the lock
     ChallengeResponse.answeredFields   # keys of `texts` and `selections`
+    SecretChunkAccumulator.failure     # reads `layout.failure`
 )
 
 # Every production module, so a conformance added anywhere is seen. Must equal

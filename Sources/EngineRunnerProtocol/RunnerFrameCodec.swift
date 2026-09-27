@@ -28,12 +28,12 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeAuthRequest(_ frame: UnsafeRawBufferPointer) throws -> AuthRunnerRequest {
-        let decoded = try RunnerEnvelope.decode(frame, stream: .appToAuth, types: ["authStart", "formResponse", "cancel"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .appToAuth, types: ["authStart", "formResponse", "cancel"])
         switch decoded.type {
         case "authStart":
-            return .authStart(try decodeAuthStart(decoded))
+            return .authStart(try decodeAuthStart(&decoded))
         case "formResponse":
-            return .formResponse(try decodeFormResponse(decoded))
+            return .formResponse(try decodeFormResponse(&decoded))
         default:
             try decoded.requireKeys([])
             return .cancel
@@ -64,7 +64,7 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeAuthEvent(_ frame: UnsafeRawBufferPointer) throws -> AuthRunnerEvent {
-        let decoded = try RunnerEnvelope.decode(frame, stream: .authToApp, types: ["form", "diagnostic", "succeeded", "failed"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .authToApp, types: ["form", "diagnostic", "succeeded", "failed"])
         switch decoded.type {
         case "form":
             guard decoded.nodeCount <= EngineRunnerProtocolContract.maximumFormFrameNodes else {
@@ -99,7 +99,7 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeTunnelCommand(_ frame: UnsafeRawBufferPointer) throws -> TunnelRunnerCommand {
-        let decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "stop"])
+        var decoded = try RunnerEnvelope.decode(frame, stream: .helperToTunnel, types: ["tunnelStart", "stop"])
         guard decoded.type == "tunnelStart" else {
             try decoded.requireKeys([])
             return .stop
@@ -141,7 +141,7 @@ public enum RunnerFrameCodec {
     }
 
     public static func decodeTunnelEvent(_ frame: UnsafeRawBufferPointer) throws -> TunnelRunnerEvent {
-        let decoded = try RunnerEnvelope.decode(
+        var decoded = try RunnerEnvelope.decode(
             frame,
             stream: .tunnelToHelper,
             types: ["tlsConnected", "up", "metadata", "reconnecting", "diagnostic", "exited"]
@@ -312,7 +312,7 @@ public enum RunnerFrameCodec {
 
     // MARK: Decoders
 
-    private static func decodeAuthStart(_ decoded: RunnerEnvelope) throws -> AuthStartRequest {
+    private static func decodeAuthStart(_ decoded: inout RunnerEnvelope) throws -> AuthStartRequest {
         try decoded.requireKeys([
             "authGroup", "certificatePassphrase", "clientCertificatePath", "endpoints", "gpEntry",
             "loginPassword", "protocol", "serverPins", "username",
@@ -323,7 +323,7 @@ public enum RunnerFrameCodec {
         let authGroup = try body.nullable("authGroup", OpenConnectAuthGroup.init(rawValue:))
         let username = try body.nullable("username") { raw in
             // Only the stored (NFC) spelling is accepted, so a value has one encoding.
-            VPNUsername(rawValue: raw).flatMap { $0.rawValue == raw ? $0 : nil }
+            VPNUsername(rawValue: raw).flatMap { $0.rawValue.utf8.elementsEqual(raw.utf8) ? $0 : nil }
         }
         let clientCertificatePath = try body.nullable("clientCertificatePath", RunnerFilePath.init(rawValue:))
         let endpoints = try body.list("endpoints") { element -> VPNEndpoint? in
@@ -357,7 +357,7 @@ public enum RunnerFrameCodec {
         )
     }
 
-    private static func decodeFormResponse(_ decoded: RunnerEnvelope) throws -> ChallengeResponse {
+    private static func decodeFormResponse(_ decoded: inout RunnerEnvelope) throws -> ChallengeResponse {
         try decoded.requireKeys(["answers", "promptID"])
         let promptID = try decoded.body.promptID()
         guard case .array(let answers)? = decoded.body.members["answers"],
@@ -396,7 +396,7 @@ public enum RunnerFrameCodec {
         return response
     }
 
-    private static func decodeForm(_ decoded: RunnerEnvelope) throws -> GatewayAuthForm {
+    private static func decodeForm(_ decoded: borrowing RunnerEnvelope) throws -> GatewayAuthForm {
         try decoded.requireKeys(["banner", "error", "fields", "formID", "message", "promptID"])
         let body = decoded.body
         let promptID = try body.promptID()
@@ -454,10 +454,10 @@ public enum RunnerFrameCodec {
 
 /// A parsed runner frame: its type, the plain body members and the secret
 /// paths, which never entered `body`.
-struct RunnerEnvelope {
+struct RunnerEnvelope: ~Copyable {
     let type: String
     let body: RunnerBody
-    let secrets: RunnerSecrets
+    var secrets: RunnerSecrets
     let nodeCount: Int
     let materializedStrings: Int
 
@@ -564,23 +564,148 @@ enum CodecValue {
 
 // MARK: Secret paths
 
-/// One SecretChunks member of a runner frame, decoded as it is parsed.
-final class RunnerSecretSlot {
-    var presence = SecretPresence.absent
-    var accumulator: SecretChunkAccumulator?
-    /// An element that was not a string (a body error, not an encoding one).
-    var elementWrongType = false
+/// One SecretChunks member of a runner frame, decoded as it is parsed into
+/// its own builder.
+struct RunnerChunkSlot: ~Copyable {
     let maximumBytes: Int
+    private(set) var presence = SecretPresence.absent
+    private var accumulator: SecretChunkAccumulator?
+    /// An element that was not a string (a body error, not an encoding one).
+    private var elementWrongType = false
 
     init(maximumBytes: Int) {
         self.maximumBytes = maximumBytes
+    }
+
+    // A duplicate key fails the whole parse; every event keeps the first value.
+
+    mutating func array() {
+        guard presence == .absent else { return }
+        presence = .array
+        accumulator = try? SecretChunkAccumulator(maximumBytes: maximumBytes)
+    }
+
+    mutating func null() {
+        if presence == .absent { presence = .null }
+    }
+
+    mutating func wrongType(element: Int?) {
+        if element != nil {
+            if presence == .array { elementWrongType = true }
+        } else if presence == .absent {
+            presence = .wrongType
+        }
+    }
+
+    mutating func chunk(_ text: UnsafeRawBufferPointer?) {
+        guard presence == .array, accumulator != nil else { return }
+        if let text {
+            accumulator!.append(chunk: text)
+        } else {
+            accumulator!.poison(.invalidCharacter)
+        }
+    }
+
+    /// The secret once: absent or null is nil (`invalidBody` when
+    /// `required`); a wrong JSON type is `invalidBody`; a bad encoding is
+    /// `secretEncodingInvalid`.
+    mutating func take(required: Bool) throws -> SecretBytes? {
+        guard presence != .absent, presence != .null else {
+            if required { throw RunnerProtocolError.invalidBody }
+            return nil
+        }
+        guard presence == .array, !elementWrongType, let accumulator = accumulator.take() else {
+            throw RunnerProtocolError.invalidBody
+        }
+        switch accumulator.finish() {
+        case .success(let secret): return secret
+        case .failure: throw RunnerProtocolError.secretEncodingInvalid
+        }
+    }
+}
+
+/// How one answer's `text` appeared; no secret bytes.
+struct RunnerAnswerText: Sendable {
+    var presence = SecretPresence.absent
+    var elementWrongType = false
+    var layout: SecretChunkLayout
+    /// Where this answer's bytes begin in the shared builder.
+    let start: Int
+}
+
+/// Every `answers[*].text` of one frame, decoded in document order into one
+/// shared builder of 16 x 1,024 bytes, each answer under its own cap. An
+/// answer's secret is copied out of it once, into its own storage.
+struct RunnerAnswerTexts: ~Copyable {
+    static let capacity = GatewayAuthForm.maximumFields * ChallengeResponse.maximumAnswerBytes
+
+    private var builder: SecretBytesBuilder?
+    private var finished: SecretBytes?
+    private var entries: [Int: RunnerAnswerText] = [:]
+
+    func presence(_ index: Int) -> SecretPresence {
+        entries[index]?.presence ?? .absent
+    }
+
+    mutating func array(_ index: Int) {
+        guard index < GatewayAuthForm.maximumFields, entries[index] == nil else { return }
+        if builder == nil { builder = try? SecretBytesBuilder(capacity: Self.capacity) }
+        let start: Int
+        switch builder {
+        case .some(let current): start = current.count
+        case .none: return
+        }
+        entries[index] = RunnerAnswerText(
+            presence: .array,
+            layout: SecretChunkLayout(maximumBytes: ChallengeResponse.maximumAnswerBytes),
+            start: start
+        )
+    }
+
+    mutating func null(_ index: Int) {
+        guard index < GatewayAuthForm.maximumFields, entries[index] == nil else { return }
+        entries[index] = RunnerAnswerText(presence: .null, layout: SecretChunkLayout(maximumBytes: 0), start: 0)
+    }
+
+    mutating func wrongType(_ index: Int, element: Int?) {
+        guard index < GatewayAuthForm.maximumFields else { return }
+        if element != nil {
+            if entries[index]?.presence == .array { entries[index]?.elementWrongType = true }
+        } else if entries[index] == nil {
+            entries[index] = RunnerAnswerText(presence: .wrongType, layout: SecretChunkLayout(maximumBytes: 0), start: 0)
+        }
+    }
+
+    /// Chunks of one answer arrive contiguously, so its bytes stay adjacent.
+    mutating func chunk(_ index: Int, _ text: UnsafeRawBufferPointer?) {
+        guard var entry = entries[index], entry.presence == .array, builder != nil else { return }
+        if let text {
+            entry.layout.append(chunk: text, into: &builder!)
+        } else {
+            entry.layout.poison(.invalidCharacter)
+        }
+        entries[index] = entry
+    }
+
+    mutating func take(_ index: Int) throws -> SecretBytes? {
+        guard let entry = entries[index], entry.presence != .null else { return nil }
+        guard entry.presence == .array, !entry.elementWrongType else { throw RunnerProtocolError.invalidBody }
+        guard entry.layout.outcome == nil else { throw RunnerProtocolError.secretEncodingInvalid }
+        if finished == nil, let builder = builder.take() { finished = builder.finish() }
+        guard finished != nil else { throw RunnerProtocolError.invalidBody }
+        var copy = try SecretBytesBuilder(capacity: entry.layout.byteCount)
+        try finished!.withUnsafeBytes { all in
+            try copy.append(contentsOf: UnsafeRawBufferPointer(rebasing: all[entry.start..<(entry.start + entry.layout.byteCount)]))
+        }
+        return copy.finish()
     }
 }
 
 /// The secret paths of a runner frame: `body.loginPassword`,
 /// `body.certificatePassphrase`, `body.cookie` and `body.answers[*].text`,
-/// whatever the frame's type. Every other member is plain.
-struct RunnerSecrets: SecretPathSink {
+/// whatever the frame's type. Every other member is plain. Move-only, like
+/// the request-side sink, so no copy shares a secret in flight.
+struct RunnerSecrets: ~Copyable, SecretPathSink {
     static let loginPasswordSlot = 0
     static let passphraseSlot = 1
     static let cookieSlot = 2
@@ -596,7 +721,10 @@ struct RunnerSecrets: SecretPathSink {
 
     static func answerSlot(_ index: Int) -> Int { firstAnswerSlot + index }
 
-    private var slots: [Int: RunnerSecretSlot] = [:]
+    private var loginPassword = RunnerChunkSlot(maximumBytes: 4_096)
+    private var passphrase = RunnerChunkSlot(maximumBytes: 1_024)
+    private var cookie = RunnerChunkSlot(maximumBytes: 4_096)
+    private var answers = RunnerAnswerTexts()
 
     func role(ofMember key: String, inContainer tag: Int) -> ValueRole {
         switch (tag, key) {
@@ -617,53 +745,53 @@ struct RunnerSecrets: SecretPathSink {
     }
 
     mutating func secretString(slot: Int, element: Int?, text: UnsafeRawBufferPointer?) {
-        guard let cell = slots[slot], cell.presence == .array, cell.accumulator != nil else { return }
-        if let text {
-            cell.accumulator!.append(chunk: text)
-        } else {
-            cell.accumulator!.poison(.invalidCharacter)
+        switch slot {
+        case Self.loginPasswordSlot: loginPassword.chunk(text)
+        case Self.passphraseSlot: passphrase.chunk(text)
+        case Self.cookieSlot: cookie.chunk(text)
+        case Self.firstAnswerSlot...: answers.chunk(slot - Self.firstAnswerSlot, text)
+        default: break
         }
     }
 
     mutating func secretNull(slot: Int) {
-        cell(slot)?.presence = .null
-    }
-
-    mutating func secretArray(slot: Int) {
-        guard let cell = cell(slot) else { return }
-        cell.presence = .array
-        cell.accumulator = try? SecretChunkAccumulator(maximumBytes: cell.maximumBytes)
-    }
-
-    mutating func secretWrongType(slot: Int, element: Int?) {
-        if element != nil {
-            slots[slot]?.elementWrongType = true
-        } else {
-            cell(slot)?.presence = .wrongType
+        switch slot {
+        case Self.loginPasswordSlot: loginPassword.null()
+        case Self.passphraseSlot: passphrase.null()
+        case Self.cookieSlot: cookie.null()
+        case Self.firstAnswerSlot...: answers.null(slot - Self.firstAnswerSlot)
+        default: break
         }
     }
 
-    /// A fresh cell for a slot seen for the first time; nil for a duplicate
-    /// key (the parse fails on it) or a slot that keeps nothing.
-    private mutating func cell(_ slot: Int) -> RunnerSecretSlot? {
-        guard slots[slot] == nil, let cap = Self.cap(slot) else { return nil }
-        let cell = RunnerSecretSlot(maximumBytes: cap)
-        slots[slot] = cell
-        return cell
+    mutating func secretArray(slot: Int) {
+        switch slot {
+        case Self.loginPasswordSlot: loginPassword.array()
+        case Self.passphraseSlot: passphrase.array()
+        case Self.cookieSlot: cookie.array()
+        case Self.firstAnswerSlot...: answers.array(slot - Self.firstAnswerSlot)
+        default: break
+        }
     }
 
-    private static func cap(_ slot: Int) -> Int? {
+    mutating func secretWrongType(slot: Int, element: Int?) {
         switch slot {
-        case loginPasswordSlot: 4_096
-        case passphraseSlot: 1_024
-        case cookieSlot: 4_096
-        case firstAnswerSlot..<(firstAnswerSlot + GatewayAuthForm.maximumFields): ChallengeResponse.maximumAnswerBytes
-        default: nil
+        case Self.loginPasswordSlot: loginPassword.wrongType(element: element)
+        case Self.passphraseSlot: passphrase.wrongType(element: element)
+        case Self.cookieSlot: cookie.wrongType(element: element)
+        case Self.firstAnswerSlot...: answers.wrongType(slot - Self.firstAnswerSlot, element: element)
+        default: break
         }
     }
 
     func presence(_ slot: Int) -> SecretPresence {
-        slots[slot]?.presence ?? .absent
+        switch slot {
+        case Self.loginPasswordSlot: loginPassword.presence
+        case Self.passphraseSlot: passphrase.presence
+        case Self.cookieSlot: cookie.presence
+        case Self.firstAnswerSlot...: answers.presence(slot - Self.firstAnswerSlot)
+        default: .absent
+        }
     }
 
     /// The secret keys present directly in `body`.
@@ -678,17 +806,18 @@ struct RunnerSecrets: SecretPathSink {
     /// Hands out a slot's secret once. A missing or null value is nil (or
     /// `invalidBody` when `required`); a wrong JSON type is `invalidBody`; a
     /// non-canonical or oversized encoding is `secretEncodingInvalid`.
-    func take(_ slot: Int, required: Bool) throws -> SecretBytes? {
-        guard let cell = slots[slot], cell.presence != .null else {
+    mutating func take(_ slot: Int, required: Bool) throws -> SecretBytes? {
+        switch slot {
+        case Self.loginPasswordSlot: return try loginPassword.take(required: required)
+        case Self.passphraseSlot: return try passphrase.take(required: required)
+        case Self.cookieSlot: return try cookie.take(required: required)
+        case Self.firstAnswerSlot...:
+            let secret = try answers.take(slot - Self.firstAnswerSlot)
+            if required, secret == nil { throw RunnerProtocolError.invalidBody }
+            return secret
+        default:
             if required { throw RunnerProtocolError.invalidBody }
             return nil
-        }
-        guard cell.presence == .array, !cell.elementWrongType, let accumulator = cell.accumulator.take() else {
-            throw RunnerProtocolError.invalidBody
-        }
-        switch accumulator.finish() {
-        case .success(let secret): return secret
-        case .failure: throw RunnerProtocolError.secretEncodingInvalid
         }
     }
 }

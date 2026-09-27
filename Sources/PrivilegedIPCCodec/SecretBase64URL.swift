@@ -177,39 +177,49 @@ package enum SecretChunks {
     }
 }
 
-/// Decodes one SecretChunks array chunk by chunk into a builder sized to the
-/// member's cap. The first refused chunk poisons it; `finish` then yields
-/// nothing and the partial secret is wiped with the builder.
-package struct SecretChunkAccumulator: ~Copyable {
-    private var builder: SecretBytesBuilder
+/// The layout state of one SecretChunks array: how many chunks and bytes it
+/// has decoded and its first failure. It holds no secret bytes; the caller
+/// passes the builder each chunk decodes into, so several members may share
+/// one builder while each keeps its own cap.
+package struct SecretChunkLayout: Sendable {
+    package let maximumBytes: Int
     private let maximumChunks: Int
     private var chunkCount = 0
     private var sawShortChunk = false
+    /// Bytes this member has appended to the builder.
+    package private(set) var byteCount = 0
     package private(set) var failure: SecretEncodingError?
 
-    /// `maximumBytes` is a member cap from the frozen contracts, at most
-    /// ``SecretBytesBuilder/maximumCapacity``.
-    package init(maximumBytes: Int) throws {
-        builder = try SecretBytesBuilder(capacity: maximumBytes)
+    package init(maximumBytes: Int) {
+        self.maximumBytes = maximumBytes
         maximumChunks = SecretChunks.maximumChunks(maximumBytes: maximumBytes)
     }
 
-    package mutating func append(chunk characters: UnsafeRawBufferPointer) {
+    /// Decodes one chunk into `builder`. The first refused chunk poisons the
+    /// layout and later chunks are ignored.
+    package mutating func append(chunk characters: UnsafeRawBufferPointer, into builder: inout SecretBytesBuilder) {
         guard failure == nil else { return }
         guard !sawShortChunk,
               chunkCount < maximumChunks,
-              (2...SecretChunks.chunkCharacters).contains(characters.count)
+              (2...SecretChunks.chunkCharacters).contains(characters.count),
+              let decodedBytes = SecretBase64URL.decodedCount(characterCount: characters.count)
         else {
             failure = .invalidLength
             return
         }
+        guard byteCount + decodedBytes <= maximumBytes else {
+            failure = .tooLarge
+            return
+        }
         chunkCount += 1
         sawShortChunk = characters.count < SecretChunks.chunkCharacters
+        let before = builder.count
         do {
             try SecretBase64URL.decode(characters, into: &builder)
         } catch {
             failure = error
         }
+        byteCount += builder.count - before
     }
 
     /// Records a failure found outside the chunk text (an escape, a wrong
@@ -218,11 +228,40 @@ package struct SecretChunkAccumulator: ~Copyable {
         if failure == nil { failure = error }
     }
 
+    /// The first failure; an array with no chunk is `invalidLength`.
+    package var outcome: SecretEncodingError? {
+        failure ?? (chunkCount == 0 ? .invalidLength : nil)
+    }
+}
+
+/// Decodes one SecretChunks array chunk by chunk into its own builder, sized
+/// to the member's cap. The first refused chunk poisons it; `finish` then
+/// yields nothing and the partial secret is wiped with the builder.
+package struct SecretChunkAccumulator: ~Copyable {
+    private var builder: SecretBytesBuilder
+    private var layout: SecretChunkLayout
+
+    package var failure: SecretEncodingError? { layout.failure }
+
+    /// `maximumBytes` is a member cap from the frozen contracts, at most
+    /// ``SecretBytesBuilder/maximumCapacity``.
+    package init(maximumBytes: Int) throws {
+        builder = try SecretBytesBuilder(capacity: maximumBytes)
+        layout = SecretChunkLayout(maximumBytes: maximumBytes)
+    }
+
+    package mutating func append(chunk characters: UnsafeRawBufferPointer) {
+        layout.append(chunk: characters, into: &builder)
+    }
+
+    package mutating func poison(_ error: SecretEncodingError) {
+        layout.poison(error)
+    }
+
     /// The decoded secret, or the first failure. An empty array is
     /// `invalidLength`.
     package consuming func finish() -> Result<SecretBytes, SecretEncodingError> {
-        if let failure { return .failure(failure) }
-        guard chunkCount > 0 else { return .failure(.invalidLength) }
+        if let failure = layout.outcome { return .failure(failure) }
         return .success(builder.finish())
     }
 }
