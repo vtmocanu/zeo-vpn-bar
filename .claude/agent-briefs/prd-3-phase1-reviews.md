@@ -228,3 +228,11 @@ Non-blocking:
 - D1 (measured, deterministic interleaving): the pid-less-lock branch reaps without re-reading the pid (another waiter can take the lock between) → two holders; trigger needs foreign content in a >60 s pid-less lock. D2: two overlapping builds of one key: the second's install fails red instead of reusing the stack, and its cleanup `rm -rf "$lock"` may remove another process's lock; comment imprecise. (Both superseded by A17 item 10.)
 - D3: `ThirdParty/LICENSES.md` "Until the runner calls into OpenConnect (PRD #3 M3), the linker takes none of their code" ships in the bundle and expires at M3 — M3 must remove it; "The runner target (`Contents/Helpers/...`)" names the embedded product (nit).
 - Nit: the generator's bash re-check duplicates `RunnerIdentity.swift`'s rules (named in its comment).
+
+## tester-m2 — M2 delta at `b075133`: nothing Blocking
+
+- Slots PASS: deps:openconnect, test:openconnect-build-lock, check:integration-settings, check:signed-verifier-controls, app:build, app:verify, app:verifier-controls (test/tsan/full gate skipped; no Swift changes).
+- S1-S4 re-folded, each KILLED by its new control; the repo/HOME path check now pinned; CONTRIBUTING's "a planted control for each OpenConnect runner assertion" holds for every isolatable check (:247, :250, :252, :256 redundant).
+- Old pid-file lock (superseded by `lockf`, A17 item 10): reap-without-re-read and plain rm survived the committed test (killed by a deterministic probe); 6-waiter crowd on a dead owner: builds=1 in 16/20 rounds, a failing duplicate in 3.
+- Cache refusals: zero-byte libraries (each of 6), arm64-only or x86_64-only libraries, garbage library → never reused; `lipo -archs` normalises order (measured). cache_key with a broken xcodebuild → rc=1. `--check-prerequisites`: present → 0; no pkg-config, fake Rosetta failure, no jq, extra argument → rc=1 with the right messages. COPY_PHASE_STRIP enforced for Integration and Release (Development already NO). Generator writes the real hashes; its new re-check is redundant by construction (a guard against future edits).
+- Not reached: a cold build (`-j 4`), CI steps, signed/Integration lanes, docs on a fresh clone.
