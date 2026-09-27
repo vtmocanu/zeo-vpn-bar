@@ -55,14 +55,14 @@ private func domain(_ raw: String) throws -> DNSDomain { try #require(DNSDomain(
 /// A dual-stack record with one entry in every list.
 func sampleMetadata() throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
-        ipv4: IPv4Assignment(address: literal("10.8.0.2"), netmask: literal("255.255.255.0")),
+        ipv4: IPv4Assignment(address: literal("198.51.100.2"), netmask: literal("255.255.255.0")),
         ipv6: IPv6Assignment(address: literal("2001:db8::2"), prefixLength: 64),
         mtu: 1_400,
-        dnsServers: [literal("10.8.0.53")],
+        dnsServers: [literal("198.51.100.53")],
         defaultDomain: domain("example.com"),
         splitDNSDomains: [domain("corp.example.com")],
-        ipv4SplitInclude: [prefix("10.0.0.0/8")],
-        ipv4SplitExclude: [prefix("10.9.0.0/16")],
+        ipv4SplitInclude: [prefix("192.0.2.0/24")],
+        ipv4SplitExclude: [prefix("198.51.100.0/25")],
         ipv6SplitInclude: [prefix("2001:db8::/32")],
         ipv6SplitExclude: [prefix("2001:db8:1::/48")],
         gatewayAddress: literal("203.0.113.1"),
@@ -71,9 +71,9 @@ func sampleMetadata() throws -> EngineNetworkMetadata {
 }
 
 private let sampleMetadataJSON = """
-{"defaultDomain":"example.com","dnsServers":["10.8.0.53"],"gatewayAddress":"203.0.113.1",\
-"ipv4":{"address":"10.8.0.2","netmask":"255.255.255.0"},"ipv4SplitExclude":["10.9.0.0/16"],\
-"ipv4SplitInclude":["10.0.0.0/8"],"ipv6":{"address":"2001:db8::2","prefixLength":64},\
+{"defaultDomain":"example.com","dnsServers":["198.51.100.53"],"gatewayAddress":"203.0.113.1",\
+"ipv4":{"address":"198.51.100.2","netmask":"255.255.255.0"},"ipv4SplitExclude":["198.51.100.0/25"],\
+"ipv4SplitInclude":["192.0.2.0/24"],"ipv6":{"address":"2001:db8::2","prefixLength":64},\
 "ipv6SplitExclude":["2001:db8:1::/48"],"ipv6SplitInclude":["2001:db8::/32"],"mtu":1400,"overflow":false,\
 "splitDNSDomains":["corp.example.com"]}
 """
@@ -266,7 +266,7 @@ struct EngineResultPayloadTests {
         #expect(throws: malformed) { try decode(["metadata": .object([:])]) }
         // Extra keys in the assignments, through the status result (A4 item 1, S14/S15).
         guard case .object(var withExtra) = metadata else { return }
-        withExtra["ipv4"] = .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0"), "extra": .null])
+        withExtra["ipv4"] = .object(["address": .string("198.51.100.2"), "netmask": .string("255.255.255.0"), "extra": .null])
         #expect(throws: malformed) { try decode(["metadata": .object(withExtra)]) }
         guard case .object(var withExtraV6) = metadata else { return }
         withExtraV6["ipv6"] = .object(["address": .string("2001:db8::2"), "prefixLength": .number("64"), "extra": .null])
@@ -307,7 +307,7 @@ struct EngineMetadataCodecTests {
         #expect(text(CanonicalJSONWriter.data(from: payload)) == sampleMetadataJSON)
 
         let ipv4Only = try EngineNetworkMetadata(
-            ipv4: IPv4Assignment(address: literal("10.8.0.2"), netmask: literal("255.255.255.255")),
+            ipv4: IPv4Assignment(address: literal("198.51.100.2"), netmask: literal("255.255.255.255")),
             ipv6: nil, mtu: 576, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: [prefix("0.0.0.0/0")], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: literal("2001:db8::1"), overflow: true
@@ -322,14 +322,14 @@ struct EngineMetadataCodecTests {
     @Test
     func listsKeepTheirOrder() throws {
         let metadata = try EngineNetworkMetadata(
-            ipv4: IPv4Assignment(address: literal("10.8.0.2"), netmask: literal("255.255.255.0")),
+            ipv4: IPv4Assignment(address: literal("198.51.100.2"), netmask: literal("255.255.255.0")),
             ipv6: IPv6Assignment(address: literal("2001:db8::2"), prefixLength: 64),
             mtu: 1_400,
-            dnsServers: [literal("10.8.0.54"), literal("10.8.0.53")],
+            dnsServers: [literal("198.51.100.54"), literal("198.51.100.53")],
             defaultDomain: nil,
             splitDNSDomains: [domain("zeta.example.com"), domain("alpha.example.com")],
-            ipv4SplitInclude: [prefix("10.9.0.0/16"), prefix("10.0.0.0/8")],
-            ipv4SplitExclude: [prefix("10.9.9.0/24"), prefix("10.1.0.0/16")],
+            ipv4SplitInclude: [prefix("198.51.100.0/25"), prefix("192.0.2.0/24")],
+            ipv4SplitExclude: [prefix("198.51.100.128/25"), prefix("203.0.113.0/25")],
             ipv6SplitInclude: [prefix("2001:db8:2::/48"), prefix("2001:db8:1::/48")],
             ipv6SplitExclude: [prefix("2001:db8:2:2::/64"), prefix("2001:db8:1:1::/64")],
             gatewayAddress: literal("203.0.113.1"),
@@ -337,10 +337,10 @@ struct EngineMetadataCodecTests {
         )
         let payload = EngineMetadataCodec.payload(metadata)
         let wire = text(CanonicalJSONWriter.data(from: payload))
-        #expect(wire.contains(#""dnsServers":["10.8.0.54","10.8.0.53"]"#))
+        #expect(wire.contains(#""dnsServers":["198.51.100.54","198.51.100.53"]"#))
         #expect(wire.contains(#""splitDNSDomains":["zeta.example.com","alpha.example.com"]"#))
-        #expect(wire.contains(#""ipv4SplitInclude":["10.9.0.0/16","10.0.0.0/8"]"#))
-        #expect(wire.contains(#""ipv4SplitExclude":["10.9.9.0/24","10.1.0.0/16"]"#))
+        #expect(wire.contains(#""ipv4SplitInclude":["198.51.100.0/25","192.0.2.0/24"]"#))
+        #expect(wire.contains(#""ipv4SplitExclude":["198.51.100.128/25","203.0.113.0/25"]"#))
         #expect(wire.contains(#""ipv6SplitInclude":["2001:db8:2::/48","2001:db8:1::/48"]"#))
         #expect(wire.contains(#""ipv6SplitExclude":["2001:db8:2:2::/64","2001:db8:1:1::/64"]"#))
         #expect(EngineMetadataCodec.decode(payload) == metadata)
@@ -359,13 +359,13 @@ struct EngineMetadataCodecTests {
         #expect(!(try decodes(["extra": .null])))
         #expect(!(try decodes(["overflow": .string("false")])))
         #expect(!(try decodes(["mtu": .string("1400")])))
-        #expect(!(try decodes(["dnsServers": .string("10.8.0.53")])))
+        #expect(!(try decodes(["dnsServers": .string("198.51.100.53")])))
         #expect(!(try decodes(["dnsServers": .null])))
-        #expect(!(try decodes(["ipv4": .object(["address": .string("10.8.0.2")])])))
-        #expect(!(try decodes(["ipv4": .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0"), "extra": .null])])))
+        #expect(!(try decodes(["ipv4": .object(["address": .string("198.51.100.2")])])))
+        #expect(!(try decodes(["ipv4": .object(["address": .string("198.51.100.2"), "netmask": .string("255.255.255.0"), "extra": .null])])))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("64"), "extra": .null])])))
         // Positive controls for the two shapes above.
-        #expect(try decodes(["ipv4": .object(["address": .string("10.8.0.2"), "netmask": .string("255.255.255.0")])]))
+        #expect(try decodes(["ipv4": .object(["address": .string("198.51.100.2"), "netmask": .string("255.255.255.0")])]))
         #expect(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("64")])]))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .string("64")])])))
         #expect(!(try decodes(["gatewayAddress": .null])))
@@ -383,16 +383,16 @@ struct EngineMetadataCodecTests {
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("0")])])))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("129")])])))
         #expect(!(try decodes(["ipv6": .object(["address": .string("2001:db8::2"), "prefixLength": .number("256")])])))
-        #expect(!(try decodes(["ipv4": .object(["address": .string("10.8.0.2"), "netmask": .string("255.0.255.0")])])))
-        #expect(!(try decodes(["ipv4": .object(["address": .string("127.0.0.1"), "netmask": .string("255.0.0.0")])])))
-        #expect(!(try decodes(["gatewayAddress": .string("10.8.0.2")])))
-        #expect(!(try decodes(["gatewayAddress": .string("010.8.0.2")])))
+        #expect(!(try decodes(["ipv4": .object(["address": .string("198.51.100.2"), "netmask": .string("255.0.255.0")])])))
+        #expect(!(try decodes(["ipv4": .object(["address": .string("224.0.0.1"), "netmask": .string("255.0.0.0")])])))
+        #expect(!(try decodes(["gatewayAddress": .string("198.51.100.2")])))
+        #expect(!(try decodes(["gatewayAddress": .string("0198.51.100.2")])))
         #expect(!(try decodes(["dnsServers": .array([.string("224.0.0.1")])])))
-        #expect(!(try decodes(["dnsServers": .array(Array(repeating: .string("10.8.0.53"), count: 4))])))
+        #expect(!(try decodes(["dnsServers": .array(Array(repeating: .string("198.51.100.53"), count: 4))])))
         #expect(!(try decodes(["ipv4SplitInclude": .array([.string("2001:db8::/32")])])))
-        #expect(!(try decodes(["ipv4SplitInclude": .array([.string("10.0.0.1/8")])])))
-        #expect(!(try decodes(["ipv4SplitInclude": .array(Array(repeating: .string("10.0.0.0/8"), count: 65))])))
-        #expect(try decodes(["ipv4SplitInclude": .array(Array(repeating: .string("10.0.0.0/8"), count: 64))]))
+        #expect(!(try decodes(["ipv4SplitInclude": .array([.string("192.0.2.1/24")])])))
+        #expect(!(try decodes(["ipv4SplitInclude": .array(Array(repeating: .string("192.0.2.0/24"), count: 65))])))
+        #expect(try decodes(["ipv4SplitInclude": .array(Array(repeating: .string("192.0.2.0/24"), count: 64))]))
         #expect(!(try decodes(["splitDNSDomains": .array([.string("Corp.example.com")])])))
         #expect(!(try decodes(["defaultDomain": .string("example.com.")])))
         #expect(!(try decodes(["ipv4": .null, "ipv6": .null])))

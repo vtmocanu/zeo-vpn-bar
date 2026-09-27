@@ -224,7 +224,7 @@ struct RequestDecodeTests {
             ["protocol": quoted("openVPN")],
             ["connectURL": quoted("http://vpn.example.com")],
             ["connectURL": quoted("https://vpn.example.com/?q=1")],
-            ["gatewayAddress": quoted("fe80::1%en0")],
+            ["gatewayAddress": quoted("2001:db8::1%en0")],
             ["serverPin": quoted("pin-sha256:short=")],
             // Both identity members or neither, and only for anyConnect.
             ["certificatePassphrase": quoted("AA")],
@@ -320,6 +320,65 @@ struct RequestDecodeTests {
         #expect(extra("\\ud83d\\ude00", 1_024) == invalidRequest)
         #expect(extra("\u{E9}", 2_049) == .transport(.invalidFrame))
         #expect(extra("\u{E9}", 2_048) == invalidRequest)
+    }
+
+    /// A16 item 19: duplicate keys compare by bytes after unescaping in every
+    /// object; a canonically equivalent key a plain object already holds is
+    /// refused too, because the tree cannot hold both; a leading U+FEFF is
+    /// part of a key.
+    @Test
+    func keysCompareByBytesAndKeepALeadingByteOrderMark() throws {
+        let precomposed = "caf\u{E9}"
+        let decomposed = "cafe\u{301}"
+        // Plain object: byte-identical after unescaping, and canonical collision.
+        #expect(outcome(frame(operation: "health", payload: "{\"a\":1,\"\\u0061\":2}")) == .transport(.invalidFrame))
+        #expect(outcome(frame(operation: "health", payload: "{\"\(precomposed)\":1,\"\(decomposed)\":2}")) == .transport(.invalidFrame))
+        #expect(outcome(frame(operation: "health", payload: "{\"\(precomposed)\":1,\"cafe\":2}")) == .generic(.known(.health)))
+        // Skipped secret value: byte-identical keys are refused; canonical
+        // equivalents are distinct keys there.
+        #expect(outcome(frame(operation: "health", payload: "{\"cookie\":{\"a\":1,\"\\u0061\":2}}")) == .transport(.invalidFrame))
+        #expect(outcome(frame(operation: "health", payload: "{\"cookie\":{\"\(precomposed)\":1,\"\(decomposed)\":2}}")) == .refused(.known(.health), .invalidRequest))
+        // A leading U+FEFF stays in the key, so it is not the envelope key.
+        let bom = "\u{FEFF}"
+        let value = try StrictJSONParser.parse(Data("{\"\(bom)a\":1}".utf8))
+        #expect(value.objectKeys == ["\(bom)a"])
+        #expect(value.member("a") == nil)
+        let bomOperation = Data("{\"\(bom)operation\":\"health\",\"payload\":{},\"protocolVersion\":1,\"requestID\":\"\(requestIDString)\",\"wireEnvelopeVersion\":1}".utf8)
+        #expect(outcome(bomOperation) == .transport(.unsupportedWireEnvelope))
+    }
+
+    /// A16 item 21: the plain-JSON request parse is for tests only; no
+    /// production file calls it, so every frame the helper reads goes through
+    /// the secret-aware `decodeRequest`.
+    @Test
+    func noProductionSourceCallsTheGenericRequestParse() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // PrivilegedIPCCodecTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // repository root
+        let rootPath = root.standardizedFileURL.path + "/"
+        var scanned = 0
+        var callers: [String] = []
+        for directory in ["Sources", "App"] {
+            let url = root.appendingPathComponent(directory, isDirectory: true)
+            guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { continue }
+            for case let file as URL in walker where file.pathExtension == "swift" {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                scanned += 1
+                let relative = String(file.standardizedFileURL.path.dropFirst(rootPath.count))
+                for line in text.split(separator: "\n") where line.contains("decodeRequestFrame(") {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("//") { continue }
+                    if relative == "Sources/PrivilegedIPCCodec/WireEnvelopeCodec.swift",
+                       trimmed.hasPrefix("package static func decodeRequestFrame(") {
+                        continue
+                    }
+                    callers.append("\(relative): \(trimmed)")
+                }
+            }
+        }
+        #expect(scanned > 50)
+        #expect(callers.isEmpty, "\(callers)")
     }
 
     @Test

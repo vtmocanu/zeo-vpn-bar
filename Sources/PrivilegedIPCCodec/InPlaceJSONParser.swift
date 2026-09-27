@@ -57,10 +57,17 @@ package struct NoSecretPaths: SecretPathSink {
 /// place over the caller's bytes.
 ///
 /// It rejects a leading UTF-8 BOM, leading whitespace and trailing bytes;
-/// accepts integer number tokens only; rejects duplicate object keys (compared
-/// after unescaping); bounds depth, members per object, elements per array,
+/// accepts integer number tokens only; rejects duplicate object keys, compared
+/// by their UTF-8 bytes after unescaping in every object; bounds depth, members per object, elements per array,
 /// total nodes and the decoded bytes of each string and number token; and
 /// validates UTF-8 (no overlong forms, surrogates or values above U+10FFFF).
+/// A key is kept byte for byte: a leading U+FEFF is part of the key.
+///
+/// One consequence of the tree's `String` keys: two keys that differ in bytes
+/// but are canonically equivalent (`é` precomposed and decomposed) cannot both
+/// be held by a ``JSONValue`` object, so a plain object refuses the second as
+/// `duplicateKey`; inside a skipped secret value, which builds no tree, they
+/// are distinct. No contract key contains a non-ASCII byte.
 ///
 /// Secret paths, chosen by a ``SecretPathSink``, obey the same rules and count
 /// toward the same limits, but their values are handed to the sink in place
@@ -159,7 +166,8 @@ package struct InPlaceJSONParser {
         guard depth <= PrivilegedIPCWireContract.maximumNestingDepth else { throw CodecParseError.depthExceeded }
         advance()
         var members: [String: JSONValue] = [:]
-        var keys: Set<String> = []
+        var keys: Set<[UInt8]> = []
+        var memberCount = 0
         skipInteriorWhitespace()
         if peek() == UInt8(ascii: "}") {
             advance()
@@ -174,9 +182,14 @@ package struct InPlaceJSONParser {
             advance()
             let role = tag.map { sink.role(ofMember: key, inContainer: $0) } ?? .plain
             let value = try parseValue(depth: depth + 1, role: role, sink: &sink)
-            guard keys.insert(key).inserted else { throw CodecParseError.duplicateKey }
-            if let value { members[key] = value }
-            guard keys.count <= PrivilegedIPCWireContract.maximumObjectMembers else {
+            guard keys.insert(Array(key.utf8)).inserted else { throw CodecParseError.duplicateKey }
+            if let value {
+                // A canonically equivalent key the tree already holds.
+                guard members[key] == nil else { throw CodecParseError.duplicateKey }
+                members[key] = value
+            }
+            memberCount += 1
+            guard memberCount <= PrivilegedIPCWireContract.maximumObjectMembers else {
                 throw CodecParseError.tooManyMembers
             }
             skipInteriorWhitespace()

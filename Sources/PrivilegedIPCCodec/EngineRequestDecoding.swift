@@ -14,8 +14,10 @@ package enum SecretPresence: Equatable, Sendable {
 /// The secret paths of a request frame: the `cookie`, `certificatePassphrase`
 /// and `pkcs12Chunks` members of the top-level `payload` object, whatever the
 /// operation. Each value is checked against its grammar as it arrives and
-/// kept only in fixed-capacity move-only storage; anything refused is dropped
-/// (and so wiped) at once, and the rest is wiped when the sink is dropped.
+/// kept only in fixed-capacity move-only storage. A refused cookie or
+/// passphrase is never stored; a refused chunk only poisons the PKCS#12
+/// accumulator, whose bytes, like every other secret here, are wiped when the
+/// sink is dropped as `decodeRequest` returns.
 struct RequestSecrets: ~Copyable, SecretPathSink {
     private static let rootTag = 0
     private static let payloadTag = 1
