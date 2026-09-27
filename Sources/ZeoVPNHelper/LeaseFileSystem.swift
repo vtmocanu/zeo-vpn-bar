@@ -52,6 +52,8 @@ protocol LeaseFileSystem: Sendable {
     func openFileForReading(in directory: Int32, name: String) throws -> Int32?
     /// Creates a brand-new file (`O_EXCL`) with the given mode for writing.
     func createFile(in directory: Int32, name: String, mode: mode_t) throws -> Int32
+    /// Sets the owner and group of an open file (`fchown`).
+    func changeOwner(_ descriptor: Int32, uid: uid_t, gid: gid_t) throws
     /// One `read`; returns the number of bytes read, `0` at end of file.
     func read(_ descriptor: Int32, into buffer: UnsafeMutableRawBufferPointer) throws -> Int
     /// Writes the whole buffer.
@@ -127,6 +129,10 @@ struct POSIXLeaseFileSystem: LeaseFileSystem {
             throw LeaseFileSystemError(code: code)
         }
         return fd
+    }
+
+    func changeOwner(_ descriptor: Int32, uid: uid_t, gid: gid_t) throws {
+        try check(fchown(descriptor, uid, gid))
     }
 
     func read(_ descriptor: Int32, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {

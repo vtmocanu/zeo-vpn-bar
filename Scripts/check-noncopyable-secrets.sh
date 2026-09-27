@@ -90,6 +90,10 @@ secret_containers=(
     VPNRuntime:EngineLeaseHandle
     VPNCore:ChallengeAnswerCell
     ZeoVPNBarUI:SecretHandoff
+    # PRD #3 M5: holds one engine's start request (cookie, passphrase,
+    # PKCS#12) from the starting reply until client.p12 is written and
+    # tunnelStart is sent, or teardown; stores only the request and a lock.
+    ZeoVPNHelperCore:EngineStartHandoff
     # Marked: it stores SecretCell, not a root, so it is an owner by
     # definition. The root AttemptCredentials stores it (member `box`), so it
     # is listed to have its own fields checked instead of being trusted as an

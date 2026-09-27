@@ -24,6 +24,12 @@ import VPNCore
 /// degraded mode that needs manual recovery: it reports `quiescing`, refuses
 /// every lease operation and cancel, and never rewrites the journal. Its
 /// unregister reports `complete` only when `leases/` is verifiably empty.
+///
+/// It also owns the engine supervisor and is its ledger: the lease check and
+/// every engine journal and lease-directory write go through this lock. A
+/// lease that owns an engine is removed only after the engine is gone:
+/// removal, recovery and unregister start the stop and answer a retryable
+/// failure meanwhile, without waiting under the lock.
 public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHealthProviding, @unchecked Sendable {
     /// The single compiled-in storage root.
     static let productionRoot = "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper"
@@ -63,9 +69,12 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private var leases: [TrackedLease] = []
     private var tombstones: [LeaseJournalSnapshot.Tombstone] = []
     private var quarantinedIdentities: [UInt32] = []
+    /// Created before the journal is loaded; it never holds its own lock
+    /// while calling back here.
+    let engineSupervisor: EngineSupervisor
 
     /// The production coordinator: the compiled-in root, owner UID 0, the system
-    /// random source and POSIX primitives. A helper not running as root starts
+    /// random source, POSIX primitives and the root engine seams. A helper not running as root starts
     /// degraded without touching the file system.
     public convenience init() {
         if geteuid() == 0 {
@@ -73,7 +82,8 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
                 root: Self.productionRoot,
                 expectedOwnerUID: 0,
                 random: SystemCapabilityRandomSource(),
-                fileSystem: POSIXLeaseFileSystem()
+                fileSystem: POSIXLeaseFileSystem(),
+                engineEnvironment: .production()
             )
         } else {
             self.init(unverifiedWithRandom: SystemCapabilityRandomSource())
@@ -82,9 +92,11 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
 
     private init(unverifiedWithRandom random: CapabilityRandomSource) {
         self.random = random
+        self.engineSupervisor = EngineSupervisor(environment: .unavailable)
         self.store = nil
         self.degradation = .unverifiableStore
         self.mode = .quiescing
+        engineSupervisor.attach(ledger: self)
     }
 
     /// Opens and reconciles the store at `root`. Test seam only.
@@ -92,11 +104,14 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         root: String,
         expectedOwnerUID: uid_t,
         random: CapabilityRandomSource,
-        fileSystem: LeaseFileSystem
+        fileSystem: LeaseFileSystem,
+        engineEnvironment: EngineEnvironment = .unavailable
     ) {
         self.random = random
+        self.engineSupervisor = EngineSupervisor(environment: engineEnvironment)
         let opened = try? LeaseStore.open(root: root, expectedOwnerUID: expectedOwnerUID, fileSystem: fileSystem)
         self.store = opened
+        engineSupervisor.attach(ledger: self)
         guard let opened else {
             degradation = .unverifiableStore
             mode = .quiescing
@@ -449,6 +464,11 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         guard let index = leases.firstIndex(where: { $0.leaseID == leaseID }) else {
             return .alreadyAbsent
         }
+        // A lease that owns an engine goes only after the engine is gone.
+        // The stop starts here and the caller retries; nothing waits.
+        if engineSupervisor.stopForLeaseRemoval(leaseID, journaled: leases[index].engine) || leases[index].engine != nil {
+            return .failed(.cleanupFailed)
+        }
         let state: LeaseStore.DirectoryState
         do {
             state = try store.directoryState(leaseID)
@@ -467,6 +487,7 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         var outcome = RemovalOutcome.alreadyAbsent
         if state == .owned {
             do {
+                try store.removeEngineIdentityFile(leaseID)
                 try store.removeLeaseDirectory(leaseID)
                 outcome = .removed
             } catch let error as LeaseFileSystemError where error.code == ENOENT {
@@ -558,5 +579,148 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
     private func wipe(_ buffer: UnsafeMutableRawBufferPointer) {
         guard let base = buffer.baseAddress else { return }
         memset_s(base, buffer.count, 0, buffer.count)
+    }
+}
+
+// MARK: Engine ledger
+
+extension LeaseCoordinator: EngineLeaseLedger {
+    func checkLease(profileID: ProfileID, leaseID: LeaseID, capability: UnsafeRawBufferPointer) -> EngineLeaseCheck {
+        let presented = CapabilityVerifier.derive(fromCapabilityBytes: capability)
+        lock.lock()
+        defer { lock.unlock() }
+        guard operationalStore() != nil else { return .unavailable }
+        guard let index = matchingLease(profileID: profileID, leaseID: leaseID, presented: presented),
+              leases[index].phase == .active
+        else {
+            return .notFound
+        }
+        return .valid(acceptingStarts: mode == .active)
+    }
+
+    func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>) {
+        lock.lock()
+        defer { lock.unlock() }
+        let engines = leases.compactMap(\.engine)
+        return (
+            Set(engines.map(\.interfaceUnit)),
+            Set(engines.map(\.engineUID)).union(engines.map(\.engineGID)).union(quarantinedIdentities)
+        )
+    }
+
+    func reserveEngine(_ intent: EngineIntent) -> EngineReservation {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == intent.leaseID }),
+              leases[index].phase == .active
+        else {
+            return .leaseUnavailable
+        }
+        if let existing = leases[index].engine, existing.attemptID != intent.attemptID || existing.process != nil {
+            return .leaseUnavailable
+        }
+        let others = leases.enumerated().filter { $0.offset != index }.compactMap(\.element.engine)
+        if others.contains(where: { $0.interfaceUnit == intent.interfaceUnit }) {
+            return .unitTaken
+        }
+        let heldIdentities = Set(others.map(\.engineUID)).union(others.map(\.engineGID)).union(quarantinedIdentities)
+        guard !heldIdentities.contains(intent.uid), !heldIdentities.contains(intent.gid) else {
+            return .identityTaken
+        }
+        let previous = leases[index].engine
+        leases[index].engine = LeaseJournalSnapshot.Engine(
+            attemptID: intent.attemptID,
+            interfaceUnit: intent.interfaceUnit,
+            engineUID: intent.uid,
+            engineGID: intent.gid
+        )
+        guard persist(store) else {
+            leases[index].engine = previous
+            return .notWritten
+        }
+        return .reserved
+    }
+
+    func recordEngineProcess(leaseID: LeaseID, attemptID: AttemptID, process: EngineProcessIdentity) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID
+        else {
+            return false
+        }
+        var updated = previous
+        updated.processID = process.processID
+        updated.processStartSeconds = process.startSeconds
+        updated.processStartMicroseconds = process.startMicroseconds
+        leases[index].engine = updated
+        guard persist(store) else {
+            leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
+    func writeEngineIdentityFile(leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: UInt32, gid: UInt32) throws -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let engine = leases.first(where: { $0.leaseID == leaseID })?.engine,
+              engine.engineUID == uid, engine.engineGID == gid
+        else {
+            throw LeaseFileSystemError(code: EPERM)
+        }
+        return try store.writeEngineIdentityFile(leaseID, bytes: bytes, uid: uid, gid: gid)
+    }
+
+    func removeEngineIdentityFile(leaseID: LeaseID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store else { return false }
+        return (try? store.removeEngineIdentityFile(leaseID)) != nil
+    }
+
+    func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID
+        else {
+            return false
+        }
+        let previousQuarantine = quarantinedIdentities
+        leases[index].engine = nil
+        if let uid, !quarantinedIdentities.contains(uid) {
+            quarantinedIdentities.append(uid)
+        }
+        guard persist(store) else {
+            leases[index].engine = previous
+            quarantinedIdentities = previousQuarantine
+            return false
+        }
+        return true
+    }
+
+    func isQuarantined(_ uid: UInt32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return quarantinedIdentities.contains(uid)
+    }
+
+    func releaseQuarantine(_ uid: UInt32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(), let position = quarantinedIdentities.firstIndex(of: uid) else { return false }
+        quarantinedIdentities.remove(at: position)
+        guard persist(store) else {
+            quarantinedIdentities.insert(uid, at: position)
+            return false
+        }
+        return true
     }
 }

@@ -1,0 +1,655 @@
+import Darwin
+import EngineRunnerProtocol
+import Foundation
+import PrivilegedIPC
+import VPNCore
+import ZeoVPNHelperLaunch
+
+/// The answer to an engine operation: a result, or the error code to send.
+enum EngineServiceAnswer<Value: Sendable>: Sendable {
+    case success(Value)
+    case failure(PrivilegedIPCErrorCode)
+}
+
+/// Supervises every engine the helper runs.
+///
+/// `start`, `status` and `stop` never wait: `start` registers the engine and
+/// returns `starting`, and the rest runs on the engine's own thread. Staging,
+/// verification, the identity and interface allocation, the launch, the
+/// runner's event stream and the teardown all run there, never under the
+/// supervisor lock or the lease-coordinator lock; the coordinator lock is
+/// taken only by each single ledger call.
+final class EngineSupervisor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var engines: [LeaseID: SupervisedEngine] = [:]
+    /// Journaled engines being torn down without an in-memory record.
+    private var recovering: Set<LeaseID> = []
+    private let environment: EngineEnvironment
+    private weak var ledgerReference: (any EngineLeaseLedger)?
+
+    init(environment: EngineEnvironment) {
+        self.environment = environment
+    }
+
+    /// Set once by the ledger's owner, before any request is served.
+    func attach(ledger: any EngineLeaseLedger) {
+        lock.withLock { ledgerReference = ledger }
+    }
+
+    private var ledger: (any EngineLeaseLedger)? { lock.withLock { ledgerReference } }
+
+    // MARK: Operations
+
+    func start(_ request: consuming EngineStartRequest, connection: EngineConnectionToken) -> EngineServiceAnswer<EngineStartResult> {
+        guard let ledger else { return .failure(.internalFailure) }
+        let profileID = request.profileID
+        let leaseID = request.leaseID
+        let attemptID = request.attemptID
+        let check = request.withCapabilityBytes {
+            ledger.checkLease(profileID: profileID, leaseID: leaseID, capability: $0)
+        }
+        switch check {
+        case .notFound:
+            return .failure(.notFound)
+        case .unavailable, .valid(acceptingStarts: false):
+            return .failure(.quiescing)
+        case .valid(acceptingStarts: true):
+            break
+        }
+        let engine = SupervisedEngine(
+            leaseID: leaseID,
+            profileID: profileID,
+            attemptID: attemptID,
+            connection: connection,
+            handoff: EngineStartHandoff(request)
+        )
+        let registered: Bool = lock.withLock {
+            // One engine per lease, and at most one live engine per profile.
+            if let existing = engines[leaseID], !existing.isExited { return false }
+            if recovering.contains(leaseID) { return false }
+            if engines.values.contains(where: { $0.profileID == profileID && !$0.isExited }) { return false }
+            engines[leaseID] = engine
+            return true
+        }
+        guard registered else {
+            engine.handoff.drop()
+            return .failure(.conflict)
+        }
+        environment.scheduler.run { [self] in run(engine) }
+        guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
+        return .success(result)
+    }
+
+    func status(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: UnsafeRawBufferPointer
+    ) -> EngineServiceAnswer<EngineStatusResult> {
+        switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
+        case .failure(let code):
+            return .failure(code)
+        case .success(let engine):
+            guard let status = engine.status() else { return .failure(.internalFailure) }
+            return .success(status)
+        }
+    }
+
+    func stop(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: UnsafeRawBufferPointer
+    ) -> EngineServiceAnswer<EngineStopResult> {
+        switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
+        case .failure(let code):
+            return .failure(code)
+        case .success(let engine):
+            requestStop(engine, reason: nil)
+            let state: EngineState = engine.isExited ? .exited : .stopping
+            guard let result = try? EngineStopResult(engineState: state) else { return .failure(.internalFailure) }
+            return .success(result)
+        }
+    }
+
+    /// The lease tuple first, then (lease, attempt): another lease's attempt
+    /// ID answers exactly like an unknown one.
+    private func lookUp(
+        profileID: ProfileID,
+        leaseID: LeaseID,
+        attemptID: AttemptID,
+        capability: UnsafeRawBufferPointer
+    ) -> EngineServiceAnswer<SupervisedEngine> {
+        guard let ledger else { return .failure(.internalFailure) }
+        switch ledger.checkLease(profileID: profileID, leaseID: leaseID, capability: capability) {
+        case .notFound:
+            return .failure(.notFound)
+        case .unavailable:
+            return .failure(.quiescing)
+        case .valid:
+            break
+        }
+        let engine = lock.withLock { engines[leaseID] }
+        guard let engine, engine.attemptID == attemptID else { return .failure(.notFound) }
+        return .success(engine)
+    }
+
+    // MARK: Stops from the helper
+
+    /// Stops every engine the connection started. Called when it is
+    /// invalidated; never waits.
+    func stopEngines(startedBy connection: EngineConnectionToken) {
+        let owned = lock.withLock { engines.values.filter { $0.connection == connection } }
+        for engine in owned {
+            requestStop(engine, reason: .helperStopped)
+        }
+    }
+
+    /// Lease removal, recovery and unregister. Starts the stop of the lease's
+    /// engine, or the teardown of a journaled engine the supervisor does not
+    /// hold, and returns `true` while either is still in progress. Never
+    /// waits and never calls the ledger, so the coordinator may call it under
+    /// its lock.
+    func stopForLeaseRemoval(_ leaseID: LeaseID, journaled record: LeaseJournalSnapshot.Engine?) -> Bool {
+        let engine: SupervisedEngine? = lock.withLock {
+            guard let engine = engines[leaseID] else { return nil }
+            if engine.isExited {
+                engines[leaseID] = nil
+                return nil
+            }
+            return engine
+        }
+        if let engine {
+            requestStop(engine, reason: .helperStopped)
+            return true
+        }
+        guard let record else { return lock.withLock { recovering.contains(leaseID) } }
+        recoverJournaledEngine(leaseID: leaseID, record: record)
+        return true
+    }
+
+    /// Tears down an engine known only from the journal (after a helper
+    /// restart, or a teardown whose journal write failed).
+    func recoverJournaledEngine(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine) {
+        let first = lock.withLock { recovering.insert(leaseID).inserted }
+        guard first else { return }
+        environment.scheduler.run { [self] in
+            defer { _ = lock.withLock { recovering.remove(leaseID) } }
+            guard let ledger else { return }
+            if let process = record.process {
+                signalJournaledProcess(process, uid: record.engineUID)
+            }
+            let swept = sweep(uid: record.engineUID, gid: record.engineGID)
+            _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
+            _ = ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID)
+        }
+    }
+
+    /// Whether any engine is still running or being torn down.
+    var hasActiveEngines: Bool {
+        lock.withLock { !recovering.isEmpty || engines.values.contains { !$0.isExited } }
+    }
+
+    private func requestStop(_ engine: SupervisedEngine, reason: EngineExitReason?) {
+        guard let pending = engine.requestStop(reason) else { return }
+        guard pending.processID != nil else {
+            // Not launched yet: the pipeline abandons the start at its next
+            // check and launches nothing.
+            return
+        }
+        if pending.startSent, let channel = pending.channel {
+            // The send may block on a full socket; never on the caller.
+            environment.scheduler.run {
+                try? channel.send(.stop)
+            }
+        }
+        environment.scheduler.run(after: environment.stopTimeout) { [environment] in
+            engine.killChild(environment.processes)
+        }
+    }
+
+    // MARK: The engine's thread
+
+    private func run(_ engine: SupervisedEngine) {
+        if let ledger {
+            if prepareAndLaunch(engine, ledger: ledger) {
+                runEventStream(engine, ledger: ledger)
+            }
+            tearDown(engine, ledger: ledger)
+        } else {
+            engine.decide(.launchFailed)
+            engine.handoff.drop()
+            engine.markExited()
+        }
+    }
+
+    /// Staging, reservation, interface, identity file and launch. Returns
+    /// whether the runner was launched; otherwise the outcome is decided.
+    private func prepareAndLaunch(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) -> Bool {
+        guard !engine.shouldAbandon else { return false }
+        let executablePath: String
+        do {
+            executablePath = try environment.staging.stagedRunnerPath()
+            try environment.staging.verifyStagedRunner(at: executablePath)
+        } catch {
+            engine.decide(.runnerUntrusted)
+            return false
+        }
+        guard !engine.shouldAbandon else { return false }
+
+        let intent: EngineIntent
+        switch reserve(engine, ledger: ledger) {
+        case .failure(let reason):
+            engine.decide(reason)
+            return false
+        case .success(let reserved):
+            intent = reserved
+        }
+        guard !engine.shouldAbandon else { return false }
+
+        let interface: any TunnelInterface
+        switch openInterface(engine, intent: intent, ledger: ledger) {
+        case .failure(let reason):
+            engine.decide(reason)
+            return false
+        case .success(let opened):
+            interface = opened
+        }
+        guard !engine.shouldAbandon, let reservation = engine.currentReservation else { return false }
+
+        var identityDescriptor: Int32?
+        if engine.handoff.hasClientIdentity {
+            do {
+                identityDescriptor = try engine.handoff.withPKCS12Bytes { bytes in
+                    try ledger.writeEngineIdentityFile(
+                        leaseID: engine.leaseID,
+                        bytes: bytes,
+                        uid: reservation.uid,
+                        gid: reservation.gid
+                    )
+                }
+                engine.markIdentityFileWritten()
+            } catch {
+                engine.markIdentityFileWritten()
+                engine.decide(.identityFileFailed)
+                return false
+            }
+            guard identityDescriptor != nil else {
+                engine.decide(.identityFileFailed)
+                return false
+            }
+        }
+        defer { if let identityDescriptor { Darwin.close(identityDescriptor) } }
+
+        let channel: any TunnelChannel
+        let runnerDescriptor: Int32
+        do {
+            (channel, runnerDescriptor) = try environment.channels.makeChannel()
+        } catch {
+            engine.decide(.launchFailed)
+            return false
+        }
+        engine.attach(channel: channel)
+        defer { Darwin.close(runnerDescriptor) }
+        let tunnelDescriptor: Int32
+        do {
+            tunnelDescriptor = try interface.duplicateDescriptor()
+        } catch {
+            engine.decide(.interfaceUnavailable)
+            return false
+        }
+        defer { Darwin.close(tunnelDescriptor) }
+        guard !engine.shouldAbandon else { return false }
+
+        let processID: Int32
+        do {
+            processID = try environment.processes.launchTunnel(TunnelLaunch(
+                executablePath: executablePath,
+                uid: reservation.uid,
+                gid: reservation.gid,
+                socketDescriptor: runnerDescriptor,
+                tunnelDescriptor: tunnelDescriptor,
+                identityDescriptor: identityDescriptor
+            ))
+        } catch {
+            engine.decide(.launchFailed)
+            return false
+        }
+        if engine.markLaunched(processID) {
+            // Stopped before the runner got anything: end it now.
+            engine.killChild(environment.processes)
+            return true
+        }
+
+        // Journal phase 2. A process that cannot be identified or journaled
+        // is ended before it receives anything.
+        guard let inspected = environment.processes.inspect(processID),
+              ledger.recordEngineProcess(leaseID: engine.leaseID, attemptID: engine.attemptID, process: inspected.identity)
+        else {
+            engine.decide(.launchFailed)
+            engine.killChild(environment.processes)
+            return true
+        }
+
+        do {
+            if let command = try engine.handoff.makeTunnelStart() {
+                try channel.send(command)
+            }
+        } catch {
+            // The runner is gone or unusable; the stream reports how.
+        }
+        engine.handoff.drop()
+        if engine.markStartSent() {
+            try? channel.send(.stop)
+            environment.scheduler.run(after: environment.stopTimeout) { [environment] in
+                engine.killChild(environment.processes)
+            }
+        }
+        return true
+    }
+
+    private enum Step<Value> {
+        case success(Value)
+        case failure(EngineExitReason)
+    }
+
+    /// Chooses a UID and a unit and journals them. The directory lookups and
+    /// the process check run before the ledger call, which re-checks
+    /// uniqueness under the coordinator lock.
+    private func reserve(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) -> Step<EngineIntent> {
+        releaseSweptQuarantine(ledger: ledger)
+        var occupied = ledger.occupiedEngineResources()
+        var skipped: Set<UInt32> = []
+        var unitRetries = 0
+        while let uid = firstFreeIdentity(occupied: occupied.identities.union(skipped)) {
+            guard environment.directory.lookup(uid) == .noRecord,
+                  (try? environment.processes.processes(ownedBy: uid))?.isEmpty == true
+            else {
+                skipped.insert(uid)
+                continue
+            }
+            guard let unit = firstFreeUnit(occupied: occupied.units) else { return .failure(.interfaceUnavailable) }
+            let intent = EngineIntent(leaseID: engine.leaseID, attemptID: engine.attemptID, interfaceUnit: unit, uid: uid, gid: uid)
+            switch ledger.reserveEngine(intent) {
+            case .reserved:
+                engine.recordReservation(intent)
+                return .success(intent)
+            case .identityTaken:
+                skipped.insert(uid)
+            case .unitTaken:
+                unitRetries += 1
+                guard unitRetries <= Self.maximumReservationRetries else { return .failure(.interfaceUnavailable) }
+            case .leaseUnavailable:
+                return .failure(.helperStopped)
+            case .notWritten:
+                return .failure(.launchFailed)
+            }
+            occupied = ledger.occupiedEngineResources()
+        }
+        return .failure(.identityUnavailable)
+    }
+
+    private static let maximumReservationRetries = 64
+
+    private func firstFreeIdentity(occupied: Set<UInt32>) -> UInt32? {
+        LeaseJournalSnapshot.engineIdentities.first { !occupied.contains($0) }
+    }
+
+    private func firstFreeUnit(occupied: Set<Int>) -> Int? {
+        LeaseJournalSnapshot.interfaceUnits.first { !occupied.contains($0) }
+    }
+
+    /// Connects the interface at the journaled unit; after `EBUSY` the next
+    /// free unit is journaled before the next connect.
+    private func openInterface(
+        _ engine: SupervisedEngine,
+        intent: EngineIntent,
+        ledger: any EngineLeaseLedger
+    ) -> Step<any TunnelInterface> {
+        var current = intent
+        var busy: Set<Int> = []
+        while true {
+            do {
+                let interface = try environment.interfaces.openInterface(unit: current.interfaceUnit)
+                guard interface.name.rawValue == "utun\(current.interfaceUnit)" else {
+                    interface.close()
+                    return .failure(.interfaceUnavailable)
+                }
+                engine.attach(interface: interface)
+                return .success(interface)
+            } catch TunnelInterfaceError.unitBusy {
+                busy.insert(current.interfaceUnit)
+            } catch {
+                return .failure(.interfaceUnavailable)
+            }
+            guard !engine.shouldAbandon else { return .failure(.helperStopped) }
+            var reserved = false
+            while !reserved {
+                let occupied = ledger.occupiedEngineResources().units.subtracting([current.interfaceUnit]).union(busy)
+                guard let unit = firstFreeUnit(occupied: occupied) else { return .failure(.interfaceUnavailable) }
+                let next = EngineIntent(leaseID: current.leaseID, attemptID: current.attemptID, interfaceUnit: unit, uid: current.uid, gid: current.gid)
+                switch ledger.reserveEngine(next) {
+                case .reserved:
+                    current = next
+                    engine.recordReservation(next)
+                    reserved = true
+                case .unitTaken:
+                    busy.insert(unit)
+                case .identityTaken, .leaseUnavailable:
+                    return .failure(.helperStopped)
+                case .notWritten:
+                    return .failure(.launchFailed)
+                }
+            }
+        }
+    }
+
+    // MARK: The runner's event stream
+
+    private func runEventStream(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        guard let channel = engine.currentChannel else { return }
+        var stream = TunnelStreamState(now: environment.now)
+        while true {
+            let event: TunnelRunnerEvent
+            do {
+                event = try channel.nextEvent()
+            } catch RunnerProtocolError.endOfStream {
+                break
+            } catch {
+                violation(engine)
+                break
+            }
+            switch stream.accept(event) {
+            case .violation:
+                violation(engine)
+                return
+            case .ignore:
+                continue
+            case .diagnostic(let line):
+                engine.appendDiagnostic(line)
+            case .tlsConnected:
+                _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
+            case .up(let metadata):
+                guard crossEngineChecksPass(metadata, for: engine) else {
+                    end(engine, .invalidMetadata)
+                    return
+                }
+                guard let interface = engine.currentInterface else {
+                    end(engine, .interfaceUnavailable)
+                    return
+                }
+                do {
+                    try interface.applyHostAddresses(
+                        ipv4: metadata.ipv4?.address,
+                        ipv6: metadata.ipv6?.address,
+                        mtu: metadata.mtu
+                    )
+                } catch {
+                    end(engine, .interfaceUnavailable)
+                    return
+                }
+                engine.markUp(metadata: metadata)
+            case .reconnecting:
+                engine.markReconnecting()
+            case .reconnected(let metadata):
+                let applied = engine.appliedPair
+                guard metadata.ipv4?.address == applied?.ipv4, metadata.ipv6?.address == applied?.ipv6 else {
+                    end(engine, .ipChangedOnReconnect)
+                    return
+                }
+                engine.markUp(metadata: metadata)
+            case .exited(let code):
+                engine.decide(Self.exitReason(for: code))
+                return
+            }
+        }
+    }
+
+    /// Any protocol violation: `engineCrashed`, then the runner is killed.
+    private func violation(_ engine: SupervisedEngine) {
+        end(engine, .engineCrashed)
+    }
+
+    private func end(_ engine: SupervisedEngine, _ reason: EngineExitReason) {
+        engine.decide(reason)
+        engine.killChild(environment.processes)
+    }
+
+    /// The applied addresses must not be another engine's, or another
+    /// interface's.
+    private func crossEngineChecksPass(_ metadata: EngineNetworkMetadata, for engine: SupervisedEngine) -> Bool {
+        let addresses = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
+        let others = lock.withLock { engines.values.filter { $0 !== engine } }
+        var taken = Set(others.flatMap(\.appliedAddresses))
+        taken.formUnion(environment.addresses.assignedAddresses(excluding: engine.interfaceName))
+        return addresses.allSatisfy { !taken.contains($0) }
+    }
+
+    /// A.13: every runner code maps to the wire reason of the same name.
+    static func exitReason(for code: TunnelExitCode) -> EngineExitReason {
+        switch code {
+        case .pinMismatch: .pinMismatch
+        case .gatewayUnreachable: .gatewayUnreachable
+        case .gatewayRouteUnusable: .gatewayRouteUnusable
+        case .sessionRejected: .sessionRejected
+        case .identityFileFailed: .identityFileFailed
+        case .invalidMetadata: .invalidMetadata
+        case .ipChangedOnReconnect: .ipChangedOnReconnect
+        case .engineExited: .engineExited
+        }
+    }
+
+    // MARK: Teardown
+
+    /// Reap (after the stop timeout, SIGKILL), sweep the UID, remove the
+    /// applied addresses, close the interface, unlink `client.p12`, clear
+    /// the journal record, and only then report `exited`.
+    private func tearDown(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        engine.handoff.drop()
+        let resources = engine.takeResources()
+        resources.channel?.close()
+        if engine.hasUnreapedChild {
+            var exit = waitForExit(engine, timeout: environment.reapTimeout)
+            if exit == nil {
+                engine.killChild(environment.processes)
+                exit = waitForExit(engine, timeout: environment.reapTimeout)
+            }
+            if let exit, !engine.hasDecidedOutcome {
+                engine.decide(Self.isShimFailure(exit) ? .launchFailed : .engineCrashed)
+            }
+        }
+        var swept = true
+        if let reservation = engine.currentReservation {
+            swept = sweep(uid: reservation.uid, gid: reservation.gid)
+        }
+        resources.interface?.removeHostAddresses()
+        resources.interface?.close()
+        if resources.identityFileWritten {
+            _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
+        }
+        if let reservation = engine.currentReservation {
+            _ = ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
+        }
+        engine.markExited()
+    }
+
+    /// A child that ended with one of the launch shim's fixed statuses
+    /// never loaded the runner.
+    static func isShimFailure(_ exit: ChildExit) -> Bool {
+        guard case .exited(let status) = exit else { return false }
+        return Self.shimStatuses.contains(status)
+    }
+
+    static let shimStatuses = Int32(ZEOVPN_CHILD_STATUS_SIGNALS)...Int32(ZEOVPN_CHILD_STATUS_SWEEP)
+
+    private func waitForExit(_ engine: SupervisedEngine, timeout: Duration) -> ChildExit? {
+        let deadline = environment.now().advanced(by: timeout)
+        while true {
+            if let exit = engine.pollExit(environment.processes) { return exit }
+            guard engine.hasUnreapedChild, environment.now() < deadline else { return nil }
+            Thread.sleep(forTimeInterval: Self.pollInterval)
+        }
+    }
+
+    private static let pollInterval = 0.01
+
+    /// The UID-wide sweep. Returns `true` when no process remains under the
+    /// UID.
+    func sweep(uid: UInt32, gid: UInt32) -> Bool {
+        var sweeperCompleted = false
+        if let sweeper = try? environment.processes.launchSweeper(uid: uid, gid: gid) {
+            let deadline = environment.now().advanced(by: environment.reapTimeout)
+            var exit: ChildExit?
+            while exit == nil {
+                exit = environment.processes.pollExit(sweeper)
+                if exit == nil {
+                    if environment.now() >= deadline {
+                        environment.processes.killChild(sweeper)
+                    }
+                    Thread.sleep(forTimeInterval: Self.pollInterval)
+                }
+            }
+            sweeperCompleted = exit == .exited(0)
+        }
+        guard var survivors = try? environment.processes.processes(ownedBy: uid) else { return false }
+        if survivors.isEmpty, sweeperCompleted { return true }
+        // Fallback from the helper's own context: re-read each process's UID
+        // just before signalling, and signal only those still under it.
+        for processID in survivors {
+            if let inspected = environment.processes.inspect(processID),
+               inspected.effectiveUID == uid || inspected.realUID == uid {
+                environment.processes.kill(processID)
+            }
+        }
+        guard let remaining = try? environment.processes.processes(ownedBy: uid) else { return false }
+        survivors = remaining
+        return survivors.isEmpty
+    }
+
+    /// Signals a journaled process from the helper's context only when its
+    /// process ID, start time, a UID inside the range equal to the journaled
+    /// one, and the staged executable path all match.
+    private func signalJournaledProcess(_ process: EngineProcessIdentity, uid: UInt32) {
+        guard let inspected = environment.processes.inspect(process.processID),
+              inspected.identity == process,
+              LeaseJournalSnapshot.engineIdentities.contains(inspected.effectiveUID),
+              inspected.effectiveUID == uid,
+              inspected.executablePath == environment.staging.stagedRunnerLocation
+        else {
+            return
+        }
+        environment.processes.kill(process.processID)
+    }
+
+    /// A quarantined UID returns to the pool once a sweep finds it empty.
+    private func releaseSweptQuarantine(ledger: any EngineLeaseLedger) {
+        let occupied = ledger.occupiedEngineResources().identities
+        let held = Set(lock.withLock { engines.values.compactMap { $0.isExited ? nil : $0.currentReservation?.uid } })
+        for uid in occupied.subtracting(held) where ledger.isQuarantined(uid) {
+            if sweep(uid: uid, gid: uid) {
+                _ = ledger.releaseQuarantine(uid)
+            }
+        }
+    }
+}
+

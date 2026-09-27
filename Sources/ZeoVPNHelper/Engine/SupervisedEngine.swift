@@ -1,0 +1,233 @@
+import EngineRunnerProtocol
+import Foundation
+import PrivilegedIPC
+import VPNCore
+
+/// Identifies the connection whose router started an engine.
+struct EngineConnectionToken: Hashable, Sendable {
+    private let id = UUID()
+}
+
+/// One engine's state. Mutable fields sit behind `lock`; the supervisor's
+/// lock, when both are needed, is always taken first.
+final class SupervisedEngine: @unchecked Sendable {
+    enum Stage: Equatable {
+        /// Staging, reservation, interface, identity file and launch.
+        case preparing
+        /// Launched; not yet up.
+        case launched
+        case up
+        case reconnecting
+        case exited
+    }
+
+    let leaseID: LeaseID
+    let profileID: ProfileID
+    let attemptID: AttemptID
+    let connection: EngineConnectionToken
+    let handoff: EngineStartHandoff
+
+    private let lock = NSLock()
+    private var stage = Stage.preparing
+    private var stopRequested = false
+    /// The first decided outcome wins; `.some(nil)` is a requested stop.
+    private var decided: EngineExitReason??
+    private var interface: (any TunnelInterface)?
+    private var channel: (any TunnelChannel)?
+    private var processID: Int32?
+    private var reaped = false
+    private var startSent = false
+    private var reservation: EngineIntent?
+    private var identityFileWritten = false
+    private var metadata: EngineNetworkMetadata?
+    private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
+    private var diagnostics: [EngineDiagnosticLine] = []
+
+    init(
+        leaseID: LeaseID,
+        profileID: ProfileID,
+        attemptID: AttemptID,
+        connection: EngineConnectionToken,
+        handoff: EngineStartHandoff
+    ) {
+        self.leaseID = leaseID
+        self.profileID = profileID
+        self.attemptID = attemptID
+        self.connection = connection
+        self.handoff = handoff
+    }
+
+    // MARK: Reading
+
+    var isExited: Bool { lock.withLock { stage == .exited } }
+
+    var shouldAbandon: Bool { lock.withLock { stopRequested } }
+
+    var currentReservation: EngineIntent? { lock.withLock { reservation } }
+
+    var appliedAddresses: [IPAddressLiteral] {
+        lock.withLock {
+            guard stage != .exited, let applied else { return [] }
+            return [applied.ipv4, applied.ipv6].compactMap { $0 }
+        }
+    }
+
+    var interfaceName: TunnelInterfaceName? { lock.withLock { interface?.name } }
+
+    var currentInterface: (any TunnelInterface)? { lock.withLock { interface } }
+
+    var currentChannel: (any TunnelChannel)? { lock.withLock { channel } }
+
+    /// The wire status. Never waits.
+    func status() -> EngineStatusResult? {
+        lock.withLock {
+            let state: EngineState
+            switch stage {
+            case .exited: state = .exited
+            case _ where stopRequested: state = .stopping
+            case .preparing, .launched: state = .starting
+            case .up: state = .up
+            case .reconnecting: state = .reconnecting
+            }
+            let reason: EngineExitReason? = state == .exited ? (decided ?? nil) : nil
+            return try? EngineStatusResult(
+                engineState: state,
+                interfaceName: interface?.name,
+                metadata: state == .starting ? nil : metadata,
+                exitReason: reason,
+                diagnostics: diagnostics
+            )
+        }
+    }
+
+    // MARK: Outcome
+
+    /// Records the outcome unless one is already decided.
+    func decide(_ reason: EngineExitReason?) {
+        lock.withLock {
+            if decided == nil { decided = .some(reason) }
+        }
+    }
+
+    var hasDecidedOutcome: Bool { lock.withLock { decided != nil } }
+
+    /// Marks a stop requested and decides `reason` if nothing is decided.
+    /// Returns the process to act on and whether the runner already has its
+    /// start, or nil when the engine is exited or a stop was already
+    /// requested.
+    func requestStop(_ reason: EngineExitReason?) -> (processID: Int32?, channel: (any TunnelChannel)?, startSent: Bool)? {
+        lock.withLock {
+            guard stage != .exited else { return nil }
+            if decided == nil { decided = .some(reason) }
+            guard !stopRequested else { return nil }
+            stopRequested = true
+            return (reaped ? nil : processID, channel, startSent)
+        }
+    }
+
+    // MARK: Pipeline steps
+
+    func recordReservation(_ intent: EngineIntent) {
+        lock.withLock { reservation = intent }
+    }
+
+    func attach(interface: any TunnelInterface) {
+        lock.withLock { self.interface = interface }
+    }
+
+    func attach(channel: any TunnelChannel) {
+        lock.withLock { self.channel = channel }
+    }
+
+    func markIdentityFileWritten() {
+        lock.withLock { identityFileWritten = true }
+    }
+
+    /// Records the launched process. Returns whether a stop was requested
+    /// before it was recorded.
+    func markLaunched(_ processID: Int32) -> Bool {
+        lock.withLock {
+            self.processID = processID
+            stage = .launched
+            return stopRequested
+        }
+    }
+
+    /// Records that `tunnelStart` was sent. Returns whether a stop was
+    /// requested meanwhile.
+    func markStartSent() -> Bool {
+        lock.withLock {
+            startSent = true
+            return stopRequested
+        }
+    }
+
+    func markUp(metadata: EngineNetworkMetadata) {
+        lock.withLock {
+            self.metadata = metadata
+            applied = (metadata.ipv4?.address, metadata.ipv6?.address)
+            if stage != .exited { stage = .up }
+        }
+    }
+
+    func markReconnecting() {
+        lock.withLock {
+            if stage != .exited { stage = .reconnecting }
+        }
+    }
+
+    /// The addresses applied at `up`.
+    var appliedPair: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)? { lock.withLock { applied } }
+
+    func appendDiagnostic(_ line: EngineDiagnosticLine) {
+        lock.withLock {
+            diagnostics.append(line)
+            if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines {
+                diagnostics.removeFirst(diagnostics.count - EngineRunnerProtocolContract.diagnosticRetainedLines)
+            }
+        }
+    }
+
+    // MARK: The child
+
+    /// Reaps the child if it has exited. Kill and reap are serialized by the
+    /// lock, so a kill never reaches a reaped, and so reusable, process ID.
+    func pollExit(_ processes: any EngineProcessControl) -> ChildExit? {
+        lock.withLock {
+            guard let processID, !reaped else { return nil }
+            guard let exit = processes.pollExit(processID) else { return nil }
+            reaped = true
+            return exit
+        }
+    }
+
+    /// SIGKILL to the child while it is unreaped.
+    func killChild(_ processes: any EngineProcessControl) {
+        lock.withLock {
+            guard let processID, !reaped else { return }
+            processes.killChild(processID)
+        }
+    }
+
+    var hasUnreapedChild: Bool { lock.withLock { processID != nil && !reaped } }
+
+    var launchedProcessID: Int32? { lock.withLock { processID } }
+
+    // MARK: Teardown
+
+    /// Takes the resources teardown releases.
+    func takeResources() -> (interface: (any TunnelInterface)?, channel: (any TunnelChannel)?, identityFileWritten: Bool) {
+        lock.withLock {
+            let taken = (interface, channel, identityFileWritten)
+            channel = nil
+            return taken
+        }
+    }
+
+    func markExited() {
+        lock.withLock {
+            if decided == nil { decided = .some(.engineCrashed) }
+            stage = .exited
+        }
+    }
+}

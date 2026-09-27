@@ -1,0 +1,66 @@
+import Foundation
+import PrivilegedIPC
+import VPNCore
+
+/// What the lease tuple check found.
+enum EngineLeaseCheck: Equatable, Sendable {
+    /// The tuple matches a tracked, active lease. New engines start only
+    /// while the helper is active, not quiescing.
+    case valid(acceptingStarts: Bool)
+    /// No tracked, active lease with this profile, ID and capability; the
+    /// answer is identical whichever part failed.
+    case notFound
+    /// The store or journal is degraded.
+    case unavailable
+}
+
+/// Journal phase 1 for one engine: what it will hold, before anything is
+/// created.
+struct EngineIntent: Equatable, Sendable {
+    let leaseID: LeaseID
+    let attemptID: AttemptID
+    let interfaceUnit: Int
+    let uid: UInt32
+    let gid: UInt32
+}
+
+enum EngineReservation: Equatable, Sendable {
+    case reserved
+    /// Another engine's journal record holds the unit.
+    case unitTaken
+    /// Another engine holds the UID or GID, or it is quarantined.
+    case identityTaken
+    /// The lease is gone, removing, or already has another attempt's engine.
+    case leaseUnavailable
+    /// The journal write did not commit.
+    case notWritten
+}
+
+/// The lease coordinator's side of engine supervision: the lease check and
+/// every journal and lease-directory write. Each call takes the coordinator
+/// lock for its own duration only; the supervisor never holds its own lock
+/// while calling here, and the coordinator never calls back while holding
+/// its lock except to start a stop, which does not wait.
+protocol EngineLeaseLedger: AnyObject, Sendable {
+    func checkLease(profileID: ProfileID, leaseID: LeaseID, capability: UnsafeRawBufferPointer) -> EngineLeaseCheck
+    /// Units and identities held by journaled engines, and quarantined UIDs.
+    func occupiedEngineResources() -> (units: Set<Int>, identities: Set<UInt32>)
+    /// Journals the intent, replacing the same attempt's earlier intent (a
+    /// retry after `EBUSY`), after re-checking under the lock that no other
+    /// engine holds the unit or identity.
+    func reserveEngine(_ intent: EngineIntent) -> EngineReservation
+    /// Journal phase 2. `false` when it did not commit.
+    func recordEngineProcess(leaseID: LeaseID, attemptID: AttemptID, process: EngineProcessIdentity) -> Bool
+    /// Writes `client.p12` in the lease directory, owned by the engine's UID
+    /// and GID with mode 0400, and returns a fresh read-only descriptor at
+    /// offset 0.
+    func writeEngineIdentityFile(leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: UInt32, gid: UInt32) throws -> Int32
+    /// Unlinks `client.p12` by its fixed name; an absent file is success.
+    func removeEngineIdentityFile(leaseID: LeaseID) -> Bool
+    /// Clears the engine record. A UID whose sweep found survivors is
+    /// quarantined in the same write.
+    func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool
+    func isQuarantined(_ uid: UInt32) -> Bool
+    /// Returns a UID to the pool after a sweep confirmed it empty.
+    func releaseQuarantine(_ uid: UInt32) -> Bool
+}

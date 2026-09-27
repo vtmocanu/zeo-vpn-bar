@@ -14,6 +14,8 @@ final class LeaseStore {
     static let journalName = "journal.json"
     static let journalTemporaryName = "journal.json.tmp"
     static let leasesDirectoryName = "leases"
+    static let engineIdentityFileName = "client.p12"
+    static let engineIdentityFileMode: mode_t = 0o400
     static let directoryMode: mode_t = 0o700
     static let fileMode: mode_t = 0o600
 
@@ -208,6 +210,63 @@ final class LeaseStore {
             return .foreign
         }
         return .owned
+    }
+
+    // MARK: Engine identity file
+
+    /// Writes `client.p12` inside the lease directory with descriptor-relative,
+    /// no-follow operations: a brand-new file (a stale one is unlinked first),
+    /// mode 0400, owned by the engine's UID and GID. Returns a fresh read-only
+    /// descriptor at offset 0, opened after the owner change, which the
+    /// helper never reads from.
+    func writeEngineIdentityFile(_ leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: uid_t, gid: gid_t) throws -> Int32 {
+        guard try directoryState(leaseID) == .owned else { throw LeaseFileSystemError(code: EPERM) }
+        let directory = try fileSystem.openDirectory(in: leasesFD, name: leaseID.rawValue)
+        defer { fileSystem.close(directory) }
+        do {
+            try fileSystem.removeFile(in: directory, name: Self.engineIdentityFileName)
+        } catch let error as LeaseFileSystemError where error.code == ENOENT {
+            // Nothing stale.
+        }
+        let writer = try fileSystem.createFile(in: directory, name: Self.engineIdentityFileName, mode: Self.engineIdentityFileMode)
+        do {
+            try fileSystem.write(writer, bytes: bytes)
+            try fileSystem.changeOwner(writer, uid: uid, gid: gid)
+        } catch {
+            fileSystem.close(writer)
+            try? fileSystem.removeFile(in: directory, name: Self.engineIdentityFileName)
+            throw error
+        }
+        fileSystem.close(writer)
+        guard let reader = try fileSystem.openFileForReading(in: directory, name: Self.engineIdentityFileName) else {
+            throw LeaseFileSystemError(code: ENOENT)
+        }
+        guard let status = try? fileSystem.status(of: reader),
+              status.isRegularFile,
+              status.permissions == Self.engineIdentityFileMode
+        else {
+            fileSystem.close(reader)
+            try? fileSystem.removeFile(in: directory, name: Self.engineIdentityFileName)
+            throw LeaseFileSystemError(code: EPERM)
+        }
+        return reader
+    }
+
+    /// Unlinks `client.p12` by its fixed name. An absent file or lease
+    /// directory is success.
+    func removeEngineIdentityFile(_ leaseID: LeaseID) throws {
+        let directory: Int32
+        do {
+            directory = try fileSystem.openDirectory(in: leasesFD, name: leaseID.rawValue)
+        } catch let error as LeaseFileSystemError where error.code == ENOENT {
+            return
+        }
+        defer { fileSystem.close(directory) }
+        do {
+            try fileSystem.removeFile(in: directory, name: Self.engineIdentityFileName)
+        } catch let error as LeaseFileSystemError where error.code == ENOENT {
+            return
+        }
     }
 
     /// Non-recursive removal; a non-empty directory fails.

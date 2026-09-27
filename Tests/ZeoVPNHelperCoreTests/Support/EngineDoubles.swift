@@ -1,0 +1,486 @@
+import Darwin
+import EngineRunnerProtocol
+import Foundation
+import PrivilegedIPC
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+// Doubles for the engine supervisor's seams. None of them needs root, sends
+// a signal, or starts a process: a "runner" is a scripted event queue and a
+// fake process ID.
+
+/// Polls `condition` until it holds or `timeout` passes.
+func eventually(
+    timeout: Duration = .seconds(5),
+    sourceLocation: SourceLocation = #_sourceLocation,
+    _ condition: () -> Bool
+) -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: timeout)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("condition not reached in time", sourceLocation: sourceLocation)
+            return false
+        }
+        Thread.sleep(forTimeInterval: 0.005)
+    }
+    return true
+}
+
+/// A one-shot gate a double can block on until the test opens it.
+final class Gate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var open = false
+    private var waiting = false
+
+    func wait() {
+        condition.lock()
+        waiting = true
+        condition.broadcast()
+        while !open { condition.wait() }
+        condition.unlock()
+    }
+
+    var hasWaiter: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return waiting
+    }
+
+    func release() {
+        condition.lock()
+        open = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
+final class FakeStaging: RunnerStaging, @unchecked Sendable {
+    let lock = NSLock()
+    var failure = false
+    var gate: Gate?
+    let stagedRunnerLocation = "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+
+    func stagedRunnerPath() throws -> String {
+        let (fail, gate) = lock.withLock { (failure, self.gate) }
+        gate?.wait()
+        if fail { throw TunnelInterfaceError.failed(errno: EPERM) }
+        return stagedRunnerLocation
+    }
+
+    func verifyStagedRunner(at path: String) throws {
+        guard path == stagedRunnerLocation else { throw TunnelInterfaceError.failed(errno: EPERM) }
+    }
+}
+
+final class FakeInterface: TunnelInterface, @unchecked Sendable {
+    let name: TunnelInterfaceName
+    private let lock = NSLock()
+    private var appliedValue: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)?
+    private var closedValue = false
+    private var removedValue = false
+    var applyFails = false
+
+    init(unit: Int) {
+        name = TunnelInterfaceName(rawValue: "utun\(unit)")!
+    }
+
+    var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)? { lock.withLock { appliedValue } }
+    var isClosed: Bool { lock.withLock { closedValue } }
+    var addressesRemoved: Bool { lock.withLock { removedValue } }
+
+    func duplicateDescriptor() throws -> Int32 {
+        Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC)
+    }
+
+    func applyHostAddresses(ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16) throws {
+        try lock.withLock {
+            if applyFails { throw TunnelInterfaceError.failed(errno: EINVAL) }
+            appliedValue = (ipv4, ipv6, mtu)
+        }
+    }
+
+    func removeHostAddresses() {
+        lock.withLock { removedValue = true }
+    }
+
+    func close() {
+        lock.withLock { closedValue = true }
+    }
+}
+
+final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    var busyUnits: Set<Int> = []
+    var gate: Gate?
+    private(set) var attempts: [Int] = []
+    private(set) var opened: [FakeInterface] = []
+
+    var attemptedUnits: [Int] { lock.withLock { attempts } }
+    var openedInterfaces: [FakeInterface] { lock.withLock { opened } }
+
+    func openInterface(unit: Int) throws -> any TunnelInterface {
+        let gate = lock.withLock { self.gate }
+        gate?.wait()
+        return try lock.withLock {
+            attempts.append(unit)
+            if busyUnits.contains(unit) { throw TunnelInterfaceError.unitBusy }
+            let interface = FakeInterface(unit: unit)
+            opened.append(interface)
+            return interface
+        }
+    }
+}
+
+final class FakeAddressTable: InterfaceAddressTable, @unchecked Sendable {
+    let lock = NSLock()
+    var addresses: Set<IPAddressLiteral> = []
+
+    func assignedAddresses(excluding interface: TunnelInterfaceName?) -> Set<IPAddressLiteral> {
+        lock.withLock { addresses }
+    }
+}
+
+final class FakeDirectory: EngineIdentityDirectory, @unchecked Sendable {
+    let lock = NSLock()
+    var answers: [UInt32: IdentityRecordLookup] = [:]
+
+    func lookup(_ identity: UInt32) -> IdentityRecordLookup {
+        lock.withLock { answers[identity] ?? .noRecord }
+    }
+}
+
+/// A scripted runner: the helper's channel reads the events the test
+/// pushes; the "process" ends when the runner exits or is killed.
+final class FakeRunner: TunnelChannel, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var events: [TunnelRunnerEvent] = []
+    private var violation = false
+    private var closed = false
+    private var ended = false
+    private var exitValue: ChildExit?
+    private var sent: [String] = []
+    private var cookieValue: [UInt8]?
+    private var passphraseValue: [UInt8]?
+    /// An obedient runner exits 0 when it receives `stop`.
+    var obeysStop = true
+
+    func push(_ event: TunnelRunnerEvent) {
+        condition.lock()
+        events.append(event)
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// The next read throws a frame violation.
+    func pushViolation() {
+        condition.lock()
+        violation = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// The runner process ends: its socket closes.
+    func end(_ exit: ChildExit) {
+        condition.lock()
+        if exitValue == nil { exitValue = exit }
+        ended = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    var exit: ChildExit? {
+        condition.lock()
+        defer { condition.unlock() }
+        return exitValue
+    }
+
+    var sentCommands: [String] {
+        condition.lock()
+        defer { condition.unlock() }
+        return sent
+    }
+
+    var receivedCookie: [UInt8]? {
+        condition.lock()
+        defer { condition.unlock() }
+        return cookieValue
+    }
+
+    var receivedPassphrase: [UInt8]? {
+        condition.lock()
+        defer { condition.unlock() }
+        return passphraseValue
+    }
+
+    var isClosed: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return closed
+    }
+
+    func send(_ command: consuming TunnelRunnerCommand) throws {
+        switch consume command {
+        case .tunnelStart(let start):
+            let cookie = start.withCookieBytes { [UInt8]($0) }
+            let passphrase = start.withCertificatePassphraseBytes { [UInt8]($0) }
+            condition.lock()
+            sent.append("tunnelStart")
+            cookieValue = cookie
+            passphraseValue = passphrase
+            condition.unlock()
+        case .stop:
+            condition.lock()
+            sent.append("stop")
+            let obey = obeysStop
+            condition.unlock()
+            if obey { end(.exited(0)) }
+        }
+    }
+
+    func nextEvent() throws -> TunnelRunnerEvent {
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            if violation {
+                violation = false
+                throw RunnerProtocolError.malformedFrame
+            }
+            if !events.isEmpty { return events.removeFirst() }
+            if ended || closed { throw RunnerProtocolError.endOfStream }
+            condition.wait()
+        }
+    }
+
+    func close() {
+        condition.lock()
+        closed = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
+final class FakeChannels: TunnelChannelFactory, @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: [FakeRunner] = []
+    var failure = false
+
+    var runners: [FakeRunner] { lock.withLock { made } }
+
+    func makeChannel() throws -> (channel: any TunnelChannel, runnerDescriptor: Int32) {
+        try lock.withLock {
+            if failure { throw TunnelInterfaceError.failed(errno: EMFILE) }
+            let runner = FakeRunner()
+            made.append(runner)
+            return (runner, Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC))
+        }
+    }
+}
+
+final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextID: Int32 = 60_000
+    private var launchedRunners: [Int32: FakeRunner] = [:]
+    private var launchedLaunches: [TunnelLaunch] = []
+    private var sweepers: [Int32: UInt32] = [:]
+    private var sweptIdentities: [UInt32] = []
+    private var helperKills: [Int32] = []
+    private var survivorsValue: [UInt32: [Int32]] = [:]
+    private var inspectedValue: [Int32: InspectedProcess] = [:]
+    private var launchUIDs: [Int32: UInt32] = [:]
+    var launchFailure = false
+    /// Survivors stay after the sweeper and the fallback kill.
+    var stubbornSurvivors = false
+    let channels: FakeChannels
+
+    init(channels: FakeChannels) {
+        self.channels = channels
+    }
+
+    var launches: [TunnelLaunch] { lock.withLock { launchedLaunches } }
+    var sweptUIDs: [UInt32] { lock.withLock { sweptIdentities } }
+    var killedFromHelper: [Int32] { lock.withLock { helperKills } }
+
+    func setSurvivors(_ processIDs: [Int32], for uid: UInt32) {
+        lock.withLock { survivorsValue[uid] = processIDs }
+    }
+
+    func setInspected(_ inspected: InspectedProcess) {
+        lock.withLock { inspectedValue[inspected.identity.processID] = inspected }
+    }
+
+    func runner(for processID: Int32) -> FakeRunner? { lock.withLock { launchedRunners[processID] } }
+
+    func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
+        try lock.withLock {
+            if launchFailure { throw TunnelInterfaceError.failed(errno: EAGAIN) }
+            nextID += 1
+            launchedLaunches.append(launch)
+            launchUIDs[nextID] = launch.uid
+            // The runner is the channel made just before the launch.
+            launchedRunners[nextID] = channels.runners.last
+            return nextID
+        }
+    }
+
+    func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
+        lock.withLock {
+            nextID += 1
+            sweepers[nextID] = uid
+            sweptIdentities.append(uid)
+            if !stubbornSurvivors { survivorsValue[uid] = [] }
+            return nextID
+        }
+    }
+
+    func pollExit(_ processID: Int32) -> ChildExit? {
+        let runner: FakeRunner? = lock.withLock {
+            if sweepers[processID] != nil { return nil }
+            return launchedRunners[processID]
+        }
+        if let runner { return runner.exit }
+        return lock.withLock { sweepers[processID] != nil ? .exited(0) : nil }
+    }
+
+    func killChild(_ processID: Int32) {
+        runner(for: processID)?.end(.signaled(SIGKILL))
+    }
+
+    func processes(ownedBy uid: UInt32) throws -> [Int32] {
+        lock.withLock { survivorsValue[uid] ?? [] }
+    }
+
+    func inspect(_ processID: Int32) -> InspectedProcess? {
+        lock.withLock {
+            if let inspected = inspectedValue[processID] { return inspected }
+            guard let uid = launchUIDs[processID] else { return nil }
+            return InspectedProcess(
+                effectiveUID: uid,
+                realUID: uid,
+                identity: EngineProcessIdentity(processID: processID, startSeconds: 1_700_000_000, startMicroseconds: 1),
+                executablePath: "/staged/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+            )
+        }
+    }
+
+    func kill(_ processID: Int32) {
+        lock.withLock {
+            helperKills.append(processID)
+            if !stubbornSurvivors {
+                for (uid, list) in survivorsValue { survivorsValue[uid] = list.filter { $0 != processID } }
+            }
+        }
+    }
+}
+
+/// Real threads, and delayed work after the given delay.
+struct TestScheduler: EngineScheduler {
+    func run(_ work: @escaping @Sendable () -> Void) {
+        Thread(block: work).start()
+    }
+
+    func run(after delay: Duration, _ work: @escaping @Sendable () -> Void) {
+        Thread {
+            Thread.sleep(forTimeInterval: Double(delay.components.seconds) + Double(delay.components.attoseconds) / 1e18)
+            work()
+        }.start()
+    }
+}
+
+/// A manually advanced clock.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset = Duration.zero
+    private let base = ContinuousClock.now
+
+    func advance(by duration: Duration) {
+        lock.withLock { offset += duration }
+    }
+
+    var now: ContinuousClock.Instant { lock.withLock { base.advanced(by: offset) } }
+}
+
+/// Every double wired into one environment.
+struct EngineHarness {
+    let staging = FakeStaging()
+    let interfaces = FakeInterfaces()
+    let addresses = FakeAddressTable()
+    let directory = FakeDirectory()
+    let channels = FakeChannels()
+    let processes: FakeProcesses
+
+    init() {
+        processes = FakeProcesses(channels: channels)
+    }
+
+    func environment(stopTimeout: Duration = .milliseconds(200), now: (@Sendable () -> ContinuousClock.Instant)? = nil) -> EngineEnvironment {
+        var environment = EngineEnvironment(
+            staging: staging,
+            interfaces: interfaces,
+            addresses: addresses,
+            directory: directory,
+            processes: processes,
+            channels: channels,
+            scheduler: TestScheduler()
+        )
+        environment.stopTimeout = stopTimeout
+        environment.reapTimeout = .milliseconds(500)
+        if let now { environment.now = now }
+        return environment
+    }
+}
+
+// MARK: Requests and values
+
+let fixtureCookie = Array("sentinel-cookie-0123".utf8)
+let fixturePassphrase = Array("sentinel-passphrase".utf8)
+let fixturePKCS12: [UInt8] = (0..<700).map { UInt8(truncatingIfNeeded: $0 &* 7) }
+let fixtureGateway = IPAddressLiteral(rawValue: "203.0.113.1")!
+
+func attempt(_ n: Int) -> AttemptID {
+    AttemptID(rawValue: String(format: "0000a77e-0000-4000-8000-%012d", n))!
+}
+
+func startRequest(
+    _ lease: CreatedLease,
+    profile: ProfileID,
+    attempt attemptID: AttemptID,
+    withIdentity: Bool = false,
+    capabilityBytes: [UInt8]? = nil
+) throws -> EngineStartRequest {
+    let identity: EngineClientIdentity? = withIdentity
+        ? try EngineClientIdentity(passphrase: SecretBytes(copying: fixturePassphrase), pkcs12: SecretBytes(copying: fixturePKCS12))
+        : nil
+    return try EngineStartRequest(
+        profileID: profile,
+        leaseID: lease.leaseID,
+        capability: try LeaseCapability(copying: capabilityBytes ?? lease.capabilityBytes),
+        attemptID: attemptID,
+        engineProtocol: withIdentity ? .anyConnect : .globalProtect,
+        connectURL: EngineConnectURL(rawValue: "https://vpn.example.com")!,
+        gatewayAddress: fixtureGateway,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: SecretBytes(copying: fixtureCookie),
+        clientIdentity: identity
+    )
+}
+
+func metadata(ipv4 address: String = "198.51.100.10", dns: [String] = ["198.51.100.53"]) throws -> EngineNetworkMetadata {
+    try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(
+            address: IPAddressLiteral(rawValue: address)!,
+            netmask: IPAddressLiteral(rawValue: "255.255.255.0")!
+        ),
+        ipv6: nil,
+        mtu: 1_400,
+        dnsServers: dns.map { IPAddressLiteral(rawValue: $0)! },
+        defaultDomain: nil,
+        splitDNSDomains: [],
+        ipv4SplitInclude: [],
+        ipv4SplitExclude: [],
+        ipv6SplitInclude: [],
+        ipv6SplitExclude: [],
+        gatewayAddress: fixtureGateway,
+        overflow: false
+    )
+}

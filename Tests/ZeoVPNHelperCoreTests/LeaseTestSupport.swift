@@ -72,7 +72,7 @@ final class FailingRandomSource: CapabilityRandomSource, @unchecked Sendable {
 final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
     enum Primitive: Hashable {
         case openRoot, openDirectory, makeDirectory, setDirectoryMode, statusAt, statusOf
-        case openFileForReading, createFile, read, write, synchronize
+        case openFileForReading, createFile, changeOwner, read, write, synchronize
         case rename, removeDirectory, removeFile, entries
     }
 
@@ -86,6 +86,16 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
     private let real = POSIXLeaseFileSystem()
     private var faults: [Primitive: Fault] = [:]
     private var creationMask: mode_t = 0
+    private var flushesSkipped = false
+    private var ownerChanges: [(uid: uid_t, gid: gid_t)] = []
+
+    /// Owner changes requested so far. The desktop user cannot give a file
+    /// away, so they are recorded instead of applied.
+    var requestedOwners: [(uid: uid_t, gid: gid_t)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return ownerChanges
+    }
 
     /// Strips these bits from every created directory's mode, as a process
     /// umask would, without changing the real umask of the test process.
@@ -166,6 +176,13 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
         return try real.createFile(in: directory, name: name, mode: mode)
     }
 
+    func changeOwner(_ descriptor: Int32, uid: uid_t, gid: gid_t) throws {
+        try check(.changeOwner)
+        lock.lock()
+        defer { lock.unlock() }
+        ownerChanges.append((uid, gid))
+    }
+
     func read(_ descriptor: Int32, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         try check(.read)
         return try real.read(descriptor, into: buffer)
@@ -176,8 +193,20 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
         try real.write(descriptor, bytes: bytes)
     }
 
+    /// Skips the real flush, for tests that write the journal hundreds of
+    /// times and do not test durability.
+    func skipFlushes() {
+        lock.lock()
+        defer { lock.unlock() }
+        flushesSkipped = true
+    }
+
     func synchronize(_ descriptor: Int32) throws {
         try check(.synchronize)
+        lock.lock()
+        let skipped = flushesSkipped
+        lock.unlock()
+        if skipped { return }
         try real.synchronize(descriptor)
     }
 
