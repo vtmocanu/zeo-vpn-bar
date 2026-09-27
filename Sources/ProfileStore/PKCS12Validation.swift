@@ -8,12 +8,21 @@ import VPNCore
 ///
 /// `kSecImportToMemoryOnly` exists from macOS 15; the SDK documents that
 /// without it `SecPKCS12Import` imports into the default keychain. On macOS 14
-/// no Security call is made and validation is refused.
+/// no Security call is made and validation is refused. Before any Security
+/// call, ``PKCS12IterationBound`` refuses a file whose visible iteration counts
+/// exceed its cap.
 ///
-/// Residuals: the encrypted file bytes (`CFData`) and the passphrase
-/// (`CFString`) are copied into Core Foundation memory this code cannot wipe,
-/// and the Security framework may hold the decrypted key in memory this code
-/// cannot wipe.
+/// Residuals:
+/// - the encrypted file bytes (`CFData`) and the passphrase (`CFString`) are
+///   copied into Core Foundation memory this code cannot wipe, and the
+///   Security framework may hold the decrypted key in memory this code cannot
+///   wipe;
+/// - a file whose EC private key carries explicit curve parameters, opened
+///   with the right passphrase, makes `SecPKCS12Import` raise an Objective-C
+///   exception that aborts the process (measured on macOS 26.7; accepted for
+///   Phase 1, 2026-09-27);
+/// - the iteration count of a shrouded key bag inside an encrypted
+///   `SafeContents` is not visible before decryption, so it is not bounded.
 enum PKCS12Validation {
     static var isAvailable: Bool {
         if #available(macOS 15, *) { return true }
@@ -22,6 +31,7 @@ enum PKCS12Validation {
 
     static func validate(_ contents: borrowing SecretBytes, passphrase: borrowing SecretBytes) throws {
         guard #available(macOS 15, *) else { throw ClientIdentityError.importRequiresMacOS15 }
+        try contents.withUnsafeBytes { try PKCS12IterationBound.check($0) }
         let password = try passphrase.withUnsafeBytes { bytes -> CFString in
             let text = bytes.withMemoryRebound(to: UInt8.self) { units in
                 CFStringCreateWithBytes(

@@ -26,12 +26,21 @@ public enum ClientIdentityError: Error, Equatable, Sendable {
     case passphraseTooLong
     /// The passphrase is not valid UTF-8.
     case passphraseNotUTF8
-    /// The file is PKCS#12, but the passphrase does not open it.
+    /// The passphrase does not open the file, or the file is damaged: the
+    /// Security framework reports both with one status.
     case wrongPassphrase
     /// The file is not a PKCS#12 file the system can decode.
     case notPKCS12
     /// The file opened, but holds no certificate with its private key.
     case noIdentity
+    /// The file declares a MAC or encryption iteration count above
+    /// ``PKCS12IterationBound/maximumIterations``, which would hold
+    /// validation for an unbounded time.
+    case iterationCountTooHigh
+    /// The file is protected in a way whose work cannot be bounded before
+    /// decoding: an unrecognised encryption or key-derivation algorithm, or
+    /// public-key integrity or envelope protection.
+    case unsupportedProtection
     /// Validation failed with another Security framework status.
     case validationFailed(status: Int32)
 }
