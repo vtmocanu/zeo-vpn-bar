@@ -277,3 +277,12 @@ Non-blocking:
 - build, move-only (11 containers), build:release PASS. DK3 killed at `RequestDecodeTests.swift:313`.
 - Move-only plants in `RequestSecrets`: rejected `[UInt8]`, `Array<UInt8>`, typealias, two-level typealias behind Optional, `[[Swift.UInt8]]`, `ContiguousArray<UInt8>`, `ArraySlice<UInt8>`, `[CUnsignedChar]`, `[Int8]`; scalar `UInt8` passes (intended). **Passed (holes, measured):** B08 `[UInt8?]` (regex needs `]`/`>` right after the element), B09 `[Int: UInt8]`, B10 `(UInt8, UInt8, UInt8, UInt8)`, B11 `[UInt32]`.
 - Focused TSan: with the A23 byte EXIT=0 (192 tests, 0 warnings, concurrent-parse tests pass); without it EXIT=1: "Swift access race" at `InPlaceJSONParser.swift:114` via `StrictJSONParser.swift:43` from `negotiateDecoderAcceptsAndRejects`, previous access at :228 on another thread, variable at non-stack 0x000194110cf0, then "SEGV on unknown address 0x255554020000 … ABORTING". Matches the coder's red/green (one run each). Mechanism still inferred.
+
+## auditor-m5 — M5 final delta at `1aac121` (holds at `c017884`): nothing Blocking, one Low
+
+- Scans: scan:secrets pass (392 commits); check:private-content pass (394 commits, 45 controls).
+- A3 holds (measured): routing tests build frames with the real encoders and decode with the real result decoders over a bound anonymous XPC connection / `router.handle`; 12 tests green.
+- engine.start uses only the calling connection's token (measured): the only `EngineSupervisor.start` call is `HelperRequestRouter.swift:284` with the router's own connection; mutant `EngineConnectionToken()` reds two tests.
+- `SocketTunnelChannel.swift:18-20` discards `fcntl(FD_CLOEXEC)` and `setsockopt(SO_NOSIGPIPE)` results but fails closed (every send goes through `writeFrame`; demo: closed runner end → three sends throw EPIPE in 0.6 ms, no SIGPIPE, no spin; then `endOfStream`); nothing retries. Suggestion: check both results and throw from `makeChannel` (→ `launchFailed`).
+- e561845 and bbdcc7b hold (read).
+- Low (prose): `ConnectionBindingTests.swift:172-173` "…which the codec seam may still stub" is false since the M4 merge.
