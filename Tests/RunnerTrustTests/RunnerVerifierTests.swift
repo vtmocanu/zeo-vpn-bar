@@ -282,3 +282,45 @@ struct RunnerIdentityRegistryTests {
         }
     }
 }
+
+/// Status of a main executable that fails only strict validation (CSCommon.h).
+private let badMainExecutable: Int32 = -67010
+
+@Suite("RunnerTrust: tester additions")
+struct TesterAdditionTests {
+    /// Bytes after the last slice leave every slice's hashes intact, so only
+    /// strict validation refuses the staged file.
+    @Test
+    func trailingBytesFailStrictValidationOfTheStagedFile() throws {
+        let fixture = try fixture()
+        let path = try fixture.copy(fixture.genuine)
+        let handle = try FileHandle(forWritingTo: path)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("trailing".utf8))
+        try handle.close()
+        #expect(throws: RunnerVerificationFailure.codeInvalid(status: badMainExecutable)) {
+            try RunnerVerifier(identity: fixture.genuineIdentity).verifyStagedExecutable(at: path)
+        }
+    }
+
+    /// An added slice is checked too: the file stays refused even though its
+    /// arm64 and x86_64 slices are genuine.
+    @Test
+    func anAddedArchitectureSliceIsChecked() throws {
+        let fixture = try fixture()
+        #expect(throws: RunnerVerificationFailure.codeInvalid(status: requirementFailed)) {
+            try RunnerVerifier(identity: fixture.genuineIdentity).verifyStagedExecutable(at: fixture.extraSlice)
+        }
+    }
+
+    @Test
+    func aRunningChildWithEntitlementsFails() throws {
+        let fixture = try fixture()
+        let child = try RunningChild(try fixture.copy(fixture.entitled))
+        defer { child.finish() }
+        try #require(child.isRunning)
+        #expect(throws: RunnerVerificationFailure.entitlementsPresent) {
+            try RunnerVerifier(identity: fixture.entitledIdentity).verifyRunningProcess(child.processID)
+        }
+    }
+}

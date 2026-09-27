@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 /*
@@ -47,7 +48,12 @@ static int is_target(const struct zeovpn_descriptor_move *moves, int count, int 
     return 0;
 }
 
-int zeovpn_move_descriptors(const struct zeovpn_descriptor_move *moves, int count) {
+/* Moves each source to its target. Every source is first duplicated above
+ * the highest target, then each duplicate is placed with dup2, so no move
+ * overwrites another move's source, including a source already at its own
+ * target number. The duplicates are closed afterwards. Static: called in
+ * process it would place descriptors over the helper's own. */
+static int move_descriptors(const struct zeovpn_descriptor_move *moves, int count) {
     if (!moves_valid(moves, count)) {
         errno = EINVAL;
         return -1;
@@ -104,8 +110,26 @@ static int reset_signals(void) {
     return sigprocmask(SIG_SETMASK, &empty, 0);
 }
 
-/* Binds 0-2 to /dev/null, then closes every descriptor that is not a target. */
-static int settle_descriptors(const struct zeovpn_descriptor_move *moves, int count) {
+/*
+ * One past the highest descriptor number the process can hold: the larger of
+ * the current table size and the kernel's per-process ceiling, since a
+ * descriptor opened before the soft limit was lowered keeps its number.
+ * Computed in the parent (sysctl is not called in the child). -1 when the
+ * ceiling cannot be read.
+ */
+static int descriptor_bound(void) {
+    int ceiling = 0;
+    size_t length = sizeof ceiling;
+    if (sysctlbyname("kern.maxfilesperproc", &ceiling, &length, 0, 0) != 0 || ceiling <= 0) {
+        return -1;
+    }
+    int table = getdtablesize();
+    return table > ceiling ? table : ceiling;
+}
+
+/* Binds 0-2 to /dev/null, then closes every descriptor below `bound` that is
+ * not a target. */
+static int settle_descriptors(const struct zeovpn_descriptor_move *moves, int count, int bound) {
     int null_device = open("/dev/null", O_RDWR);
     if (null_device < 0) {
         return -1;
@@ -115,8 +139,7 @@ static int settle_descriptors(const struct zeovpn_descriptor_move *moves, int co
             return -1;
         }
     }
-    int limit = getdtablesize();
-    for (int descriptor = 3; descriptor < limit; descriptor++) {
+    for (int descriptor = 3; descriptor < bound; descriptor++) {
         if (!is_target(moves, count, descriptor)) {
             (void)close(descriptor);
         }
@@ -125,17 +148,17 @@ static int settle_descriptors(const struct zeovpn_descriptor_move *moves, int co
 }
 
 /* The setup every child runs before the identity drop; returns 0 or a status. */
-static int prepare_child(const struct zeovpn_descriptor_move *moves, int count) {
+static int prepare_child(const struct zeovpn_descriptor_move *moves, int count, int bound) {
     if (reset_signals() != 0) {
         return ZEOVPN_CHILD_STATUS_SIGNALS;
     }
     if (chdir("/") != 0) {
         return ZEOVPN_CHILD_STATUS_DIRECTORY;
     }
-    if (zeovpn_move_descriptors(moves, count) != 0) {
+    if (move_descriptors(moves, count) != 0) {
         return ZEOVPN_CHILD_STATUS_DESCRIPTORS;
     }
-    if (settle_descriptors(moves, count) != 0) {
+    if (settle_descriptors(moves, count, bound) != 0) {
         return ZEOVPN_CHILD_STATUS_STANDARD_STREAMS;
     }
     return 0;
@@ -177,19 +200,25 @@ static int drop_identity(uid_t uid, gid_t gid) {
     return 0;
 }
 
-pid_t zeovpn_launch_tunnel(const struct zeovpn_tunnel_launch *launch) {
+/* The runner's move table, shared by the launch and its probe. Returns the
+ * number of moves, or -1 for an invalid request. */
+static int tunnel_moves(const struct zeovpn_tunnel_launch *launch, struct zeovpn_descriptor_move *moves) {
     if (launch == 0 || launch->executable_path == 0 || launch->argument_zero == 0 || launch->mode_argument == 0
         || !identity_in_range(launch->uid, launch->gid)) {
-        errno = EINVAL;
         return -1;
     }
-    struct zeovpn_descriptor_move moves[ZEOVPN_MAXIMUM_MOVES] = {
-        { launch->socket_descriptor, ZEOVPN_RUNNER_SOCKET_DESCRIPTOR },
-        { launch->tunnel_descriptor, ZEOVPN_RUNNER_TUNNEL_DESCRIPTOR },
-        { launch->identity_descriptor, ZEOVPN_RUNNER_IDENTITY_DESCRIPTOR },
-    };
+    moves[0] = (struct zeovpn_descriptor_move){ launch->socket_descriptor, ZEOVPN_RUNNER_SOCKET_DESCRIPTOR };
+    moves[1] = (struct zeovpn_descriptor_move){ launch->tunnel_descriptor, ZEOVPN_RUNNER_TUNNEL_DESCRIPTOR };
+    moves[2] = (struct zeovpn_descriptor_move){ launch->identity_descriptor, ZEOVPN_RUNNER_IDENTITY_DESCRIPTOR };
     int count = launch->identity_descriptor >= 0 ? 3 : 2;
-    if (!moves_valid(moves, count)) {
+    return moves_valid(moves, count) ? count : -1;
+}
+
+pid_t zeovpn_launch_tunnel(const struct zeovpn_tunnel_launch *launch) {
+    struct zeovpn_descriptor_move moves[ZEOVPN_MAXIMUM_MOVES];
+    int count = tunnel_moves(launch, moves);
+    int bound = descriptor_bound();
+    if (count < 0 || bound < 0) {
         errno = EINVAL;
         return -1;
     }
@@ -205,7 +234,7 @@ pid_t zeovpn_launch_tunnel(const struct zeovpn_tunnel_launch *launch) {
         errno = saved;
         return child;
     }
-    int status = prepare_child(moves, count);
+    int status = prepare_child(moves, count, bound);
     if (status == 0) {
         status = drop_identity(launch->uid, launch->gid);
     }
@@ -217,7 +246,8 @@ pid_t zeovpn_launch_tunnel(const struct zeovpn_tunnel_launch *launch) {
 }
 
 pid_t zeovpn_launch_sweeper(uid_t uid, gid_t gid) {
-    if (!identity_in_range(uid, gid)) {
+    int bound = descriptor_bound();
+    if (!identity_in_range(uid, gid) || bound < 0) {
         errno = EINVAL;
         return -1;
     }
@@ -230,7 +260,7 @@ pid_t zeovpn_launch_sweeper(uid_t uid, gid_t gid) {
         errno = saved;
         return child;
     }
-    int status = prepare_child(0, 0);
+    int status = prepare_child(0, 0, bound);
     if (status == 0) {
         status = drop_identity(uid, gid);
     }
@@ -261,14 +291,30 @@ static int same_file(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
-pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int count) {
-    if (!moves_valid(moves, count)) {
+/*
+ * Runs the child setup with `moves` and checks the result against
+ * `expected`, a layout the caller states independently of the move table.
+ * The check scans descriptors up to the kernel ceiling it reads itself, not
+ * up to the setup's own bound, so neither can hide the other's mistake.
+ */
+static pid_t probe(
+    const struct zeovpn_descriptor_move *moves,
+    int count,
+    const struct zeovpn_descriptor_move *layout,
+    int layout_count
+) {
+    int bound = descriptor_bound();
+    int ceiling = 0;
+    size_t length = sizeof ceiling;
+    if (!moves_valid(moves, count) || !moves_valid(layout, layout_count) || bound < 0
+        || sysctlbyname("kern.maxfilesperproc", &ceiling, &length, 0, 0) != 0 || ceiling <= 0) {
         errno = EINVAL;
         return -1;
     }
+    int scan_limit = getdtablesize() > ceiling ? getdtablesize() : ceiling;
     struct stat expected[ZEOVPN_MAXIMUM_MOVES];
-    for (int i = 0; i < count; i++) {
-        if (fstat(moves[i].source, &expected[i]) != 0) {
+    for (int i = 0; i < layout_count; i++) {
+        if (fstat(layout[i].source, &expected[i]) != 0) {
             return -1;
         }
     }
@@ -287,12 +333,12 @@ pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int c
         errno = saved;
         return child;
     }
-    if (prepare_child(moves, count) != 0) {
+    if (prepare_child(moves, count, bound) != 0) {
         _exit(PROBE_SETUP);
     }
     struct stat found;
-    for (int i = 0; i < count; i++) {
-        if (fstat(moves[i].target, &found) != 0 || !same_file(&found, &expected[i])) {
+    for (int i = 0; i < layout_count; i++) {
+        if (fstat(layout[i].target, &found) != 0 || !same_file(&found, &expected[i])) {
             _exit(PROBE_TARGET);
         }
     }
@@ -301,9 +347,8 @@ pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int c
             _exit(PROBE_STANDARD_STREAM);
         }
     }
-    int limit = getdtablesize();
-    for (int descriptor = 3; descriptor < limit; descriptor++) {
-        if (!is_target(moves, count, descriptor) && fcntl(descriptor, F_GETFD) != -1) {
+    for (int descriptor = 3; descriptor < scan_limit; descriptor++) {
+        if (!is_target(layout, layout_count, descriptor) && fcntl(descriptor, F_GETFD) != -1) {
             _exit(PROBE_EXTRA_DESCRIPTOR);
         }
     }
@@ -319,9 +364,34 @@ pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int c
             _exit(PROBE_SIGNAL_MASK);
         }
     }
-    struct sigaction action;
-    if (sigaction(SIGPIPE, 0, &action) != 0 || action.sa_handler != SIG_DFL) {
-        _exit(PROBE_SIGNAL_ACTION);
+    for (int signal_number = 1; signal_number < NSIG; signal_number++) {
+        if (signal_number == SIGKILL || signal_number == SIGSTOP) {
+            continue;
+        }
+        struct sigaction action;
+        if (sigaction(signal_number, 0, &action) != 0 || action.sa_handler != SIG_DFL) {
+            _exit(PROBE_SIGNAL_ACTION);
+        }
     }
     _exit(0);
+}
+
+pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int count) {
+    return probe(moves, count, moves, count);
+}
+
+pid_t zeovpn_probe_tunnel_setup(const struct zeovpn_tunnel_launch *launch) {
+    struct zeovpn_descriptor_move moves[ZEOVPN_MAXIMUM_MOVES];
+    int count = tunnel_moves(launch, moves);
+    if (count < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* The runner contract, stated apart from the table under test. */
+    struct zeovpn_descriptor_move layout[ZEOVPN_MAXIMUM_MOVES] = {
+        { launch->socket_descriptor, 3 },
+        { launch->tunnel_descriptor, 4 },
+        { launch->identity_descriptor, 5 },
+    };
+    return probe(moves, count, layout, launch->identity_descriptor >= 0 ? 3 : 2);
 }

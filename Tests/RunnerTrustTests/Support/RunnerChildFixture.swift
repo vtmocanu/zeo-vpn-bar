@@ -23,6 +23,9 @@ final class RunnerChildFixture: Sendable {
     let impostor: URL
     /// The genuine arm64 slice combined with the impostor's x86_64 slice.
     let mixed: URL
+    /// The genuine universal file plus an impostor arm64e slice, which an
+    /// arm64e-capable host prefers when it runs the file.
+    let extraSlice: URL
     /// The genuine source signed without the hardened runtime.
     let withoutRuntime: URL
     /// The genuine source signed with the hardened runtime and an entitlement.
@@ -43,6 +46,7 @@ final class RunnerChildFixture: Sendable {
         genuine = directory.appendingPathComponent("genuine")
         impostor = directory.appendingPathComponent("impostor")
         mixed = directory.appendingPathComponent("mixed")
+        extraSlice = directory.appendingPathComponent("extra-slice")
         withoutRuntime = directory.appendingPathComponent("without-runtime")
         entitled = directory.appendingPathComponent("entitled")
 
@@ -67,6 +71,10 @@ final class RunnerChildFixture: Sendable {
         try Self.run("/usr/bin/xcrun", ["lipo", genuine.path, "-thin", "arm64", "-output", genuineArm.path])
         try Self.run("/usr/bin/xcrun", ["lipo", impostor.path, "-thin", "x86_64", "-output", impostorIntel.path])
         try Self.run("/usr/bin/xcrun", ["lipo", "-create", genuineArm.path, impostorIntel.path, "-output", mixed.path])
+        let impostorArm64e = directory.appendingPathComponent("impostor-arm64e")
+        try Self.compile(tag: "impostor", to: impostorArm64e, in: directory, architectures: ["arm64e"])
+        try Self.sign(impostorArm64e, options: ["-o", "runtime"])
+        try Self.run("/usr/bin/xcrun", ["lipo", "-create", genuine.path, impostorArm64e.path, "-output", extraSlice.path])
 
         genuineIdentity = try Self.identity(of: genuine)
         withoutRuntimeIdentity = try Self.identity(of: withoutRuntime)
@@ -82,7 +90,9 @@ final class RunnerChildFixture: Sendable {
 
     // MARK: Tools
 
-    private static func compile(tag: String, to output: URL, in directory: URL) throws {
+    private static func compile(
+        tag: String, to output: URL, in directory: URL, architectures: [String] = ["arm64", "x86_64"]
+    ) throws {
         let source = directory.appendingPathComponent("\(tag).c")
         try Data("""
         #include <unistd.h>
@@ -93,9 +103,8 @@ final class RunnerChildFixture: Sendable {
             return (int)sizeof(tag);
         }
         """.utf8).write(to: source)
-        try run("/usr/bin/xcrun", [
-            "clang", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=14.0", "-o", output.path, source.path,
-        ])
+        let arguments = architectures.flatMap { ["-arch", $0] }
+        try run("/usr/bin/xcrun", ["clang"] + arguments + ["-mmacosx-version-min=14.0", "-o", output.path, source.path])
     }
 
     private static func sign(_ file: URL, options: [String]) throws {

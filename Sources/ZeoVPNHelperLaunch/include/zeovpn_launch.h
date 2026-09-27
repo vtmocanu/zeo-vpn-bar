@@ -65,20 +65,12 @@ struct zeovpn_tunnel_launch {
 };
 
 /*
- * Moves each source to its target. Every source is first duplicated above
- * the highest target, then each duplicate is placed with dup2, so no move
- * overwrites another move's source, including a source already at its own
- * target number. The duplicates are closed afterwards. Returns 0, or -1 when
- * the moves are invalid (a negative number, a target below 3, a repeated
- * target, more than ZEOVPN_MAXIMUM_MOVES) or a system call failed.
- */
-int zeovpn_move_descriptors(const struct zeovpn_descriptor_move *moves, int count);
-
-/*
  * Starts the tunnel runner. The child resets its signal mask and
  * dispositions, changes to "/", places the socket, tunnel and optional
- * identity descriptors at the fixed numbers, binds 0-2 to /dev/null, closes
- * every other descriptor up to the table size, sets RLIMIT_CORE and
+ * identity descriptors at the fixed numbers (each source first duplicated
+ * above the highest target, so no move overwrites another's source), binds
+ * 0-2 to /dev/null, closes every other descriptor below the larger of the
+ * table size and the kernel's per-process ceiling, sets RLIMIT_CORE and
  * RLIMIT_FSIZE to 0 and RLIMIT_NPROC to 1, sets the single group, the GID
  * and the UID, checks the drop, and loads the runner with an empty
  * environment. Any failure ends the child with its fixed status. Returns the
@@ -96,14 +88,24 @@ pid_t zeovpn_launch_tunnel(const struct zeovpn_tunnel_launch *launch);
 pid_t zeovpn_launch_sweeper(uid_t uid, gid_t gid);
 
 /*
- * Test probe for the child's setup. The child runs exactly the setup a
- * runner child runs before the identity drop (signals, directory, the given
- * moves, standard streams, closing the rest), then checks the result and
- * exits: 0 when each target refers to its source's file, 0-2 are /dev/null,
- * no other descriptor is open, the directory is "/", the signal mask is
- * empty and SIGPIPE has its default action; otherwise a nonzero step number.
- * It never drops privileges and never loads a program.
+ * Test probes for the child's setup. The child runs exactly the setup a
+ * runner child runs before the identity drop (signals, directory, the moves,
+ * standard streams, closing the rest), then checks the result and exits: 0
+ * when each target refers to its source's file, 0-2 are /dev/null, no other
+ * descriptor is open, the directory is "/", the signal mask is empty and
+ * every signal but SIGKILL and SIGSTOP has its default action; otherwise a
+ * nonzero step number. They never drop privileges and never load a program.
+ * Invalid moves (a negative number, a target below 3, a repeated target,
+ * more than ZEOVPN_MAXIMUM_MOVES, a negative count, no moves array) are
+ * refused before any child exists: -1 with errno EINVAL.
+ *
+ * zeovpn_probe_child_setup takes arbitrary moves; zeovpn_probe_tunnel_setup
+ * builds them from a launch request with the same table
+ * zeovpn_launch_tunnel uses, and checks the result against descriptors 3, 4
+ * and 5 stated separately. The check scans up to the kernel's per-process
+ * descriptor ceiling, read by the probe itself.
  */
 pid_t zeovpn_probe_child_setup(const struct zeovpn_descriptor_move *moves, int count);
+pid_t zeovpn_probe_tunnel_setup(const struct zeovpn_tunnel_launch *launch);
 
 #endif
