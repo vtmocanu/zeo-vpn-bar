@@ -44,6 +44,14 @@ package protocol SecretPathSink: ~Copyable {
 
 /// A sink with no secret paths: every value is plain.
 package struct NoSecretPaths: SecretPathSink {
+    /// Gives the type a size. Measured under the thread sanitizer (Phase 1
+    /// A23): with no stored property, every `inout` pass of this sink was
+    /// reported as a modifying access to one fixed, non-stack address shared
+    /// by all threads ("Swift access race" at each `sink: &sink` site), and
+    /// some runs then took a SEGV inside the sanitizer and hung. With this
+    /// byte the reports stopped. Nothing reads it.
+    private var size: UInt8 = 0
+
     package init() {}
     package func role(ofMember key: String, inContainer tag: Int) -> ValueRole { .plain }
     package func role(ofElement index: Int, inContainer tag: Int) -> ValueRole { .plain }
