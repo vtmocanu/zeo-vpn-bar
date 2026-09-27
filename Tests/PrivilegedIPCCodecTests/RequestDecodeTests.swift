@@ -305,6 +305,16 @@ struct RequestDecodeTests {
         #expect(outcome(startFrame(["cookie": deep(6)])) == invalidRequest)
     }
 
+    /// A22 item 24: secret members count toward the 32-member limit.
+    @Test
+    func secretMembersCountTowardTheMemberLimit() {
+        func plain(_ count: Int) -> [String] { (0..<count).map { "\"k\($0)\":0" } }
+        func payload(_ members: [String]) -> String { "{" + members.joined(separator: ",") + "}" }
+        #expect(outcome(frame(operation: "health", payload: payload(plain(32) + ["\"cookie\":\"x\""]))) == .transport(.invalidFrame))
+        #expect(outcome(frame(operation: "health", payload: payload(plain(31) + ["\"cookie\":\"x\""]))) == .refused(.known(.health), .invalidRequest))
+        #expect(outcome(frame(operation: "health", payload: payload(plain(32)))) == .generic(.known(.health)))
+    }
+
     /// A7 item 8 (R12, R13): the per-string limit counts decoded bytes of
     /// each escape: two for U+00E9, three for U+20AC, four for a surrogate pair.
     @Test
