@@ -1,0 +1,17 @@
+# Pinned sources of the OpenConnect stack that Scripts/build-openconnect.sh
+# builds and links statically into the runner. One component per line:
+#
+#   name version sha256 url
+#
+# Upstreams publish detached OpenPGP signatures, not SHA-256 sums. Each value
+# below is the SHA-256 of the tarball after its signature was verified (PRD #3
+# Phase 1 design wave, 2026-09-27); the build checks only the SHA-256.
+# ThirdParty/LICENSES.md records each component's licence. Changing a line
+# changes the build cache key, so the stack is rebuilt.
+#
+# Build order follows the dependency order.
+gmp 6.3.0 a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+nettle 3.10.2 fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5 https://ftp.gnu.org/gnu/nettle/nettle-3.10.2.tar.gz
+libtasn1 4.21.0 1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87 https://ftp.gnu.org/gnu/libtasn1/libtasn1-4.21.0.tar.gz
+gnutls 3.8.13 ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.13.tar.xz
+openconnect 9.21 5b32369467db6e5f317aa1ed12cfcbb81ed00bdbc765450b6bfcbdc300944a58 https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz
