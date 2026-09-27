@@ -2,7 +2,7 @@
 
 - **Issue:** [#3](https://github.com/vtmocanu/zeo-vpn-bar/issues/3)
 - **Priority:** High
-- **Status:** In Progress (M1 and Phase 1 — M2, M4, M5, M6 — complete 2026-09-27; M3 next)
+- **Status:** In Progress (M1 and Phase 1 (M2, M4, M5, M6) complete 2026-09-27; M3 next)
 - **Depends on:** PRD #1 M2, M3, M4, M5 and M6 (CI scope complete); the signed and live lanes inherit PRD #1's blocked status
 - **Hands off to:** the split routing and split DNS PRD, which applies the network metadata this PRD captures
 
