@@ -237,6 +237,11 @@ struct StagedExecutableVerificationTests {
     }
 }
 
+/// Whether this test process runs under ThreadSanitizer. Measured: there,
+/// every exit-test child ends with SIGABRT before its body runs, so an exit
+/// test would pass or fail whatever the code does.
+private let threadSanitizerIsActive = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
+
 /// The registry is process-wide and write-once, and every test target links
 /// into one process, so tests install an identity only inside exit tests.
 @Suite("RunnerTrust: the identity registry")
@@ -247,7 +252,7 @@ struct RunnerIdentityRegistryTests {
         #expect(throws: RunnerVerificationFailure.identityNotInstalled) { _ = try RunnerVerifier.installed() }
     }
 
-    @Test
+    @Test(.disabled(if: threadSanitizerIsActive, "exit-test children abort under ThreadSanitizer"))
     func theRegistryIsWriteOnce() async {
         await #expect(processExitsWith: .success) {
             let hashes = [
@@ -265,7 +270,7 @@ struct RunnerIdentityRegistryTests {
 
     /// Installing a different identity after the first is a programming
     /// error and traps.
-    @Test
+    @Test(.disabled(if: threadSanitizerIsActive, "exit-test children abort under ThreadSanitizer"))
     func aSecondDifferentInstallTraps() async {
         await #expect(processExitsWith: .failure) {
             let hashes = [
