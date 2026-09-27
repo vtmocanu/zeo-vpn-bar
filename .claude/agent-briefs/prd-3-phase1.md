@@ -9,10 +9,10 @@
 
 - units: 4 — M2 (OpenConnect artifact), M4 (codec and client v2), M5 (helper engine supervisor), M6 (profile extension persistence and identity store). The PRD gives them disjoint owned files and a single dependency, M1. M3 is excluded: it needs M2's headers and M4's codec; it runs next.
 - parallel mode: per-worker worktrees and branches (see "Implementation layout"). Each coder commits on its own branch; the lead merges each unit into the integration branch after its per-unit review, then runs an integrated pass.
-- architect-p1: pending (design wave)
-- reviewer-p1: pending (design wave)
-- auditor-p1: pending (design wave)
-- fact-checker-p1: pending (design wave)
+- architect-p1: reported (design wave) at `5c5b005` — B1 codec seam for engine status/stop/results unfrozen (= R B2); B2 M2 positive control needs M5 marker; B3 pkg-config required, devbox unowned; B4 move-only gate unowned (= R B3); N1-N10; per-unit plans and file lists; stack cost measured (arm64 397 s, x86_64 221 s)
+- reviewer-p1: reported (design wave) at `5c5b005` — B1 flood-test sentence false (budget 32/s burst 64); B2 no codec API for engine status/stop payloads and results; B3 move-only gate script unowned; B4 M4 decode reddens two M5-owned router tests; B5 making `decodeRequestFrame` internal needs IntegrationTests edits; B6 invalidMetadata vs structural metadata rules; N1-N9
+- auditor-p1: reported (design wave) at `d4ccf80` — B1 staged runner not executable after the drop (0700 root dir); N1-N14; connection-bound teardown proven in no lane; macOS 14 PKCS#12 validation needs a user decision (N12)
+- fact-checker-p1: reported (design wave) at `d4ccf80` — F1 runner cannot open root 0600 `client.p12` via `/dev/fd/N` (permission re-checked; offset shared); F2 OpenConnect configure needs pkg-config and a `--with-vpnc-script` placeholder; F3 gmp x86_64 needs `--with-pic`, and asm fails 3 self-tests under Rosetta (`--disable-assembly` passes); F4 getpwuid wording refuted; pins, SHA-256s and licence gaps recorded
 - coder-m2 / coder-m4 / coder-m5 / coder-m6: not spawned (after design freeze)
 - tester: pending — dispatched per unit after that unit's first commit
 - documenter: closed — Phase 1 changes no user-facing behaviour except M2's licence resources and build docs, which M2 owns; user docs land in M9
