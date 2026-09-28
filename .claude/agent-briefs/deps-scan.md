@@ -37,3 +37,14 @@
 2. **User decision: CI only.** No local vulnerability database. `task scan:deps` refuses to run outside CI (e.g. without `CI=true`) with a message saying it is a CI job, and never downloads a database locally; the planted control still runs locally if it needs no database (otherwise it runs in CI too). **Delete the 3 GB database you created under `~/Library/Caches/zeo-vpn-bar/grype-db`.** In CI the database lives in the runner's temporary cache, downloaded per run.
 3. **Lead ruling: out of `gate`**, like `check:private-content` (a time-varying verdict must not break unrelated changes). CONTRIBUTING says so. "Pinned database" means: the grype version pins the schema, and grype verifies the archive checksum; no snapshot.
 4. **Lead ruling: a separate `.github/workflows/scan-deps.yml`** (push to main, pull request, weekly schedule, manual dispatch; ubuntu; the grype release binary pinned by version and SHA-256, as gitleaks is; actions pinned by SHA; `contents: read`). The weekly run on the private repository costs a few minutes a week; accepted.
+
+### A2 — 2026-09-28: reviewer-deps findings at `2d8ce5c` (nothing Blocking)
+
+reviewer-deps measured: the grype SHA-256 matches upstream; the SBOM is deterministic and pin-derived; CPEs confirmed; the refusal works; a stub-grype run exercises every scan branch correctly; no workflow-injection surface. Worklist (new commits, no amends):
+1. Remove grype from `devbox.json`/`devbox.lock` (it pulls an 85 MB binary for every contributor and invites a bare `grype` run that downloads the 3 GB database, which A1 forbids); fix every sentence that says devbox pins it (`scan-deps.sh`, CONTRIBUTING, the Taskfile header).
+2. The control's "the ignore rules hid CVE-2026-42010 on gnutls 3.6.13" message must name both possible causes (a rule hid it, or NVD gave that CVE a real version range that excludes 3.6.13).
+3. Make the control prove the `high` threshold, not just some threshold: include a control component whose known CVE is High (not Critical) and assert it fails; otherwise soften the comment.
+4. Require `GITHUB_ACTIONS=true` as well as `CI` and `RUNNER_TEMP`, and say in the comment that the refusal is advisory.
+5. Add an offline self-test with a stub grype (like the reviewer's cases A-F: clean pass listing ignored matches, stale rule, missing probe, a named High match, a missing control CVE, control exit 0) as `task test:scan-deps`, run locally and in the workflow, needing no database.
+6. Nit: "never downloads" in agent-team.md.
+The `.gitignore` and agent-team.md macos-26 edits in `2d8ce5c` are correct; the lead names them in the merge commit.

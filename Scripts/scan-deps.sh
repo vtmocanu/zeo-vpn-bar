@@ -7,12 +7,16 @@
 # each component, version and vulnerability.
 #
 # A CI job only (.github/workflows/scan-deps.yml): it refuses to run unless
-# CI=true and RUNNER_TEMP are set. The vulnerability database is about 3 GB
-# unpacked, so it is downloaded on every run into $RUNNER_TEMP/grype-db and
-# never onto a contributor's machine. The grype version fixes the database
-# schema, and grype checks the download against the checksum in the database
-# listing; no database snapshot is pinned, so the verdict changes as new CVEs
-# are published against unchanged pins. That is why the scan is not in gate.
+# CI=true, GITHUB_ACTIONS=true and RUNNER_TEMP are set. The refusal is
+# advisory, a guard against running it by accident, not a security boundary:
+# anyone can set those variables. The vulnerability database is about 3 GB
+# unpacked, so it is downloaded on every run into $RUNNER_TEMP/grype-db,
+# which is not meant for a contributor's machine. The grype version fixes the
+# database schema, and grype checks the download against the checksum in the
+# database listing; no database snapshot is pinned, so the verdict changes as
+# new CVEs are published against unchanged pins. That is why the scan is not
+# in gate. Scripts/test-scan-deps.sh (task test:scan-deps) tests this script's
+# own logic offline with a stub grype.
 #
 # ThirdParty/openconnect-stack.vuln-ignores lists the matches to ignore, each
 # scoped to one component, its exact version, and one vulnerability ID, with
@@ -29,15 +33,17 @@
 # - First, a control scans the same pins with every component set to an old
 #   release that has a published high or critical CVE; each of those CVEs must
 #   be reported against its component and the scan must fail. This proves
-#   each CPE still matches the database and the threshold still fails. The
-#   control applies the ignore rules too, and one ignored vulnerability must
-#   still be reported against the old GnuTLS, proving the rules are scoped to
-#   the pinned version.
+#   each CPE still matches the database. The control applies the ignore rules
+#   too, and one ignored vulnerability must still be reported against the old
+#   GnuTLS, proving the rules are scoped to the pinned version.
+# - A threshold control scans only the old release of one component whose
+#   worst match is exactly the threshold severity (High, not Critical); the
+#   scan must fail, proving the threshold is high rather than critical.
 #
-# grype comes from PATH: CI installs the pinned release binary, and
-# devbox.json pins the same version for contributors. Bumping the version
-# means changing grype_version below, the workflow's GRYPE_VERSION and
-# GRYPE_SHA256, and devbox.json together.
+# grype comes from PATH: CI installs the pinned release binary. It is not in
+# devbox.json, so no contributor pulls it or runs it bare by accident. Bumping
+# the version means changing grype_version below and the workflow's
+# GRYPE_VERSION and GRYPE_SHA256 together.
 # Exit status: 0 clean, 1 vulnerabilities found or the scan could not be
 # trusted.
 set -euo pipefail
@@ -51,8 +57,8 @@ fail() {
     exit 1
 }
 
-if [ "${CI:-}" != true ] || [ -z "${RUNNER_TEMP:-}" ]; then
-    fail 'scan:deps is a CI job (.github/workflows/scan-deps.yml); it needs CI=true and RUNNER_TEMP, and never downloads its 3 GB database outside CI'
+if [ "${CI:-}" != true ] || [ "${GITHUB_ACTIONS:-}" != true ] || [ -z "${RUNNER_TEMP:-}" ]; then
+    fail 'scan:deps is a CI job (.github/workflows/scan-deps.yml); it needs CI=true, GITHUB_ACTIONS=true and RUNNER_TEMP, because it downloads a 3 GB database on every run'
 fi
 
 temp_dir="$(mktemp -d "$RUNNER_TEMP/zeo-scan-deps.XXXXXX")"
@@ -68,6 +74,9 @@ fail_on=high
 found_status=2
 # An ignored vulnerability the control's old GnuTLS must still report.
 scoped_ignore_probe=CVE-2026-42010
+# The threshold control's component: at its control release its worst match
+# is High (gmp 6.2.1: CVE-2021-43618, its only High or Critical match).
+threshold_component=gmp
 
 command -v grype >/dev/null 2>&1 || fail 'grype is not on PATH'
 while IFS= read -r variable; do
@@ -163,7 +172,10 @@ while read -r name version hash url; do
     printf '%s %s %s %s\n' "$name" "$old" "$hash" "${url//$version/$old}" >>"$control_pins"
     printf '%s %s %s\n' "$name" "$old" "$cve" >>"$control_expected"
     [ "$name" != gnutls ] || control_gnutls="$old"
+    [ "$name" != "$threshold_component" ] \
+        || printf '%s %s %s %s\n' "$name" "$old" "$hash" "${url//$version/$old}" >"$temp_dir/threshold.pins"
 done <"$pins"
+[ -s "$temp_dir/threshold.pins" ] || fail "control: no pin named $threshold_component for the threshold control"
 "$root/Scripts/generate-openconnect-sbom.sh" "$control_pins" >"$temp_dir/control.json"
 run_grype "$temp_dir/control.json" >/dev/null
 [ "$scan_status" -eq "$found_status" ] \
@@ -173,8 +185,18 @@ while read -r name old cve; do
         || fail "control: grype did not report $cve against $name $old; check its CPE"
 done <"$control_expected"
 has_match match gnutls "$control_gnutls" "$scoped_ignore_probe" \
-    || fail "control: the ignore rules hid $scoped_ignore_probe on gnutls $control_gnutls, a version they do not name"
-printf 'control passed: each component matched its known CVE at an old release, and the ignore rules stayed scoped to their versions\n'
+    || fail "control: $scoped_ignore_probe was not reported on gnutls $control_gnutls; either an ignore rule hid it on a version it does not name, or the database now gives that CVE a version range that excludes $control_gnutls (then pick another ignored GnuTLS CVE as scoped_ignore_probe)"
+
+# Threshold control: one component whose worst match is High must still fail.
+"$root/Scripts/generate-openconnect-sbom.sh" "$temp_dir/threshold.pins" >"$temp_dir/threshold-control.json"
+run_grype "$temp_dir/threshold-control.json" >/dev/null
+read -r _ threshold_version _ <"$temp_dir/threshold.pins"
+awk '$1 == "match" && tolower($2) == "high" { high = 1 } $1 == "match" && tolower($2) == "critical" { critical = 1 } END { exit !(high && !critical) }' \
+    "$temp_dir/matches.txt" \
+    || fail "control: $threshold_component $threshold_version no longer has High as its worst match; pick another threshold_component"
+[ "$scan_status" -eq "$found_status" ] \
+    || fail "control: grype did not fail on a High match with --fail-on $fail_on (exit $scan_status)"
+printf 'control passed: each component matched its known CVE at an old release, a High match alone failed the scan, and the ignore rules stayed scoped to their versions\n'
 
 # The pinned stack.
 pin_count="$(grep -c -v -E '^[[:space:]]*(#|$)' "$pins")"

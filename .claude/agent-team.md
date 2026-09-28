@@ -333,7 +333,8 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - security scan: `task scan:secrets` (gitleaks at the pinned version over every ref including merges, with its own planted controls; locally it also scans unpushed branches of other worktrees, so it is stricter than CI)
 - private-content scanner self-test: `task test:private-content-scanner`
 - private-content scan: `task check:private-content` (local only, not in `gate`; needs `~/.config/zeo-vpn-bar/private-patterns.txt` or `ZEOVPN_PRIVATE_PATTERNS`; fails closed without it)
-- dependency scan: `task scan:deps` (CI only, not in `gate`: refuses without `CI=true` and `RUNNER_TEMP`, never download its 3 GB database locally; grype over an SBOM of the pinned OpenConnect stack, fails at high, with its own old-release control; workflow `scan-deps.yml`, also weekly; reviewed false positives in `ThirdParty/openconnect-stack.vuln-ignores`)
+- dependency scan: `task scan:deps` (CI only, not in `gate`: refuses without `CI=true`, `GITHUB_ACTIONS=true` and `RUNNER_TEMP`, an advisory guard; do not force those variables locally, since every run downloads a 3 GB database; grype over an SBOM of the pinned OpenConnect stack, fails at high, with its own old-release and High-threshold controls; workflow `scan-deps.yml`, also weekly; reviewed false positives in `ThirdParty/openconnect-stack.vuln-ignores`)
+- dependency scan self-test: `task test:scan-deps` (offline, stub grype, no database; in `gate` and in `scan-deps.yml`)
 - dead code: none (gap)
 - coverage: none (gap)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment

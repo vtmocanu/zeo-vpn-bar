@@ -7,7 +7,9 @@ name: scan-deps
 # ubuntu minutes a week). Push and pull-request runs are skipped while the
 # repository is private, as in test.yml; a manual workflow_dispatch always
 # runs. Not part of `task gate`: the verdict changes as CVEs are published,
-# and the scan needs a 3 GB database that is only ever downloaded here.
+# and the scan needs a 3 GB database that is downloaded only here. The job
+# first runs `task test:scan-deps`, the offline stub-grype self-test that is
+# also in `task gate`.
 on:
   push:
     branches: [main]
@@ -55,5 +57,7 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
       - name: Install pinned task
         run: Scripts/ci-install-task.sh
+      - name: Self-test the dependency scan with a stub grype
+        run: task test:scan-deps
       - name: Scan the pinned OpenConnect stack for vulnerabilities
         run: task scan:deps

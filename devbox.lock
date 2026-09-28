@@ -91,44 +91,6 @@
         }
       }
     },
-    "grype@0.118.0": {
-      "last_modified": "2026-08-29T00:50:12Z",
-      "resolved": "github:NixOS/nixpkgs/e8be7818e19ada32105a8af937a6a473b38167ca#grype",
-      "source": "devbox-search",
-      "version": "0.118.0",
-      "systems": {
-        "aarch64-darwin": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/yfk7zzl7i9fv3i85skf1wmpcdq7gzcf3-grype-0.118.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/yfk7zzl7i9fv3i85skf1wmpcdq7gzcf3-grype-0.118.0"
-        },
-        "aarch64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/jzn0ib4r7k1cjiqlld13p5vcxpya27wy-grype-0.118.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/jzn0ib4r7k1cjiqlld13p5vcxpya27wy-grype-0.118.0"
-        },
-        "x86_64-linux": {
-          "outputs": [
-            {
-              "name": "out",
-              "path": "/nix/store/ppv3czm36ci1g157cj9miky7b0j15k4y-grype-0.118.0",
-              "default": true
-            }
-          ],
-          "store_path": "/nix/store/ppv3czm36ci1g157cj9miky7b0j15k4y-grype-0.118.0"
-        }
-      }
-    },
     "pkg-config@0.29.2": {
       "last_modified": "2025-11-23T21:50:36Z",
       "resolved": "github:NixOS/nixpkgs/ee09932cedcef15aaf476f9343d1dea2cb77e261#pkg-config",

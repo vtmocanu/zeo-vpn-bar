@@ -5,7 +5,7 @@
 # runs and reports green.
 #
 # Run `task` to list the targets and `task gate` for everything CI runs.
-# Tools come from PATH; devbox.json pins go-task, gitleaks and grype at the CI
+# Tools come from PATH; devbox.json pins go-task and gitleaks at the CI
 # versions and pkg-config for the OpenConnect stack build, and Xcode and Swift
 # are system tools. Do not run targets under
 # `devbox run` or `devbox shell`: on macOS they export a Nix toolchain
@@ -62,6 +62,7 @@ tasks:
       - task: check:integration-settings
       - task: check:signed-verifier-controls
       - task: test:private-content-scanner
+      - task: test:scan-deps
       - task: test:openconnect-build-lock
       - task: build
       - task: build:release
@@ -169,6 +170,11 @@ tasks:
     desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
     cmds:
       - Scripts/scan-deps.sh
+
+  test:scan-deps:
+    desc: Self-test the dependency scan's verdicts offline with a stub grype (no database; a few seconds)
+    cmds:
+      - Scripts/test-scan-deps.sh
 
   test:private-content-scanner:
     desc: Self-test the private-content scanner with fake literals (no pattern file needed)
