@@ -29,3 +29,5 @@ Configurations/LocalSigning.xcconfig
 *.md.pre-sync
 # OpenConnect stack symlink (Scripts/build-openconnect.sh)
 .deps/
+# Agent gate logs
+gate-log.*

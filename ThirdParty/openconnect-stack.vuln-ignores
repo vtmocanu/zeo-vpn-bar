@@ -1,0 +1,23 @@
+# Vulnerability matches Scripts/scan-deps.sh ignores, one per line:
+#
+#   name version vulnerability reason
+#
+# Each rule names one pinned component at its exact pinned version and one
+# vulnerability ID, so it ignores nothing else: a different version, or any
+# other vulnerability, is still reported. The scan fails on a rule that no
+# longer matches (a version bump, or a corrected database record), so a bump
+# brings every ignored vulnerability back for review.
+#
+# The GnuTLS rules: each NVD record below lists only
+# cpe:2.3:a:gnu:gnutls:- (version "not applicable", no version range), which
+# grype matches against every GnuTLS version. The upstream advisory
+# (https://www.gnutls.org/security-new.html) fixes each one at or before the
+# pinned version.
+gnutls 3.8.13 CVE-2025-32989 GNUTLS-SA-2025-07-08-1, fixed in 3.8.10
+gnutls 3.8.13 CVE-2025-32990 GNUTLS-SA-2025-07-08-3, fixed in 3.8.10
+gnutls 3.8.13 CVE-2026-1584 GNUTLS-SA-2026-02-09-1, fixed in 3.8.12
+gnutls 3.8.13 CVE-2026-42009 GNUTLS-SA-2026-04-29-2, fixed in 3.8.13
+gnutls 3.8.13 CVE-2026-33845 GNUTLS-SA-2026-04-29-3, fixed in 3.8.13
+gnutls 3.8.13 CVE-2026-42010 GNUTLS-SA-2026-04-29-4, fixed in 3.8.13
+gnutls 3.8.13 CVE-2026-3833 GNUTLS-SA-2026-04-29-5, fixed in 3.8.13
+gnutls 3.8.13 CVE-2026-3832 GNUTLS-SA-2026-04-29-12, fixed in 3.8.13
