@@ -1,10 +1,11 @@
 # The quality gate for this repository, and the single source of truth for
-# every gate recipe. CI jobs in .github/workflows/test.yml run `task <target>`,
-# and the docs name targets instead of restating command lines: a stale target
-# name fails loudly, while a stale pasted command still runs and reports green.
+# every gate recipe. CI jobs in .github/workflows/test.yml and scan-deps.yml
+# run `task <target>`, and the docs name targets instead of restating command
+# lines: a stale target name fails loudly, while a stale pasted command still
+# runs and reports green.
 #
 # Run `task` to list the targets and `task gate` for everything CI runs.
-# Tools come from PATH; devbox.json pins go-task and gitleaks at the CI
+# Tools come from PATH; devbox.json pins go-task, gitleaks and grype at the CI
 # versions and pkg-config for the OpenConnect stack build, and Xcode and Swift
 # are system tools. Do not run targets under
 # `devbox run` or `devbox shell`: on macOS they export a Nix toolchain
@@ -163,6 +164,11 @@ tasks:
     desc: Scan every commit on every ref for secrets with gitleaks, with its own controls
     cmds:
       - Scripts/scan-secrets.sh
+
+  scan:deps:
+    desc: Scan the pinned OpenConnect stack for published CVEs with grype, with its own controls (CI only; not in gate)
+    cmds:
+      - Scripts/scan-deps.sh
 
   test:private-content-scanner:
     desc: Self-test the private-content scanner with fake literals (no pattern file needed)

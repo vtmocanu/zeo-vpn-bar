@@ -1,0 +1,59 @@
+name: scan-deps
+
+# Runs `task scan:deps` (Scripts/scan-deps.sh): the pinned OpenConnect stack
+# against published vulnerabilities. Its own workflow so the weekly schedule
+# does not rerun the macOS jobs in test.yml. The schedule surfaces new CVEs
+# against unchanged pins; it runs even while the repository is private (a few
+# ubuntu minutes a week). Push and pull-request runs are skipped while the
+# repository is private, as in test.yml; a manual workflow_dispatch always
+# runs. Not part of `task gate`: the verdict changes as CVEs are published,
+# and the scan needs a 3 GB database that is only ever downloaded here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-deps-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The grype binary is pinned by version and by the sha256 from the
+  # release's checksums file, recorded here rather than fetched next to the
+  # tarball. The vulnerability database is downloaded on every run into
+  # $RUNNER_TEMP/grype-db.
+  scan-deps:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GRYPE_VERSION: 0.118.0
+      GRYPE_SHA256: 1d444c5e7360471815f7158f71935fcecc68a3c417d85c7344f770854300bba2
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned grype
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          archive="grype_${GRYPE_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/anchore/grype/releases/download/v${GRYPE_VERSION}/$archive"
+          printf '%s  %s\n' "$GRYPE_SHA256" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/grype"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/grype" grype
+          GRYPE_CHECK_FOR_APP_UPDATE=false "$RUNNER_TEMP/grype/grype" version | awk '$1 == "Version:" { print $2 }' | grep -qx "$GRYPE_VERSION"
+          printf '%s\n' "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+      - name: Install pinned task
+        run: Scripts/ci-install-task.sh
+      - name: Scan the pinned OpenConnect stack for vulnerabilities
+        run: task scan:deps

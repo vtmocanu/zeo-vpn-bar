@@ -30,3 +30,10 @@
 ## Amendments
 
 (none yet)
+
+### A1 — 2026-09-28: rulings on coder-deps's four questions (lead + user)
+
+1. **User decision: version-scoped ignore list.** A committed grype ignore file with one rule per CVE, each pinned to package `gnutls` at version `3.8.13` and the exact CVE ID, with the upstream advisory reference (gnutls.org security-new.html, the fixing version) as the reason. A version bump makes every rule stop matching, so the CVEs come back for review; any new CVE is still reported. The script's comment says why the rules exist (NVD configurations carry `cpe:2.3:a:gnu:gnutls:-` with no version range).
+2. **User decision: CI only.** No local vulnerability database. `task scan:deps` refuses to run outside CI (e.g. without `CI=true`) with a message saying it is a CI job, and never downloads a database locally; the planted control still runs locally if it needs no database (otherwise it runs in CI too). **Delete the 3 GB database you created under `~/Library/Caches/zeo-vpn-bar/grype-db`.** In CI the database lives in the runner's temporary cache, downloaded per run.
+3. **Lead ruling: out of `gate`**, like `check:private-content` (a time-varying verdict must not break unrelated changes). CONTRIBUTING says so. "Pinned database" means: the grype version pins the schema, and grype verifies the archive checksum; no snapshot.
+4. **Lead ruling: a separate `.github/workflows/scan-deps.yml`** (push to main, pull request, weekly schedule, manual dispatch; ubuntu; the grype release binary pinned by version and SHA-256, as gitleaks is; actions pinned by SHA; `contents: read`). The weekly run on the private repository costs a few minutes a week; accepted.
