@@ -24,6 +24,11 @@ private let successXML = """
 """
 
 /// One dedicated owner thread runs all the server's blocking operations.
+private struct GatewayStep: Sendable {
+    let xml: String
+    var expected: [String] = []
+}
+
 private final class GatewayFixture: @unchecked Sendable {
     let pointer: OpaquePointer
     let host: String
@@ -32,6 +37,8 @@ private final class GatewayFixture: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var outcome: Int32?
+    private let requestArrived = DispatchSemaphore(value: 0)
+    private let releaseResponse = DispatchSemaphore(value: 0)
 
     init() throws {
         var error: Int32 = 0
@@ -40,6 +47,7 @@ private final class GatewayFixture: @unchecked Sendable {
         host = String(cString: fake_gateway_host(pointer))
         port = fake_gateway_port(pointer)
         pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
+        try #require(fake_gateway_ca_trusted(pointer) == 1)
     }
 
     func start(rejectPassword: Bool = false, expectRejectedPin: Bool = false) {
@@ -71,6 +79,42 @@ private final class GatewayFixture: @unchecked Sendable {
         lock.unlock()
         done.signal()
     }
+
+    func start(script: [GatewayStep]) {
+        Thread {
+            var result: Int32 = 0
+            for step in script {
+                result = fake_gateway_read_request(self.pointer)
+                if result != 0 { break }
+                for expected in step.expected {
+                    if expected.withCString({ fake_gateway_request_contains(self.pointer, $0) }) != 1 {
+                        result = -EINVAL
+                        break
+                    }
+                }
+                if result != 0 { break }
+                result = step.xml.withCString { fake_gateway_respond(self.pointer, $0) }
+                if result != 0 { break }
+            }
+            self.complete(result)
+        }.start()
+    }
+
+    func startHoldingResponse() {
+        Thread {
+            let result = fake_gateway_read_request(self.pointer)
+            self.requestArrived.signal()
+            let released = self.releaseResponse.wait(timeout: .now() + 20) == .success
+            fake_gateway_close_connection(self.pointer)
+            self.complete(result == 0 && released ? 0 : -EINVAL)
+        }.start()
+    }
+
+    func waitForHeldRequest() throws {
+        try #require(requestArrived.wait(timeout: .now() + 15) == .success)
+    }
+
+    func releaseHeldRequest() { releaseResponse.signal() }
 
     func finish() throws {
         try #require(done.wait(timeout: .now() + 30) == .success, "gateway thread did not finish")
@@ -109,6 +153,7 @@ private final class RunnerFixture: @unchecked Sendable {
             self.lock.lock()
             self.status = result
             self.lock.unlock()
+            _ = shutdown(self.runner, SHUT_WR)
             self.done.signal()
         }.start()
     }
@@ -133,14 +178,17 @@ private func fixturePassword(_ value: String) throws -> SecretBytes {
 
 private func sendStart(
     to runner: RunnerFixture, gateway: GatewayFixture,
-    password: String = "fixture-password", pin: ServerPin? = nil
+    password: String = "fixture-password", pin: ServerPin? = nil, endpointHost: String? = nil,
+    certificatePath: RunnerFilePath? = nil, certificatePassphrase: String? = nil
 ) throws {
+    var passphrase: SecretBytes?
+    if let certificatePassphrase { passphrase = try fixturePassword(certificatePassphrase) }
     let start = try AuthStartRequest(
         engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
         username: VPNUsername(rawValue: "fixture-user"),
-        endpoints: [VPNEndpoint(host: gateway.host, port: Int(gateway.port))],
-        serverPins: [pin ?? gateway.pin], clientCertificatePath: nil,
-        loginPassword: fixturePassword(password), certificatePassphrase: nil
+        endpoints: [VPNEndpoint(host: endpointHost ?? gateway.host, port: Int(gateway.port))],
+        serverPins: [pin ?? gateway.pin], clientCertificatePath: certificatePath,
+        loginPassword: fixturePassword(password), certificatePassphrase: passphrase.take()
     )
     let request = AuthRunnerRequest.authStart(start)
     let frame = try RunnerFrameCodec.encode(request)
@@ -223,11 +271,12 @@ private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
     try gateway.finish()
 }
 
-@Test func wrongPinRejectsRealTLSBeforeAnyHTTPRequest() throws {
+@Test func aCATrustedWrongPinRejectsRealTLSBeforeAnyHTTPRequest() throws {
     let gateway = try GatewayFixture()
     let differentKey = try GatewayFixture()
     let runner = try RunnerFixture()
     #expect(gateway.pin != differentKey.pin)
+    #expect(fake_gateway_ca_trusted(gateway.pointer) == 1)
     gateway.start(expectRejectedPin: true)
     runner.start()
     try sendStart(to: runner, gateway: gateway, pin: differentKey.pin)
@@ -256,4 +305,245 @@ private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
     case .diagnostic: Issue.record("cancel produced a diagnostic")
     }
     try runner.finish()
+}
+
+private let challengeXML = """
+<config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+  <auth id="_challenge"><message>Continue fixture-user using fixture-password</message>
+    <form method="post" action="/">
+      <input type="password" name="otp" label="Answer fixture-password"/>
+      <input type="hidden" name="nonce" value="opaque-nonce"/>
+      <select name="factor" label="Factor">
+        <option value="opaque-first">First method</option>
+        <option value="opaque-second">Second method</option>
+      </select>
+    </form>
+  </auth>
+</config-auth>
+"""
+
+private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixture) throws {
+    let frame = try RunnerFrameCodec.encode(request)
+    try RunnerFrameIO.writeFrame(frame, to: runner.app, stream: .appToAuth)
+}
+
+@Test func challengeResponseMapsIndicesAndRedactsStoredCredentials() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [
+        GatewayStep(xml: loginXML),
+        GatewayStep(xml: challengeXML, expected: ["fixture-password"]),
+        GatewayStep(xml: successXML, expected: ["fixture-code", "opaque-second", "opaque-nonce"]),
+    ])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let first = try readEvent(from: runner)
+    var prompt: GatewayAuthForm?
+    switch consume first {
+    case .form(let value): prompt = value
+    case .failed(let code): Issue.record("challenge failed with \(code)")
+    case .succeeded: Issue.record("challenge was skipped")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    let form = try #require(prompt)
+    #expect(form.isSecondFactor)
+    #expect(form.promptID.rawValue == 1)
+    #expect(Set(form.fields.map(\.name.rawValue)) == Set(["otp", "factor"]))
+    #expect(form.message == "Continue <redacted> using <redacted>")
+    #expect(form.fields.first { $0.name.rawValue == "otp" }?.label == "Answer <redacted>")
+    var response = ChallengeResponse(promptID: form.promptID)
+    try response.setText(fixturePassword("fixture-code"), for: GatewayAuthFieldName(rawValue: "otp")!)
+    try response.setSelection(1, for: GatewayAuthFieldName(rawValue: "factor")!)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    let terminal = try readEvent(from: runner)
+    switch consume terminal {
+    case .succeeded(let success): success.withCookieBytes { #expect(Array($0) == Array("fixture-cookie".utf8)) }
+    case .failed(let code): Issue.record("challenge response failed with \(code)")
+    case .form: Issue.record("unexpected extra prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func localhostEndpointReturnsResolvedLiteral() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start()
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, endpointHost: "localhost")
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success):
+        #expect(success.gatewayAddress.rawValue == gateway.host)
+        #expect(success.connectURL.host == "localhost")
+    case .failed(let code): Issue.record("localhost authentication failed with \(code)")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func interiorNULPasswordIsRefusedBeforeSubmission() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [GatewayStep(xml: loginXML)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, password: "fixture\u{0}password")
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("interior NUL was accepted")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func cancelInterruptsAnHTTPResponseWait() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.startHoldingResponse()
+    defer { gateway.releaseHeldRequest() }
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    try gateway.waitForHeldRequest()
+    let cancel = AuthRunnerRequest.cancel
+    try send(cancel, to: runner)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .cancelled)
+    case .succeeded: Issue.record("cancelled HTTP wait succeeded")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    gateway.releaseHeldRequest()
+    try gateway.finish()
+}
+
+@Test func socketEOFInterruptsAnHTTPResponseWait() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.startHoldingResponse()
+    defer { gateway.releaseHeldRequest() }
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    try gateway.waitForHeldRequest()
+    #expect(shutdown(runner.app, SHUT_WR) == 0)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .cancelled)
+    case .succeeded: Issue.record("closed input produced success")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    gateway.releaseHeldRequest()
+    try gateway.finish()
+}
+
+@Test func aSeventeenthFieldIsRejectedBeforePrompting() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let fields = (0..<17).map { "<input type=\"text\" name=\"field\($0)\" label=\"Field\"/>" }.joined()
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(fields)</form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("oversized form succeeded")
+    case .form: Issue.record("oversized form crossed the socket")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm {
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .form(let form): return form
+    case .failed(let code): throw NSError(domain: "fixture-auth", code: 1, userInfo: [NSLocalizedDescriptionKey: code.rawValue])
+    case .succeeded: throw NSError(domain: "fixture-auth", code: 2)
+    case .diagnostic: throw NSError(domain: "fixture-auth", code: 3)
+    }
+}
+
+@Test func cancelWhilePromptingWakesTheCallback() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [GatewayStep(xml: challengeXML)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let prompt = try receivePrompt(from: runner)
+    #expect(prompt.isSecondFactor)
+    let cancel = AuthRunnerRequest.cancel
+    try send(cancel, to: runner)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .cancelled)
+    case .succeeded: Issue.record("cancelled prompt succeeded")
+    case .form: Issue.record("unexpected prompt after cancel")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func aResponseForAnotherPromptTakesTheCrashPath() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [GatewayStep(xml: challengeXML)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let prompt = try receivePrompt(from: runner)
+    let response = ChallengeResponse(promptID: ChallengePromptID(rawValue: prompt.promptID.rawValue + 1)!)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    try runner.finish(expected: 70)
+    var budget = RunnerStreamBudget()
+    #expect(throws: RunnerProtocolError.endOfStream) {
+        _ = try RunnerFrameIO.readFrame(from: runner.app, stream: .authToApp, budget: &budget)
+    }
+    try gateway.finish()
+}
+
+@Test func aLibraryConnectURLUsesTheFullContractLimit() {
+    let prefix = "https://vpn.example.com/"
+    let maximum = prefix + String(repeating: "a", count: EngineConnectURL.maximumBytes - prefix.utf8.count)
+    #expect(maximum.withCString { AnyConnectAuthentication.connectURL(from: $0)?.rawValue } == maximum)
+    let oversized = maximum + "a"
+    #expect(oversized.withCString { AnyConnectAuthentication.connectURL(from: $0) } == nil)
+}
+
+@Test func encryptedClientCertificateAuthenticatesAgainstRequiredMutualTLS() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    let result = path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    }
+    try #require(result == 0)
+    gateway.start(script: [GatewayStep(xml: successXML)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, certificatePath: RunnerFilePath(rawValue: path), certificatePassphrase: "fixture-passphrase")
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): success.withCookieBytes { #expect(Array($0) == Array("fixture-cookie".utf8)) }
+    case .failed(let code): Issue.record("client certificate authentication failed with \(code)")
+    case .form: Issue.record("certificate passphrase was exposed as a gateway prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+    #expect(fake_gateway_client_authenticated(gateway.pointer) == 1)
 }

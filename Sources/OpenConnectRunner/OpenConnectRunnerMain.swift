@@ -24,7 +24,8 @@ public enum OpenConnectRunnerMain {
             guard let request = decoded.take() else { return 70 }
             let event: AuthRunnerEvent
             switch consume request {
-            case .authStart(let start): event = try AnyConnectAuthentication.authenticate(start)
+            case .authStart(let start):
+                event = try AnyConnectAuthentication.authenticate(start, descriptor: descriptor, budget: budget)
             case .cancel: event = .failed(.cancelled)
             case .formResponse: return 70
             }

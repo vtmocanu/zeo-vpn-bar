@@ -1,5 +1,7 @@
 #include "copenconnect_shim.h"
 #include <pthread.h>
+#include <unistd.h>
+#include <errno.h>
 
 /* libxml2's public initialization ABI (parser.h). A declaration avoids an
  * additional SDK header-search setting; libxml2 is already linked. */
@@ -18,6 +20,15 @@ int copenconnect_initialize(void)
 {
     int result = pthread_once(&initialization_once, initialize_libraries);
     return result == 0 ? initialization_result : -result;
+}
+
+int copenconnect_cancel(int command_pipe)
+{
+    char byte = OC_CMD_CANCEL;
+    ssize_t result;
+    do { result = write(command_pipe, &byte, 1); } while (result < 0 && errno == EINTR);
+    if (result == 1 || (result < 0 && errno == EAGAIN)) return 0;
+    return result == 0 ? -EIO : -errno;
 }
 
 static void discard_progress(void *context, int level, const char *format, ...)

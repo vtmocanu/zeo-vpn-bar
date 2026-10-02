@@ -3,8 +3,10 @@
 #include <gnutls/x509.h>
 #include <gnutls/abstract.h>
 #include <gnutls/crypto.h>
+#include <gnutls/pkcs12.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +22,9 @@ struct fake_gateway {
     char host[INET_ADDRSTRLEN], pin[56];
     gnutls_x509_privkey_t key;
     gnutls_x509_crt_t cert;
+    gnutls_x509_privkey_t ca_key;
+    gnutls_x509_crt_t ca;
+    int require_client, client_authenticated;
     gnutls_certificate_credentials_t credentials;
     gnutls_session_t session;
     char request[32769];
@@ -46,7 +51,35 @@ void fake_gateway_free(fake_gateway *g)
     if (g->credentials) gnutls_certificate_free_credentials(g->credentials);
     if (g->cert) gnutls_x509_crt_deinit(g->cert);
     if (g->key) gnutls_x509_privkey_deinit(g->key);
+    if (g->ca) gnutls_x509_crt_deinit(g->ca);
+    if (g->ca_key) gnutls_x509_privkey_deinit(g->ca_key);
     free(g);
+}
+
+static int make_certificate(gnutls_x509_crt_t *cert, gnutls_x509_privkey_t key,
+                            const char *dn, gnutls_x509_crt_t issuer,
+                            gnutls_x509_privkey_t issuer_key, int is_ca)
+{
+    int result;
+    unsigned char serial[16];
+#define CERT_CHECK(call) do { result = (call); if (result < 0) return result; } while (0)
+    CERT_CHECK(gnutls_x509_crt_init(cert));
+    CERT_CHECK(gnutls_x509_crt_set_version(*cert, 3));
+    CERT_CHECK(gnutls_rnd(GNUTLS_RND_RANDOM, serial, sizeof(serial)));
+    serial[0] &= 0x7f;
+    CERT_CHECK(gnutls_x509_crt_set_serial(*cert, serial, sizeof(serial)));
+    CERT_CHECK(gnutls_x509_crt_set_dn(*cert, dn, NULL));
+    CERT_CHECK(gnutls_x509_crt_set_key(*cert, key));
+    CERT_CHECK(gnutls_x509_crt_set_activation_time(*cert, time(NULL) - 60));
+    CERT_CHECK(gnutls_x509_crt_set_expiration_time(*cert, time(NULL) + 3600));
+    CERT_CHECK(gnutls_x509_crt_set_basic_constraints(*cert, is_ca, -1));
+    unsigned usage = is_ca ? GNUTLS_KEY_KEY_CERT_SIGN | GNUTLS_KEY_CRL_SIGN :
+                             GNUTLS_KEY_DIGITAL_SIGNATURE | GNUTLS_KEY_KEY_ENCIPHERMENT;
+    CERT_CHECK(gnutls_x509_crt_set_key_usage(*cert, usage));
+    CERT_CHECK(gnutls_x509_crt_sign2(*cert, issuer ? issuer : *cert,
+                                  issuer_key ? issuer_key : key, GNUTLS_DIG_SHA256, 0));
+    return 0;
+#undef CERT_CHECK
 }
 
 fake_gateway *fake_gateway_new(int *error)
@@ -57,21 +90,19 @@ fake_gateway *fake_gateway_new(int *error)
     int r;
     gnutls_pubkey_t public_key = NULL;
     gnutls_datum_t spki = {0}, encoded = {0};
-    unsigned char serial[16], digest[32];
+    unsigned char digest[32];
 #define CHECK(call) do { r = (call); if (r < 0) goto failed; } while (0)
     CHECK(gnutls_x509_privkey_init(&g->key));
     CHECK(gnutls_x509_privkey_generate(g->key, GNUTLS_PK_RSA, 2048, 0));
-    CHECK(gnutls_x509_crt_init(&g->cert));
-    CHECK(gnutls_x509_crt_set_version(g->cert, 3));
-    CHECK(gnutls_rnd(GNUTLS_RND_RANDOM, serial, sizeof(serial)));
-    serial[0] &= 0x7f;
-    CHECK(gnutls_x509_crt_set_serial(g->cert, serial, sizeof(serial)));
-    CHECK(gnutls_x509_crt_set_dn(g->cert, "CN=vpn.example.com", NULL));
-    CHECK(gnutls_x509_crt_set_key(g->cert, g->key));
-    CHECK(gnutls_x509_crt_set_activation_time(g->cert, time(NULL) - 60));
-    CHECK(gnutls_x509_crt_set_expiration_time(g->cert, time(NULL) + 3600));
-    CHECK(gnutls_x509_crt_set_key_usage(g->cert, GNUTLS_KEY_DIGITAL_SIGNATURE | GNUTLS_KEY_KEY_ENCIPHERMENT));
-    CHECK(gnutls_x509_crt_sign2(g->cert, g->cert, g->key, GNUTLS_DIG_SHA256, 0));
+    CHECK(gnutls_x509_privkey_init(&g->ca_key));
+    CHECK(gnutls_x509_privkey_generate(g->ca_key, GNUTLS_PK_RSA, 2048, 0));
+    CHECK(make_certificate(&g->ca, g->ca_key, "CN=Fixture CA", NULL, NULL, 1));
+    CHECK(make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0));
+    CHECK(gnutls_x509_crt_set_subject_alt_name(g->cert, GNUTLS_SAN_DNSNAME, "localhost", 9, 0));
+    uint32_t loopback = htonl(INADDR_LOOPBACK);
+    CHECK(gnutls_x509_crt_set_subject_alt_name(g->cert, GNUTLS_SAN_IPADDRESS, &loopback, sizeof(loopback), GNUTLS_FSAN_APPEND));
+    CHECK(gnutls_x509_crt_set_key_purpose_oid(g->cert, GNUTLS_KP_TLS_WWW_SERVER, 0));
+    CHECK(gnutls_x509_crt_sign2(g->cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
     CHECK(gnutls_pubkey_init(&public_key));
     CHECK(gnutls_pubkey_import_x509(public_key, g->cert, 0));
     CHECK(gnutls_pubkey_export2(public_key, GNUTLS_X509_FMT_DER, &spki));
@@ -81,7 +112,9 @@ fake_gateway *fake_gateway_new(int *error)
     if (encoded.size != 44) { r = -EINVAL; goto failed; }
     snprintf(g->pin, sizeof(g->pin), "pin-sha256:%.*s", (int)encoded.size, encoded.data);
     CHECK(gnutls_certificate_allocate_credentials(&g->credentials));
-    CHECK(gnutls_certificate_set_x509_key(g->credentials, &g->cert, 1, g->key));
+    gnutls_x509_crt_t chain[] = {g->cert, g->ca};
+    CHECK(gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->key));
+    CHECK(gnutls_certificate_set_x509_trust(g->credentials, &g->ca, 1));
     g->listener = socket(AF_INET, SOCK_STREAM, 0);
     if (g->listener < 0) { r = -errno; goto failed; }
     struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET };
@@ -126,10 +159,18 @@ int fake_gateway_read_request(fake_gateway *g)
     if ((r = gnutls_init(&g->session, GNUTLS_SERVER)) < 0) return r;
     if ((r = gnutls_set_default_priority(g->session)) < 0) return r;
     if ((r = gnutls_credentials_set(g->session, GNUTLS_CRD_CERTIFICATE, g->credentials)) < 0) return r;
+    if (g->require_client) gnutls_certificate_server_set_request(g->session, GNUTLS_CERT_REQUIRE);
     gnutls_transport_set_int(g->session, g->client);
     gnutls_handshake_set_timeout(g->session, 10000);
     do { r = gnutls_handshake(g->session); } while (r == GNUTLS_E_INTERRUPTED);
     if (r < 0) return r;
+    if (g->require_client) {
+        unsigned count = 0, status = 0;
+        if (!gnutls_certificate_get_peers(g->session, &count) || count == 0) return -EACCES;
+        r = gnutls_certificate_verify_peers2(g->session, &status);
+        if (r < 0 || status != 0) return -EACCES;
+        g->client_authenticated = 1;
+    }
     size_t wanted = 0;
     while (g->request_length < sizeof(g->request) - 1) {
         ssize_t n = gnutls_record_recv(g->session, g->request + g->request_length,
@@ -162,6 +203,8 @@ unsigned int fake_gateway_request_bytes(const fake_gateway *g)
     return (unsigned int)g->request_length;
 }
 
+void fake_gateway_close_connection(fake_gateway *g) { close_client(g); }
+
 static int send_bytes(fake_gateway *g, const char *bytes, size_t count)
 {
     while (count) {
@@ -184,4 +227,61 @@ int fake_gateway_respond(fake_gateway *g, const char *xml)
     if (!r) r = send_bytes(g, xml, strlen(xml));
     close_client(g);
     return r;
+}
+
+int fake_gateway_ca_trusted(const fake_gateway *g)
+{
+    unsigned status = 0;
+    int result = gnutls_x509_crt_verify(g->cert, &g->ca, 1, 0, &status);
+    return result == 0 && status == 0;
+}
+
+int fake_gateway_client_authenticated(const fake_gateway *g) { return g->client_authenticated; }
+
+int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase)
+{
+    int result = 0, descriptor = -1;
+    gnutls_x509_privkey_t key = NULL;
+    gnutls_x509_crt_t cert = NULL;
+    gnutls_pkcs12_t identity = NULL;
+    gnutls_pkcs12_bag_t keys = NULL, certificates = NULL;
+    gnutls_datum_t der = {0};
+#define ID_CHECK(call) do { result = (call); if (result < 0) goto done; } while (0)
+    ID_CHECK(gnutls_x509_privkey_init(&key));
+    ID_CHECK(gnutls_x509_privkey_generate(key, GNUTLS_PK_RSA, 2048, 0));
+    ID_CHECK(make_certificate(&cert, key, "CN=client.example.com", g->ca, g->ca_key, 0));
+    ID_CHECK(gnutls_x509_crt_set_key_purpose_oid(cert, GNUTLS_KP_TLS_WWW_CLIENT, 0));
+    ID_CHECK(gnutls_x509_crt_sign2(cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
+    ID_CHECK(gnutls_pkcs12_init(&identity));
+    ID_CHECK(gnutls_pkcs12_bag_init(&keys));
+    ID_CHECK(gnutls_pkcs12_bag_set_privkey(keys, key, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    ID_CHECK(gnutls_pkcs12_set_bag(identity, keys));
+    ID_CHECK(gnutls_pkcs12_bag_init(&certificates));
+    ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, cert));
+    ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, g->ca));
+    ID_CHECK(gnutls_pkcs12_bag_encrypt(certificates, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    ID_CHECK(gnutls_pkcs12_set_bag(identity, certificates));
+    ID_CHECK(gnutls_pkcs12_generate_mac(identity, passphrase));
+    ID_CHECK(gnutls_pkcs12_export2(identity, GNUTLS_X509_FMT_DER, &der));
+    descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (descriptor < 0) { result = -errno; goto done; }
+    size_t offset = 0;
+    while (offset < der.size) {
+        ssize_t written = write(descriptor, der.data + offset, der.size - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) { result = -EIO; goto done; }
+        offset += (size_t)written;
+    }
+    g->require_client = 1;
+    result = 0;
+done:
+    if (descriptor >= 0) close(descriptor);
+    if (der.data) { memset_s(der.data, der.size, 0, der.size); gnutls_free(der.data); }
+    if (certificates) gnutls_pkcs12_bag_deinit(certificates);
+    if (keys) gnutls_pkcs12_bag_deinit(keys);
+    if (identity) gnutls_pkcs12_deinit(identity);
+    if (cert) gnutls_x509_crt_deinit(cert);
+    if (key) gnutls_x509_privkey_deinit(key);
+    return result;
+#undef ID_CHECK
 }
