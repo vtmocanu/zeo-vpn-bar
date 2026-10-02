@@ -75,9 +75,9 @@ private final class GatewayFixture: @unchecked Sendable {
     private let requestArrived = DispatchSemaphore(value: 0)
     private let releaseResponse = DispatchSemaphore(value: 0)
 
-    init() throws {
+    init(rsa: Bool = false) throws {
         var error: Int32 = 0
-        let created = fake_gateway_new(&error)
+        let created = rsa ? fake_gateway_new_rsa(&error) : fake_gateway_new(&error)
         pointer = try #require(created, "gateway creation failed with code \(error)")
         host = String(cString: fake_gateway_host(pointer))
         port = fake_gateway_port(pointer)
@@ -666,7 +666,7 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
 }
 
 @Test func encryptedClientCertificateAuthenticatesAgainstRequiredMutualTLS() throws {
-    let gateway = try GatewayFixture()
+    let gateway = try GatewayFixture(rsa: true)
     defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
     defer { withExtendedLifetime(runner) {} }
@@ -691,6 +691,13 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     try runner.finish()
     try gateway.finish()
     #expect(fake_gateway_client_authenticated(gateway.pointer) == 1)
+    print("RSA-2048 server + CA keygen: \(fake_gateway_keygen_microseconds(gateway.pointer)) microseconds")
+}
+
+@Test func fixtureECDSAP256KeyGenerationIsMeasured() throws {
+    let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
+    print("ECDSA P-256 server + CA keygen: \(fake_gateway_keygen_microseconds(gateway.pointer)) microseconds")
 }
 
 private func expectCancelled(_ event: consuming AuthRunnerEvent) {

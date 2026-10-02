@@ -62,6 +62,7 @@ final class AuthControl: @unchecked Sendable {
         watcher.enter()
         Thread {
             defer { self.watcher.leave() }
+            self.trace("watcher.enter")
             var budget = initialBudget
             do {
                 while true {
@@ -272,7 +273,8 @@ final class AuthControl: @unchecked Sendable {
         condition.unlock()
         // Unblocks even a partial input frame. Writing the terminal event is
         // still possible; the read side is no longer needed for this attempt.
-        _ = shutdown(descriptor, SHUT_RD)
+        let readShutdown = shutdown(descriptor, SHUT_RD)
+        trace("finish.shutdownRead=\(readShutdown)")
         trace("finish.join")
         watcher.wait()
         trace("finish.joined")

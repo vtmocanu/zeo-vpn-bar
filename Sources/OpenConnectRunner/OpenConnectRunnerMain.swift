@@ -63,13 +63,16 @@ public enum OpenConnectRunnerMain {
         reconnectInterval: Int32 = TunnelSession.reconnectIntervalSeconds,
         trace: @escaping @Sendable (String) -> Void = { _ in }
     ) -> Int32 {
+        trace("tunnel.entry")
         guard copenconnect_initialize() == 0 else { return 70 }
         do {
             var budget = RunnerStreamBudget()
             let frame = try RunnerFrameIO.readFrame(from: descriptor, stream: .helperToTunnel, budget: &budget)
+            trace("tunnel.startFrame.read")
             var decoded: TunnelRunnerCommand?
             try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeTunnelCommand($0) }
             guard let command = decoded.take() else { return 70 }
+            trace("tunnel.startFrame.decoded")
             let code: TunnelExitCode
             switch consume command {
             case .tunnelStart(let start):
@@ -77,7 +80,9 @@ public enum OpenConnectRunnerMain {
             case .stop: code = .engineExited
             }
             let body = try RunnerFrameCodec.encode(TunnelRunnerEvent.exited(code))
+            trace("tunnel.terminal.write")
             try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper)
+            trace("tunnel.terminal.written")
             return 0
         } catch { return 70 }
     }

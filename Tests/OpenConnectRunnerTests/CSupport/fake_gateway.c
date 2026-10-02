@@ -36,6 +36,9 @@ struct fake_gateway {
     int monitoring, monitor_pipe[2], monitor_result;
     atomic_uint connections;
     atomic_int stage;
+    gnutls_pk_algorithm_t key_algorithm;
+    unsigned int key_bits;
+    uint64_t keygen_microseconds;
 };
 
 static void close_client(fake_gateway *g)
@@ -91,22 +94,29 @@ static int make_certificate(gnutls_x509_crt_t *cert, gnutls_x509_privkey_t key,
 #undef CERT_CHECK
 }
 
-static fake_gateway *create_gateway(int *error, int refusal_lease)
+static fake_gateway *create_gateway(int *error, int refusal_lease, int rsa)
 {
     fake_gateway *g = calloc(1, sizeof(*g));
     if (!g) { *error = ENOMEM; return NULL; }
     g->listener = g->client = g->refusal_lease = -1;
     atomic_init(&g->connections, 0);
     atomic_init(&g->stage, 0);
+    g->key_algorithm = rsa ? GNUTLS_PK_RSA : GNUTLS_PK_ECDSA;
+    g->key_bits = rsa ? 2048 : GNUTLS_CURVE_TO_BITS(GNUTLS_ECC_CURVE_SECP256R1);
     int r;
     gnutls_pubkey_t public_key = NULL;
     gnutls_datum_t spki = {0}, encoded = {0};
     unsigned char digest[32];
 #define CHECK(call) do { r = (call); if (r < 0) goto failed; } while (0)
+    struct timespec keygen_start, keygen_end;
+    clock_gettime(CLOCK_MONOTONIC, &keygen_start);
     CHECK(gnutls_x509_privkey_init(&g->key));
-    CHECK(gnutls_x509_privkey_generate(g->key, GNUTLS_PK_RSA, 2048, 0));
+    CHECK(gnutls_x509_privkey_generate(g->key, g->key_algorithm, g->key_bits, 0));
     CHECK(gnutls_x509_privkey_init(&g->ca_key));
-    CHECK(gnutls_x509_privkey_generate(g->ca_key, GNUTLS_PK_RSA, 2048, 0));
+    CHECK(gnutls_x509_privkey_generate(g->ca_key, g->key_algorithm, g->key_bits, 0));
+    clock_gettime(CLOCK_MONOTONIC, &keygen_end);
+    int64_t keygen_ns = (int64_t)(keygen_end.tv_sec - keygen_start.tv_sec) * INT64_C(1000000000) + keygen_end.tv_nsec - keygen_start.tv_nsec;
+    g->keygen_microseconds = (uint64_t)(keygen_ns / 1000);
     CHECK(make_certificate(&g->ca, g->ca_key, "CN=Fixture CA", NULL, NULL, 1));
     CHECK(make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0));
     CHECK(gnutls_x509_crt_set_subject_alt_name(g->cert, GNUTLS_SAN_DNSNAME, "localhost", 9, 0));
@@ -164,8 +174,10 @@ failed:
 #undef CHECK
 }
 
-fake_gateway *fake_gateway_new(int *error) { return create_gateway(error, 0); }
-fake_gateway *fake_gateway_new_with_refusal_lease(int *error) { return create_gateway(error, 1); }
+fake_gateway *fake_gateway_new(int *error) { return create_gateway(error, 0, 0); }
+fake_gateway *fake_gateway_new_rsa(int *error) { return create_gateway(error, 0, 1); }
+fake_gateway *fake_gateway_new_with_refusal_lease(int *error) { return create_gateway(error, 1, 0); }
+uint64_t fake_gateway_keygen_microseconds(const fake_gateway *g) { return g->keygen_microseconds; }
 
 uint16_t fake_gateway_port(const fake_gateway *g) { return g->port; }
 const char *fake_gateway_host(const fake_gateway *g) { return g->host; }
@@ -287,7 +299,7 @@ int fake_gateway_require_identity(fake_gateway *g, const char *path, const char 
     gnutls_datum_t der = {0};
 #define ID_CHECK(call) do { result = (call); if (result < 0) goto done; } while (0)
     ID_CHECK(gnutls_x509_privkey_init(&key));
-    ID_CHECK(gnutls_x509_privkey_generate(key, GNUTLS_PK_RSA, 2048, 0));
+    ID_CHECK(gnutls_x509_privkey_generate(key, g->key_algorithm, g->key_bits, 0));
     ID_CHECK(make_certificate(&cert, key, "CN=client.example.com", g->ca, g->ca_key, 0));
     ID_CHECK(gnutls_x509_crt_set_key_purpose_oid(cert, GNUTLS_KP_TLS_WWW_CLIENT, 0));
     ID_CHECK(gnutls_x509_crt_sign2(cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
@@ -464,7 +476,7 @@ int fake_gateway_rotate_server_key(fake_gateway *g)
     gnutls_x509_privkey_deinit(g->key); g->key = NULL;
     int result = gnutls_x509_privkey_init(&g->key);
     if (result < 0) return result;
-    if ((result = gnutls_x509_privkey_generate(g->key, GNUTLS_PK_RSA, 2048, 0)) < 0) return result;
+    if ((result = gnutls_x509_privkey_generate(g->key, g->key_algorithm, g->key_bits, 0)) < 0) return result;
     if ((result = make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0)) < 0) return result;
     if ((result = gnutls_certificate_allocate_credentials(&g->credentials)) < 0) return result;
     gnutls_x509_crt_t chain[] = {g->cert, g->ca};

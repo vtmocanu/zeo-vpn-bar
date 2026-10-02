@@ -471,10 +471,53 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     try #require(fake_gateway_monitor_start(gateway.pointer) == 0)
     runner.start(identityDescriptor: -1)
     try startTunnel(runner, gateway, certificatePassphrase: "fixture-passphrase")
-    #expect(try tunnelEvent(runner) == .exited(.identityFileFailed))
+    let terminal: TunnelRunnerEvent
+    do { terminal = try tunnelEvent(runner) }
+    catch {
+        Issue.record("invalid-identity receive error \(error); fixed transitions: \(runner.transitions())")
+        throw error
+    }
+    #expect(terminal == .exited(.identityFileFailed))
     try runner.finish()
     try #require(fake_gateway_monitor_stop(gateway.pointer) == 0)
     #expect(fake_gateway_connections(gateway.pointer) == 0)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_PREFLIGHT_STRESS"] == "1"), .timeLimit(.minutes(10)))
+func stressImmediateIdentityPreflightAndWatcherJoin() async {
+    var failures = 0
+    for batch in 0..<625 {
+        await withTaskGroup(of: Bool.self) { group in
+            for iteration in (batch * 8)..<(batch * 8 + 8) {
+                group.addTask {
+                    do {
+                        let runner = try TunnelRunnerFixture()
+                        defer { withExtendedLifetime(runner) {} }
+                        var passphrase = try SecretBytesBuilder(capacity: 1)
+                        try passphrase.append(UInt8(ascii: "p"))
+                        let start = try TunnelStartCommand(
+                            engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+                            gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!,
+                            serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+                            cookie: tunnelCookie(), certificatePassphrase: passphrase.finish()
+                        )
+                        let frame = try RunnerFrameCodec.encode(TunnelRunnerCommand.tunnelStart(start))
+                        try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
+                        runner.start(identityDescriptor: -1)
+                        let event = try tunnelEvent(runner)
+                        try runner.finish()
+                        return event == .exited(.identityFileFailed)
+                    } catch {
+                        Issue.record("identity preflight iteration \(iteration): \(error)")
+                        return false
+                    }
+                }
+            }
+            for await passed in group { if !passed { failures += 1 } }
+        }
+    }
+    print("Identity preflight stress: \(failures)/5000 failures")
+    #expect(failures == 0)
 }
 
 @Test func invalidTunnelDescriptorFailsBeforeContactingTheGateway() throws {
