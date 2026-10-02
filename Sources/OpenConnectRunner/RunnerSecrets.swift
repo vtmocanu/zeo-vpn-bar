@@ -5,6 +5,8 @@ import Foundation
 /// The immutable start request and library-thread redaction cells, plus a
 /// locked response handoff from the watcher. Retained until vpninfo is freed.
 final class RunnerSecretHandoff: @unchecked Sendable {
+    private static let maximumRedactionValues =
+        2 * EngineRunnerProtocolContract.maximumFormRoundsPerAttempt * GatewayAuthForm.maximumFields + 5
     let request: AuthStartRequest
     private let lock = NSLock()
     private var response: ChallengeResponse?
@@ -30,7 +32,7 @@ final class RunnerSecretHandoff: @unchecked Sendable {
     func retainForRedaction(_ bytes: UnsafeRawBufferPointer) throws {
         // At most sixteen rounds of sixteen answers and sixteen hidden values,
         // plus initial credentials and cookie. Byte allocations never grow.
-        guard redactionValues.count < 517 else { throw RunnerProtocolError.limitExceeded }
+        guard redactionValues.count < Self.maximumRedactionValues else { throw RunnerProtocolError.limitExceeded }
         if !bytes.isEmpty { redactionValues.append(try RunnerSecretCell(copying: bytes)) }
     }
 

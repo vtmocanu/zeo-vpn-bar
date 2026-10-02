@@ -4,41 +4,16 @@ import EngineRunnerProtocol
 import VPNCore
 
 /// All library calls and callbacks execute on the caller's dedicated thread.
-/// AnyConnect authentication, bounded interactive forms and cancellation.
-/// Other protocols and endpoint failover remain refused until their slice.
+/// Authentication for the two supported protocols with bounded forms,
+/// cancellation, full pins and transport-only ordered endpoint failover.
 enum AnyConnectAuthentication {
     static func authenticate(
-        _ request: consuming AuthStartRequest, descriptor: Int32, budget: RunnerStreamBudget
+        _ request: consuming AuthStartRequest, descriptor: Int32, budget: RunnerStreamBudget,
+        routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
+        socketSetup: @escaping (Int32) -> Void = { _ in }
     ) throws -> AuthRunnerEvent {
         let secrets = RunnerSecretHandoff(request)
         let control = try AuthControl(descriptor: descriptor, secrets: secrets)
-        let context = AuthLibraryContext(secrets: secrets, control: control)
-        guard context.secrets.request.engineProtocol == .anyConnect,
-              context.secrets.request.authGroup == nil,
-              context.secrets.request.endpoints.count == 1
-        else { return .failed(.engineExited) }
-
-        let opaque = Unmanaged.passUnretained(context).toOpaque()
-        guard let vpn = copenconnect_new("ZeoVPNBar", validateCertificate, processForm, opaque) else {
-            return .failed(.engineExited)
-        }
-        context.vpn = vpn
-        defer {
-            control.finish()
-            // The aggregate cookie has a public wipe API. The library's other
-            // internal secret copies are the residual accepted in brief A1.
-            openconnect_clear_cookie(vpn)
-            openconnect_vpninfo_free(vpn)
-            context.vpn = nil
-        }
-        openconnect_set_system_trust(vpn, 0)
-        guard openconnect_set_protocol(vpn, "anyconnect") == 0 else { return .failed(.engineExited) }
-        let endpoint = context.secrets.request.endpoints[0]
-        let authority = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
-        let initialURL = "https://\(authority):\(endpoint.port)/"
-        let pipe = openconnect_setup_cmd_pipe(vpn)
-        guard initialURL.withCString({ openconnect_parse_url(vpn, $0) }) == 0, pipe >= 0
-        else { return .failed(.engineExited) }
         try secrets.request.withLoginPasswordBytes { try secrets.retainForRedaction($0) }
         try secrets.request.withCertificatePassphraseBytes { try secrets.retainForRedaction($0) }
         if let username = secrets.request.username {
@@ -46,6 +21,58 @@ enum AnyConnectAuthentication {
                 try secrets.retainForRedaction(UnsafeRawBufferPointer(start: $0, count: strlen($0)))
             }
         }
+        control.start(budget: budget)
+        defer { control.finish() }
+        var routeUnusable = false
+        for endpoint in secrets.request.endpoints {
+            if control.isCancelled { return .failed(.cancelled) }
+            let context = AuthLibraryContext(secrets: secrets, control: control, socketSetup: socketSetup)
+            let event = try attempt(endpoint: endpoint, context: context)
+            if control.protocolViolated { throw RunnerProtocolError.invalidBody }
+            if control.isCancelled { return .failed(.cancelled) }
+            if context.transportFailure && !context.certificateDecided && context.failure == nil {
+                // Only candidates without any certificate decision can retry;
+                // no gateway form or credential autofill has happened yet.
+                routeUnusable = routeProbe(endpoint)
+                    || routeUnusable
+                continue
+            }
+            return event
+        }
+        return .failed(routeUnusable ? .gatewayRouteUnusable : .gatewayUnreachable)
+    }
+
+    private static func attempt(endpoint: VPNEndpoint, context: AuthLibraryContext) throws -> AuthRunnerEvent {
+        let secrets = context.secrets
+        let control = context.control
+
+        let opaque = Unmanaged.passUnretained(context).toOpaque()
+        var callbacks: UnsafeMutableRawPointer?
+        guard let vpn = copenconnect_new("ZeoVPNBar", validateCertificate, processForm, progressClass, opaque, &callbacks) else {
+            return .failed(.engineExited)
+        }
+        context.vpn = vpn
+        defer {
+            control.detachCommandPipe()
+            // The aggregate cookie has a public wipe API. The library's other
+            // internal secret copies are the residual accepted in brief A1.
+            openconnect_clear_cookie(vpn)
+            openconnect_vpninfo_free(vpn)
+            copenconnect_free_callbacks(callbacks)
+            context.vpn = nil
+        }
+        openconnect_set_system_trust(vpn, 0)
+        openconnect_set_loglevel(vpn, PRG_DEBUG)
+        openconnect_set_external_browser_callback(vpn, refuseBrowser)
+        openconnect_set_protect_socket_handler(vpn, prepareSocket)
+        let libraryProtocol = secrets.request.engineProtocol == .anyConnect ? "anyconnect" : "gp"
+        guard libraryProtocol.withCString({ openconnect_set_protocol(vpn, $0) }) == 0 else { return .failed(.engineExited) }
+        let authority = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
+        let path = secrets.request.gpEntry?.rawValue ?? ""
+        let initialURL = "https://\(authority):\(endpoint.port)/\(path)"
+        let pipe = openconnect_setup_cmd_pipe(vpn)
+        guard initialURL.withCString({ openconnect_parse_url(vpn, $0) }) == 0, pipe >= 0
+        else { return .failed(.engineExited) }
         if let certificate = secrets.request.clientCertificatePath {
             guard certificate.rawValue.withCString({ openconnect_set_client_cert(vpn, $0, $0) }) == 0 else {
                 return .failed(.engineExited)
@@ -56,12 +83,10 @@ enum AnyConnectAuthentication {
             }
             guard configured == true else { return .failed(.engineExited) }
         }
-        control.start(commandPipe: pipe, budget: budget)
+        control.attachCommandPipe(pipe)
+        openconnect_override_getaddrinfo(vpn, resolveEndpoint)
         openconnect_set_xmlpost(vpn, 1)
         let result = openconnect_obtain_cookie(vpn)
-        // Join before deciding the terminal event, including cancellation
-        // already admitted while the library was completing authentication.
-        control.finish()
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if control.isCancelled { return .failed(.cancelled) }
         if let failure = context.failure { return .failed(failure) }
@@ -92,9 +117,10 @@ enum AnyConnectAuthentication {
     }
 
     private static let validateCertificate: openconnect_validate_peer_cert_vfn = { opaque, _ in
-        guard let opaque else { return -1 }
+        guard let opaque = copenconnect_callback_context(opaque) else { return -1 }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
         guard let vpn = context.vpn else { return -1 }
+        context.certificateDecided = true
         for pin in context.secrets.request.serverPins {
             // The exact string handed to the prefix-matching library is
             // validated again here, immediately before that call.
@@ -109,9 +135,40 @@ enum AnyConnectAuthentication {
     }
 
     private static let processForm: openconnect_process_auth_form_vfn = { opaque, pointer in
-        guard let opaque, let pointer else { return OC_FORM_RESULT_ERR }
+        guard let opaque = copenconnect_callback_context(opaque), let pointer else { return OC_FORM_RESULT_ERR }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
         return context.fill(pointer)
+    }
+
+    private static let resolveEndpoint: openconnect_getaddrinfo_vfn = { opaque, node, service, hints, result in
+        guard let opaque = copenconnect_callback_context(opaque) else { return EAI_FAIL }
+        let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        let code = getaddrinfo(node, service, hints, result)
+        if code != 0 { context.transportFailure = true }
+        return code
+    }
+
+    private static let prepareSocket: openconnect_protect_socket_vfn = { opaque, descriptor in
+        guard let opaque = copenconnect_callback_context(opaque) else { return }
+        Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue().socketSetup(descriptor)
+    }
+
+    private static let refuseBrowser: openconnect_open_webview_vfn = { _, _, opaque in
+        guard let opaque = copenconnect_callback_context(opaque) else { return -1 }
+        let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        context.failure = .samlRequired
+        return -1
+    }
+
+    private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
+        guard let opaque = copenconnect_callback_context(opaque) else { return }
+        let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        switch code {
+        case Int32(COPENCONNECT_CONNECT_FAILED.rawValue), Int32(COPENCONNECT_TLS_FAILED.rawValue):
+            context.transportFailure = true
+        case Int32(COPENCONNECT_SAML_REQUIRED.rawValue): context.failure = .samlRequired
+        default: break
+        }
     }
 
     private static func boundedPublicCString(_ pointer: UnsafePointer<CChar>, maximum: Int) -> String? {
@@ -126,20 +183,28 @@ enum AnyConnectAuthentication {
     }
 }
 
-private final class AuthLibraryContext {
+final class AuthLibraryContext {
     let secrets: RunnerSecretHandoff
     let control: AuthControl
+    let socketSetup: (Int32) -> Void
     var vpn: OpaquePointer?
     var matchedPin: ServerPin?
     var failure: AuthFailureCode?
+    var transportFailure = false
+    var certificateDecided = false
     var rounds = 0
     var nextPrompt: UInt32 = 1
-    var passwordUsed = false
-    var usernameUsed = false
+    private enum Stage: Hashable { case portal, gateway }
+    private var stage: Stage
+    private var passwordUsed = Set<Stage>()
+    private var usernameUsed = Set<Stage>()
+    private var groupChosen = false
 
-    init(secrets: RunnerSecretHandoff, control: AuthControl) {
+    init(secrets: RunnerSecretHandoff, control: AuthControl, socketSetup: @escaping (Int32) -> Void) {
         self.secrets = secrets
         self.control = control
+        self.socketSetup = socketSetup
+        stage = secrets.request.gpEntry == .portal ? .portal : .gateway
     }
 
     func fill(_ form: UnsafeMutablePointer<oc_auth_form>) -> Int32 {
@@ -160,7 +225,7 @@ private final class AuthLibraryContext {
 
     private func fillForm(_ form: UnsafeMutablePointer<oc_auth_form>) throws -> Int32 {
         guard !control.isCancelled else { return OC_FORM_RESULT_CANCELLED }
-        let identifier = try publicToken(form.pointee.auth_id, maximum: GatewayFormID.maximumBytes, known: ["main", "_challenge"])
+        let identifier = try publicToken(form.pointee.auth_id, maximum: GatewayFormID.maximumBytes, known: ["main", "_challenge", "_login", "_portal"])
         guard let formID = GatewayFormID(rawValue: identifier) else { return refuse(.unsupportedForm) }
         var fields: [(UnsafeMutablePointer<oc_form_opt>, GatewayAuthFieldName)] = []
         var current = form.pointee.opts
@@ -185,7 +250,7 @@ private final class AuthLibraryContext {
                 continue
             }
             if field.pointee.flags & UInt32(OC_FORM_OPT_IGNORE) != 0 { continue }
-            let nameText = try publicToken(field.pointee.name, maximum: GatewayAuthFieldName.maximumBytes, known: ["username", "password"])
+            let nameText = try publicToken(field.pointee.name, maximum: GatewayAuthFieldName.maximumBytes, known: ["username", "password", "user", "passwd"])
             guard let name = GatewayAuthFieldName(rawValue: nameText), names.insert(name).inserted else {
                 return refuse(.unsupportedForm)
             }
@@ -194,27 +259,54 @@ private final class AuthLibraryContext {
         let message = try optionalPublicText(form.pointee.message, maximum: GatewayAuthForm.maximumTextBytes)
         let banner = try optionalPublicText(form.pointee.banner, maximum: GatewayAuthForm.maximumTextBytes)
         let errorText = try optionalPublicText(form.pointee.error, maximum: GatewayAuthForm.maximumTextBytes)
+        let group = form.pointee.authgroup_opt
+        if let group, let configured = secrets.request.authGroup {
+            guard (1...GatewayAuthForm.maximumOptionsPerField).contains(Int(group.pointee.nr_choices)),
+                  let choices = group.pointee.choices else { return refuse(.unsupportedForm) }
+            let index = (0..<Int(group.pointee.nr_choices)).first { index in
+                guard let name = choices[index]?.pointee.name else { return false }
+                return configured.rawValue.withCString { strcmp(name, $0) } == 0
+            }
+            guard let index, let name = choices[index]?.pointee.name,
+                  openconnect_set_option_value(&group.pointee.form, name) == 0 else { return refuse(.unsupportedForm) }
+            if !groupChosen || form.pointee.authgroup_selection != Int32(index) {
+                groupChosen = true
+                form.pointee.authgroup_selection = Int32(index)
+                return OC_FORM_RESULT_NEWGROUP
+            }
+        }
         var shown: [GatewayAuthForm.Field] = []
         var awaiting: [(UnsafeMutablePointer<oc_form_opt>, GatewayAuthFieldName)] = []
         for (field, name) in fields {
             if field.pointee.type == OC_FORM_OPT_HIDDEN || field.pointee.flags & UInt32(OC_FORM_OPT_IGNORE) != 0 { continue }
             let kind = try mapKind(field)
             let label = try publicText(field.pointee.label, maximum: GatewayAuthForm.maximumLabelBytes)
+            if let group {
+                let fieldAddress: UnsafeMutableRawPointer = .init(field)
+                let groupAddress: UnsafeMutableRawPointer = .init(group)
+                let isGroup = fieldAddress == groupAddress
+                if !groupChosen && !isGroup { continue }
+                if groupChosen && isGroup { continue }
+            }
             // Only these exact table rows autofill, and never _challenge.
-            if formID.rawValue == "main", name.rawValue == "username",
+            let loginForm = (secrets.request.engineProtocol == .anyConnect && formID.rawValue == "main")
+                || (secrets.request.engineProtocol == .globalProtect && formID.rawValue == "_login")
+            let usernameField = secrets.request.engineProtocol == .anyConnect ? "username" : "user"
+            let passwordField = secrets.request.engineProtocol == .anyConnect ? "password" : "passwd"
+            if loginForm, name.rawValue == usernameField,
                field.pointee.type == OC_FORM_OPT_TEXT, let username = secrets.request.username {
-                if usernameUsed { return refuse(.authenticationRejected) }
+                if usernameUsed.contains(stage) { return refuse(.authenticationRejected) }
                 guard username.rawValue.withCString({ openconnect_set_option_value(field, $0) }) == 0 else {
                     return refuse(.engineExited)
                 }
-                usernameUsed = true
-            } else if formID.rawValue == "main", name.rawValue == "password", field.pointee.type == OC_FORM_OPT_PASSWORD {
-                if passwordUsed { return refuse(.authenticationRejected) }
+                usernameUsed.insert(stage)
+            } else if loginForm, name.rawValue == passwordField, field.pointee.type == OC_FORM_OPT_PASSWORD {
+                if passwordUsed.contains(stage) { return refuse(.authenticationRejected) }
                 let cell = try secrets.request.withLoginPasswordBytes { try RunnerSecretCell(copying: $0) }
                 guard cell.bytes.withCStringBytes({ openconnect_set_option_value(field, $0) }) == 0 else {
                     return refuse(.unsupportedForm)
                 }
-                passwordUsed = true
+                passwordUsed.insert(stage)
             } else {
                 shown.append(try GatewayAuthForm.Field(name: name, label: label, kind: kind))
                 awaiting.append((field, name))
@@ -234,6 +326,7 @@ private final class AuthLibraryContext {
         guard response.answeredFields == shown.map(\.name).sorted() else {
             return refuse(.unsupportedForm)
         }
+        var selectedGroup = false
         for (field, name) in awaiting {
             if field.pointee.type == OC_FORM_OPT_SELECT {
                 guard let selected = response.selection(for: name) else { return refuse(.unsupportedForm) }
@@ -242,6 +335,15 @@ private final class AuthLibraryContext {
                       let choice = select.pointee.choices?[Int(selected)], let value = choice.pointee.name,
                       openconnect_set_option_value(field, value) == 0
                 else { return refuse(.unsupportedForm) }
+                if let group {
+                    let fieldAddress: UnsafeMutableRawPointer = .init(field)
+                    let groupAddress: UnsafeMutableRawPointer = .init(group)
+                    if fieldAddress == groupAddress {
+                        form.pointee.authgroup_selection = Int32(selected)
+                        groupChosen = true
+                        selectedGroup = true
+                    }
+                }
             } else {
                 let applied = try response.withText(for: name) { bytes -> Bool in
                     try secrets.retainForRedaction(bytes)
@@ -252,7 +354,12 @@ private final class AuthLibraryContext {
             }
         }
         if control.isCancelled { return OC_FORM_RESULT_CANCELLED }
-        return OC_FORM_RESULT_OK
+        if secrets.request.engineProtocol == .globalProtect, formID.rawValue == "_portal" {
+            // The library presents this gateway selection before redirecting
+            // and before any blind gateway replay or gateway prelogin callback.
+            stage = .gateway
+        }
+        return selectedGroup ? OC_FORM_RESULT_NEWGROUP : OC_FORM_RESULT_OK
     }
 
     private func mapKind(_ field: UnsafeMutablePointer<oc_form_opt>) throws -> GatewayAuthForm.Kind {

@@ -14,7 +14,10 @@ public enum OpenConnectRunnerMain {
 
     /// Runs on the process main thread, or a dedicated thread in tests.
     /// A bad frame exits without a terminal event, taking the app's crash path.
-    static func runAuth(on descriptor: Int32) -> Int32 {
+    static func runAuth(
+        on descriptor: Int32, routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
+        socketSetup: @escaping (Int32) -> Void = { _ in }
+    ) -> Int32 {
         guard copenconnect_initialize() == 0 else { return 70 }
         do {
             var budget = RunnerStreamBudget()
@@ -25,7 +28,7 @@ public enum OpenConnectRunnerMain {
             let event: AuthRunnerEvent
             switch consume request {
             case .authStart(let start):
-                event = try AnyConnectAuthentication.authenticate(start, descriptor: descriptor, budget: budget)
+                event = try AnyConnectAuthentication.authenticate(start, descriptor: descriptor, budget: budget, routeProbe: routeProbe, socketSetup: socketSetup)
             case .cancel: event = .failed(.cancelled)
             case .formResponse: return 70
             }

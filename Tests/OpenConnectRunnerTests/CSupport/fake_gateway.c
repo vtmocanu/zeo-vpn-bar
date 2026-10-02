@@ -15,6 +15,8 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 struct fake_gateway {
     int listener, client;
@@ -29,6 +31,9 @@ struct fake_gateway {
     gnutls_session_t session;
     char request[32769];
     size_t request_length;
+    pthread_t monitor;
+    int monitoring, monitor_pipe[2], monitor_result;
+    atomic_uint connections;
 };
 
 static void close_client(fake_gateway *g)
@@ -46,6 +51,7 @@ static void close_client(fake_gateway *g)
 void fake_gateway_free(fake_gateway *g)
 {
     if (!g) return;
+    if (g->monitoring) fake_gateway_monitor_stop(g);
     close_client(g);
     if (g->listener >= 0) close(g->listener);
     if (g->credentials) gnutls_certificate_free_credentials(g->credentials);
@@ -87,6 +93,7 @@ fake_gateway *fake_gateway_new(int *error)
     fake_gateway *g = calloc(1, sizeof(*g));
     if (!g) { *error = ENOMEM; return NULL; }
     g->listener = g->client = -1;
+    atomic_init(&g->connections, 0);
     int r;
     gnutls_pubkey_t public_key = NULL;
     gnutls_datum_t spki = {0}, encoded = {0};
@@ -219,9 +226,14 @@ static int send_bytes(fake_gateway *g, const char *bytes, size_t count)
 
 int fake_gateway_respond(fake_gateway *g, const char *xml)
 {
+    return fake_gateway_respond_status(g, 200, xml);
+}
+
+int fake_gateway_respond_status(fake_gateway *g, int status, const char *xml)
+{
     char header[256];
     int length = snprintf(header, sizeof(header),
-        "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", strlen(xml));
+        "HTTP/1.1 %d Fixture\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", status, strlen(xml));
     if (length < 0 || (size_t)length >= sizeof(header)) return -EMSGSIZE;
     int r = send_bytes(g, header, (size_t)length);
     if (!r) r = send_bytes(g, xml, strlen(xml));
@@ -285,3 +297,52 @@ done:
     return result;
 #undef ID_CHECK
 }
+
+static void *monitor_connections(void *opaque)
+{
+    fake_gateway *g = opaque;
+    struct pollfd ready[2] = {{ .fd = g->listener, .events = POLLIN },
+                             { .fd = g->monitor_pipe[0], .events = POLLIN }};
+    for (;;) {
+        int result = poll(ready, 2, -1);
+        if (result < 0 && errno == EINTR) continue;
+        if (result < 0) { g->monitor_result = -errno; break; }
+        if (ready[0].revents & POLLIN) {
+            for (;;) {
+                int client = accept(g->listener, NULL, NULL);
+                if (client < 0 && errno == EINTR) continue;
+                if (client < 0) break;
+                atomic_fetch_add(&g->connections, 1);
+                close(client);
+            }
+        }
+        if (ready[1].revents & POLLIN) break;
+    }
+    return NULL;
+}
+
+int fake_gateway_monitor_start(fake_gateway *g)
+{
+    if (g->monitoring) return -EINVAL;
+    if (fcntl(g->listener, F_SETFL, O_NONBLOCK) < 0 || pipe(g->monitor_pipe) < 0) return -errno;
+    int result = pthread_create(&g->monitor, NULL, monitor_connections, g);
+    if (result) { close(g->monitor_pipe[0]); close(g->monitor_pipe[1]); return -result; }
+    g->monitoring = 1;
+    return 0;
+}
+
+int fake_gateway_monitor_stop(fake_gateway *g)
+{
+    if (!g->monitoring) return 0;
+    char byte = 1;
+    ssize_t written;
+    do { written = write(g->monitor_pipe[1], &byte, 1); } while (written < 0 && errno == EINTR);
+    if (written != 1) return -EIO;
+    int result = pthread_join(g->monitor, NULL);
+    if (result) return -result;
+    close(g->monitor_pipe[0]); close(g->monitor_pipe[1]);
+    g->monitoring = 0;
+    return g->monitor_result;
+}
+
+unsigned int fake_gateway_connections(const fake_gateway *g) { return atomic_load(&g->connections); }

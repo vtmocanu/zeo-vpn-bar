@@ -2,6 +2,10 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
 
 /* libxml2's public initialization ABI (parser.h). A declaration avoids an
  * additional SDK header-search setting; libxml2 is already linked. */
@@ -31,18 +35,68 @@ int copenconnect_cancel(int command_pipe)
     return result == 0 ? -EIO : -errno;
 }
 
-static void discard_progress(void *context, int level, const char *format, ...)
+struct runner_callbacks {
+    void *context;
+    copenconnect_progress_class_vfn progress;
+};
+
+void *copenconnect_callback_context(void *callbacks)
 {
-    (void)context;
+    return callbacks ? ((struct runner_callbacks *)callbacks)->context : NULL;
+}
+
+void copenconnect_free_callbacks(void *callbacks) { free(callbacks); }
+
+int copenconnect_classify_format(const char *format)
+{
+    if (!format) return COPENCONNECT_UNCLASSIFIED;
+    if (!strcmp(format, "Failed to connect to %s%s%s:%s: %s\n") ||
+        !strcmp(format, "Failed to connect to host %s\n")) return COPENCONNECT_CONNECT_FAILED;
+    if (!strcmp(format, "SSL connection failure due to fatal alert: %s\n") ||
+        !strcmp(format, "SSL connection failure: %s\n")) return COPENCONNECT_TLS_FAILED;
+    if (!strcmp(format, "SAML %s authentication is required via %s\n") ||
+        !strcmp(format, "No SSO handler\n")) return COPENCONNECT_SAML_REQUIRED;
+    if (!strcmp(format, "Attempting to connect to server %s%s%s:%s\n") ||
+        !strcmp(format, "sleep %ds, remaining timeout %ds\n")) return COPENCONNECT_RECONNECTING;
+    if (!strcmp(format, "Reconnect gave different Legacy IP address (%s != %s)\n") ||
+        !strcmp(format, "Reconnect gave different Legacy IP netmask (%s != %s)\n") ||
+        !strcmp(format, "Reconnect gave different IPv6 address (%s != %s)\n") ||
+        !strcmp(format, "Reconnect gave different IPv6 netmask (%s != %s)\n")) return COPENCONNECT_IP_CHANGED;
+    if (!strcmp(format, "Cookie is no longer valid, ending session\n")) return COPENCONNECT_SESSION_REJECTED;
+    return COPENCONNECT_UNCLASSIFIED;
+}
+
+static void classified_progress(void *opaque, int level, const char *format, ...)
+{
     (void)level;
-    (void)format;
+    struct runner_callbacks *callbacks = opaque;
+    int message_class = copenconnect_classify_format(format);
+    if (message_class == COPENCONNECT_UNCLASSIFIED) return;
+    char buffer[1024];
+    va_list arguments;
+    va_start(arguments, format);
+    (void)vsnprintf(buffer, sizeof(buffer), format, arguments);
+    va_end(arguments);
+    /* A fixed class is the allowlisted, redacted representation. No argument
+     * or truncated formatted text crosses the callback boundary. */
+    if (callbacks->progress) callbacks->progress(opaque, message_class);
+    memset_s(buffer, sizeof(buffer), 0, sizeof(buffer));
 }
 
 struct openconnect_info *copenconnect_new(
     const char *useragent, openconnect_validate_peer_cert_vfn validate,
-    openconnect_process_auth_form_vfn form, void *context)
+    openconnect_process_auth_form_vfn form, copenconnect_progress_class_vfn progress,
+    void *context, void **output)
 {
+    *output = NULL;
     if (copenconnect_initialize() != 0) return NULL;
-    return openconnect_vpninfo_new(useragent, validate, NULL, form,
-                                  discard_progress, context);
+    struct runner_callbacks *callbacks = calloc(1, sizeof(*callbacks));
+    if (!callbacks) return NULL;
+    callbacks->context = context;
+    callbacks->progress = progress;
+    struct openconnect_info *vpn = openconnect_vpninfo_new(useragent, validate, NULL, form,
+                                                        classified_progress, callbacks);
+    if (!vpn) { free(callbacks); return NULL; }
+    *output = callbacks;
+    return vpn;
 }

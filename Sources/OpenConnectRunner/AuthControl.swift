@@ -5,8 +5,9 @@ import Foundation
 import VPNCore
 
 /// The watcher owns incoming frames after authStart. It never calls the
-/// library: cancellation is a byte on its command pipe. The owner joins the
-/// watcher before freeing vpninfo and its pipe, preventing descriptor reuse.
+/// library: cancellation is a byte on its command pipe. Pipe replacement and
+/// detachment share the watcher lock; each candidate detaches before freeing
+/// vpninfo. The watcher joins before the whole auth attempt returns.
 final class AuthControl: @unchecked Sendable {
     let descriptor: Int32
     let secrets: RunnerSecretHandoff
@@ -40,8 +41,7 @@ final class AuthControl: @unchecked Sendable {
         return violation
     }
 
-    func start(commandPipe: Int32, budget initialBudget: RunnerStreamBudget) {
-        self.commandPipe = commandPipe
+    func start(budget initialBudget: RunnerStreamBudget) {
         watcher.enter()
         Thread {
             defer { self.watcher.leave() }
@@ -90,8 +90,9 @@ final class AuthControl: @unchecked Sendable {
         violation = violation || protocolViolation
         condition.broadcast()
         // The library creates a nonblocking pipe. EAGAIN means a command is
-        // already pending; both ends remain live until this watcher joins.
-        if copenconnect_cancel(commandPipe) != 0 { violation = true }
+        // already pending. The candidate cannot detach/free the pipe while
+        // this lock is held; between candidates no command pipe is attached.
+        if commandPipe >= 0 && copenconnect_cancel(commandPipe) != 0 { violation = true }
     }
 
     func send(_ event: borrowing AuthRunnerEvent) throws {
@@ -112,7 +113,21 @@ final class AuthControl: @unchecked Sendable {
         while !cancelled && !responseReady { condition.wait() }
         expectedPrompt = nil
         responseReady = false
+        if cancelled { _ = secrets.takeResponse(); return nil }
         return secrets.takeResponse()
+    }
+
+    func attachCommandPipe(_ descriptor: Int32) {
+        condition.lock()
+        defer { condition.unlock() }
+        commandPipe = descriptor
+        if cancelled && copenconnect_cancel(commandPipe) != 0 { violation = true }
+    }
+
+    func detachCommandPipe() {
+        condition.lock()
+        commandPipe = -1
+        condition.unlock()
     }
 
     func finish() {

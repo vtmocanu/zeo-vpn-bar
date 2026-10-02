@@ -5,6 +5,7 @@ import OpenConnectRunnerTestSupport
 @testable import OpenConnectRunnerCore
 import Testing
 import VPNCore
+import COpenConnect
 
 private let loginXML = """
 <?xml version="1.0"?>
@@ -27,6 +28,8 @@ private let successXML = """
 private struct GatewayStep: Sendable {
     let xml: String
     var expected: [String] = []
+    var status = 200
+    var forbidden: [String] = []
 }
 
 private final class GatewayFixture: @unchecked Sendable {
@@ -92,8 +95,11 @@ private final class GatewayFixture: @unchecked Sendable {
                         break
                     }
                 }
+                for forbidden in step.forbidden {
+                    if forbidden.withCString({ fake_gateway_request_contains(self.pointer, $0) }) == 1 { result = -EINVAL }
+                }
                 if result != 0 { break }
-                result = step.xml.withCString { fake_gateway_respond(self.pointer, $0) }
+                result = step.xml.withCString { fake_gateway_respond_status(self.pointer, Int32(step.status), $0) }
                 if result != 0 { break }
             }
             self.complete(result)
@@ -115,6 +121,13 @@ private final class GatewayFixture: @unchecked Sendable {
     }
 
     func releaseHeldRequest() { releaseResponse.signal() }
+
+    func startMonitoring() throws { try #require(fake_gateway_monitor_start(pointer) == 0) }
+
+    func finishMonitoring(expected: UInt32) throws {
+        try #require(fake_gateway_monitor_stop(pointer) == 0)
+        #expect(fake_gateway_connections(pointer) == expected)
+    }
 
     func finish() throws {
         try #require(done.wait(timeout: .now() + 30) == .success, "gateway thread did not finish")
@@ -146,10 +159,48 @@ private final class RunnerFixture: @unchecked Sendable {
         }
     }
 
-    func start(barrier: DispatchSemaphore? = nil) {
+    func start(
+        barrier: DispatchSemaphore? = nil,
+        routeProbe: @escaping @Sendable (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
+        socketSetup: @escaping @Sendable (Int32) -> Void = { _ in }
+    ) {
         Thread {
             barrier?.wait()
-            let result = OpenConnectRunnerMain.runAuth(on: self.runner)
+            let result = OpenConnectRunnerMain.runAuth(on: self.runner, routeProbe: routeProbe, socketSetup: socketSetup)
+            self.lock.lock()
+            self.status = result
+            self.lock.unlock()
+            _ = shutdown(self.runner, SHUT_WR)
+            self.done.signal()
+        }.start()
+    }
+
+    func startFormTest(secrets: RunnerSecretHandoff) {
+        Thread {
+            var result: Int32 = 70
+            do {
+                let control = try AuthControl(descriptor: self.runner, secrets: secrets)
+                control.start(budget: RunnerStreamBudget())
+                let context = AuthLibraryContext(secrets: secrets, control: control, socketSetup: { _ in })
+                var field = oc_form_opt()
+                field.type = OC_FORM_OPT_PASSWORD
+                field.name = strdup("passwd")
+                field.label = strdup("Challenge")
+                var form = oc_auth_form()
+                form.auth_id = strdup("_challenge")
+                defer {
+                    free(form.auth_id); free(field.name); free(field.label)
+                    if let value = field._value {
+                        memset_s(value, strlen(value), 0, strlen(value))
+                        free(value)
+                    }
+                }
+                result = withUnsafeMutablePointer(to: &field) { field in
+                    form.opts = field
+                    return context.fill(&form)
+                }
+                control.finish()
+            } catch { Issue.record(error) }
             self.lock.lock()
             self.status = result
             self.lock.unlock()
@@ -179,15 +230,17 @@ private func fixturePassword(_ value: String) throws -> SecretBytes {
 private func sendStart(
     to runner: RunnerFixture, gateway: GatewayFixture,
     password: String = "fixture-password", pin: ServerPin? = nil, endpointHost: String? = nil,
-    certificatePath: RunnerFilePath? = nil, certificatePassphrase: String? = nil
+    certificatePath: RunnerFilePath? = nil, certificatePassphrase: String? = nil,
+    engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil,
+    endpoints: [VPNEndpoint]? = nil, pins: [ServerPin]? = nil, authGroup: OpenConnectAuthGroup? = nil
 ) throws {
     var passphrase: SecretBytes?
     if let certificatePassphrase { passphrase = try fixturePassword(certificatePassphrase) }
     let start = try AuthStartRequest(
-        engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
+        engineProtocol: engineProtocol, gpEntry: gpEntry, authGroup: authGroup,
         username: VPNUsername(rawValue: "fixture-user"),
-        endpoints: [VPNEndpoint(host: endpointHost ?? gateway.host, port: Int(gateway.port))],
-        serverPins: [pin ?? gateway.pin], clientCertificatePath: certificatePath,
+        endpoints: endpoints ?? [VPNEndpoint(host: endpointHost ?? gateway.host, port: Int(gateway.port))],
+        serverPins: pins ?? [pin ?? gateway.pin], clientCertificatePath: certificatePath,
         loginPassword: fixturePassword(password), certificatePassphrase: passphrase.take()
     )
     let request = AuthRunnerRequest.authStart(start)
@@ -793,4 +846,556 @@ func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
     }
     try runner.finish()
     try gateway.finish()
+}
+
+private let gpPrelogin = "<prelogin-response><username-label>Username</username-label><password-label>Password</password-label></prelogin-response>"
+
+private let gpSuccess = "<jnlp><application-desc>" +
+    ["", "fixture-gp-cookie", "fixture-persistent", "vpn.example.com", "fixture-user", "", "fixture-config", "example.com", "", "", "", "", "tunnel", "", "4100", "", "", "", "", "", ""].map {
+        "<argument>\($0)</argument>"
+    }.joined() + "</application-desc></jnlp>"
+
+private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-challenge</inputstr><respmsg>Second factor</respmsg></challenge>"
+
+@Test func globalProtectGatewayAutofillsThenAlwaysPromptsForChallenge() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [
+        GatewayStep(xml: gpPrelogin, expected: ["/ssl-vpn/prelogin.esp"]),
+        GatewayStep(xml: gpChallenge, expected: ["user=fixture-user", "passwd=fixture-password"]),
+        GatewayStep(xml: gpSuccess, expected: ["passwd=fixture-code", "inputStr=opaque-challenge"]),
+    ])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, engineProtocol: .globalProtect, gpEntry: .gateway)
+    let form = try receivePrompt(from: runner)
+    #expect(form.isSecondFactor)
+    #expect(form.fields.map(\.name.rawValue) == ["passwd"])
+    var response = ChallengeResponse(promptID: form.promptID)
+    try response.setText(fixturePassword("fixture-code"), for: form.fields[0].name)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success):
+        success.withCookieBytes { bytes in
+            #expect(bytes.starts(with: "authcookie=fixture-gp-cookie".utf8))
+        }
+    case .failed(let code): Issue.record("GP authentication failed with \(code)")
+    case .form: Issue.record("unexpected extra GP form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func globalProtectSAMLIsClassifiedBeforeAForm() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let request = Data("https://vpn.example.com/signin".utf8).base64EncodedString()
+    let xml = "<prelogin-response><saml-auth-method>REDIRECT</saml-auth-method><saml-request>\(request)</saml-request></prelogin-response>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, engineProtocol: .globalProtect, gpEntry: .gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .samlRequired)
+    case .succeeded: Issue.record("SAML succeeded")
+    case .form: Issue.record("SAML was exposed as a password form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func anSSOFieldIsRefusedThroughTheRealLibrary() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"main\"><form method=\"post\" action=\"/\"><input type=\"sso\" name=\"token\" label=\"SSO\"/></form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .samlRequired)
+    case .succeeded: Issue.record("SSO succeeded")
+    case .form: Issue.record("SSO field crossed the socket")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func globalProtectPortalAndGatewayUseSeparateAutofillStages() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let portal = """
+    <policy><portal-name>Work VPN</portal-name><gateways><external><list>
+      <entry name="\(gateway.host):\(gateway.port)"><description>Gateway A</description></entry>
+    </list></external></gateways></policy>
+    """
+    let rejected = "<response status=\"error\"><error>Invalid credentials</error></response>"
+    gateway.start(script: [
+        GatewayStep(xml: gpPrelogin, expected: ["/global-protect/prelogin.esp"]),
+        GatewayStep(xml: portal, expected: ["/global-protect/getconfig.esp", "passwd=fixture-password"]),
+        GatewayStep(xml: rejected, expected: ["/ssl-vpn/login.esp", "passwd=fixture-password"], status: 512),
+        GatewayStep(xml: gpPrelogin, expected: ["/ssl-vpn/prelogin.esp"]),
+        GatewayStep(xml: gpSuccess, expected: ["/ssl-vpn/login.esp", "passwd=fixture-password"]),
+    ])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, engineProtocol: .globalProtect, gpEntry: .portal)
+    let selection = try receivePrompt(from: runner)
+    #expect(selection.formID.rawValue == "_portal")
+    #expect(selection.fields.count == 1)
+    var response = ChallengeResponse(promptID: selection.promptID)
+    try response.setSelection(0, for: selection.fields[0].name)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): success.withCookieBytes { #expect($0.starts(with: "authcookie=fixture-gp-cookie".utf8)) }
+    case .failed(let code): Issue.record("portal/gateway authentication failed with \(code)")
+    case .form: Issue.record("gateway credential should autofill in its own stage")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func globalProtectGatewaySameStageReaskIsRejected() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let rejected = "<response status=\"error\"><error>Invalid credentials</error></response>"
+    gateway.start(script: [GatewayStep(xml: gpPrelogin), GatewayStep(xml: rejected, expected: ["passwd=fixture-password"], status: 512)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, engineProtocol: .globalProtect, gpEntry: .gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .authenticationRejected)
+    case .succeeded: Issue.record("same-stage rejection succeeded")
+    case .form: Issue.record("same-stage stored password was offered again")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+private final class RefusingEndpoint {
+    let descriptor: Int32
+    let endpoint: VPNEndpoint
+
+    init(host: String) throws {
+        let socketDescriptor = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(socketDescriptor >= 0)
+        var initialized = false
+        defer { if !initialized { close(socketDescriptor) } }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(socketDescriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        try #require(bound == 0)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(socketDescriptor, $0, &length) }
+        }
+        try #require(named == 0)
+        endpoint = try VPNEndpoint(host: host, port: Int(UInt16(bigEndian: address.sin_port)))
+        descriptor = socketDescriptor
+        initialized = true
+        // Keep the port reserved, without listen(), so it refuses TCP without
+        // letting another concurrent fixture allocate this port number.
+    }
+
+    deinit { close(descriptor) }
+}
+
+@Test func anEligibleConnectFailureTriesTheNextCandidate() throws {
+    let gateway = try GatewayFixture()
+    let refused = try RefusingEndpoint(host: gateway.host)
+    let runner = try RunnerFixture()
+    gateway.start()
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint, VPNEndpoint(host: gateway.host, port: Int(gateway.port))])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): #expect(success.connectURL.port == gateway.port)
+    case .failed(let code): Issue.record("eligible failover failed with \(code)")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func exhaustedConnectFailuresAreGatewayUnreachable() throws {
+    let gateway = try GatewayFixture()
+    let refused = try RefusingEndpoint(host: gateway.host)
+    let runner = try RunnerFixture()
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .gatewayUnreachable)
+    case .succeeded: Issue.record("refused connection succeeded")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+}
+
+@Test func aRouteUnusableCandidateControlsTheExhaustedFailureCode() throws {
+    let gateway = try GatewayFixture()
+    let refused = try RefusingEndpoint(host: gateway.host)
+    let runner = try RunnerFixture()
+    runner.start(routeProbe: { endpoint in
+        RouteProbe.isUnusable(endpoint, connectCall: { _, _, _ in errno = EADDRNOTAVAIL; return -1 })
+    })
+    try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .gatewayRouteUnusable)
+    case .succeeded: Issue.record("unusable route succeeded")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+}
+
+@Test func aPinFailureNeverCrossesToTheNextCandidate() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    try second.startMonitoring()
+    let runner = try RunnerFixture()
+    first.start(expectRejectedTLS: true)
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .pinMismatch)
+    case .succeeded: Issue.record("pin failure crossed to another candidate")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func anAuthenticationRejectionNeverCrossesToTheNextCandidate() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    try second.startMonitoring()
+    let runner = try RunnerFixture()
+    first.start(rejectPassword: true)
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .authenticationRejected)
+    case .succeeded: Issue.record("authentication rejection crossed candidates")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func configuredAuthGroupIsSelectedBeforeCredentialsAreFilled() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let selection = """
+    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+      <auth id="main"><form method="post" action="/">
+        <select name="group_list" label="Group">
+          <option value="GroupA">Group A</option><option value="GroupB">Group B</option>
+        </select>
+        <input type="text" name="username" label="User"/>
+        <input type="password" name="password" label="Password"/>
+      </form></auth>
+    </config-auth>
+    """
+    gateway.start(script: [
+        GatewayStep(xml: selection),
+        GatewayStep(xml: loginXML, expected: ["GroupB"], forbidden: ["fixture-password", "fixture-user"]),
+        GatewayStep(xml: successXML, expected: ["fixture-password", "fixture-user"]),
+    ])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, authGroup: OpenConnectAuthGroup(rawValue: "GroupB"))
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded: break
+    case .failed(let code): Issue.record("configured group failed with \(code)")
+    case .form: Issue.record("configured group was not selected")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func aSAMLFailureNeverCrossesToTheNextCandidate() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    try second.startMonitoring()
+    let runner = try RunnerFixture()
+    let request = Data("https://vpn.example.com/signin".utf8).base64EncodedString()
+    first.start(script: [GatewayStep(xml: "<prelogin-response><saml-auth-method>REDIRECT</saml-auth-method><saml-request>\(request)</saml-request></prelogin-response>")])
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, engineProtocol: .globalProtect, gpEntry: .gateway, endpoints: endpoints, pins: [first.pin, second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .samlRequired)
+    case .succeeded: Issue.record("SAML failure crossed candidates")
+    case .form: Issue.record("SAML became an interactive form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func anUnknownPostCertificateFailureIsTerminal() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    try second.startMonitoring()
+    let runner = try RunnerFixture()
+    first.start(script: [GatewayStep(xml: "unknown", status: 599), GatewayStep(xml: "unknown", status: 599)])
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .engineExited)
+    case .succeeded: Issue.record("unknown failure crossed candidates")
+    case .form: Issue.record("unexpected form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func aPreCertificateTLSTransportFailureTriesTheNextCandidate() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    let runner = try RunnerFixture()
+    try first.startMonitoring() // Close each accepted connection before TLS.
+    second.start()
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): #expect(success.connectURL.port == second.port)
+    case .failed(let code): Issue.record("pre-certificate TLS failover failed with \(code)")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try #require(fake_gateway_monitor_stop(first.pointer) == 0)
+    #expect(fake_gateway_connections(first.pointer) > 0)
+    try second.finish()
+}
+
+@Test func aResolutionFailureTriesTheNextCandidate() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let absent = try VPNEndpoint(host: UUID().uuidString.lowercased() + ".invalid", port: 443)
+    gateway.start()
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, endpoints: [absent, VPNEndpoint(host: gateway.host, port: Int(gateway.port))])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): #expect(success.connectURL.port == gateway.port)
+    case .failed(let code): Issue.record("resolution failover failed with \(code)")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func aFastKernelConnectTimeoutTriesTheNextCandidate() throws {
+    let gateway = try GatewayFixture()
+    let listener = socket(AF_INET, SOCK_STREAM, 0)
+    try #require(listener >= 0)
+    defer { close(listener) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+    let bound = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    try #require(bound == 0)
+    try #require(listen(listener, 1) == 0)
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let named = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(listener, $0, &length) }
+    }
+    try #require(named == 0)
+    // One established client fills the unaccepted backlog on macOS. A probe
+    // client with a kernel deadline proves saturation before the runner test.
+    var fillers: [Int32] = []
+    defer { fillers.forEach { close($0) } }
+    var saturationConfirmed = false
+    for _ in 0..<8 {
+        let client = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(client >= 0)
+        var timeout: Int32 = 1
+        try #require(setsockopt(client, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &timeout, socklen_t(MemoryLayout<Int32>.size)) == 0)
+        let connected = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(client, $0, length) }
+        }
+        let code = errno
+        if connected == 0 { fillers.append(client) }
+        else {
+            close(client)
+            try #require(code == ETIMEDOUT)
+            saturationConfirmed = true
+            break
+        }
+    }
+    try #require(saturationConfirmed)
+    let timeoutEndpoint = try VPNEndpoint(host: gateway.host, port: Int(UInt16(bigEndian: address.sin_port)))
+    let runner = try RunnerFixture()
+    gateway.start()
+    runner.start(socketSetup: { descriptor in
+        var timeout: Int32 = 1
+        #expect(setsockopt(descriptor, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &timeout, socklen_t(MemoryLayout<Int32>.size)) == 0)
+    })
+    try sendStart(to: runner, gateway: gateway, endpoints: [timeoutEndpoint, VPNEndpoint(host: gateway.host, port: Int(gateway.port))])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded(let success): #expect(success.connectURL.port == gateway.port)
+    case .failed(let code): Issue.record("connect-timeout failover failed with \(code)")
+    case .form: Issue.record("unexpected form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [401, 403])
+func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    let runner = try RunnerFixture()
+    try second.startMonitoring()
+    first.start(script: [GatewayStep(xml: gpPrelogin), GatewayStep(xml: "rejected", status: status)])
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, engineProtocol: .globalProtect, gpEntry: .gateway, endpoints: endpoints, pins: [first.pin, second.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .engineExited) // v9.21 http.c:989-992 distinguishes these from GP 512.
+    case .succeeded: Issue.record("HTTP authentication failure succeeded")
+    case .form: Issue.record("unexpected form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func aLaterIneligibleFailureOverridesAnEarlierUnusableRoute() throws {
+    let gateway = try GatewayFixture()
+    let differentKey = try GatewayFixture()
+    let refused = try RefusingEndpoint(host: gateway.host)
+    let runner = try RunnerFixture()
+    gateway.start(expectRejectedTLS: true)
+    runner.start(routeProbe: { endpoint in
+        RouteProbe.isUnusable(endpoint, connectCall: { _, _, _ in errno = EADDRNOTAVAIL; return -1 })
+    })
+    try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint, VPNEndpoint(host: gateway.host, port: Int(gateway.port))], pins: [differentKey.pin])
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .pinMismatch)
+    case .succeeded: Issue.record("pin failure succeeded")
+    case .form: Issue.record("unexpected form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [false, true])
+func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    let runner = try RunnerFixture()
+    try second.startMonitoring()
+    let fields = (0..<17).map { "<input type=\"text\" name=\"field\($0)\" label=\"Field\"/>" }.joined()
+    let oversized = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(fields)</form></auth></config-auth>"
+    first.start(script: [GatewayStep(xml: cancel ? challengeXML : oversized)])
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    if cancel {
+        _ = try receivePrompt(from: runner)
+        let request = AuthRunnerRequest.cancel
+        try send(request, to: runner)
+    }
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == (cancel ? .cancelled : .unsupportedForm))
+    case .succeeded: Issue.record("terminal form failure crossed candidates")
+    case .form: Issue.record("unexpected extra form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func aTLSFailureAfterAFormCallbackIsTerminal() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    let runner = try RunnerFixture()
+    try second.startMonitoring()
+    first.start(script: [GatewayStep(xml: loginXML)])
+    runner.start()
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    try first.finish()
+    try first.startMonitoring() // Abort the next TLS connection after the accepted pin/form.
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .engineExited)
+    case .succeeded: Issue.record("post-form TLS failure crossed candidates")
+    case .form: Issue.record("unexpected form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try #require(fake_gateway_monitor_stop(first.pointer) == 0)
+    #expect(fake_gateway_connections(first.pointer) > 0)
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test func aGPChallengePasswordFieldNeverAutofillsAnUnusedStoredSlot() throws {
+    let runner = try RunnerFixture()
+    let start = try AuthStartRequest(
+        engineProtocol: .globalProtect, gpEntry: .gateway, authGroup: nil,
+        username: VPNUsername(rawValue: "fixture-user"),
+        endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+        serverPins: [ServerPin(rawValue: "pin-sha256:" + Data(repeating: 1, count: 32).base64EncodedString())!],
+        clientCertificatePath: nil, loginPassword: fixturePassword("fixture-password"), certificatePassphrase: nil
+    )
+    // A callback fixture pins the password-typed field independently of the
+    // library's token-mode-dependent construction of a preceding login form.
+    runner.startFormTest(secrets: RunnerSecretHandoff(start))
+    let challenge = try receivePrompt(from: runner)
+    #expect(challenge.isSecondFactor)
+    #expect(challenge.fields[0].name.rawValue == "passwd")
+    #expect(challenge.fields[0].kind == .password)
+    var lastAnswer = ChallengeResponse(promptID: challenge.promptID)
+    try lastAnswer.setText(fixturePassword("fixture-final-code"), for: challenge.fields[0].name)
+    let lastRequest = AuthRunnerRequest.formResponse(lastAnswer)
+    try send(lastRequest, to: runner)
+    try runner.finish()
 }
