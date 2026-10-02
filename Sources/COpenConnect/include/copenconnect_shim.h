@@ -22,6 +22,7 @@ typedef void (*copenconnect_progress_class_vfn)(void *, int);
  * Formatting stays in a fixed wipeable buffer. Only the class reaches Swift,
  * so untrusted arguments, secrets and unknown formats never become text. */
 int copenconnect_classify_format(const char *format);
+void copenconnect_progress(void *callbacks, int level, const char *format, ...);
 void *copenconnect_callback_context(void *callbacks);
 void copenconnect_free_callbacks(void *callbacks);
 struct openconnect_info *copenconnect_new(

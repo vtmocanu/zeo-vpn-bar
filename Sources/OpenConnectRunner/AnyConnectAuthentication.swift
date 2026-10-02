@@ -27,6 +27,7 @@ enum AnyConnectAuthentication {
         var routeUnusable = false
         for endpoint in secrets.request.endpoints {
             if control.isCancelled { return .failed(.cancelled) }
+            trace("candidate.start")
             let context = AuthLibraryContext(secrets: secrets, control: control, socketSetup: socketSetup, trace: trace)
             let event = try attempt(endpoint: endpoint, context: context)
             if control.protocolViolated { throw RunnerProtocolError.invalidBody }
@@ -34,8 +35,10 @@ enum AnyConnectAuthentication {
             if context.transportFailure && !context.certificateDecided && context.failure == nil {
                 // Only candidates without any certificate decision can retry;
                 // no gateway form or credential autofill has happened yet.
+                trace("routeProbe.enter")
                 routeUnusable = routeProbe(endpoint)
                     || routeUnusable
+                trace("routeProbe.return")
                 continue
             }
             return event
@@ -123,6 +126,7 @@ enum AnyConnectAuthentication {
         guard let opaque = copenconnect_callback_context(opaque) else { return -1 }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
         guard let vpn = context.vpn else { return -1 }
+        context.trace("library.certificate.enter")
         context.certificateDecided = true
         for pin in context.secrets.request.serverPins {
             // The exact string handed to the prefix-matching library is
@@ -130,10 +134,12 @@ enum AnyConnectAuthentication {
             guard let checked = ServerPin(rawValue: pin.rawValue) else { continue }
             if checked.rawValue.withCString({ openconnect_check_peer_cert_hash(vpn, $0) }) == 0 {
                 context.matchedPin = checked
+                context.trace("library.certificate.accepted")
                 return 0
             }
         }
         context.failure = .pinMismatch
+        context.trace("library.certificate.rejected")
         return -1
     }
 
@@ -149,7 +155,9 @@ enum AnyConnectAuthentication {
     private static let resolveEndpoint: openconnect_getaddrinfo_vfn = { opaque, node, service, hints, result in
         guard let opaque = copenconnect_callback_context(opaque) else { return EAI_FAIL }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        context.trace("library.resolve.enter")
         let code = getaddrinfo(node, service, hints, result)
+        context.trace("library.resolve.return=\(code)")
         if code != 0 { context.transportFailure = true }
         return code
     }
@@ -171,12 +179,14 @@ enum AnyConnectAuthentication {
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
         guard let opaque = copenconnect_callback_context(opaque) else { return }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        context.trace("library.progress.class=\(code)")
         switch code {
         case Int32(COPENCONNECT_CONNECT_FAILED.rawValue), Int32(COPENCONNECT_TLS_FAILED.rawValue):
             context.transportFailure = true
         case Int32(COPENCONNECT_SAML_REQUIRED.rawValue): context.failure = .samlRequired
         default: break
         }
+        context.control.diagnostic(code)
     }
 
     private static func boundedPublicCString(_ pointer: UnsafePointer<CChar>, maximum: Int) -> String? {

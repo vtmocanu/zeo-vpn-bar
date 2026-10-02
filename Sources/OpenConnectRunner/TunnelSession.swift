@@ -8,9 +8,10 @@ enum TunnelSession {
     static func run(
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,
-        routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32
+        routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32,
+        trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
-        let control = try AuthControl(descriptor: descriptor)
+        let control = try AuthControl(descriptor: descriptor, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
         control.start(budget: budget)
         defer { control.finish() }
@@ -48,7 +49,9 @@ enum TunnelSession {
         openconnect_set_setup_tun_handler(vpn, setupTunnel)
         openconnect_set_reconnected_handler(vpn, reconnected)
         if control.isCancelled { return .engineExited }
+        trace("tunnel.connect.enter")
         let connected = openconnect_make_cstp_connection(vpn)
+        trace("tunnel.connect.return=\(connected)")
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if control.isCancelled { return context.failure ?? .engineExited }
         if let failure = context.failure { return failure }
@@ -67,7 +70,9 @@ enum TunnelSession {
         // No external scripts. A server with no DTLS configuration falls back
         // to TCP; the library then invokes setupTunnel with its final MTU.
         _ = openconnect_setup_dtls(vpn, 10)
+        trace("tunnel.mainloop.enter")
         let result = openconnect_mainloop(vpn, reconnectTimeout, 1)
+        trace("tunnel.mainloop.return=\(result)")
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if context.failure == nil, !control.isCancelled, result < 0, context.transportFailure {
             let endpoint = try VPNEndpoint(host: start.gatewayAddress.rawValue, port: Int(start.connectURL.port))
@@ -139,6 +144,7 @@ enum TunnelSession {
 
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
         guard let context = context(opaque), !context.control.isCancelled else { return }
+        context.control.recordTrace("tunnel.progress.class=\(code)")
         switch code {
         case Int32(COPENCONNECT_CONNECT_FAILED.rawValue), Int32(COPENCONNECT_TLS_FAILED.rawValue): context.transportFailure = true
         case Int32(COPENCONNECT_IP_CHANGED.rawValue): context.failure = .ipChangedOnReconnect
@@ -150,6 +156,7 @@ enum TunnelSession {
             }
         default: break
         }
+        context.control.diagnostic(code)
     }
 }
 

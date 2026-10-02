@@ -27,6 +27,8 @@ int fake_gateway_cstp_response(fake_gateway *gateway, int status, const char *he
 int fake_gateway_cstp_packet(fake_gateway *gateway, const unsigned char *packet, unsigned int bytes);
 int fake_gateway_gp_tunnel_response(fake_gateway *gateway);
 int fake_gateway_stop_listening(fake_gateway *gateway);
+void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret);
+int fake_gateway_stage(const fake_gateway *gateway);
 int fake_gateway_rotate_server_key(fake_gateway *gateway);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);

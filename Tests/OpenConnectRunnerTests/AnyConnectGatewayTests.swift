@@ -47,11 +47,14 @@ private final class FixtureIOResult: @unchecked Sendable {
 
 private final class FixtureTrace: @unchecked Sendable {
     private let lock = NSLock()
+    private let started = ContinuousClock.now
     private var events: [String] = []
     func record(_ label: String) {
         lock.lock()
         if events.count == 64 { events.removeFirst() }
-        events.append(label)
+        let duration = started.duration(to: .now).components
+        let milliseconds = duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
+        events.append("\(milliseconds)ms \(label)")
         lock.unlock()
     }
     func snapshot() -> String {
@@ -86,7 +89,7 @@ private final class GatewayFixture: @unchecked Sendable {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
             if expectRejectedTLS {
-                let rejectedBeforeHTTP = result != 0 && fake_gateway_request_bytes(self.pointer) == 0
+                let rejectedBeforeHTTP = result != 0 && fake_gateway_request_bytes(self.pointer) == 0 && fake_gateway_stage(self.pointer) >= 3
                 self.complete(rejectedBeforeHTTP ? 0 : -EINVAL)
                 return
             }
@@ -188,12 +191,12 @@ private final class RunnerFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var status: Int32?
 
-    init() throws {
+    init(receiveSeconds: Int = 15) throws {
         var pair: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         app = pair[0]
         runner = pair[1]
-        var timeout = timeval(tv_sec: 15, tv_usec: 0)
+        var timeout = timeval(tv_sec: receiveSeconds, tv_usec: 0)
         for descriptor in pair {
             try #require(setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
             try #require(setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
@@ -261,6 +264,11 @@ private final class RunnerFixture: @unchecked Sendable {
         #expect(result.map { !(200...211).contains($0) } == true)
     }
 
+    var hasFinished: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return status != nil
+    }
+
     deinit { close(app); close(runner) }
 }
 
@@ -275,13 +283,14 @@ private func sendStart(
     password: String = "fixture-password", pin: ServerPin? = nil, endpointHost: String? = nil,
     certificatePath: RunnerFilePath? = nil, certificatePassphrase: String? = nil,
     engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil,
-    endpoints: [VPNEndpoint]? = nil, pins: [ServerPin]? = nil, authGroup: OpenConnectAuthGroup? = nil
+    endpoints: [VPNEndpoint]? = nil, pins: [ServerPin]? = nil, authGroup: OpenConnectAuthGroup? = nil,
+    username: String = "fixture-user"
 ) throws {
     var passphrase: SecretBytes?
     if let certificatePassphrase { passphrase = try fixturePassword(certificatePassphrase) }
     let start = try AuthStartRequest(
         engineProtocol: engineProtocol, gpEntry: gpEntry, authGroup: authGroup,
-        username: VPNUsername(rawValue: "fixture-user"),
+        username: VPNUsername(rawValue: username),
         endpoints: endpoints ?? [VPNEndpoint(host: endpointHost ?? gateway.host, port: Int(gateway.port))],
         serverPins: pins ?? [pin ?? gateway.pin], clientCertificatePath: certificatePath,
         loginPassword: fixturePassword(password), certificatePassphrase: passphrase.take()
@@ -291,12 +300,22 @@ private func sendStart(
     try RunnerFrameIO.writeFrame(frame, to: runner.app, stream: .appToAuth)
 }
 
-private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
+private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = false) throws -> AuthRunnerEvent {
     var budget = RunnerStreamBudget()
-    let frame = try RunnerFrameIO.readFrame(from: runner.app, stream: .authToApp, budget: &budget)
-    var result: AuthRunnerEvent?
-    try frame.withUnsafeBytes { result = try RunnerFrameCodec.decodeAuthEvent($0) }
-    return result.take()!
+    while true {
+        let frame = try RunnerFrameIO.readFrame(from: runner.app, stream: .authToApp, budget: &budget)
+        var result: AuthRunnerEvent?
+        try frame.withUnsafeBytes { result = try RunnerFrameCodec.decodeAuthEvent($0) }
+        let event = result.take()!
+        switch consume event {
+        case .diagnostic(let line):
+            #expect(line.rawValue.utf8.count <= EngineDiagnosticLine.maximumBytes)
+            if includeDiagnostics { return .diagnostic(line) }
+        case .form(let form): return .form(form)
+        case .succeeded(let success): return .succeeded(success)
+        case .failed(let code): return .failed(code)
+        }
+    }
 }
 
 @Test func anyConnectPasswordUsesRealTLSAndReturnsEncodedCookie() throws {
@@ -945,8 +964,17 @@ func noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn() throws {
 }
 
 @Test func wrongCertificatePassphraseDoesNotBecomeAGatewayForm() throws {
+    #expect(try checkWrongCertificatePassphrase(iteration: 0))
+}
+
+private func checkWrongCertificatePassphrase(iteration: Int) throws -> Bool {
     let gateway = try GatewayFixture()
     let runner = try RunnerFixture()
+    let trace = FixtureTrace()
+    trace.record("fixture.gatewayPort=\(gateway.port)")
+    var load = [Double](repeating: 0, count: 3)
+    _ = getloadavg(&load, 3)
+    trace.record("fixture.load=\(load[0]),\(load[1]),\(load[2])")
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -956,11 +984,18 @@ func noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn() throws {
     }
     try #require(result == 0)
     gateway.start(expectRejectedTLS: true)
-    runner.start()
+    runner.start(trace: { trace.record($0) })
     try sendStart(to: runner, gateway: gateway, certificatePath: RunnerFilePath(rawValue: path), certificatePassphrase: "wrong-fixture-passphrase")
     let event = try readEvent(from: runner)
+    var rejected = false
     switch consume event {
-    case .failed(let code): #expect(code == .authenticationRejected)
+    case .failed(let code):
+        rejected = code == .authenticationRejected
+        if code != .authenticationRejected {
+            trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
+            Issue.record("wrong-passphrase iteration \(iteration) transitions: \(trace.snapshot())")
+        }
+        #expect(code == .authenticationRejected)
     case .succeeded: Issue.record("wrong certificate passphrase succeeded")
     case .form: Issue.record("library-local key unlock escaped as a gateway form")
     case .diagnostic: Issue.record("unexpected diagnostic")
@@ -968,6 +1003,33 @@ func noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn() throws {
     try runner.finish()
     try gateway.finish()
     #expect(fake_gateway_client_authenticated(gateway.pointer) == 0)
+    if iteration == 0 {
+        trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
+        print("Wrong-passphrase sample fixed transitions: \(trace.snapshot())")
+    }
+    return rejected
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_PASSPHRASE_STRESS"] == "1"), .timeLimit(.minutes(20)))
+func stressWrongCertificatePassphraseWithPhaseEvidence() async {
+    var failures = 0
+    for batch in 0..<63 {
+        await withTaskGroup(of: Bool.self) { group in
+            for iteration in (batch * 8)..<min(batch * 8 + 8, 500) {
+                group.addTask {
+                    do { return try checkWrongCertificatePassphrase(iteration: iteration) }
+                    catch { Issue.record("wrong-passphrase iteration \(iteration): \(error)"); return false }
+                }
+            }
+            for await passed in group { if !passed { failures += 1 } }
+        }
+        if batch % 8 == 0 {
+            print("Wrong-passphrase stress progress: \(min((batch + 1) * 8, 500))/500, failures=\(failures)")
+            fflush(stdout)
+        }
+    }
+    print("Wrong-passphrase stress: \(failures)/500 failures")
+    #expect(failures == 0)
 }
 
 @Test func encodedFormOverflowIsRejectedBeforeAnyFormFrame() throws {
@@ -1131,49 +1193,141 @@ private final class RefusingEndpoint {
     let endpoint: VPNEndpoint
 
     init(host: String) throws {
-        let socketDescriptor = socket(AF_INET, SOCK_STREAM, 0)
-        try #require(socketDescriptor >= 0)
-        var initialized = false
-        defer { if !initialized { close(socketDescriptor) } }
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
-        let bound = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(socketDescriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        // A bound, non-listening TCP socket blackholes SYNs on this host.
+        // Keep a UDP lease below the automatic TCP ephemeral range instead,
+        // confirm TCP is free, then close only TCP so the kernel sends RST.
+        for port in 16_384..<32_768 {
+            let udp = socket(AF_INET, SOCK_DGRAM, 0)
+            let tcp = socket(AF_INET, SOCK_STREAM, 0)
+            try #require(udp >= 0 && tcp >= 0)
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+            address.sin_port = UInt16(port).bigEndian
+            let reserved = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(udp, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 &&
+                    bind(tcp, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                }
+            }
+            close(tcp)
+            if reserved {
+                descriptor = udp
+                endpoint = try VPNEndpoint(host: host, port: port)
+                return
+            }
+            close(udp)
         }
-        try #require(bound == 0)
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let named = withUnsafeMutablePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(socketDescriptor, $0, &length) }
-        }
-        try #require(named == 0)
-        endpoint = try VPNEndpoint(host: host, port: Int(UInt16(bigEndian: address.sin_port)))
-        descriptor = socketDescriptor
-        initialized = true
-        // Keep the port reserved, without listen(), so it refuses TCP without
-        // letting another concurrent fixture allocate this port number.
+        throw RunnerProtocolError.ioFailure(errno: EADDRINUSE)
     }
 
     deinit { close(descriptor) }
 }
 
 @Test func anEligibleConnectFailureTriesTheNextCandidate() throws {
+    let trace = FixtureTrace()
+    #expect(try checkEligibleFailover(iteration: 0, trace: trace))
+}
+
+private func checkEligibleFailover(iteration: Int, trace: FixtureTrace, earlierPause: useconds_t = 0) throws -> Bool {
     let gateway = try GatewayFixture()
     let refused = try RefusingEndpoint(host: gateway.host)
-    let runner = try RunnerFixture()
-    gateway.start()
-    runner.start()
+    defer { withExtendedLifetime(refused) {} }
+    let runner = try RunnerFixture(receiveSeconds: earlierPause == 0 ? 15 : 30)
+    let refusedPort = refused.endpoint.port
+    trace.record("fixture.refusedPort=\(refused.endpoint.port)")
+    trace.record("fixture.gatewayPort=\(gateway.port)")
+    var load = [Double](repeating: 0, count: 3)
+    _ = getloadavg(&load, 3)
+    trace.record("fixture.load=\(load[0]),\(load[1]),\(load[2])")
+    runner.start(routeProbe: { endpoint in
+        if endpoint.port == refusedPort {
+            if earlierPause > 0 {
+                trace.record("fixture.earlierCandidate.pause")
+                usleep(earlierPause)
+                #expect(fake_gateway_stage(gateway.pointer) == 0)
+            }
+            gateway.start()
+            trace.record("fixture.gateway.started")
+        }
+        return RouteProbe.isUnusable(endpoint)
+    }, trace: { trace.record($0) })
     try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint, VPNEndpoint(host: gateway.host, port: Int(gateway.port))])
-    let event = try readEvent(from: runner)
+    let event: AuthRunnerEvent
+    do { event = try readEvent(from: runner) }
+    catch {
+        trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
+        _ = shutdown(runner.app, SHUT_WR)
+        try? runner.finish()
+        try? gateway.finish()
+        Issue.record("failover iteration \(iteration) receive error \(error); fixed transitions: \(trace.snapshot())")
+        throw error
+    }
+    var succeeded = false
     switch consume event {
-    case .succeeded(let success): #expect(success.connectURL.port == gateway.port)
-    case .failed(let code): Issue.record("eligible failover failed with \(code)")
+    case .succeeded(let success):
+        succeeded = success.connectURL.port == gateway.port
+        #expect(succeeded)
+    case .failed(let code):
+        trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
+        Issue.record("failover iteration \(iteration) failed with \(code); fixed transitions: \(trace.snapshot())")
     case .form: Issue.record("unexpected prompt")
     case .diagnostic: Issue.record("unexpected diagnostic")
     }
     try runner.finish()
     try gateway.finish()
+    if iteration == 0 { print("Eligible failover sample fixed transitions: \(trace.snapshot())") }
+    return succeeded
+}
+
+@Test func nextGatewayDeadlineStartsOnlyWhenFailoverSelectsIt() throws {
+    let trace = FixtureTrace()
+    #expect(try checkEligibleFailover(iteration: 0, trace: trace, earlierPause: 11_000_000))
+}
+
+@Test func theRefusingEndpointReturnsRealECONNREFUSEDUnderOneSecond() throws {
+    let gateway = try GatewayFixture()
+    let refused = try RefusingEndpoint(host: gateway.host)
+    let client = socket(AF_INET, SOCK_STREAM, 0)
+    try #require(client >= 0)
+    defer { close(client) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+    address.sin_port = refused.endpoint.port.bigEndian
+    let started = ContinuousClock.now
+    let result = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(client, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    let code = errno
+    #expect(result == -1)
+    #expect(code == ECONNREFUSED)
+    #expect(started.duration(to: .now) < .seconds(1))
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_FAILOVER_STRESS"] == "1"), .timeLimit(.minutes(20)))
+func stressEligibleFailoverWithFixedTraces() async {
+    var failures = 0
+    for batch in 0..<63 {
+        await withTaskGroup(of: Bool.self) { group in
+            for iteration in (batch * 8)..<min(batch * 8 + 8, 500) {
+                group.addTask {
+                    let trace = FixtureTrace()
+                    do { return try checkEligibleFailover(iteration: iteration, trace: trace) }
+                    catch { return false }
+                }
+            }
+            for await succeeded in group { if !succeeded { failures += 1 } }
+        }
+        if batch % 8 == 0 {
+            print("Eligible failover stress progress: \(min((batch + 1) * 8, 500))/500, failures=\(failures)")
+            fflush(stdout)
+        }
+    }
+    print("Eligible failover stress: \(failures)/500 failures (maximum 8 concurrent, fixed traces on failure)")
+    #expect(failures == 0)
 }
 
 @Test func exhaustedConnectFailuresAreGatewayUnreachable() throws {
@@ -1236,11 +1390,19 @@ private final class RefusingEndpoint {
     let second = try GatewayFixture()
     try second.startMonitoring()
     let runner = try RunnerFixture()
+    let trace = FixtureTrace()
+    trace.record("fixture.gatewayPort=\(first.port)")
     first.start(rejectPassword: true)
-    runner.start()
+    runner.start(trace: { trace.record($0) })
     let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
     try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
-    let event = try readEvent(from: runner)
+    let event: AuthRunnerEvent
+    do { event = try readEvent(from: runner) }
+    catch {
+        trace.record("fixture.serverStage=\(fake_gateway_stage(first.pointer))")
+        Issue.record("authentication-rejection receive error \(error); fixed transitions: \(trace.snapshot())")
+        throw error
+    }
     switch consume event {
     case .failed(let code): #expect(code == .authenticationRejected)
     case .succeeded: Issue.record("authentication rejection crossed candidates")
@@ -1413,6 +1575,10 @@ private final class RefusingEndpoint {
     let runner = try RunnerFixture()
     gateway.start()
     runner.start(socketSetup: { descriptor in
+        var current: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        #expect(getsockopt(descriptor, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &current, &size) == 0)
+        #expect(current == AuthControl.tcpConnectTimeoutSeconds)
         var timeout: Int32 = 1
         #expect(setsockopt(descriptor, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &timeout, socklen_t(MemoryLayout<Int32>.size)) == 0)
     })
@@ -1426,6 +1592,88 @@ private final class RefusingEndpoint {
     }
     try runner.finish()
     try gateway.finish()
+}
+
+@Test func theTCPConnectDeadlineDoesNotInterruptAnEstablishedTLSHandshake() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.startHoldingSecondHandshake()
+    defer { gateway.releaseHeldRequest() }
+    runner.start(socketSetup: { descriptor in
+        var timeout: Int32 = 1
+        #expect(setsockopt(descriptor, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, &timeout, socklen_t(MemoryLayout<Int32>.size)) == 0)
+    })
+    try sendStart(to: runner, gateway: gateway)
+    let prompt = try receivePrompt(from: runner)
+    var response = ChallengeResponse(promptID: prompt.promptID)
+    try response.setText(fixturePassword("fixture-code"), for: GatewayAuthFieldName(rawValue: "otp")!)
+    try response.setSelection(0, for: GatewayAuthFieldName(rawValue: "factor")!)
+    try send(AuthRunnerRequest.formResponse(response), to: runner)
+    try gateway.waitForHeldRequest()
+    usleep(2_000_000)
+    #expect(!runner.hasFinished)
+    try send(AuthRunnerRequest.cancel, to: runner)
+    expectCancelled(try readEvent(from: runner))
+    try runner.finish()
+    gateway.releaseHeldRequest()
+    try gateway.finish()
+}
+
+@Test func realAuthPublicFieldsRedactEveryHeldCredentialAndKeepOnlyTheSecretCookiePath() throws {
+    let markers = ["PASSWORD_SENTINEL", "PASSPHRASE_SENTINEL", "USERNAME_SENTINEL", "HIDDEN_SENTINEL", "ANSWER_SENTINEL", "COOKIE_SENTINEL"]
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("auth-sentinels-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in markers[1].withCString { fake_gateway_require_identity(gateway.pointer, path, $0) } } == 0)
+    let echoes = markers.prefix(4).joined(separator: " ")
+    let firstChallenge = """
+    <config-auth client="vpn" type="auth-request"><auth id="_challenge">
+    <message>\(echoes)</message><banner>\(echoes)</banner><error>\(echoes)</error>
+    <form method="post" action="/">
+    <input type="hidden" name="nonce" value="HIDDEN_SENTINEL"/>
+    <input type="password" name="otp" label="\(echoes)"/>
+    <select name="factor" label="\(echoes)"><option value="opaque">\(echoes)</option></select>
+    </form></auth></config-auth>
+    """
+    let secondChallenge = firstChallenge.replacingOccurrences(of: echoes, with: echoes + " ANSWER_SENTINEL")
+    let success = successXML.replacingOccurrences(of: "fixture-cookie", with: markers[5])
+    gateway.start(script: [
+        GatewayStep(xml: loginXML),
+        GatewayStep(xml: firstChallenge, expected: [markers[0], markers[2]]),
+        GatewayStep(xml: secondChallenge, expected: [markers[3], markers[4]]),
+        GatewayStep(xml: success, expected: [markers[4]]),
+    ])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, password: markers[0], certificatePath: RunnerFilePath(rawValue: path), certificatePassphrase: markers[1], username: markers[2])
+    var forms = 0
+    var finished = false
+    while !finished {
+        let event = try readEvent(from: runner, includeDiagnostics: true)
+        switch consume event {
+        case .diagnostic(let line): expectPublicFieldsExclude([line.rawValue], markers: markers)
+        case .form(let form):
+            forms += 1
+            expectFormFieldsExclude(form, markers: markers)
+            #expect(form.message?.contains("<redacted>") == true)
+            var response = ChallengeResponse(promptID: form.promptID)
+            try response.setText(fixturePassword(markers[4]), for: GatewayAuthFieldName(rawValue: "otp")!)
+            try response.setSelection(0, for: GatewayAuthFieldName(rawValue: "factor")!)
+            try send(AuthRunnerRequest.formResponse(response), to: runner)
+        case .succeeded(let success):
+            expectPublicFieldsExclude([success.connectURL.rawValue, success.gatewayAddress.rawValue, success.matchedPin.rawValue], markers: markers)
+            success.withCookieBytes { #expect($0.elementsEqual(markers[5].utf8)) }
+            finished = true
+        case .failed(let code):
+            expectPublicFieldsExclude([code.rawValue], markers: markers)
+            Issue.record("sentinel authentication failed with \(code)")
+            finished = true
+        }
+    }
+    #expect(forms == 2)
+    try runner.finish(); try gateway.finish()
 }
 
 @Test(arguments: [401, 403])
@@ -1454,15 +1702,24 @@ func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
     let gateway = try GatewayFixture()
     let differentKey = try GatewayFixture()
     let refused = try RefusingEndpoint(host: gateway.host)
+    defer { withExtendedLifetime(refused) {} }
     let runner = try RunnerFixture()
+    let trace = FixtureTrace()
+    trace.record("fixture.refusedPort=\(refused.endpoint.port)")
+    trace.record("fixture.gatewayPort=\(gateway.port)")
     gateway.start(expectRejectedTLS: true)
     runner.start(routeProbe: { endpoint in
         RouteProbe.isUnusable(endpoint, connectCall: { _, _, _ in errno = EADDRNOTAVAIL; return -1 })
-    })
+    }, trace: { trace.record($0) })
     try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint, VPNEndpoint(host: gateway.host, port: Int(gateway.port))], pins: [differentKey.pin])
     let event = try readEvent(from: runner)
     switch consume event {
-    case .failed(let code): #expect(code == .pinMismatch)
+    case .failed(let code):
+        if code != .pinMismatch {
+            trace.record("fixture.serverStage=\(fake_gateway_stage(gateway.pointer))")
+            Issue.record("ineligible-after-route transitions: \(trace.snapshot())")
+        }
+        #expect(code == .pinMismatch)
     case .succeeded: Issue.record("pin failure succeeded")
     case .form: Issue.record("unexpected form")
     case .diagnostic: Issue.record("unexpected diagnostic")

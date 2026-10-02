@@ -1,4 +1,5 @@
 #include "fake_gateway.h"
+#include "copenconnect_shim.h"
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
 #include <gnutls/abstract.h>
@@ -34,6 +35,7 @@ struct fake_gateway {
     pthread_t monitor;
     int monitoring, monitor_pipe[2], monitor_result;
     atomic_uint connections;
+    atomic_int stage;
 };
 
 static void close_client(fake_gateway *g)
@@ -94,6 +96,7 @@ fake_gateway *fake_gateway_new(int *error)
     if (!g) { *error = ENOMEM; return NULL; }
     g->listener = g->client = -1;
     atomic_init(&g->connections, 0);
+    atomic_init(&g->stage, 0);
     int r;
     gnutls_pubkey_t public_key = NULL;
     gnutls_datum_t spki = {0}, encoded = {0};
@@ -155,11 +158,13 @@ const char *fake_gateway_pin(const fake_gateway *g) { return g->pin; }
 int fake_gateway_read_request(fake_gateway *g)
 {
     close_client(g);
+    atomic_store(&g->stage, 1); /* waiting for accept */
     struct pollfd ready = { .fd = g->listener, .events = POLLIN };
     int r = poll(&ready, 1, 10000);
     if (r <= 0) return r == 0 ? -ETIMEDOUT : -errno;
     g->client = accept(g->listener, NULL, NULL);
     if (g->client < 0) return -errno;
+    atomic_store(&g->stage, 2); /* accepted */
     struct timeval timeout = { .tv_sec = 10 };
     int on = 1;
     if (setsockopt(g->client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
@@ -171,6 +176,7 @@ int fake_gateway_read_request(fake_gateway *g)
     if (g->require_client) gnutls_certificate_server_set_request(g->session, GNUTLS_CERT_REQUIRE);
     gnutls_transport_set_int(g->session, g->client);
     gnutls_handshake_set_timeout(g->session, 10000);
+    atomic_store(&g->stage, 3); /* TLS handshake */
     do { r = gnutls_handshake(g->session); } while (r == GNUTLS_E_INTERRUPTED);
     if (r < 0) return r;
     if (g->require_client) {
@@ -181,6 +187,7 @@ int fake_gateway_read_request(fake_gateway *g)
         g->client_authenticated = 1;
     }
     size_t wanted = 0;
+    atomic_store(&g->stage, 4); /* HTTP request */
     while (g->request_length < sizeof(g->request) - 1) {
         ssize_t n = gnutls_record_recv(g->session, g->request + g->request_length,
                                      sizeof(g->request) - 1 - g->request_length);
@@ -197,7 +204,7 @@ int fake_gateway_read_request(fake_gateway *g)
             if (body < 0 || (size_t)body > sizeof(g->request) - 1 - header) return -EMSGSIZE;
             wanted = header + (size_t)body;
         }
-        if (g->request_length >= wanted) return 0;
+        if (g->request_length >= wanted) { atomic_store(&g->stage, 5); return 0; }
     }
     return -EMSGSIZE;
 }
@@ -211,6 +218,8 @@ unsigned int fake_gateway_request_bytes(const fake_gateway *g)
 {
     return (unsigned int)g->request_length;
 }
+
+int fake_gateway_stage(const fake_gateway *g) { return atomic_load(&g->stage); }
 
 void fake_gateway_close_connection(fake_gateway *g) { close_client(g); }
 
@@ -373,6 +382,38 @@ int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
 int fake_gateway_gp_tunnel_response(fake_gateway *g)
 {
     return send_bytes(g, "START_TUNNEL", 12);
+}
+
+/* Exercise the real variadic trampoline with secret arguments, not a Swift
+ * reimplementation of its format or classification logic. */
+void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret)
+{
+    switch (message_class) {
+    case COPENCONNECT_CONNECT_FAILED:
+        copenconnect_progress(callbacks, PRG_DEBUG, "Failed to connect to %s%s%s:%s: %s\n", secret, secret, secret, secret, secret);
+        break;
+    case COPENCONNECT_TLS_FAILED:
+        copenconnect_progress(callbacks, PRG_DEBUG, "SSL connection failure: %s\n", secret);
+        break;
+    case COPENCONNECT_SAML_REQUIRED:
+        copenconnect_progress(callbacks, PRG_DEBUG, "SAML %s authentication is required via %s\n", secret, secret);
+        break;
+    case COPENCONNECT_RECONNECTING:
+        copenconnect_progress(callbacks, PRG_DEBUG, "Attempting to connect to server %s%s%s:%s\n", secret, secret, secret, secret);
+        break;
+    case COPENCONNECT_IP_CHANGED:
+        copenconnect_progress(callbacks, PRG_DEBUG, "Reconnect gave different IPv6 address (%s != %s)\n", secret, secret);
+        break;
+    case COPENCONNECT_SESSION_REJECTED: {
+        char response[2048];
+        (void)snprintf(response, sizeof(response), "HTTP/1.1 401 %s", secret);
+        copenconnect_progress(callbacks, PRG_DEBUG, "Got inappropriate HTTP CONNECT response: %s\n", response);
+        memset_s(response, sizeof(response), 0, sizeof(response));
+        break;
+    }
+    default:
+        copenconnect_progress(callbacks, PRG_DEBUG, "%s\n", secret);
+    }
 }
 
 int fake_gateway_stop_listening(fake_gateway *g)

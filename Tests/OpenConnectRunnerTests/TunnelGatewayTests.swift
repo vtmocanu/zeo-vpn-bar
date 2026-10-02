@@ -48,9 +48,10 @@ private final class TunnelGateway: @unchecked Sendable {
         }.start()
     }
 
-    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, refuseReconnect: Bool = false) {
+    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
+            if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
             if result == 0 { result = defaultHeaders.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) } }
             self.responded.signal()
             if self.reconnectAllowed.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
@@ -61,6 +62,7 @@ private final class TunnelGateway: @unchecked Sendable {
                 result = holdHandshake ? fake_gateway_accept_without_tls(self.pointer) : fake_gateway_read_request(self.pointer)
             }
             self.reconnectAccepted.signal()
+            if result == 0 && !holdHandshake && !refuseReconnect && !rotateKey && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
             if rotateKey {
                 if result < 0 && fake_gateway_request_bytes(self.pointer) == 0 { result = 0 }
                 else { result = -EINVAL }
@@ -143,6 +145,9 @@ private final class TunnelRunnerFixture: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var status: Int32?
+    private let traceLock = NSLock()
+    private var traceLabels: [String] = []
+    private let started = ContinuousClock.now
     init() throws {
         var commands: [Int32] = [-1, -1]
         var traffic: [Int32] = [-1, -1]
@@ -155,11 +160,21 @@ private final class TunnelRunnerFixture: @unchecked Sendable {
     }
     func start(identityDescriptor: Int32 = -1, tunnelDescriptor: Int32? = nil, unusableRoute: Bool = false, reconnectTimeout: Int32 = 60) {
         Thread {
-            let result = OpenConnectRunnerMain.runTunnel(on: self.runner, tunnelDescriptor: tunnelDescriptor ?? self.tunnel, identityDescriptor: identityDescriptor, routeProbe: { _ in unusableRoute }, reconnectTimeout: reconnectTimeout)
+            let result = OpenConnectRunnerMain.runTunnel(on: self.runner, tunnelDescriptor: tunnelDescriptor ?? self.tunnel, identityDescriptor: identityDescriptor, routeProbe: { _ in unusableRoute }, reconnectTimeout: reconnectTimeout, trace: { self.record($0) })
             self.lock.lock(); self.status = result; self.lock.unlock()
             _ = shutdown(self.runner, SHUT_WR)
             self.done.signal()
         }.start()
+    }
+    private func record(_ label: String) {
+        traceLock.lock(); defer { traceLock.unlock() }
+        if traceLabels.count == 96 { traceLabels.removeFirst() }
+        let elapsed = started.duration(to: .now).components
+        traceLabels.append("\(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)ms \(label)")
+    }
+    func transitions() -> String {
+        traceLock.lock(); defer { traceLock.unlock() }
+        return traceLabels.joined(separator: ", ")
     }
     func finish(expected: Int32 = 0) throws {
         try #require(done.wait(timeout: .now() + 30) == .success)
@@ -177,7 +192,7 @@ private func tunnelCookie(_ value: String = "fixture-cookie") throws -> SecretBy
     return builder.finish()
 }
 
-private func startTunnel(_ runner: TunnelRunnerFixture, _ gateway: TunnelGateway, certificatePassphrase: String? = nil, engineProtocol: OpenConnectProtocol = .anyConnect) throws {
+private func startTunnel(_ runner: TunnelRunnerFixture, _ gateway: TunnelGateway, certificatePassphrase: String? = nil, engineProtocol: OpenConnectProtocol = .anyConnect, cookie: String? = nil) throws {
     var passphrase: SecretBytes?
     if let certificatePassphrase {
         var builder = try SecretBytesBuilder(capacity: certificatePassphrase.utf8.count)
@@ -187,17 +202,24 @@ private func startTunnel(_ runner: TunnelRunnerFixture, _ gateway: TunnelGateway
     let command = try TunnelStartCommand(
         engineProtocol: engineProtocol, connectURL: EngineConnectURL(rawValue: "https://localhost:\(gateway.port)/")!,
         gatewayAddress: IPAddressLiteral(rawValue: gateway.host)!, serverPin: gateway.pin,
-        cookie: tunnelCookie(engineProtocol == .anyConnect ? "fixture-cookie" : "user=fixture-login&authcookie=fixture-cookie&portal=fixture-portal"), certificatePassphrase: passphrase.take()
+        cookie: tunnelCookie(cookie ?? (engineProtocol == .anyConnect ? "fixture-cookie" : "user=fixture-login&authcookie=fixture-cookie&portal=fixture-portal")), certificatePassphrase: passphrase.take()
     )
     let request = TunnelRunnerCommand.tunnelStart(command)
     let frame = try RunnerFrameCodec.encode(request)
     try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
 }
 
-private func tunnelEvent(_ runner: TunnelRunnerFixture) throws -> TunnelRunnerEvent {
+private func tunnelEvent(_ runner: TunnelRunnerFixture, includeDiagnostics: Bool = false) throws -> TunnelRunnerEvent {
     var budget = RunnerStreamBudget()
-    let frame = try RunnerFrameIO.readFrame(from: runner.helper, stream: .tunnelToHelper, budget: &budget)
-    return try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) }
+    while true {
+        let frame = try RunnerFrameIO.readFrame(from: runner.helper, stream: .tunnelToHelper, budget: &budget)
+        let event = try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) }
+        if case .diagnostic(let line) = event, !includeDiagnostics {
+            #expect(line.rawValue.utf8.count <= EngineDiagnosticLine.maximumBytes)
+            continue
+        }
+        return event
+    }
 }
 
 private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
@@ -362,6 +384,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     let first = try tunnelEvent(runner)
     let terminal = first == .reconnecting ? try tunnelEvent(runner) : first
     #expect(terminal == .exited(.ipChangedOnReconnect))
+    if terminal != .exited(.ipChangedOnReconnect) {
+        Issue.record("changed-address reconnect port=\(gateway.port), serverStage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+    }
     try runner.finish(); try gateway.finish()
 }
 
@@ -397,7 +422,11 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     gateway.start(expectHandshakeFailure: wrongPassphrase); runner.start(identityDescriptor: identity)
     try startTunnel(runner, gateway, certificatePassphrase: wrongPassphrase ? "wrong-fixture-passphrase" : "fixture-passphrase")
     if wrongPassphrase {
-        #expect(try tunnelEvent(runner) == .exited(.sessionRejected))
+        let terminal = try tunnelEvent(runner)
+        #expect(terminal == .exited(.sessionRejected))
+        if terminal != .exited(.sessionRejected) {
+            Issue.record("wrong-passphrase tunnel port=\(gateway.port), serverStage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+        }
         #expect(fake_gateway_client_authenticated(gateway.pointer) == 0)
         try runner.finish(); try gateway.finish()
         return
@@ -630,5 +659,50 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     #expect(try tunnelEvent(runner) == .reconnecting)
     let terminal = try tunnelEvent(runner)
     #expect(terminal == .exited(unusable ? .gatewayRouteUnusable : .gatewayUnreachable))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func realTunnelPublicFieldsExcludeItsHeldSecretsThroughReconnectAndExit() throws {
+    let markers = ["COOKIE_SENTINEL", "PASSPHRASE_SENTINEL", "PASSWORD_SENTINEL", "ANSWER_SENTINEL", "HIDDEN_SENTINEL", "USERNAME_SENTINEL", "CERTIFICATE_DATA_SENTINEL"]
+    let gateway = try TunnelGateway()
+    let runner = try TunnelRunnerFixture()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-sentinels-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in markers[1].withCString { fake_gateway_require_identity(gateway.pointer, path, $0) } } == 0)
+    let identity = path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
+    try #require(identity >= 0)
+    defer { close(identity) }
+    gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "1400", with: "1450"), expectedCookie: markers[0])
+    runner.start(identityDescriptor: identity)
+    try startTunnel(runner, gateway, certificatePassphrase: markers[1], cookie: markers[0])
+    var tls = false
+    var up = false
+    var metadata = false
+    var exited = false
+    while !exited {
+        switch try tunnelEvent(runner, includeDiagnostics: true) {
+        case .diagnostic(let line): expectPublicFieldsExclude([line.rawValue], markers: markers)
+        case .tlsConnected: #expect(!tls && !up); tls = true
+        case .up(let value):
+            #expect(tls && !up)
+            expectMetadataFieldsExclude(value, markers: markers)
+            up = true
+            gateway.triggerReconnect()
+        case .reconnecting: #expect(up)
+        case .metadata(let value):
+            #expect(up)
+            expectMetadataFieldsExclude(value, markers: markers)
+            #expect(value.mtu == 1450)
+            metadata = true
+            try stopTunnel(runner)
+        case .exited(let code):
+            expectPublicFieldsExclude([code.rawValue], markers: markers)
+            #expect(code == .engineExited)
+            exited = true
+        }
+    }
+    #expect(tls && up && metadata)
     try runner.finish(); try gateway.finish()
 }

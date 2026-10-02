@@ -6,15 +6,21 @@ import COpenConnect
 /// Fixed mode arguments select the runner. Unsupported modes fail closed.
 public enum OpenConnectRunnerMain {
     public static func run() -> Never {
-        guard CommandLine.arguments.count == 2 else { exit(64) }
-        switch CommandLine.arguments[1] {
+        exit(run(arguments: CommandLine.arguments))
+    }
+
+    static func run(
+        arguments: [String], socketDescriptor: Int32 = EngineRunnerProtocolContract.socketDescriptor,
+        tunnelDescriptor: Int32 = EngineRunnerProtocolContract.tunnelDescriptor,
+        identityDescriptor: Int32 = EngineRunnerProtocolContract.identityDescriptor
+    ) -> Int32 {
+        guard arguments.count == 2 else { return 64 }
+        switch arguments[1] {
         case EngineRunnerProtocolContract.authModeArgument:
-            exit(runAuth(on: EngineRunnerProtocolContract.socketDescriptor))
+            return runAuth(on: socketDescriptor)
         case EngineRunnerProtocolContract.tunnelModeArgument:
-            exit(runTunnel(on: EngineRunnerProtocolContract.socketDescriptor,
-                           tunnelDescriptor: EngineRunnerProtocolContract.tunnelDescriptor,
-                           identityDescriptor: EngineRunnerProtocolContract.identityDescriptor))
-        default: exit(64)
+            return runTunnel(on: socketDescriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor)
+        default: return 64
         }
     }
 
@@ -53,7 +59,8 @@ public enum OpenConnectRunnerMain {
     static func runTunnel(
         on descriptor: Int32, tunnelDescriptor: Int32, identityDescriptor: Int32,
         routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
-        reconnectTimeout: Int32 = 60
+        reconnectTimeout: Int32 = 60,
+        trace: @escaping @Sendable (String) -> Void = { _ in }
     ) -> Int32 {
         guard copenconnect_initialize() == 0 else { return 70 }
         do {
@@ -65,7 +72,7 @@ public enum OpenConnectRunnerMain {
             let code: TunnelExitCode
             switch consume command {
             case .tunnelStart(let start):
-                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout)
+                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout, trace: trace)
             case .stop: code = .engineExited
             }
             let body = try RunnerFrameCodec.encode(TunnelRunnerEvent.exited(code))

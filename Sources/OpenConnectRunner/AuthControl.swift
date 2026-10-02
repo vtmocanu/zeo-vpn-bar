@@ -9,6 +9,10 @@ import VPNCore
 /// detachment share the watcher lock; each candidate detaches before freeing
 /// vpninfo. The watcher joins before the auth or tunnel session returns.
 final class AuthControl: @unchecked Sendable {
+    // A5: allow another candidate within the app's 60-second auth phase.
+    // This kernel option bounds TCP establishment, not an established TLS
+    // handshake, certificate reads or resolver work (the A3 residuals).
+    static let tcpConnectTimeoutSeconds: Int32 = 15
     let descriptor: Int32
     let secrets: RunnerSecretHandoff?
     private let trace: @Sendable (String) -> Void
@@ -21,11 +25,21 @@ final class AuthControl: @unchecked Sendable {
     private var responseReady = false
     private var commandPipe: Int32 = -1
     private var interruptSocket: Int32 = -1
+    // Charged only on the library thread; excess diagnostics never reach I/O.
+    private var diagnosticBudget: RunnerStreamBudget
 
-    init(descriptor: Int32, secrets: RunnerSecretHandoff? = nil, trace: @escaping @Sendable (String) -> Void = { _ in }) throws {
+    init(
+        descriptor: Int32, secrets: RunnerSecretHandoff? = nil,
+        trace: @escaping @Sendable (String) -> Void = { _ in },
+        diagnosticClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) throws {
         self.descriptor = descriptor
         self.secrets = secrets
         self.trace = trace
+        diagnosticBudget = RunnerStreamBudget(
+            framesPerSecond: EngineRunnerProtocolContract.diagnosticFramesPerSecond,
+            burst: EngineRunnerProtocolContract.diagnosticBurst, now: diagnosticClock
+        )
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         guard setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
             throw RunnerProtocolError.ioFailure(errno: errno)
@@ -133,6 +147,33 @@ final class AuthControl: @unchecked Sendable {
 
     func abortProtocol() { endInput(protocolViolation: true) }
     func interrupt() { endInput(protocolViolation: false) }
+    func recordTrace(_ label: String) { trace(label) }
+
+    func diagnostic(_ code: Int32) {
+        // These constants are generated from a class, never from the library's
+        // formatted buffer or its arguments. All values, even binary identity
+        // data and newly obtained cookies, are absent by construction.
+        let text: String
+        switch code {
+        case Int32(COPENCONNECT_CONNECT_FAILED.rawValue): text = "connection failed"
+        case Int32(COPENCONNECT_TLS_FAILED.rawValue): text = "TLS transport failed"
+        case Int32(COPENCONNECT_SAML_REQUIRED.rawValue): text = "SAML sign-in required"
+        case Int32(COPENCONNECT_RECONNECTING.rawValue): text = "reconnecting"
+        case Int32(COPENCONNECT_IP_CHANGED.rawValue): text = "tunnel address changed"
+        case Int32(COPENCONNECT_SESSION_REJECTED.rawValue): text = "session rejected"
+        default: return
+        }
+        if isCancelled { return }
+        do { try diagnosticBudget.charge() } catch { return }
+        guard let line = EngineDiagnosticLine(rawValue: text) else { return }
+        do {
+            if secrets == nil { try send(TunnelRunnerEvent.diagnostic(line)) }
+            else { try send(AuthRunnerEvent.diagnostic(line)) }
+        } catch {
+            trace("diagnostic.writeFailed")
+            abortProtocol()
+        }
+    }
 
     func prompt(_ form: GatewayAuthForm) throws -> ChallengeResponse? {
         condition.lock()
@@ -174,14 +215,29 @@ final class AuthControl: @unchecked Sendable {
     /// the command pipe. A duplicate gives the watcher a stable socket identity
     /// to interrupt, even if the library closes/reuses its descriptor number.
     /// One TCP duplicate per candidate; replacement and shutdown share a lock.
-    func captureInterruptSocket(_ descriptor: Int32) {
+    func captureInterruptSocket(
+        _ descriptor: Int32,
+        setConnectTimeout: (Int32, UnsafePointer<Int32>) -> Int32 = { descriptor, timeout in
+            setsockopt(descriptor, IPPROTO_TCP, TCP_CONNECTIONTIMEOUT, timeout, socklen_t(MemoryLayout<Int32>.size))
+        }
+    ) {
         condition.lock()
         defer { condition.unlock() }
         var kind: Int32 = 0
         var length = socklen_t(MemoryLayout<Int32>.size)
         guard getsockopt(descriptor, SOL_SOCKET, SO_TYPE, &kind, &length) == 0, kind == SOCK_STREAM else { return }
+        var timeout = Self.tcpConnectTimeoutSeconds
+        guard setConnectTimeout(descriptor, &timeout) == 0 else {
+            trace("socket.connectTimeoutFailed=\(errno)")
+            violation = true
+            cancelled = true
+            condition.broadcast()
+            if commandPipe >= 0 { _ = copenconnect_cancel(commandPipe) }
+            return
+        }
         var noSignal: Int32 = 1
         guard setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            trace("socket.noSignalFailed=\(errno)")
             violation = true
             cancelled = true
             condition.broadcast()
@@ -190,6 +246,7 @@ final class AuthControl: @unchecked Sendable {
         }
         let owned = fcntl(descriptor, F_DUPFD_CLOEXEC, 6)
         guard owned >= 0 else {
+            trace("socket.duplicateFailed=\(errno)")
             violation = true
             cancelled = true
             condition.broadcast()

@@ -68,7 +68,7 @@ int copenconnect_classify_format(const char *format)
     return COPENCONNECT_UNCLASSIFIED;
 }
 
-static void classified_progress(void *opaque, int level, const char *format, ...)
+void copenconnect_progress(void *opaque, int level, const char *format, ...)
 {
     (void)level;
     struct runner_callbacks *callbacks = opaque;
@@ -102,7 +102,7 @@ struct openconnect_info *copenconnect_new(
     callbacks->context = context;
     callbacks->progress = progress;
     struct openconnect_info *vpn = openconnect_vpninfo_new(useragent, validate, NULL, form,
-                                                        classified_progress, callbacks);
+                                                        copenconnect_progress, callbacks);
     if (!vpn) { free(callbacks); return NULL; }
     *output = callbacks;
     return vpn;
