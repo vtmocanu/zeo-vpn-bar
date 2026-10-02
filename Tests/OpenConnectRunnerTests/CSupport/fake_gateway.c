@@ -346,3 +346,13 @@ int fake_gateway_monitor_stop(fake_gateway *g)
 }
 
 unsigned int fake_gateway_connections(const fake_gateway *g) { return atomic_load(&g->connections); }
+
+int fake_gateway_accept_without_tls(fake_gateway *g)
+{
+    close_client(g);
+    struct pollfd ready = { .fd = g->listener, .events = POLLIN };
+    int result = poll(&ready, 1, 10000);
+    if (result <= 0) return -ETIMEDOUT;
+    g->client = accept(g->listener, NULL, NULL);
+    return g->client < 0 ? -errno : 0;
+}

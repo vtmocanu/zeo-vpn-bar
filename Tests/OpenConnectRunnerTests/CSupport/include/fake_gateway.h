@@ -22,6 +22,7 @@ int fake_gateway_client_authenticated(const fake_gateway *gateway);
 int fake_gateway_monitor_start(fake_gateway *gateway);
 int fake_gateway_monitor_stop(fake_gateway *gateway);
 unsigned int fake_gateway_connections(const fake_gateway *gateway);
+int fake_gateway_accept_without_tls(fake_gateway *gateway);
 int fake_gateway_respond(fake_gateway *gateway, const char *xml);
 int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
 void fake_gateway_free(fake_gateway *gateway);

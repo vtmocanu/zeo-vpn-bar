@@ -10,10 +10,11 @@ enum AnyConnectAuthentication {
     static func authenticate(
         _ request: consuming AuthStartRequest, descriptor: Int32, budget: RunnerStreamBudget,
         routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
-        socketSetup: @escaping (Int32) -> Void = { _ in }
+        socketSetup: @escaping (Int32) -> Void = { _ in },
+        trace: @escaping @Sendable (String) -> Void = { _ in }
     ) throws -> AuthRunnerEvent {
         let secrets = RunnerSecretHandoff(request)
-        let control = try AuthControl(descriptor: descriptor, secrets: secrets)
+        let control = try AuthControl(descriptor: descriptor, secrets: secrets, trace: trace)
         try secrets.request.withLoginPasswordBytes { try secrets.retainForRedaction($0) }
         try secrets.request.withCertificatePassphraseBytes { try secrets.retainForRedaction($0) }
         if let username = secrets.request.username {
@@ -26,7 +27,7 @@ enum AnyConnectAuthentication {
         var routeUnusable = false
         for endpoint in secrets.request.endpoints {
             if control.isCancelled { return .failed(.cancelled) }
-            let context = AuthLibraryContext(secrets: secrets, control: control, socketSetup: socketSetup)
+            let context = AuthLibraryContext(secrets: secrets, control: control, socketSetup: socketSetup, trace: trace)
             let event = try attempt(endpoint: endpoint, context: context)
             if control.protocolViolated { throw RunnerProtocolError.invalidBody }
             if control.isCancelled { return .failed(.cancelled) }
@@ -86,7 +87,9 @@ enum AnyConnectAuthentication {
         control.attachCommandPipe(pipe)
         openconnect_override_getaddrinfo(vpn, resolveEndpoint)
         openconnect_set_xmlpost(vpn, 1)
+        context.trace("library.obtainCookie.enter")
         let result = openconnect_obtain_cookie(vpn)
+        context.trace("library.obtainCookie.return=\(result)")
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if control.isCancelled { return .failed(.cancelled) }
         if let failure = context.failure { return .failed(failure) }
@@ -137,7 +140,10 @@ enum AnyConnectAuthentication {
     private static let processForm: openconnect_process_auth_form_vfn = { opaque, pointer in
         guard let opaque = copenconnect_callback_context(opaque), let pointer else { return OC_FORM_RESULT_ERR }
         let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
-        return context.fill(pointer)
+        context.trace("library.form.enter")
+        let result = context.fill(pointer)
+        context.trace("library.form.return=\(result)")
+        return result
     }
 
     private static let resolveEndpoint: openconnect_getaddrinfo_vfn = { opaque, node, service, hints, result in
@@ -150,7 +156,9 @@ enum AnyConnectAuthentication {
 
     private static let prepareSocket: openconnect_protect_socket_vfn = { opaque, descriptor in
         guard let opaque = copenconnect_callback_context(opaque) else { return }
-        Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue().socketSetup(descriptor)
+        let context = Unmanaged<AuthLibraryContext>.fromOpaque(opaque).takeUnretainedValue()
+        context.control.captureInterruptSocket(descriptor)
+        context.socketSetup(descriptor)
     }
 
     private static let refuseBrowser: openconnect_open_webview_vfn = { _, _, opaque in
@@ -187,6 +195,7 @@ final class AuthLibraryContext {
     let secrets: RunnerSecretHandoff
     let control: AuthControl
     let socketSetup: (Int32) -> Void
+    let trace: @Sendable (String) -> Void
     var vpn: OpaquePointer?
     var matchedPin: ServerPin?
     var failure: AuthFailureCode?
@@ -200,10 +209,14 @@ final class AuthLibraryContext {
     private var usernameUsed = Set<Stage>()
     private var groupChosen = false
 
-    init(secrets: RunnerSecretHandoff, control: AuthControl, socketSetup: @escaping (Int32) -> Void) {
+    init(
+        secrets: RunnerSecretHandoff, control: AuthControl, socketSetup: @escaping (Int32) -> Void,
+        trace: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
         self.secrets = secrets
         self.control = control
         self.socketSetup = socketSetup
+        self.trace = trace
         stage = secrets.request.gpEntry == .portal ? .portal : .gateway
     }
 

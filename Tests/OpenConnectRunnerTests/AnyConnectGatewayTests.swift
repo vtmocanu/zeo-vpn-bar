@@ -32,6 +32,35 @@ private struct GatewayStep: Sendable {
     var forbidden: [String] = []
 }
 
+private final class FixtureIOResult: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: (any Error)?
+
+    func record(_ error: any Error) { lock.lock(); self.error = error; lock.unlock() }
+    func check() throws {
+        lock.lock()
+        let result = error
+        lock.unlock()
+        if let result { throw result }
+    }
+}
+
+private final class FixtureTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+    func record(_ label: String) {
+        lock.lock()
+        if events.count == 64 { events.removeFirst() }
+        events.append(label)
+        lock.unlock()
+    }
+    func snapshot() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return events.joined(separator: ", ")
+    }
+}
+
 private final class GatewayFixture: @unchecked Sendable {
     let pointer: OpaquePointer
     let host: String
@@ -116,6 +145,18 @@ private final class GatewayFixture: @unchecked Sendable {
         }.start()
     }
 
+    func startHoldingSecondHandshake() {
+        Thread {
+            var result = fake_gateway_read_request(self.pointer)
+            if result == 0 { result = challengeXML.withCString { fake_gateway_respond(self.pointer, $0) } }
+            if result == 0 { result = fake_gateway_accept_without_tls(self.pointer) }
+            self.requestArrived.signal()
+            let released = self.releaseResponse.wait(timeout: .now() + 20) == .success
+            fake_gateway_close_connection(self.pointer)
+            self.complete(result == 0 && released ? 0 : -EINVAL)
+        }.start()
+    }
+
     func waitForHeldRequest() throws {
         try #require(requestArrived.wait(timeout: .now() + 15) == .success)
     }
@@ -162,11 +203,13 @@ private final class RunnerFixture: @unchecked Sendable {
     func start(
         barrier: DispatchSemaphore? = nil,
         routeProbe: @escaping @Sendable (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
-        socketSetup: @escaping @Sendable (Int32) -> Void = { _ in }
+        socketSetup: @escaping @Sendable (Int32) -> Void = { _ in },
+        trace: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         Thread {
             barrier?.wait()
-            let result = OpenConnectRunnerMain.runAuth(on: self.runner, routeProbe: routeProbe, socketSetup: socketSetup)
+            let result = OpenConnectRunnerMain.runAuth(on: self.runner, routeProbe: routeProbe, socketSetup: socketSetup, trace: trace)
+            trace("fixture.runner.return=\(result)")
             self.lock.lock()
             self.status = result
             self.lock.unlock()
@@ -762,15 +805,17 @@ func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
     let gateway = try GatewayFixture()
     let runner = try RunnerFixture()
     gateway.start(script: [GatewayStep(xml: challengeXML)])
-    runner.start()
+    let trace = FixtureTrace()
+    runner.start(trace: { trace.record($0) })
     try sendStart(to: runner, gateway: gateway)
     let prompt = try receivePrompt(from: runner)
     let writeLock = NSLock()
     let cancellationWritten = DispatchSemaphore(value: 0)
+    let cancellationResult = FixtureIOResult()
     Thread {
         writeLock.lock()
         let cancel = AuthRunnerRequest.cancel
-        try? send(cancel, to: runner)
+        do { try send(cancel, to: runner) } catch { cancellationResult.record(error) }
         writeLock.unlock()
         cancellationWritten.signal()
     }.start()
@@ -787,7 +832,13 @@ func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
         #expect(code == EPIPE || code == EINVAL)
     }
     try #require(cancellationWritten.wait(timeout: .now() + 15) == .success)
-    let event = try readEvent(from: runner)
+    try cancellationResult.check()
+    let event: AuthRunnerEvent
+    do { event = try readEvent(from: runner) }
+    catch {
+        Issue.record("cancel race receive failed, transitions: \(trace.snapshot())")
+        throw error
+    }
     expectCancelled(event)
     try runner.finish()
     var budget = RunnerStreamBudget()
@@ -795,6 +846,102 @@ func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
         _ = try RunnerFrameIO.readFrame(from: runner.app, stream: .authToApp, budget: &budget)
     }
     try gateway.finish()
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_CANCEL_STRESS"] == "1"), .timeLimit(.minutes(10)))
+func stressResponseCancelRacesInBoundedBatches() async {
+    var failures = 0
+    for batch in 0..<25 {
+        await withTaskGroup(of: Bool.self) { group in
+            for offset in 0..<8 {
+                let iteration = batch * 8 + offset
+                group.addTask {
+                    do { try responseRacingCancelEndsWithOneTerminalFrame(iteration); return true }
+                    catch { Issue.record("stress iteration \(iteration) failed: \(error)"); return false }
+                }
+            }
+            for await passed in group { if !passed { failures += 1 } }
+        }
+    }
+    #expect(failures == 0, "200 iterations, \(failures) failures")
+}
+
+@Test func cancelInterruptsAnUnansweredSecondTLSHandshake() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.startHoldingSecondHandshake()
+    defer { gateway.releaseHeldRequest() }
+    let trace = FixtureTrace()
+    runner.start(trace: { trace.record($0) })
+    try sendStart(to: runner, gateway: gateway)
+    let prompt = try receivePrompt(from: runner)
+    var response = ChallengeResponse(promptID: prompt.promptID)
+    try response.setText(fixturePassword("fixture-code"), for: GatewayAuthFieldName(rawValue: "otp")!)
+    try response.setSelection(0, for: GatewayAuthFieldName(rawValue: "factor")!)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    try gateway.waitForHeldRequest()
+    // Give the handshake its unanswered transport wait, matching the sampled
+    // production hang; the server does not release until after cancellation.
+    usleep(100_000)
+    let started = ContinuousClock.now
+    let cancel = AuthRunnerRequest.cancel
+    try send(cancel, to: runner)
+    let event = try readEvent(from: runner)
+    expectCancelled(event)
+    #expect(started.duration(to: .now) < .seconds(2))
+    try runner.finish()
+    #expect(trace.snapshot().contains("watcher.socketShutdown=0"))
+    gateway.releaseHeldRequest()
+    try gateway.finish()
+}
+
+@Test func cancellationBetweenFormReturnAndConnectNeverVisitsNextCandidate() throws {
+    let first = try GatewayFixture()
+    let second = try GatewayFixture()
+    let runner = try RunnerFixture()
+    try second.startMonitoring()
+    first.start(script: [GatewayStep(xml: challengeXML)])
+    let trace = FixtureTrace()
+    let cancelWritten = DispatchSemaphore(value: 0)
+    runner.start(trace: { label in
+        trace.record(label)
+        if label == "watcher.cancelWrite=0" { cancelWritten.signal() }
+        if label == "library.form.return=0" {
+            let request = AuthRunnerRequest.cancel
+            do { try send(request, to: runner) } catch { Issue.record(error) }
+            #expect(cancelWritten.wait(timeout: .now() + 5) == .success)
+        }
+    })
+    let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
+    try sendStart(to: runner, gateway: first, endpoints: endpoints, pins: [first.pin, second.pin])
+    let prompt = try receivePrompt(from: runner)
+    var response = ChallengeResponse(promptID: prompt.promptID)
+    try response.setText(fixturePassword("fixture-code"), for: GatewayAuthFieldName(rawValue: "otp")!)
+    try response.setSelection(0, for: GatewayAuthFieldName(rawValue: "factor")!)
+    let request = AuthRunnerRequest.formResponse(response)
+    try send(request, to: runner)
+    let event = try readEvent(from: runner)
+    expectCancelled(event)
+    try runner.finish()
+    try first.finish()
+    try second.finishMonitoring(expected: 0)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_FD_STRESS"] == "1"), .timeLimit(.minutes(10)))
+func noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn() throws {
+    try anyConnectPasswordUsesRealTLSAndReturnsEncodedCookie() // Initialize shared libraries before baseline.
+    let baseline = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").filter { Int($0) != nil }.count
+    for _ in 0..<5 { try anEligibleConnectFailureTriesTheNextCandidate() }
+    // Foundation's thread wrapper can retain the final fixture briefly after
+    // its semaphore signals. Wait only for wrapper teardown, not socket logic.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    var remaining = baseline + 1
+    repeat {
+        remaining = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").filter { Int($0) != nil }.count
+        if remaining > baseline { usleep(10_000) }
+    } while remaining > baseline && ContinuousClock.now < deadline
+    #expect(remaining == baseline, "open descriptor count: before \(baseline), after \(remaining)")
 }
 
 @Test func wrongCertificatePassphraseDoesNotBecomeAGatewayForm() throws {
