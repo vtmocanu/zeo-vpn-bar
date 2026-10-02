@@ -6,10 +6,16 @@ import COpenConnect
 /// Fixed mode arguments select the runner. Unsupported modes fail closed.
 public enum OpenConnectRunnerMain {
     public static func run() -> Never {
-        guard CommandLine.arguments.count == 2,
-              CommandLine.arguments[1] == EngineRunnerProtocolContract.authModeArgument
-        else { exit(64) }
-        exit(runAuth(on: EngineRunnerProtocolContract.socketDescriptor))
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        switch CommandLine.arguments[1] {
+        case EngineRunnerProtocolContract.authModeArgument:
+            exit(runAuth(on: EngineRunnerProtocolContract.socketDescriptor))
+        case EngineRunnerProtocolContract.tunnelModeArgument:
+            exit(runTunnel(on: EngineRunnerProtocolContract.socketDescriptor,
+                           tunnelDescriptor: EngineRunnerProtocolContract.tunnelDescriptor,
+                           identityDescriptor: EngineRunnerProtocolContract.identityDescriptor))
+        default: exit(64)
+        }
     }
 
     /// Runs on the process main thread, or a dedicated thread in tests.
@@ -42,5 +48,29 @@ public enum OpenConnectRunnerMain {
             trace("runner.error")
             return 70
         }
+    }
+
+    static func runTunnel(
+        on descriptor: Int32, tunnelDescriptor: Int32, identityDescriptor: Int32,
+        routeProbe: (VPNEndpoint) -> Bool = { RouteProbe.isUnusable($0) },
+        reconnectTimeout: Int32 = 60
+    ) -> Int32 {
+        guard copenconnect_initialize() == 0 else { return 70 }
+        do {
+            var budget = RunnerStreamBudget()
+            let frame = try RunnerFrameIO.readFrame(from: descriptor, stream: .helperToTunnel, budget: &budget)
+            var decoded: TunnelRunnerCommand?
+            try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeTunnelCommand($0) }
+            guard let command = decoded.take() else { return 70 }
+            let code: TunnelExitCode
+            switch consume command {
+            case .tunnelStart(let start):
+                code = try TunnelSession.run(start, descriptor: descriptor, tunnelDescriptor: tunnelDescriptor, identityDescriptor: identityDescriptor, budget: budget, routeProbe: routeProbe, reconnectTimeout: reconnectTimeout)
+            case .stop: code = .engineExited
+            }
+            let body = try RunnerFrameCodec.encode(TunnelRunnerEvent.exited(code))
+            try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper)
+            return 0
+        } catch { return 70 }
     }
 }

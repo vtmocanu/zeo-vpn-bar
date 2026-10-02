@@ -51,6 +51,7 @@ int copenconnect_classify_format(const char *format)
 {
     if (!format) return COPENCONNECT_UNCLASSIFIED;
     if (!strcmp(format, "Failed to connect to %s%s%s:%s: %s\n") ||
+        !strcmp(format, "Failed to reconnect to host %s: %s\n") ||
         !strcmp(format, "Failed to connect to host %s\n")) return COPENCONNECT_CONNECT_FAILED;
     if (!strcmp(format, "SSL connection failure due to fatal alert: %s\n") ||
         !strcmp(format, "SSL connection failure: %s\n")) return COPENCONNECT_TLS_FAILED;
@@ -63,6 +64,7 @@ int copenconnect_classify_format(const char *format)
         !strcmp(format, "Reconnect gave different IPv6 address (%s != %s)\n") ||
         !strcmp(format, "Reconnect gave different IPv6 netmask (%s != %s)\n")) return COPENCONNECT_IP_CHANGED;
     if (!strcmp(format, "Cookie is no longer valid, ending session\n")) return COPENCONNECT_SESSION_REJECTED;
+    if (!strcmp(format, "Got inappropriate HTTP CONNECT response: %s\n")) return COPENCONNECT_CONNECT_RESPONSE;
     return COPENCONNECT_UNCLASSIFIED;
 }
 
@@ -77,6 +79,11 @@ static void classified_progress(void *opaque, int level, const char *format, ...
     va_start(arguments, format);
     (void)vsnprintf(buffer, sizeof(buffer), format, arguments);
     va_end(arguments);
+    if (message_class == COPENCONNECT_CONNECT_RESPONSE) {
+        const char *response = "Got inappropriate HTTP CONNECT response: HTTP/1.1 401 ";
+        message_class = !strncmp(buffer, response, strlen(response)) ?
+            COPENCONNECT_SESSION_REJECTED : COPENCONNECT_UNCLASSIFIED;
+    }
     /* A fixed class is the allowlisted, redacted representation. No argument
      * or truncated formatted text crosses the callback boundary. */
     if (callbacks->progress) callbacks->progress(opaque, message_class);

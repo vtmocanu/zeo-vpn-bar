@@ -59,6 +59,7 @@ import Testing
 
 @Test func onlyAllowlistedProgressFormatsHaveClasses() {
     #expect(copenconnect_classify_format("SSL connection failure: %s\n") == Int32(COPENCONNECT_TLS_FAILED.rawValue))
+    #expect(copenconnect_classify_format("Failed to reconnect to host %s: %s\n") == Int32(COPENCONNECT_CONNECT_FAILED.rawValue))
     #expect(copenconnect_classify_format("SAML %s authentication is required via %s\n") == Int32(COPENCONNECT_SAML_REQUIRED.rawValue))
     #expect(copenconnect_classify_format("Reconnect gave different IPv6 address (%s != %s)\n") == Int32(COPENCONNECT_IP_CHANGED.rawValue))
     #expect(copenconnect_classify_format("Cookie is no longer valid, ending session\n") == Int32(COPENCONNECT_SESSION_REJECTED.rawValue))

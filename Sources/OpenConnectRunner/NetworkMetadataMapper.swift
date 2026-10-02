@@ -1,0 +1,167 @@
+import COpenConnect
+import Darwin
+import Foundation
+import VPNCore
+
+/// Called only synchronously inside the library's setup/reconnected handlers.
+/// Returned value types own all text; no pointer survives the callback.
+enum NetworkMetadataMapper {
+    static func copy(
+        _ info: oc_ip_info, gateway: IPAddressLiteral,
+        options: UnsafePointer<oc_vpn_option>? = nil,
+        engineProtocol: OpenConnectProtocol = .anyConnect
+    ) throws -> EngineNetworkMetadata {
+        if let reported = info.gateway_addr {
+            guard try address(reported) == gateway else { throw EngineNetworkMetadataError.addressEqualsGateway }
+        }
+        var ipv4: IPv4Assignment?
+        if let value = info.addr {
+            guard let mask = info.netmask else { throw EngineNetworkMetadataError.invalidIPv4Assignment }
+            ipv4 = try IPv4Assignment(address: address(value), netmask: address(mask))
+        }
+        var ipv6: IPv6Assignment?
+        if let value = info.netmask6 {
+            let parts = try text(value, limit: 96).split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2, let bits = UInt8(parts[1]), (1...128).contains(bits) else {
+                throw EngineNetworkMetadataError.invalidIPv6Assignment
+            }
+            let pushed = try String(parts[0]).withCString { try address($0) }
+            let host = try info.addr6.map { try address($0) } ?? pushed
+            guard host.family == .ipv6, pushed.family == .ipv6 else { throw EngineNetworkMetadataError.invalidIPv6Assignment }
+            ipv6 = try IPv6Assignment(address: host, prefixLength: bits)
+        } else if let value = info.addr6 {
+            ipv6 = try IPv6Assignment(address: address(value), prefixLength: 128)
+        }
+        guard let mtu = UInt16(exactly: info.mtu) else { throw EngineNetworkMetadataError.invalidMTU }
+        let dns = try [info.dns.0, info.dns.1, info.dns.2].compactMap { pointer in
+            try pointer.map { try address($0) }
+        }
+        var overflow = false
+        // ip_info stores only three DNS slots; the option list retains the
+        // excess pushed headers, so inspect it to preserve overflow evidence.
+        var option = options
+        var dnsCount = 0
+        var scannedOptions = 0
+        while let current = option {
+            guard scannedOptions < 1_024 else { overflow = true; break }
+            scannedOptions += 1
+            if let name = current.pointee.option,
+               strcmp(name, "X-CSTP-DNS") == 0 || strcmp(name, "X-CSTP-DNS-IP6") == 0 {
+                dnsCount += 1
+            }
+            option = current.pointee.next.map { UnsafePointer($0) }
+        }
+        overflow = overflow || dnsCount > EngineNetworkMetadata.maximumDNSServers
+        let domains = try domainList(info.split_dns, overflow: &overflow)
+        let include = try prefixes(info.split_includes, overflow: &overflow)
+        let exclude = try prefixes(info.split_excludes, overflow: &overflow)
+        let defaultDomain: DNSDomain?
+        if let pushed = info.domain, engineProtocol == .globalProtect {
+            // OpenConnect 9.21 gpst.c:509-518 joins search suffixes with spaces.
+            // A4 keeps the first, validates every extra, and reports the loss;
+            // search suffixes are not split DNS. Bound the source text before
+            // creating Swift values. gpst.c:489-502 silently discards DNS
+            // servers beyond three, which its public API cannot expose.
+            let suffixes = try text(pushed, limit: 32_768).split(separator: " ")
+            guard !suffixes.isEmpty else { throw EngineNetworkMetadataError.invalidDNSServer }
+            var first: DNSDomain?
+            for suffix in suffixes {
+                guard let validated = DNSDomain(rawValue: String(suffix)) else {
+                    throw EngineNetworkMetadataError.invalidDNSServer
+                }
+                if first == nil { first = validated }
+            }
+            defaultDomain = first
+            overflow = overflow || suffixes.count > 1
+        } else { defaultDomain = try info.domain.map { try domain($0) } }
+        return try EngineNetworkMetadata(
+            ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dns,
+            defaultDomain: defaultDomain, splitDNSDomains: domains,
+            ipv4SplitInclude: include.filter { $0.address.family == .ipv4 },
+            ipv4SplitExclude: exclude.filter { $0.address.family == .ipv4 },
+            ipv6SplitInclude: include.filter { $0.address.family == .ipv6 },
+            ipv6SplitExclude: exclude.filter { $0.address.family == .ipv6 },
+            gatewayAddress: gateway, overflow: overflow
+        )
+    }
+
+    private static func text(_ pointer: UnsafePointer<CChar>, limit: Int) throws -> String {
+        guard strnlen(pointer, limit + 1) <= limit, let value = String(validatingCString: pointer) else {
+            throw EngineNetworkMetadataError.familyMismatch
+        }
+        return value
+    }
+
+    private static func address(_ pointer: UnsafePointer<CChar>) throws -> IPAddressLiteral {
+        let raw = try text(pointer, limit: 47)
+        for family in [AF_INET, AF_INET6] {
+            var bytes = [UInt8](repeating: 0, count: 16)
+            let parsed = raw.withCString { source in bytes.withUnsafeMutableBytes { inet_pton(family, source, $0.baseAddress) } }
+            if parsed != 1 { continue }
+            var output = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            let result = bytes.withUnsafeBytes { inet_ntop(family, $0.baseAddress, &output, socklen_t(output.count)) }
+            let formatted = String(decoding: output.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            if result != nil, let value = IPAddressLiteral(rawValue: formatted) { return value }
+        }
+        throw EngineNetworkMetadataError.familyMismatch
+    }
+
+    private static func domain(_ pointer: UnsafePointer<CChar>) throws -> DNSDomain {
+        guard let value = DNSDomain(rawValue: try text(pointer, limit: DNSDomain.maximumBytes)) else {
+            throw EngineNetworkMetadataError.invalidDNSServer
+        }
+        return value
+    }
+
+    private static func prefix(_ pointer: UnsafePointer<CChar>) throws -> IPPrefix {
+        let raw = try text(pointer, limit: 96)
+        if let value = IPPrefix(rawValue: raw) { return value }
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { throw EngineNetworkMetadataError.familyMismatch }
+        let normalized = try String(parts[0]).withCString { try address($0) }
+        let bits: Int
+        if let number = Int(parts[1]) { bits = number }
+        else {
+            let mask = try String(parts[1]).withCString { try address($0) }
+            guard mask.family == .ipv4 else { throw EngineNetworkMetadataError.familyMismatch }
+            let word = mask.bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            let inverted = ~word
+            guard inverted & (inverted &+ 1) == 0 else { throw EngineNetworkMetadataError.familyMismatch }
+            bits = word.nonzeroBitCount
+        }
+        guard let value = IPPrefix(rawValue: "\(normalized.rawValue)/\(bits)") else { throw EngineNetworkMetadataError.familyMismatch }
+        return value
+    }
+
+    private static func domainList(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout Bool) throws -> [DNSDomain] {
+        var values: [DNSDomain] = []
+        var current = first
+        while let entry = current {
+            guard values.count < EngineNetworkMetadata.maximumSplitDNSDomains else { overflow = true; break }
+            guard let route = entry.pointee.route else { throw EngineNetworkMetadataError.invalidDNSServer }
+            values.append(try domain(route))
+            current = entry.pointee.next
+        }
+        return values
+    }
+
+    private static func prefixes(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout Bool) throws -> [IPPrefix] {
+        var values: [IPPrefix] = []
+        var counts = [0, 0]
+        var current = first
+        var scanned = 0
+        while let entry = current {
+            // At most two bounded family lists plus the first overflow entry.
+            guard scanned < 2 * EngineNetworkMetadata.maximumPrefixesPerList + 1 else { overflow = true; break }
+            scanned += 1
+            guard let route = entry.pointee.route else { throw EngineNetworkMetadataError.familyMismatch }
+            let value = try prefix(route)
+            let family = value.address.family == .ipv4 ? 0 : 1
+            if counts[family] < EngineNetworkMetadata.maximumPrefixesPerList {
+                values.append(value); counts[family] += 1
+            } else { overflow = true }
+            current = entry.pointee.next
+        }
+        return values
+    }
+}

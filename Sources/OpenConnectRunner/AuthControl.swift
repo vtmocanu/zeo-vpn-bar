@@ -4,13 +4,13 @@ import EngineRunnerProtocol
 import Foundation
 import VPNCore
 
-/// The watcher owns incoming frames after authStart. It never calls the
-/// library: cancellation is a byte on its command pipe. Pipe replacement and
+/// The watcher owns incoming frames after the initial command. Cancellation
+/// writes the command pipe and shuts down an owned TCP duplicate. Replacement and
 /// detachment share the watcher lock; each candidate detaches before freeing
-/// vpninfo. The watcher joins before the whole auth attempt returns.
+/// vpninfo. The watcher joins before the auth or tunnel session returns.
 final class AuthControl: @unchecked Sendable {
     let descriptor: Int32
-    let secrets: RunnerSecretHandoff
+    let secrets: RunnerSecretHandoff?
     private let trace: @Sendable (String) -> Void
     private let condition = NSCondition()
     private let watcher = DispatchGroup()
@@ -22,7 +22,7 @@ final class AuthControl: @unchecked Sendable {
     private var commandPipe: Int32 = -1
     private var interruptSocket: Int32 = -1
 
-    init(descriptor: Int32, secrets: RunnerSecretHandoff, trace: @escaping @Sendable (String) -> Void = { _ in }) throws {
+    init(descriptor: Int32, secrets: RunnerSecretHandoff? = nil, trace: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.descriptor = descriptor
         self.secrets = secrets
         self.trace = trace
@@ -51,7 +51,18 @@ final class AuthControl: @unchecked Sendable {
             var budget = initialBudget
             do {
                 while true {
-                    let frame = try RunnerFrameIO.readFrame(from: self.descriptor, stream: .appToAuth, budget: &budget)
+                    let stream: RunnerStream = self.secrets == nil ? .helperToTunnel : .appToAuth
+                    let frame = try RunnerFrameIO.readFrame(from: self.descriptor, stream: stream, budget: &budget)
+                    if self.secrets == nil {
+                        var decoded: TunnelRunnerCommand?
+                        try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeTunnelCommand($0) }
+                        guard let command = decoded.take() else { throw RunnerProtocolError.invalidBody }
+                        switch consume command {
+                        case .stop: self.endInput(protocolViolation: false)
+                        case .tunnelStart: self.endInput(protocolViolation: true)
+                        }
+                        return
+                    }
                     var decoded: AuthRunnerRequest?
                     try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthRequest($0) }
                     guard let request = decoded.take() else { throw RunnerProtocolError.invalidBody }
@@ -70,7 +81,7 @@ final class AuthControl: @unchecked Sendable {
                             self.endInput(protocolViolation: true)
                             return
                         }
-                        self.secrets.put(response)
+                        self.secrets?.put(response)
                         self.trace("watcher.responseReady")
                         self.responseReady = true
                         self.condition.broadcast()
@@ -115,6 +126,14 @@ final class AuthControl: @unchecked Sendable {
         try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .authToApp)
     }
 
+    func send(_ event: TunnelRunnerEvent) throws {
+        let body = try RunnerFrameCodec.encode(event)
+        try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .tunnelToHelper)
+    }
+
+    func abortProtocol() { endInput(protocolViolation: true) }
+    func interrupt() { endInput(protocolViolation: false) }
+
     func prompt(_ form: GatewayAuthForm) throws -> ChallengeResponse? {
         condition.lock()
         if cancelled { condition.unlock(); return nil }
@@ -130,9 +149,9 @@ final class AuthControl: @unchecked Sendable {
         while !cancelled && !responseReady { condition.wait() }
         expectedPrompt = nil
         responseReady = false
-        if cancelled { trace("prompt.cancelled"); _ = secrets.takeResponse(); return nil }
+        if cancelled { trace("prompt.cancelled"); _ = secrets?.takeResponse(); return nil }
         trace("prompt.responseTaken")
-        return secrets.takeResponse()
+        return secrets?.takeResponse()
     }
 
     func attachCommandPipe(_ descriptor: Int32) {
@@ -203,6 +222,6 @@ final class AuthControl: @unchecked Sendable {
         condition.lock()
         if interruptSocket >= 0 { close(interruptSocket); interruptSocket = -1 }
         condition.unlock()
-        _ = secrets.takeResponse()
+        _ = secrets?.takeResponse()
     }
 }

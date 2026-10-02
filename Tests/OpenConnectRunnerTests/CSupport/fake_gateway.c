@@ -124,6 +124,8 @@ fake_gateway *fake_gateway_new(int *error)
     CHECK(gnutls_certificate_set_x509_trust(g->credentials, &g->ca, 1));
     g->listener = socket(AF_INET, SOCK_STREAM, 0);
     if (g->listener < 0) { r = -errno; goto failed; }
+    int reuse = 1;
+    if (setsockopt(g->listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) { r = -errno; goto failed; }
     struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET };
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (!inet_ntop(AF_INET, &address.sin_addr, g->host, sizeof(g->host))) { r = -errno; goto failed; }
@@ -355,4 +357,64 @@ int fake_gateway_accept_without_tls(fake_gateway *g)
     if (result <= 0) return -ETIMEDOUT;
     g->client = accept(g->listener, NULL, NULL);
     return g->client < 0 ? -errno : 0;
+}
+
+int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
+{
+    char first[128];
+    int size = snprintf(first, sizeof(first), "HTTP/1.1 %d Fixture\r\n", status);
+    if (size < 0 || (size_t)size >= sizeof(first)) return -EINVAL;
+    int result = send_bytes(g, first, (size_t)size);
+    if (!result) result = send_bytes(g, headers, strlen(headers));
+    if (!result) result = send_bytes(g, "\r\n", 2);
+    return result;
+}
+
+int fake_gateway_gp_tunnel_response(fake_gateway *g)
+{
+    return send_bytes(g, "START_TUNNEL", 12);
+}
+
+int fake_gateway_stop_listening(fake_gateway *g)
+{
+    struct sockaddr_in address;
+    socklen_t length = sizeof(address);
+    if (getsockname(g->listener, (void *)&address, &length)) return -errno;
+    close(g->listener);
+    g->listener = socket(AF_INET, SOCK_STREAM, 0);
+    if (g->listener < 0) return -errno;
+    int reuse = 1;
+    if (setsockopt(g->listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) return -errno;
+    /* Reserve the same port without listen(). A racing bind must fail this
+     * fixture explicitly rather than silently testing somebody else's port. */
+    return bind(g->listener, (void *)&address, sizeof(address)) ? -errno : 0;
+}
+
+int fake_gateway_cstp_packet(fake_gateway *g, const unsigned char *packet, unsigned int bytes)
+{
+    if (bytes > 65535) return -EMSGSIZE;
+    unsigned char header[] = {'S', 'T', 'F', 1, bytes >> 8, bytes & 255, 0, 0};
+    unsigned char *frame = malloc(sizeof(header) + bytes);
+    if (!frame) return -ENOMEM;
+    memcpy(frame, header, sizeof(header));
+    memcpy(frame + sizeof(header), packet, bytes);
+    // CSTP's receiver expects header and payload in one TLS record.
+    int result = send_bytes(g, (const char *)frame, sizeof(header) + bytes);
+    free(frame);
+    return result;
+}
+
+int fake_gateway_rotate_server_key(fake_gateway *g)
+{
+    close_client(g);
+    gnutls_certificate_free_credentials(g->credentials); g->credentials = NULL;
+    gnutls_x509_crt_deinit(g->cert); g->cert = NULL;
+    gnutls_x509_privkey_deinit(g->key); g->key = NULL;
+    int result = gnutls_x509_privkey_init(&g->key);
+    if (result < 0) return result;
+    if ((result = gnutls_x509_privkey_generate(g->key, GNUTLS_PK_RSA, 2048, 0)) < 0) return result;
+    if ((result = make_certificate(&g->cert, g->key, "CN=localhost", g->ca, g->ca_key, 0)) < 0) return result;
+    if ((result = gnutls_certificate_allocate_credentials(&g->credentials)) < 0) return result;
+    gnutls_x509_crt_t chain[] = {g->cert, g->ca};
+    return gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->key);
 }

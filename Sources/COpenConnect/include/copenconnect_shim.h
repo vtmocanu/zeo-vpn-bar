@@ -14,7 +14,8 @@ enum copenconnect_message_class {
     COPENCONNECT_SAML_REQUIRED = 3,
     COPENCONNECT_RECONNECTING = 4,
     COPENCONNECT_IP_CHANGED = 5,
-    COPENCONNECT_SESSION_REJECTED = 6
+    COPENCONNECT_SESSION_REJECTED = 6,
+    COPENCONNECT_CONNECT_RESPONSE = 7
 };
 typedef void (*copenconnect_progress_class_vfn)(void *, int);
 /* Classification is over exact, untranslated formats from the pinned stack.
