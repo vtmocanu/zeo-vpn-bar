@@ -1,6 +1,7 @@
 import Foundation
 import EngineRunnerProtocol
 import VPNCore
+import COpenConnect
 
 /// Fixed mode arguments select the runner. Unsupported modes fail closed.
 public enum OpenConnectRunnerMain {
@@ -14,6 +15,7 @@ public enum OpenConnectRunnerMain {
     /// Runs on the process main thread, or a dedicated thread in tests.
     /// A bad frame exits without a terminal event, taking the app's crash path.
     static func runAuth(on descriptor: Int32) -> Int32 {
+        guard copenconnect_initialize() == 0 else { return 70 }
         do {
             var budget = RunnerStreamBudget()
             let frame = try RunnerFrameIO.readFrame(from: descriptor, stream: .appToAuth, budget: &budget)

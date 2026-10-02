@@ -102,8 +102,9 @@ private final class RunnerFixture: @unchecked Sendable {
         }
     }
 
-    func start() {
+    func start(barrier: DispatchSemaphore? = nil) {
         Thread {
+            barrier?.wait()
             let result = OpenConnectRunnerMain.runAuth(on: self.runner)
             self.lock.lock()
             self.status = result
@@ -175,6 +176,36 @@ private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
     try gateway.finish()
 }
 
+@Test func twoRealGatewayAuthSessionsInitializeUnderContention() throws {
+    let firstGateway = try GatewayFixture()
+    let secondGateway = try GatewayFixture()
+    let firstRunner = try RunnerFixture()
+    let secondRunner = try RunnerFixture()
+    let barrier = DispatchSemaphore(value: 0)
+    firstGateway.start()
+    secondGateway.start()
+    firstRunner.start(barrier: barrier)
+    secondRunner.start(barrier: barrier)
+    try sendStart(to: firstRunner, gateway: firstGateway)
+    try sendStart(to: secondRunner, gateway: secondGateway)
+    barrier.signal()
+    barrier.signal()
+
+    for (runner, gateway) in [(firstRunner, firstGateway), (secondRunner, secondGateway)] {
+        let event = try readEvent(from: runner)
+        switch consume event {
+        case .succeeded(let success):
+            #expect(success.matchedPin == gateway.pin)
+            success.withCookieBytes { #expect(Array($0) == Array("fixture-cookie".utf8)) }
+        case .failed(let code): Issue.record("concurrent authentication failed with \(code)")
+        case .form: Issue.record("concurrent autofill produced a prompt")
+        case .diagnostic: Issue.record("unexpected diagnostic")
+        }
+        try runner.finish()
+        try gateway.finish()
+    }
+}
+
 @Test func anyConnectSameStagePasswordReaskIsRejected() throws {
     let gateway = try GatewayFixture()
     let runner = try RunnerFixture()
@@ -211,7 +242,7 @@ private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
     try gateway.finish()
 }
 
-@Test func cancelAsFirstFrameDoesNotEnterTheLibrary() throws {
+@Test func cancelAsFirstFrameReturnsCancelled() throws {
     let runner = try RunnerFixture()
     runner.start()
     let request = AuthRunnerRequest.cancel
