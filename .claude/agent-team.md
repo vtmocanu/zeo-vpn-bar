@@ -342,6 +342,31 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - pre-commit: none (gap) in the tracked repository
 - long-running: `task gate` (~16 min measured), `task test:private-content-scanner` (about 2-4 min, load-dependent)
 
+## Codex worker sandbox
+
+A Codex peer that implements a milestone needs these settings; Codex's defaults block loopback sockets, the worktree and the home build caches. Launch from a shell, never fork inside a running Codex window (an in-window fork keeps the parent thread's working directory and ignores `-C`). `codex fork <thread-uuid>` keeps a thread's history; `codex resume` fails while the shared app-server daemon still holds the thread, even after its window exits.
+
+```sh
+WT="$HOME/stuff/gitrepos/gh/vtmocanu/<worktree>"   # e.g. zeo-vpn-bar-p3-m3
+cd "$WT"
+codex [fork <thread-uuid>] \
+  -C "$WT" \
+  -s workspace-write \
+  -c 'sandbox_workspace_write.network_access=true' \
+  -c "sandbox_workspace_write.writable_roots=[
+      \"$WT\",
+      \"$HOME/stuff/gitrepos/gh/vtmocanu/zeo-vpn-bar/.git\",
+      \"$HOME/Library/Caches/zeo-vpn-bar\",
+      \"$(getconf DARWIN_USER_CACHE_DIR)\",
+      \"$HOME/Library/Developer/Xcode/DerivedData\",
+      \"$HOME/Library/Caches/org.swift.swiftpm\",
+      \"$HOME/Library/org.swift.swiftpm\"]"
+```
+
+- Writable roots: the worktree (listed explicitly, so it holds even if the working directory differs), the main checkout's `.git` (a worktree's git data lives there), the OpenConnect stack cache, the clang/Swift module cache, DerivedData and the SwiftPM caches. `network_access` allows loopback bind and UDP `connect()`.
+- SwiftPM and Xcode start their own `sandbox-exec`, which cannot nest inside Codex's sandbox, so `task build`/`task test` fail there. The worker's inner loop uses `swift build|test --disable-sandbox` and `xcodebuild … -IDEPackageSupportDisableManifestSandbox=YES -IDEPackageSupportDisablePluginExecutionSandbox=YES`. The lead runs the `task` targets outside any sandbox at each check-in and before merge.
+- Before any code, the worker probes: loopback bind, writes to each root, `git update-ref`, `task deps:openconnect`, a filtered `swift test --disable-sandbox`.
+
 ## Project signals
 
 - Release flow: none (gap); an initial tag exists, but no release workflow or release guide

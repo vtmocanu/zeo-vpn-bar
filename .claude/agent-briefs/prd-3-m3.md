@@ -4,7 +4,7 @@
 - **Branch / worktree:** `feature/prd-3-m3-runner` in `../zeo-vpn-bar-p3-m3`. The worker writes only here. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract every unit codes against. `.claude/agent-briefs/prd-3-phase1.md` records what M2, M4, M5 and M6 shipped. This brief is M3's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
 - **Roles:** worker = Codex peer `vpn-buddy` (design plan, code, tests). Steerer and reviewer = the lead Claude session (verdicts, merge, PRD updates). The user approves the plan gate and every merge.
-- **Status:** G1 plan received at `e585e15`; amendments A1 recorded. Next: user decision on the worker sandbox (A1 S), then the G1 verdict.
+- **Status:** G1 plan received; A1 recorded; sandbox resolved. Next: G1 verdict (lead APPROVE pending user approval).
 
 ## What M3 must deliver
 
@@ -86,4 +86,4 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - **Route-probe fixture (lead ruling):** fault injection at the `connect` boundary (returning `EADDRNOTAVAIL`) satisfies the CI validation item, together with a real-call test that a host UDP `connect()` succeeds and sends nothing. A natural kernel `EADDRNOTAVAIL` case moves to M9's privileged local lane.
 - **E2, E3:** authorized as listed under "Edits outside owned files".
 - **Library residual (accepted):** libopenconnect's internal copies of submitted answers, passwords and the cookie (growable HTTP/XML buffers, option and key-password copies) cannot be wiped through the public API. The no-growable-buffer rule covers runner-owned code only; the residual is recorded in the PRD at M3 close.
-- **S (open, user):** the worker's sandbox cannot write this worktree, bind loopback sockets or write the home build caches (measured by the worker). Slice 1's fake gateway needs all three. Needs a user decision before G1 can pass.
+- **S (resolved 2026-10-02):** the worker relaunched under the settings now recorded in `.claude/agent-team.md` "Codex worker sandbox"; its re-probe passed every check at `b63c56a` (measured by the worker). Task targets stay lead-run outside the sandbox.
