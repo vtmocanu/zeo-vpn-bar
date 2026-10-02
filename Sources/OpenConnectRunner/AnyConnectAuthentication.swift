@@ -52,7 +52,8 @@ enum AnyConnectAuthentication {
 
         let opaque = Unmanaged.passUnretained(context).toOpaque()
         var callbacks: UnsafeMutableRawPointer?
-        guard let vpn = copenconnect_new("ZeoVPNBar", validateCertificate, processForm, progressClass, opaque, &callbacks) else {
+        var pipe: Int32 = -1
+        guard let vpn = copenconnect_new("ZeoVPNBar", validateCertificate, processForm, progressClass, opaque, &callbacks, &pipe) else {
             return .failed(.engineExited)
         }
         context.vpn = vpn
@@ -61,8 +62,7 @@ enum AnyConnectAuthentication {
             // The aggregate cookie has a public wipe API. The library's other
             // internal secret copies are the residual accepted in brief A1.
             openconnect_clear_cookie(vpn)
-            openconnect_vpninfo_free(vpn)
-            copenconnect_free_callbacks(callbacks)
+            copenconnect_free(vpn, callbacks)
             context.vpn = nil
         }
         openconnect_set_system_trust(vpn, 0)
@@ -74,7 +74,6 @@ enum AnyConnectAuthentication {
         let authority = endpoint.host.contains(":") ? "[\(endpoint.host)]" : endpoint.host
         let path = secrets.request.gpEntry?.rawValue ?? ""
         let initialURL = "https://\(authority):\(endpoint.port)/\(path)"
-        let pipe = openconnect_setup_cmd_pipe(vpn)
         guard initialURL.withCString({ openconnect_parse_url(vpn, $0) }) == 0, pipe >= 0
         else { return .failed(.engineExited) }
         if let certificate = secrets.request.clientCertificatePath {

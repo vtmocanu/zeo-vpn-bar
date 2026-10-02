@@ -38,6 +38,7 @@ int copenconnect_cancel(int command_pipe)
 struct runner_callbacks {
     void *context;
     copenconnect_progress_class_vfn progress;
+    int command_pipe;
 };
 
 void *copenconnect_callback_context(void *callbacks)
@@ -45,7 +46,14 @@ void *copenconnect_callback_context(void *callbacks)
     return callbacks ? ((struct runner_callbacks *)callbacks)->context : NULL;
 }
 
-void copenconnect_free_callbacks(void *callbacks) { free(callbacks); }
+void copenconnect_free(struct openconnect_info *vpn, void *opaque)
+{
+    struct runner_callbacks *callbacks = opaque;
+    /* Only fully initialized instances may enter the library destructor. */
+    if (!vpn || !callbacks || callbacks->command_pipe < 0) return;
+    openconnect_vpninfo_free(vpn);
+    free(callbacks);
+}
 
 int copenconnect_classify_format(const char *format)
 {
@@ -93,17 +101,29 @@ void copenconnect_progress(void *opaque, int level, const char *format, ...)
 struct openconnect_info *copenconnect_new(
     const char *useragent, openconnect_validate_peer_cert_vfn validate,
     openconnect_process_auth_form_vfn form, copenconnect_progress_class_vfn progress,
-    void *context, void **output)
+    void *context, void **output, int *command_pipe)
 {
     *output = NULL;
+    *command_pipe = -1;
     if (copenconnect_initialize() != 0) return NULL;
     struct runner_callbacks *callbacks = calloc(1, sizeof(*callbacks));
     if (!callbacks) return NULL;
     callbacks->context = context;
     callbacks->progress = progress;
+    callbacks->command_pipe = -1;
     struct openconnect_info *vpn = openconnect_vpninfo_new(useragent, validate, NULL, form,
                                                         copenconnect_progress, callbacks);
     if (!vpn) { free(callbacks); return NULL; }
+    int pipe = openconnect_setup_cmd_pipe(vpn);
+    if (pipe < 0) {
+        /* OpenConnect 9.21 library.c:53,193-198 leaves cmd_fd_write at zero;
+         * library.c:778-780 then closes fd 0 on free. Do not invoke that
+         * destructor after failed setup. Deliberately leak this incomplete
+         * instance/callbacks; the single-attempt runner terminates on NULL. */
+        return NULL;
+    }
+    callbacks->command_pipe = pipe;
+    *command_pipe = pipe;
     *output = callbacks;
     return vpn;
 }

@@ -230,7 +230,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func realCSTPUsesExternalDescriptorAndReportsTypedMetadata() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start()
     runner.start()
     try startTunnel(runner, gateway)
@@ -251,18 +253,26 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func rejectedCookieHasTheSessionRejectedCode() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(status: 401, headers: "")
     runner.start()
     try startTunnel(runner, gateway)
-    #expect(try tunnelEvent(runner) == .exited(.sessionRejected))
+    let terminal = try tunnelEvent(runner)
+    #expect(terminal == .exited(.sessionRejected))
+    if terminal != .exited(.sessionRejected) {
+        Issue.record("rejected-cookie port=\(gateway.port), stage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+    }
     try runner.finish()
     try gateway.finish()
 }
 
 @Test func invalidPushedMetadataEndsBeforeAnUpFrame() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(headers: defaultHeaders.replacingOccurrences(of: "255.255.255.0", with: "255.0.255.0"))
     runner.start()
     try startTunnel(runner, gateway)
@@ -274,7 +284,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func incomingCSTPPacketHasMacOSAddressFamilyFraming() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(); runner.start()
     try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -296,7 +308,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func socketClosureStopsAnEstablishedTunnel() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(); runner.start()
     try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -308,7 +322,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func fourthDNSServerSetsOverflowWithoutCrossingTheListCap() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let headers = defaultHeaders + "X-CSTP-DNS: 192.0.2.54\r\nX-CSTP-DNS: 192.0.2.55\r\nX-CSTP-DNS: 192.0.2.56\r\n"
     gateway.start(headers: headers); runner.start()
     try startTunnel(runner, gateway)
@@ -358,7 +374,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func sameAddressReconnectReportsUpdatedMetadata() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "1400", with: "1450"))
     runner.start(); try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -375,7 +393,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func changedAddressReconnectKeepsTheSpecificExitReason() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "192.0.2.10", with: "192.0.2.11"))
     runner.start(); try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -392,7 +412,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func reconnectRechecksThePinBeforeAnyCookieRequest() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startReconnect(rotateKey: true)
     runner.start(); try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -406,7 +428,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test(arguments: [false, true]) func tunnelClientIdentityIsReadThroughTheOpenDescriptor(wrongPassphrase: Bool) throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -441,7 +465,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func invalidIdentityDescriptorFailsBeforeContactingTheGateway() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try #require(fake_gateway_monitor_start(gateway.pointer) == 0)
     runner.start(identityDescriptor: -1)
     try startTunnel(runner, gateway, certificatePassphrase: "fixture-passphrase")
@@ -453,7 +479,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func invalidTunnelDescriptorFailsBeforeContactingTheGateway() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try #require(fake_gateway_monitor_start(gateway.pointer) == 0)
     runner.start(tunnelDescriptor: -1)
     try startTunnel(runner, gateway)
@@ -465,7 +493,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func secondTunnelStartUsesTheProtocolCrashPath() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(); runner.start()
     try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -478,7 +508,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func realCSTPMapsIPv6AndBoundsEveryPushedList() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     var headers = defaultHeaders + "X-CSTP-Address-IP6: 2001:db8::10/64\r\n"
     for _ in 0..<65 {
         headers += "X-CSTP-Split-Include: 198.51.100.0/24\r\nX-CSTP-Split-Include: 2001:db8:1::/64\r\n"
@@ -527,6 +559,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func reconnectSenderAllowsSixteenCyclesAndCrashesBeforeSeventeen() throws {
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let control = try AuthControl(descriptor: runner.runner)
     let command = try TunnelStartCommand(
         engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
@@ -549,6 +582,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func reconnectSenderExpiresCyclesAtTheSixHundredSecondBoundary() throws {
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let control = try AuthControl(descriptor: runner.runner)
     let command = try TunnelStartCommand(
         engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
@@ -570,7 +604,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func stopInterruptsANeverAnsweringReconnectHandshake() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startReconnect(holdHandshake: true)
     runner.start(); try startTunnel(runner, gateway)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -589,7 +625,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func realGlobalProtectTunnelUsesTheSameExternalDescriptorAndMetadataContract() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startGlobalProtect(); runner.start()
     try startTunnel(runner, gateway, engineProtocol: .globalProtect)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -604,7 +642,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func globalProtectKeepsFirstSearchSuffixAndMarksTheOthersAsOverflow() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startGlobalProtect(suffixes: ["example.com", "vpn.example.com", "extra.example.com"])
     runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -619,7 +659,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func globalProtectRejectsAMalformedExtraSearchSuffix() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startGlobalProtect(suffixes: ["example.com", "invalid_domain.example.com"])
     runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
     #expect(try tunnelEvent(runner) == .tlsConnected)
@@ -629,7 +671,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test func globalProtectRejectedConfigCookieIsSessionRejected() throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startGlobalProtect(rejectedCookie: true)
     runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
     #expect(try tunnelEvent(runner) == .exited(.sessionRejected))
@@ -638,7 +682,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test(arguments: [false, true]) func tunnelConnectionFailureRunsTheRouteProbe(unusable: Bool) throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try #require(fake_gateway_stop_listening(gateway.pointer) == 0)
     runner.start(unusableRoute: unusable)
     try startTunnel(runner, gateway)
@@ -649,7 +695,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 
 @Test(arguments: [false, true]) func exhaustedReconnectRunsTheRouteProbe(unusable: Bool) throws {
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startReconnect(refuseReconnect: true)
     runner.start(unusableRoute: unusable, reconnectTimeout: 1)
     try startTunnel(runner, gateway)
@@ -665,7 +713,9 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 @Test func realTunnelPublicFieldsExcludeItsHeldSecretsThroughReconnectAndExit() throws {
     let markers = ["COOKIE_SENTINEL", "PASSPHRASE_SENTINEL", "PASSWORD_SENTINEL", "ANSWER_SENTINEL", "HIDDEN_SENTINEL", "USERNAME_SENTINEL", "CERTIFICATE_DATA_SENTINEL"]
     let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-sentinels-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }

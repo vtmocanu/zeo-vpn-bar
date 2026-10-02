@@ -56,8 +56,10 @@ private final class DiagnosticProbe {
             secrets = RunnerSecretHandoff(request)
         }
         control = try AuthControl(descriptor: runner, secrets: secrets, diagnosticClock: { clock.read() })
-        vpn = copenconnect_new("Fixture", nil, nil, Self.progress, Unmanaged.passUnretained(self).toOpaque(), &callbacks)
+        var pipe: Int32 = -1
+        vpn = copenconnect_new("Fixture", nil, nil, Self.progress, Unmanaged.passUnretained(self).toOpaque(), &callbacks, &pipe)
         try #require(vpn != nil)
+        try #require(pipe >= 0)
     }
 
     private static let progress: copenconnect_progress_class_vfn = { opaque, code in
@@ -101,9 +103,83 @@ private final class DiagnosticProbe {
     }
 
     deinit {
-        if let vpn { openconnect_vpninfo_free(vpn) }
-        copenconnect_free_callbacks(callbacks)
+        if let vpn { copenconnect_free(vpn, callbacks) }
         close(peer); close(runner)
+    }
+}
+
+private let diagnosticExitTestsHaveTSan = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil
+
+@Test(.disabled(if: diagnosticExitTestsHaveTSan, "exit-test children abort under ThreadSanitizer"))
+func thePinnedLibraryRequiresCommandPipeSetupBeforeFree() async {
+    await #expect(processExitsWith: .success) {
+        let input = open("/dev/null", O_RDONLY)
+        guard input >= 0, dup2(input, STDIN_FILENO) == STDIN_FILENO else { exit(1) }
+        if input != STDIN_FILENO { close(input) }
+        var callbacks: UnsafeMutableRawPointer?
+        guard copenconnect_initialize() == 0,
+              let incomplete = openconnect_vpninfo_new("Fixture", nil, nil, nil, nil, nil) else { exit(2) }
+        openconnect_vpninfo_free(incomplete)
+        guard fcntl(STDIN_FILENO, F_GETFD) == -1, errno == EBADF else { exit(3) }
+        let reopened = open("/dev/null", O_RDONLY)
+        guard reopened == STDIN_FILENO else { exit(4) }
+        var command: Int32 = -1
+        guard let complete = copenconnect_new("Fixture", nil, nil, nil, nil, &callbacks, &command), command >= 0 else { exit(5) }
+        copenconnect_free(complete, callbacks)
+        guard fcntl(STDIN_FILENO, F_GETFD) >= 0 else { exit(6) }
+        exit(0)
+    }
+}
+
+@Test(.disabled(if: diagnosticExitTestsHaveTSan, "exit-test children abort under ThreadSanitizer"))
+func repeatedShimLifecyclesPreserveTheOwnedDescriptorZeroPipe() async {
+    await #expect(processExitsWith: .success) {
+        var owned: [Int32] = [-1, -1]
+        guard pipe(&owned) == 0, dup2(owned[0], STDIN_FILENO) == STDIN_FILENO else { exit(1) }
+        if owned[0] != STDIN_FILENO { close(owned[0]) }
+        for _ in 0..<256 {
+            var callbacks: UnsafeMutableRawPointer?
+            var command: Int32 = -1
+            guard let vpn = copenconnect_new("Fixture", nil, nil, nil, nil, &callbacks, &command), command >= 0 else { exit(2) }
+            copenconnect_free(vpn, callbacks)
+            guard fcntl(STDIN_FILENO, F_GETFD) >= 0 else { exit(3) }
+            var byte: UInt8 = 1
+            guard withUnsafePointer(to: &byte, { write(owned[1], $0, 1) }) == 1,
+                  withUnsafeMutablePointer(to: &byte, { read(STDIN_FILENO, $0, 1) }) == 1 else { exit(4) }
+        }
+        exit(0)
+    }
+}
+
+@Test func runnerSwiftUsesOnlyTheShimLibraryLifecycle() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let source = root.appendingPathComponent("Sources/OpenConnectRunner")
+    let files = try #require(FileManager.default.enumerator(at: source, includingPropertiesForKeys: nil)?.allObjects as? [URL])
+    for file in files where file.pathExtension == "swift" {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        #expect(!text.contains("openconnect_vpninfo_free("))
+        #expect(!text.contains("openconnect_setup_cmd_pipe("))
+    }
+}
+
+@Test(.disabled(if: diagnosticExitTestsHaveTSan, "exit-test children abort under ThreadSanitizer"))
+func failedCommandPipeCreationDoesNotCloseDescriptorZero() async {
+    await #expect(processExitsWith: .success) {
+        let input = open("/dev/null", O_RDONLY)
+        guard input >= 0, dup2(input, STDIN_FILENO) == STDIN_FILENO else { exit(1) }
+        if input != STDIN_FILENO { close(input) }
+        var callbacks: UnsafeMutableRawPointer?
+        var command: Int32 = -1
+        guard let warm = copenconnect_new("Fixture", nil, nil, nil, nil, &callbacks, &command) else { exit(2) }
+        copenconnect_free(warm, callbacks)
+        var limit = rlimit(rlim_cur: 64, rlim_max: 64)
+        guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { exit(3) }
+        while open("/dev/null", O_RDONLY) >= 0 {}
+        guard errno == EMFILE else { exit(4) }
+        guard copenconnect_new("Fixture", nil, nil, nil, nil, &callbacks, &command) == nil,
+              command == -1, callbacks == nil,
+              fcntl(STDIN_FILENO, F_GETFD) >= 0 else { exit(5) }
+        exit(0)
     }
 }
 

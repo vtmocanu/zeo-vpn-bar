@@ -320,7 +320,9 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
 
 @Test func anyConnectPasswordUsesRealTLSAndReturnsEncodedCookie() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start()
     runner.start()
     try sendStart(to: runner, gateway: gateway)
@@ -341,9 +343,13 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
 
 @Test func twoRealGatewayAuthSessionsInitializeUnderContention() throws {
     let firstGateway = try GatewayFixture()
+    defer { withExtendedLifetime(firstGateway) {} }
     let secondGateway = try GatewayFixture()
+    defer { withExtendedLifetime(secondGateway) {} }
     let firstRunner = try RunnerFixture()
+    defer { withExtendedLifetime(firstRunner) {} }
     let secondRunner = try RunnerFixture()
+    defer { withExtendedLifetime(secondRunner) {} }
     let barrier = DispatchSemaphore(value: 0)
     firstGateway.start()
     secondGateway.start()
@@ -371,7 +377,9 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
 
 @Test func anyConnectSameStagePasswordReaskIsRejected() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(rejectPassword: true)
     runner.start()
     try sendStart(to: runner, gateway: gateway)
@@ -388,8 +396,11 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
 
 @Test func aCATrustedWrongPinRejectsRealTLSBeforeAnyHTTPRequest() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let differentKey = try GatewayFixture()
+    defer { withExtendedLifetime(differentKey) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     #expect(gateway.pin != differentKey.pin)
     #expect(fake_gateway_ca_trusted(gateway.pointer) == 1)
     gateway.start(expectRejectedTLS: true)
@@ -408,6 +419,7 @@ private func readEvent(from runner: RunnerFixture, includeDiagnostics: Bool = fa
 
 @Test func cancelAsFirstFrameReturnsCancelled() throws {
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     runner.start()
     let request = AuthRunnerRequest.cancel
     let frame = try RunnerFrameCodec.encode(request)
@@ -444,7 +456,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func challengeResponseMapsIndicesAndRedactsStoredCredentials() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [
         GatewayStep(xml: loginXML),
         GatewayStep(xml: challengeXML, expected: ["fixture-password"]),
@@ -484,7 +498,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func localhostEndpointReturnsResolvedLiteral() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start()
     runner.start()
     try sendStart(to: runner, gateway: gateway, endpointHost: "localhost")
@@ -503,7 +519,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func interiorNULPasswordIsRefusedBeforeSubmission() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [GatewayStep(xml: loginXML)])
     runner.start()
     try sendStart(to: runner, gateway: gateway, password: "fixture\u{0}password")
@@ -520,7 +538,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func cancelInterruptsAnHTTPResponseWait() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startHoldingResponse()
     defer { gateway.releaseHeldRequest() }
     runner.start()
@@ -542,7 +562,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func socketEOFInterruptsAnHTTPResponseWait() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startHoldingResponse()
     defer { gateway.releaseHeldRequest() }
     runner.start()
@@ -563,7 +585,9 @@ private func send(_ request: borrowing AuthRunnerRequest, to runner: RunnerFixtu
 
 @Test func aSeventeenthFieldIsRejectedBeforePrompting() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let fields = (0..<17).map { "<input type=\"text\" name=\"field\($0)\" label=\"Field\"/>" }.joined()
     let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(fields)</form></auth></config-auth>"
     gateway.start(script: [GatewayStep(xml: xml)])
@@ -592,7 +616,9 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
 
 @Test func cancelWhilePromptingWakesTheCallback() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [GatewayStep(xml: challengeXML)])
     runner.start()
     try sendStart(to: runner, gateway: gateway)
@@ -613,7 +639,9 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
 
 @Test func aResponseForAnotherPromptTakesTheCrashPath() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [GatewayStep(xml: challengeXML)])
     runner.start()
     try sendStart(to: runner, gateway: gateway)
@@ -639,7 +667,9 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
 
 @Test func encryptedClientCertificateAuthenticatesAgainstRequiredMutualTLS() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -674,7 +704,9 @@ private func expectCancelled(_ event: consuming AuthRunnerEvent) {
 
 @Test func seventeenthCallbackCountsAutofilledAndHiddenRounds() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let hidden = """
     <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
       <auth id="repeat"><form method="post" action="/">
@@ -699,7 +731,9 @@ private func expectCancelled(_ event: consuming AuthRunnerEvent) {
 @Test(arguments: [64, 65])
 func selectOptionBoundaryIsCheckedBeforePrompting(_ count: Int) throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let options = (0..<count).map { "<option value=\"opaque-\($0)\">Method \($0)</option>" }.joined()
     let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\"><select name=\"factor\" label=\"Factor\">\(options)</select></form></auth></config-auth>"
     gateway.start(script: [GatewayStep(xml: xml)])
@@ -726,7 +760,9 @@ func selectOptionBoundaryIsCheckedBeforePrompting(_ count: Int) throws {
 @Test(arguments: [128, 129])
 func totalOptionBoundaryIsChecked(_ count: Int) throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let counts = count == 128 ? [64, 64] : [64, 64, 1]
     let selects = counts.enumerated().map { field, options in
         let choices = (0..<options).map { "<option value=\"opaque-\(field)-\($0)\">Method \($0)</option>" }.joined()
@@ -758,7 +794,9 @@ func totalOptionBoundaryIsChecked(_ count: Int) throws {
 @Test(arguments: [256, 257])
 func labelBoundaryIsChecked(_ bytes: Int) throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let label = String(repeating: "L", count: bytes)
     let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\"><input type=\"text\" name=\"answer\" label=\"\(label)\"/></form></auth></config-auth>"
     gateway.start(script: [GatewayStep(xml: xml)])
@@ -784,7 +822,9 @@ func labelBoundaryIsChecked(_ bytes: Int) throws {
 @Test(arguments: [1024, 1025])
 func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let message = String(repeating: "M", count: bytes)
     let xml = loginXML.replacingOccurrences(of: "<auth id=\"main\">", with: "<auth id=\"main\"><message>\(message)</message>")
     let script = bytes == 1024 ? [GatewayStep(xml: xml), GatewayStep(xml: successXML)] : [GatewayStep(xml: xml)]
@@ -804,7 +844,9 @@ func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
 
 @Test func aCredentialEqualToASchemaTokenStillAuthenticates() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [GatewayStep(xml: loginXML), GatewayStep(xml: successXML, expected: ["<password>password</password>"])])
     runner.start()
     try sendStart(to: runner, gateway: gateway, password: "password")
@@ -822,7 +864,9 @@ func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
 @Test(arguments: 0..<8)
 func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [GatewayStep(xml: challengeXML)])
     let trace = FixtureTrace()
     runner.start(trace: { trace.record($0) })
@@ -887,7 +931,9 @@ func stressResponseCancelRacesInBoundedBatches() async {
 
 @Test func cancelInterruptsAnUnansweredSecondTLSHandshake() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startHoldingSecondHandshake()
     defer { gateway.releaseHeldRequest() }
     let trace = FixtureTrace()
@@ -917,8 +963,11 @@ func stressResponseCancelRacesInBoundedBatches() async {
 
 @Test func cancellationBetweenFormReturnAndConnectNeverVisitsNextCandidate() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try second.startMonitoring()
     first.start(script: [GatewayStep(xml: challengeXML)])
     let trace = FixtureTrace()
@@ -969,7 +1018,9 @@ func noInterruptDuplicatesRemainAfterCandidateAndConnectionChurn() throws {
 
 private func checkWrongCertificatePassphrase(iteration: Int) throws -> Bool {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let trace = FixtureTrace()
     trace.record("fixture.gatewayPort=\(gateway.port)")
     var load = [Double](repeating: 0, count: 3)
@@ -1034,7 +1085,9 @@ func stressWrongCertificatePassphraseWithPhaseEvidence() async {
 
 @Test func encodedFormOverflowIsRejectedBeforeAnyFormFrame() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let optionLabel = String(repeating: "&quot;", count: GatewayAuthForm.maximumOptionLabelBytes)
     let label = String(repeating: "&quot;", count: GatewayAuthForm.maximumLabelBytes)
     let selects = (0..<2).map { field in
@@ -1068,7 +1121,9 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
 
 @Test func globalProtectGatewayAutofillsThenAlwaysPromptsForChallenge() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start(script: [
         GatewayStep(xml: gpPrelogin, expected: ["/ssl-vpn/prelogin.esp"]),
         GatewayStep(xml: gpChallenge, expected: ["user=fixture-user", "passwd=fixture-password"]),
@@ -1099,7 +1154,9 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
 
 @Test func globalProtectSAMLIsClassifiedBeforeAForm() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let request = Data("https://vpn.example.com/signin".utf8).base64EncodedString()
     let xml = "<prelogin-response><saml-auth-method>REDIRECT</saml-auth-method><saml-request>\(request)</saml-request></prelogin-response>"
     gateway.start(script: [GatewayStep(xml: xml)])
@@ -1118,7 +1175,9 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
 
 @Test func anSSOFieldIsRefusedThroughTheRealLibrary() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"main\"><form method=\"post\" action=\"/\"><input type=\"sso\" name=\"token\" label=\"SSO\"/></form></auth></config-auth>"
     gateway.start(script: [GatewayStep(xml: xml)])
     runner.start()
@@ -1136,7 +1195,9 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
 
 @Test func globalProtectPortalAndGatewayUseSeparateAutofillStages() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let portal = """
     <policy><portal-name>Work VPN</portal-name><gateways><external><list>
       <entry name="\(gateway.host):\(gateway.port)"><description>Gateway A</description></entry>
@@ -1172,7 +1233,9 @@ private let gpChallenge = "<challenge><user>fixture-user</user><inputstr>opaque-
 
 @Test func globalProtectGatewaySameStageReaskIsRejected() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let rejected = "<response status=\"error\"><error>Invalid credentials</error></response>"
     gateway.start(script: [GatewayStep(xml: gpPrelogin), GatewayStep(xml: rejected, expected: ["passwd=fixture-password"], status: 512)])
     runner.start()
@@ -1232,9 +1295,11 @@ private final class RefusingEndpoint {
 
 private func checkEligibleFailover(iteration: Int, trace: FixtureTrace, earlierPause: useconds_t = 0) throws -> Bool {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let refused = try RefusingEndpoint(host: gateway.host)
     defer { withExtendedLifetime(refused) {} }
     let runner = try RunnerFixture(receiveSeconds: earlierPause == 0 ? 15 : 30)
+    defer { withExtendedLifetime(runner) {} }
     let refusedPort = refused.endpoint.port
     trace.record("fixture.refusedPort=\(refused.endpoint.port)")
     trace.record("fixture.gatewayPort=\(gateway.port)")
@@ -1288,7 +1353,9 @@ private func checkEligibleFailover(iteration: Int, trace: FixtureTrace, earlierP
 
 @Test func theRefusingEndpointReturnsRealECONNREFUSEDUnderOneSecond() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let refused = try RefusingEndpoint(host: gateway.host)
+    defer { withExtendedLifetime(refused) {} }
     let client = socket(AF_INET, SOCK_STREAM, 0)
     try #require(client >= 0)
     defer { close(client) }
@@ -1332,8 +1399,11 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func exhaustedConnectFailuresAreGatewayUnreachable() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let refused = try RefusingEndpoint(host: gateway.host)
+    defer { withExtendedLifetime(refused) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     runner.start()
     try sendStart(to: runner, gateway: gateway, endpoints: [refused.endpoint])
     let event = try readEvent(from: runner)
@@ -1348,8 +1418,11 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aRouteUnusableCandidateControlsTheExhaustedFailureCode() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let refused = try RefusingEndpoint(host: gateway.host)
+    defer { withExtendedLifetime(refused) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     runner.start(routeProbe: { endpoint in
         RouteProbe.isUnusable(endpoint, connectCall: { _, _, _ in errno = EADDRNOTAVAIL; return -1 })
     })
@@ -1366,9 +1439,12 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aPinFailureNeverCrossesToTheNextCandidate() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     try second.startMonitoring()
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     first.start(expectRejectedTLS: true)
     runner.start()
     let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
@@ -1387,9 +1463,12 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func anAuthenticationRejectionNeverCrossesToTheNextCandidate() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     try second.startMonitoring()
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let trace = FixtureTrace()
     trace.record("fixture.gatewayPort=\(first.port)")
     first.start(rejectPassword: true)
@@ -1416,7 +1495,9 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func configuredAuthGroupIsSelectedBeforeCredentialsAreFilled() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let selection = """
     <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
       <auth id="main"><form method="post" action="/">
@@ -1448,9 +1529,12 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aSAMLFailureNeverCrossesToTheNextCandidate() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     try second.startMonitoring()
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let request = Data("https://vpn.example.com/signin".utf8).base64EncodedString()
     first.start(script: [GatewayStep(xml: "<prelogin-response><saml-auth-method>REDIRECT</saml-auth-method><saml-request>\(request)</saml-request></prelogin-response>")])
     runner.start()
@@ -1470,9 +1554,12 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func anUnknownPostCertificateFailureIsTerminal() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     try second.startMonitoring()
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     first.start(script: [GatewayStep(xml: "unknown", status: 599), GatewayStep(xml: "unknown", status: 599)])
     runner.start()
     let endpoints = try [VPNEndpoint(host: first.host, port: Int(first.port)), VPNEndpoint(host: second.host, port: Int(second.port))]
@@ -1491,8 +1578,11 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aPreCertificateTLSTransportFailureTriesTheNextCandidate() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try first.startMonitoring() // Close each accepted connection before TLS.
     second.start()
     runner.start()
@@ -1513,7 +1603,9 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aResolutionFailureTriesTheNextCandidate() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let absent = try VPNEndpoint(host: UUID().uuidString.lowercased() + ".invalid", port: 443)
     gateway.start()
     runner.start()
@@ -1531,6 +1623,7 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func aFastKernelConnectTimeoutTriesTheNextCandidate() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let listener = socket(AF_INET, SOCK_STREAM, 0)
     try #require(listener >= 0)
     defer { close(listener) }
@@ -1573,6 +1666,7 @@ func stressEligibleFailoverWithFixedTraces() async {
     try #require(saturationConfirmed)
     let timeoutEndpoint = try VPNEndpoint(host: gateway.host, port: Int(UInt16(bigEndian: address.sin_port)))
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.start()
     runner.start(socketSetup: { descriptor in
         var current: Int32 = 0
@@ -1596,7 +1690,9 @@ func stressEligibleFailoverWithFixedTraces() async {
 
 @Test func theTCPConnectDeadlineDoesNotInterruptAnEstablishedTLSHandshake() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     gateway.startHoldingSecondHandshake()
     defer { gateway.releaseHeldRequest() }
     runner.start(socketSetup: { descriptor in
@@ -1622,7 +1718,9 @@ func stressEligibleFailoverWithFixedTraces() async {
 @Test func realAuthPublicFieldsRedactEveryHeldCredentialAndKeepOnlyTheSecretCookiePath() throws {
     let markers = ["PASSWORD_SENTINEL", "PASSPHRASE_SENTINEL", "USERNAME_SENTINEL", "HIDDEN_SENTINEL", "ANSWER_SENTINEL", "COOKIE_SENTINEL"]
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("auth-sentinels-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -1679,8 +1777,11 @@ func stressEligibleFailoverWithFixedTraces() async {
 @Test(arguments: [401, 403])
 func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try second.startMonitoring()
     first.start(script: [GatewayStep(xml: gpPrelogin), GatewayStep(xml: "rejected", status: status)])
     runner.start()
@@ -1700,10 +1801,13 @@ func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
 
 @Test func aLaterIneligibleFailureOverridesAnEarlierUnusableRoute() throws {
     let gateway = try GatewayFixture()
+    defer { withExtendedLifetime(gateway) {} }
     let differentKey = try GatewayFixture()
+    defer { withExtendedLifetime(differentKey) {} }
     let refused = try RefusingEndpoint(host: gateway.host)
     defer { withExtendedLifetime(refused) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let trace = FixtureTrace()
     trace.record("fixture.refusedPort=\(refused.endpoint.port)")
     trace.record("fixture.gatewayPort=\(gateway.port)")
@@ -1731,8 +1835,11 @@ func globalProtectHTTPAuthErrorsStayTerminal(_ status: Int) throws {
 @Test(arguments: [false, true])
 func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try second.startMonitoring()
     let fields = (0..<17).map { "<input type=\"text\" name=\"field\($0)\" label=\"Field\"/>" }.joined()
     let oversized = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(fields)</form></auth></config-auth>"
@@ -1759,8 +1866,11 @@ func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) thro
 
 @Test func aTLSFailureAfterAFormCallbackIsTerminal() throws {
     let first = try GatewayFixture()
+    defer { withExtendedLifetime(first) {} }
     let second = try GatewayFixture()
+    defer { withExtendedLifetime(second) {} }
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     try second.startMonitoring()
     first.start(script: [GatewayStep(xml: loginXML)])
     runner.start()
@@ -1783,6 +1893,7 @@ func cancelledAndUnsupportedFormsNeverVisitTheNextCandidate(_ cancel: Bool) thro
 
 @Test func aGPChallengePasswordFieldNeverAutofillsAnUnusedStoredSlot() throws {
     let runner = try RunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
     let start = try AuthStartRequest(
         engineProtocol: .globalProtect, gpEntry: .gateway, authGroup: nil,
         username: VPNUsername(rawValue: "fixture-user"),

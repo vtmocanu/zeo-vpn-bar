@@ -24,10 +24,10 @@ typedef void (*copenconnect_progress_class_vfn)(void *, int);
 int copenconnect_classify_format(const char *format);
 void copenconnect_progress(void *callbacks, int level, const char *format, ...);
 void *copenconnect_callback_context(void *callbacks);
-void copenconnect_free_callbacks(void *callbacks);
+void copenconnect_free(struct openconnect_info *vpn, void *callbacks);
 struct openconnect_info *copenconnect_new(
     const char *useragent, openconnect_validate_peer_cert_vfn validate,
     openconnect_process_auth_form_vfn form, copenconnect_progress_class_vfn progress,
-    void *context, void **callbacks);
+    void *context, void **callbacks, int *command_pipe);
 
 #endif

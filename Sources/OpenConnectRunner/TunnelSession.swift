@@ -17,14 +17,14 @@ enum TunnelSession {
         defer { control.finish() }
         guard fcntl(tunnelDescriptor, F_GETFD) >= 0 else { return .engineExited }
         var callbacks: UnsafeMutableRawPointer?
+        var pipe: Int32 = -1
         let opaque = Unmanaged.passUnretained(context).toOpaque()
-        guard let vpn = copenconnect_new("ZeoVPNBar", validatePin, rejectForm, progressClass, opaque, &callbacks) else { return .engineExited }
+        guard let vpn = copenconnect_new("ZeoVPNBar", validatePin, rejectForm, progressClass, opaque, &callbacks, &pipe) else { return .engineExited }
         context.vpn = vpn
         defer {
             control.detachCommandPipe()
             openconnect_clear_cookie(vpn)
-            openconnect_vpninfo_free(vpn)
-            copenconnect_free_callbacks(callbacks)
+            copenconnect_free(vpn, callbacks)
             context.vpn = nil
         }
         openconnect_set_system_trust(vpn, 0)
@@ -43,7 +43,6 @@ enum TunnelSession {
                   passphrase.bytes.withCStringBytes({ openconnect_set_key_password(vpn, $0) }) == 0
             else { return .identityFileFailed }
         }
-        let pipe = openconnect_setup_cmd_pipe(vpn)
         guard pipe >= 0 else { return .engineExited }
         control.attachCommandPipe(pipe)
         openconnect_set_setup_tun_handler(vpn, setupTunnel)
