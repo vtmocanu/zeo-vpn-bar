@@ -91,3 +91,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - **E2, E3:** authorized as listed under "Edits outside owned files".
 - **Library residual (accepted):** libopenconnect's internal copies of submitted answers, passwords and the cookie (growable HTTP/XML buffers, option and key-password copies) cannot be wiped through the public API. The no-growable-buffer rule covers runner-owned code only; the residual is recorded in the PRD at M3 close.
 - **S (resolved 2026-10-02):** the worker relaunched under the settings now recorded in `.claude/agent-team.md` "Codex worker sandbox"; its re-probe passed every check at `b63c56a` (measured by the worker). Task targets stay lead-run outside the sandbox.
+
+### A2 — 2026-10-02: slice 1 G2 findings (lead)
+
+- **E4 (authorized):** `Tests/ZeoVPNHelperCoreTests/EngineSystemSeamTests.swift`, test `aChannelEndThatCannotBeConfiguredThrows` only. It closes a socket pair and then configures the closed descriptor number; another test opening a descriptor in between reuses that number, so no error is thrown. M3's concurrent gateway tests made that likely: lead-run `task test:tsan` at `d6afb68` failed exactly there (EngineSystemSeamTests.swift:314, "an error was expected but none was thrown"); `task test` passed. Fix: use a descriptor number that can never be allocated (for example `-1`, which still yields `EBADF`) instead of a closed one. Sweep the other test targets for the same close-then-use pattern and report any found; fix only this one under E4.
+- B1 (missing library initialization) closed at `d6afb68`: `task test:tsan` there shows no SEGV and no ThreadSanitizer report.
