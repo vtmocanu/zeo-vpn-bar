@@ -112,3 +112,10 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - Network waits on the auth path are cancellable inside the runner: the cancel byte on the command pipe plus shutdown of a duplicate of the library's current TCP socket (taken through `openconnect_set_protect_socket_handler`), re-armed for sockets created after cancel. One terminal writer stays the library thread.
 - Accepted residuals, no runner watchdog: synchronous `getaddrinfo` (host resolution and the route probe), client-certificate file reads and PKCS#12 MAC/decryption cannot be interrupted through the public library API. Their duration depends on the system resolver and the disk.
 - **Carry to M7 (required):** the app is the backstop. After sending `cancel`, `AuthRunnerLauncher` waits a short grace (a constant, about 2 s) for the terminal frame, then sends SIGKILL to the unreaped auth runner, reaps it and ends the attempt as cancelled. The 60 s automated-phase timeout does the same. Test: a runner stub that never answers is killed within the grace.
+
+### A4 — 2026-10-02: GlobalProtect DNS metadata mapping (lead + worker, joint decision)
+
+- OpenConnect 9.21 joins all GlobalProtect DNS suffixes with spaces into `ip_info.domain` (gpst.c:509-518), and its GlobalProtect DNS parser keeps at most three servers, dropping the rest before any public API sees them (gpst.c:489-502). `EngineNetworkMetadata` (frozen in M1) has one LDH `defaultDomain`.
+- Mapping: every suffix is validated with the domain grammar (any invalid suffix ends the engine with `invalidMetadata`); the first becomes `defaultDomain`; more than one sets `overflow`. Search suffixes are not split-DNS domains and are not moved into that list.
+- Residuals: the dropped extra suffixes, and GlobalProtect DNS servers beyond three, which the library discards without a signal (AnyConnect's excess `X-CSTP-DNS` headers are detected and set `overflow`).
+- **For the split routing and DNS PRD:** decide whether `EngineNetworkMetadata` needs a search-domain list (a contract change), since a multi-suffix GlobalProtect gateway currently loses all but its first suffix.
