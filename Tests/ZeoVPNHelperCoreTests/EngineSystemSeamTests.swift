@@ -307,11 +307,9 @@ struct InterfaceSeamTests {
     /// with `launchFailed`.
     @Test
     func aChannelEndThatCannotBeConfiguredThrows() throws {
-        var pair: [Int32] = [-1, -1]
-        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-        close(pair[0])
-        close(pair[1])
-        #expect(throws: RunnerProtocolError.ioFailure(errno: EBADF)) { try SocketTunnelChannels.configure(pair[0]) }
+        // A closed descriptor number can be reused by a concurrent test.
+        // Negative descriptors are never allocated by the kernel.
+        #expect(throws: RunnerProtocolError.ioFailure(errno: EBADF)) { try SocketTunnelChannels.configure(-1) }
         // A file is not a socket: the no-SIGPIPE option is refused.
         let file = open("/dev/null", O_RDONLY)
         try #require(file >= 0)
