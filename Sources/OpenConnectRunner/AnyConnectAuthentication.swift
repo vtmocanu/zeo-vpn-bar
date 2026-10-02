@@ -147,6 +147,12 @@ private final class AuthLibraryContext {
         guard rounds <= EngineRunnerProtocolContract.maximumFormRoundsPerAttempt else {
             return refuse(.unsupportedForm)
         }
+        if let identifier = form.pointee.auth_id,
+           strcmp(identifier, "openconnect_pkcs12") == 0 || strcmp(identifier, "openconnect_pem") == 0 {
+            // Library-local key unlock forms are not gateway challenges. The
+            // certificate slot reaches the library only through its setter.
+            return refuse(.authenticationRejected)
+        }
         do {
             return try fillForm(form)
         } catch { return refuse(.unsupportedForm) }

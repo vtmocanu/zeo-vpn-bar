@@ -50,10 +50,10 @@ private final class GatewayFixture: @unchecked Sendable {
         try #require(fake_gateway_ca_trusted(pointer) == 1)
     }
 
-    func start(rejectPassword: Bool = false, expectRejectedPin: Bool = false) {
+    func start(rejectPassword: Bool = false, expectRejectedTLS: Bool = false) {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
-            if expectRejectedPin {
+            if expectRejectedTLS {
                 let rejectedBeforeHTTP = result != 0 && fake_gateway_request_bytes(self.pointer) == 0
                 self.complete(rejectedBeforeHTTP ? 0 : -EINVAL)
                 return
@@ -277,7 +277,7 @@ private func readEvent(from runner: RunnerFixture) throws -> AuthRunnerEvent {
     let runner = try RunnerFixture()
     #expect(gateway.pin != differentKey.pin)
     #expect(fake_gateway_ca_trusted(gateway.pointer) == 1)
-    gateway.start(expectRejectedPin: true)
+    gateway.start(expectRejectedTLS: true)
     runner.start()
     try sendStart(to: runner, gateway: gateway, pin: differentKey.pin)
     let event = try readEvent(from: runner)
@@ -546,4 +546,251 @@ private func receivePrompt(from runner: RunnerFixture) throws -> GatewayAuthForm
     try runner.finish()
     try gateway.finish()
     #expect(fake_gateway_client_authenticated(gateway.pointer) == 1)
+}
+
+private func expectCancelled(_ event: consuming AuthRunnerEvent) {
+    switch consume event {
+    case .failed(let code): #expect(code == .cancelled)
+    case .succeeded: Issue.record("cancel unexpectedly succeeded")
+    case .form: Issue.record("unexpected extra form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+}
+
+@Test func seventeenthCallbackCountsAutofilledAndHiddenRounds() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let hidden = """
+    <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+      <auth id="repeat"><form method="post" action="/">
+        <input type="hidden" name="nonce" value="opaque-nonce"/>
+      </form></auth>
+    </config-auth>
+    """
+    gateway.start(script: [GatewayStep(xml: loginXML)] + Array(repeating: GatewayStep(xml: hidden), count: 16))
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("seventeenth callback succeeded")
+    case .form: Issue.record("autofilled and hidden rounds must stay local")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [64, 65])
+func selectOptionBoundaryIsCheckedBeforePrompting(_ count: Int) throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let options = (0..<count).map { "<option value=\"opaque-\($0)\">Method \($0)</option>" }.joined()
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\"><select name=\"factor\" label=\"Factor\">\(options)</select></form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .form(let form):
+        #expect(count == 64)
+        if case .select(let choices) = form.fields[0].kind { #expect(choices.count == 64) }
+        else { Issue.record("select field was not mapped") }
+        let cancel = AuthRunnerRequest.cancel
+        try send(cancel, to: runner)
+        let terminal = try readEvent(from: runner)
+        expectCancelled(terminal)
+    case .failed(let code): #expect(count == 65); #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("select was skipped")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [128, 129])
+func totalOptionBoundaryIsChecked(_ count: Int) throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let counts = count == 128 ? [64, 64] : [64, 64, 1]
+    let selects = counts.enumerated().map { field, options in
+        let choices = (0..<options).map { "<option value=\"opaque-\(field)-\($0)\">Method \($0)</option>" }.joined()
+        return "<select name=\"factor\(field)\" label=\"Factor\">\(choices)</select>"
+    }.joined()
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(selects)</form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .form(let form):
+        #expect(count == 128)
+        #expect(form.fields.reduce(0) { sum, field in
+            if case .select(let choices) = field.kind { sum + choices.count } else { sum }
+        } == 128)
+        let cancel = AuthRunnerRequest.cancel
+        try send(cancel, to: runner)
+        let terminal = try readEvent(from: runner)
+        expectCancelled(terminal)
+    case .failed(let code): #expect(count == 129); #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("selects were skipped")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [256, 257])
+func labelBoundaryIsChecked(_ bytes: Int) throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let label = String(repeating: "L", count: bytes)
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\"><input type=\"text\" name=\"answer\" label=\"\(label)\"/></form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .form(let form):
+        #expect(bytes == 256)
+        #expect(form.fields[0].label.utf8.count == 256)
+        let cancel = AuthRunnerRequest.cancel
+        try send(cancel, to: runner)
+        let terminal = try readEvent(from: runner)
+        expectCancelled(terminal)
+    case .failed(let code): #expect(bytes == 257); #expect(code == .unsupportedForm)
+    case .succeeded: Issue.record("text field was skipped")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: [1024, 1025])
+func messageBoundaryAppliesEvenToAutofilledForms(_ bytes: Int) throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let message = String(repeating: "M", count: bytes)
+    let xml = loginXML.replacingOccurrences(of: "<auth id=\"main\">", with: "<auth id=\"main\"><message>\(message)</message>")
+    let script = bytes == 1024 ? [GatewayStep(xml: xml), GatewayStep(xml: successXML)] : [GatewayStep(xml: xml)]
+    gateway.start(script: script)
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded: #expect(bytes == 1024)
+    case .failed(let code): #expect(bytes == 1025); #expect(code == .unsupportedForm)
+    case .form: Issue.record("autofilled form crossed the socket")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func aCredentialEqualToASchemaTokenStillAuthenticates() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [GatewayStep(xml: loginXML), GatewayStep(xml: successXML, expected: ["<password>password</password>"])])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, password: "password")
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .succeeded: break
+    case .failed(let code): Issue.record("schema-token credential failed with \(code)")
+    case .form: Issue.record("unexpected prompt")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test(arguments: 0..<8)
+func responseRacingCancelEndsWithOneTerminalFrame(_ iteration: Int) throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    gateway.start(script: [GatewayStep(xml: challengeXML)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let prompt = try receivePrompt(from: runner)
+    let writeLock = NSLock()
+    let cancellationWritten = DispatchSemaphore(value: 0)
+    Thread {
+        writeLock.lock()
+        let cancel = AuthRunnerRequest.cancel
+        try? send(cancel, to: runner)
+        writeLock.unlock()
+        cancellationWritten.signal()
+    }.start()
+    var response = ChallengeResponse(promptID: prompt.promptID)
+    try response.setText(fixturePassword("fixture-code-\(iteration)"), for: GatewayAuthFieldName(rawValue: "otp")!)
+    try response.setSelection(1, for: GatewayAuthFieldName(rawValue: "factor")!)
+    let request = AuthRunnerRequest.formResponse(response)
+    do {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try send(request, to: runner)
+    } catch RunnerProtocolError.ioFailure(let code) {
+        // A cancellation that already completed closes the runner's input.
+        #expect(code == EPIPE || code == EINVAL)
+    }
+    try #require(cancellationWritten.wait(timeout: .now() + 15) == .success)
+    let event = try readEvent(from: runner)
+    expectCancelled(event)
+    try runner.finish()
+    var budget = RunnerStreamBudget()
+    #expect(throws: RunnerProtocolError.endOfStream) {
+        _ = try RunnerFrameIO.readFrame(from: runner.app, stream: .authToApp, budget: &budget)
+    }
+    try gateway.finish()
+}
+
+@Test func wrongCertificatePassphraseDoesNotBecomeAGatewayForm() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("runner-identity-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    let result = path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    }
+    try #require(result == 0)
+    gateway.start(expectRejectedTLS: true)
+    runner.start()
+    try sendStart(to: runner, gateway: gateway, certificatePath: RunnerFilePath(rawValue: path), certificatePassphrase: "wrong-fixture-passphrase")
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .authenticationRejected)
+    case .succeeded: Issue.record("wrong certificate passphrase succeeded")
+    case .form: Issue.record("library-local key unlock escaped as a gateway form")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
+    #expect(fake_gateway_client_authenticated(gateway.pointer) == 0)
+}
+
+@Test func encodedFormOverflowIsRejectedBeforeAnyFormFrame() throws {
+    let gateway = try GatewayFixture()
+    let runner = try RunnerFixture()
+    let optionLabel = String(repeating: "&quot;", count: GatewayAuthForm.maximumOptionLabelBytes)
+    let label = String(repeating: "&quot;", count: GatewayAuthForm.maximumLabelBytes)
+    let selects = (0..<2).map { field in
+        let options = (0..<64).map { "<option value=\"opaque-\(field)-\($0)\">\(optionLabel)</option>" }.joined()
+        return "<select name=\"factor\(field)\" label=\"\(label)\">\(options)</select>"
+    }.joined()
+    let texts = (0..<14).map { "<input type=\"text\" name=\"answer\($0)\" label=\"\(label)\"/>" }.joined()
+    let xml = "<config-auth client=\"vpn\" type=\"auth-request\"><auth id=\"_challenge\"><form method=\"post\" action=\"/\">\(selects)\(texts)</form></auth></config-auth>"
+    gateway.start(script: [GatewayStep(xml: xml)])
+    runner.start()
+    try sendStart(to: runner, gateway: gateway)
+    let event = try readEvent(from: runner)
+    switch consume event {
+    case .failed(let code): #expect(code == .unsupportedForm)
+    case .form: Issue.record("encoded form over the frame cap crossed the socket")
+    case .succeeded: Issue.record("oversized form succeeded")
+    case .diagnostic: Issue.record("unexpected diagnostic")
+    }
+    try runner.finish()
+    try gateway.finish()
 }

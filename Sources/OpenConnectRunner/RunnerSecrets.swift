@@ -2,8 +2,8 @@ import VPNCore
 import EngineRunnerProtocol
 import Foundation
 
-/// A single library-thread owner. The request never crosses a callback as a
-/// copyable payload; the context retains this holder until vpninfo is freed.
+/// The immutable start request and library-thread redaction cells, plus a
+/// locked response handoff from the watcher. Retained until vpninfo is freed.
 final class RunnerSecretHandoff: @unchecked Sendable {
     let request: AuthStartRequest
     private let lock = NSLock()
