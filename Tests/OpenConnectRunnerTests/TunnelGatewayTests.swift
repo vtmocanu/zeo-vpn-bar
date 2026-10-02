@@ -21,6 +21,7 @@ private final class TunnelGateway: @unchecked Sendable {
     private var code: Int32?
 
     init(refusalLease: Bool = false) throws {
+        try #require(fake_gateway_available() == 1, "Real GnuTLS fixtures require task deps:openconnect")
         var error: Int32 = 0
         let value = refusalLease ? fake_gateway_new_with_refusal_lease(&error) : fake_gateway_new(&error)
         pointer = try #require(value)

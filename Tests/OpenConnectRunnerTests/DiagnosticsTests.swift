@@ -38,6 +38,7 @@ private final class DiagnosticProbe {
     private(set) var forwardedClasses = 0
 
     init(auth: Bool, clock: DiagnosticClock) throws {
+        try #require(fake_gateway_available() == 1, "Real progress fixtures require task deps:openconnect")
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         peer = pair[0]; runner = pair[1]

@@ -1,4 +1,7 @@
 #include "fake_gateway.h"
+#include <errno.h>
+#include <stddef.h>
+#if __has_include(<gnutls/gnutls.h>)
 #include "copenconnect_shim.h"
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
@@ -18,6 +21,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <stdatomic.h>
+
+int fake_gateway_available(void) { return 1; }
 
 struct fake_gateway {
     int listener, client, refusal_lease;
@@ -482,3 +487,38 @@ int fake_gateway_rotate_server_key(fake_gateway *g)
     gnutls_x509_crt_t chain[] = {g->cert, g->ca};
     return gnutls_certificate_set_x509_key(g->credentials, chain, 2, g->key);
 }
+
+#else
+/* SwiftPM builds regular C support targets even for library-only builds.
+ * These stubs keep that build independent of the optional stack. Tests require
+ * availability before constructing a fixture, so they cannot pass on stubs. */
+int fake_gateway_available(void) { return 0; }
+fake_gateway *fake_gateway_new(int *error) { if (error) *error = -ENOSYS; return NULL; }
+fake_gateway *fake_gateway_new_rsa(int *error) { return fake_gateway_new(error); }
+fake_gateway *fake_gateway_new_with_refusal_lease(int *error) { return fake_gateway_new(error); }
+uint64_t fake_gateway_keygen_microseconds(const fake_gateway *g) { return 0; }
+uint16_t fake_gateway_port(const fake_gateway *g) { return 0; }
+const char *fake_gateway_host(const fake_gateway *g) { return NULL; }
+const char *fake_gateway_pin(const fake_gateway *g) { return NULL; }
+unsigned int fake_gateway_request_bytes(const fake_gateway *g) { return 0; }
+unsigned int fake_gateway_connections(const fake_gateway *g) { return 0; }
+void fake_gateway_close_connection(fake_gateway *g) {}
+void fake_gateway_free(fake_gateway *g) {}
+void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret) {}
+int fake_gateway_read_request(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_request_contains(const fake_gateway *g, const char *text) { return -ENOSYS; }
+int fake_gateway_ca_trusted(const fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase) { return -ENOSYS; }
+int fake_gateway_client_authenticated(const fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_monitor_start(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_monitor_stop(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_accept_without_tls(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers) { return -ENOSYS; }
+int fake_gateway_cstp_packet(fake_gateway *g, const unsigned char *packet, unsigned int bytes) { return -ENOSYS; }
+int fake_gateway_gp_tunnel_response(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_stop_listening(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_stage(const fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_rotate_server_key(fake_gateway *g) { return -ENOSYS; }
+int fake_gateway_respond(fake_gateway *g, const char *xml) { return -ENOSYS; }
+int fake_gateway_respond_status(fake_gateway *g, int status, const char *body) { return -ENOSYS; }
+#endif

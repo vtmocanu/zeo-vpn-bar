@@ -76,6 +76,7 @@ private final class GatewayFixture: @unchecked Sendable {
     private let releaseResponse = DispatchSemaphore(value: 0)
 
     init(rsa: Bool = false) throws {
+        try #require(fake_gateway_available() == 1, "Real GnuTLS fixtures require task deps:openconnect")
         var error: Int32 = 0
         let created = rsa ? fake_gateway_new_rsa(&error) : fake_gateway_new(&error)
         pointer = try #require(created, "gateway creation failed with code \(error)")
