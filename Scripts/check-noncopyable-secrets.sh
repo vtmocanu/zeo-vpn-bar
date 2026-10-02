@@ -123,6 +123,10 @@ secret_containers=(
     # joins them (PRD #3 M4, auditor N2).
     EngineRunnerProtocol:RunnerChunkSlot
     EngineRunnerProtocol:RunnerSecrets
+    # The runner's request holder and fixed C-string cell store existing
+    # secret roots only; neither widens the permitted stored field types.
+    OpenConnectRunnerCore:RunnerSecretHandoff
+    OpenConnectRunnerCore:RunnerSecretCell
 )
 
 # Listed containers that store no root, each with the root member that stores

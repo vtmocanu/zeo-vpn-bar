@@ -1,0 +1,803 @@
+import Darwin
+import COpenConnect
+import EngineRunnerProtocol
+import Foundation
+import OpenConnectRunnerTestSupport
+@testable import OpenConnectRunnerCore
+import Testing
+import VPNCore
+
+private final class TunnelGateway: @unchecked Sendable {
+    let pointer: OpaquePointer
+    let host: String
+    let port: UInt16
+    let pin: ServerPin
+    private let responded = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+    private let finished = DispatchSemaphore(value: 0)
+    private let reconnectAllowed = DispatchSemaphore(value: 0)
+    private let reconnectAccepted = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var code: Int32?
+
+    init(refusalLease: Bool = false) throws {
+        var error: Int32 = 0
+        let value = refusalLease ? fake_gateway_new_with_refusal_lease(&error) : fake_gateway_new(&error)
+        pointer = try #require(value)
+        host = String(cString: fake_gateway_host(pointer))
+        port = fake_gateway_port(pointer)
+        pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
+    }
+
+    func start(status: Int32 = 200, headers: String = defaultHeaders, expectHandshakeFailure: Bool = false) {
+        Thread {
+            var result = fake_gateway_read_request(self.pointer)
+            if expectHandshakeFailure {
+                result = result < 0 && fake_gateway_request_bytes(self.pointer) == 0 ? 0 : -EINVAL
+            }
+            if !expectHandshakeFailure {
+                if result == 0 && fake_gateway_request_contains(self.pointer, "CONNECT /CSCOSSLC/tunnel") != 1 { result = -EINVAL }
+                if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
+                if result == 0 { result = headers.withCString { fake_gateway_cstp_response(self.pointer, status, $0) } }
+            }
+            self.responded.signal()
+            if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
+            fake_gateway_close_connection(self.pointer)
+            self.lock.lock(); self.code = result; self.lock.unlock()
+            self.finished.signal()
+        }.start()
+    }
+
+    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
+        Thread {
+            var result = fake_gateway_read_request(self.pointer)
+            if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
+            if result == 0 { result = defaultHeaders.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) } }
+            self.responded.signal()
+            if self.reconnectAllowed.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
+            fake_gateway_close_connection(self.pointer)
+            if refuseReconnect { result = fake_gateway_stop_listening(self.pointer) }
+            if result == 0 && rotateKey { result = fake_gateway_rotate_server_key(self.pointer) }
+            if result == 0 && !refuseReconnect {
+                result = holdHandshake ? fake_gateway_accept_without_tls(self.pointer) : fake_gateway_read_request(self.pointer)
+            }
+            self.reconnectAccepted.signal()
+            if result == 0 && !holdHandshake && !refuseReconnect && !rotateKey && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
+            if rotateKey {
+                if result < 0 && fake_gateway_request_bytes(self.pointer) == 0 { result = 0 }
+                else { result = -EINVAL }
+            } else if result == 0 && !holdHandshake && !refuseReconnect {
+                result = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) }
+            }
+            if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
+            fake_gateway_close_connection(self.pointer)
+            self.lock.lock(); self.code = result; self.lock.unlock()
+            self.finished.signal()
+        }.start()
+    }
+    func triggerReconnect() { reconnectAllowed.signal() }
+    func waitForReconnect() throws {
+        try #require(reconnectAccepted.wait(timeout: .now() + 15) == .success)
+    }
+
+    func startGlobalProtect(suffixes: [String] = ["example.com"], rejectedCookie: Bool = false) {
+        Thread {
+            let search = suffixes.map { "<member>\($0)</member>" }.joined()
+            let steps = [
+                ("POST /ssl-vpn/getconfig.esp", "<response><ip-address>192.0.2.10</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns><dns-suffix>\(search)</dns-suffix></response>"),
+                ("POST /ssl-vpn/hipreportcheck.esp", "<response><hip-report-needed>no</hip-report-needed></response>"),
+            ]
+            var result: Int32 = 0
+            for (request, xml) in steps {
+                if result == 0 { result = fake_gateway_read_request(self.pointer) }
+                if result == 0 && fake_gateway_request_contains(self.pointer, request) != 1 { result = -EINVAL }
+                if result == 0 && fake_gateway_request_contains(self.pointer, "fixture-cookie") != 1 { result = -EINVAL }
+                if result == 0 { result = fake_gateway_respond_status(self.pointer, rejectedCookie ? 512 : 200, xml) }
+                if rejectedCookie { break }
+            }
+            if !rejectedCookie {
+                if result == 0 { result = fake_gateway_read_request(self.pointer) }
+                if result == 0 && fake_gateway_request_contains(self.pointer, "GET /ssl-tunnel-connect.sslvpn?") != 1 { result = -EINVAL }
+                if result == 0 { result = fake_gateway_gp_tunnel_response(self.pointer) }
+            }
+            self.responded.signal()
+            if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
+            fake_gateway_close_connection(self.pointer)
+            self.lock.lock(); self.code = result; self.lock.unlock()
+            self.finished.signal()
+        }.start()
+    }
+
+    func finish() throws {
+        release.signal()
+        try #require(finished.wait(timeout: .now() + 30) == .success)
+        lock.lock(); let result = code; lock.unlock()
+        #expect(result == 0)
+    }
+    func sendPacket(_ bytes: [UInt8]) throws {
+        try #require(responded.wait(timeout: .now() + 15) == .success)
+        try bytes.withUnsafeBufferPointer { packet in
+            try #require(fake_gateway_cstp_packet(pointer, packet.baseAddress, UInt32(packet.count)) == 0)
+        }
+    }
+    deinit { fake_gateway_free(pointer) }
+}
+
+private let defaultHeaders = """
+X-CSTP-Version: 1\r
+X-CSTP-Address: 192.0.2.10\r
+X-CSTP-Netmask: 255.255.255.0\r
+X-CSTP-MTU: 1400\r
+X-CSTP-Keepalive: 60\r
+X-CSTP-DPD: 60\r
+X-CSTP-DNS: 192.0.2.53\r
+X-CSTP-Default-Domain: example.com\r
+X-CSTP-Split-DNS: vpn.example.com\r
+X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r
+
+"""
+
+private final class TunnelRunnerFixture: @unchecked Sendable {
+    let helper: Int32
+    let runner: Int32
+    let tunnel: Int32
+    let packets: Int32
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var status: Int32?
+    private let traceLock = NSLock()
+    private var traceLabels: [String] = []
+    private let started = ContinuousClock.now
+    init() throws {
+        var commands: [Int32] = [-1, -1]
+        var traffic: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &commands) == 0)
+        try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &traffic) == 0)
+        helper = commands[0]; runner = commands[1]
+        tunnel = traffic[0]; packets = traffic[1]
+        var timeout = timeval(tv_sec: 15, tv_usec: 0)
+        try #require(setsockopt(helper, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0)
+    }
+    func start(identityDescriptor: Int32 = -1, tunnelDescriptor: Int32? = nil, unusableRoute: Bool = false, reconnectTimeout: Int32 = 60) {
+        Thread {
+            let result = OpenConnectRunnerMain.runTunnel(on: self.runner, tunnelDescriptor: tunnelDescriptor ?? self.tunnel, identityDescriptor: identityDescriptor, routeProbe: { _ in unusableRoute }, reconnectTimeout: reconnectTimeout, reconnectInterval: 1, trace: { self.record($0) })
+            self.lock.lock(); self.status = result; self.lock.unlock()
+            _ = shutdown(self.runner, SHUT_WR)
+            self.done.signal()
+        }.start()
+    }
+    private func record(_ label: String) {
+        traceLock.lock(); defer { traceLock.unlock() }
+        if traceLabels.count == 96 { traceLabels.removeFirst() }
+        let elapsed = started.duration(to: .now).components
+        traceLabels.append("\(elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000)ms \(label)")
+    }
+    func transitions() -> String {
+        traceLock.lock(); defer { traceLock.unlock() }
+        return traceLabels.joined(separator: ", ")
+    }
+    func finish(expected: Int32 = 0) throws {
+        try #require(done.wait(timeout: .now() + 30) == .success)
+        lock.lock(); let result = status; lock.unlock()
+        #expect(result == expected)
+        #expect(result.map { !(200...211).contains($0) } == true)
+        #expect(throws: RunnerProtocolError.endOfStream) { try tunnelEvent(self) }
+    }
+    deinit { close(helper); close(runner); close(tunnel); close(packets) }
+}
+
+private func tunnelCookie(_ value: String = "fixture-cookie") throws -> SecretBytes {
+    var builder = try SecretBytesBuilder(capacity: value.utf8.count)
+    for byte in value.utf8 { try builder.append(byte) }
+    return builder.finish()
+}
+
+private func startTunnel(_ runner: TunnelRunnerFixture, _ gateway: TunnelGateway, certificatePassphrase: String? = nil, engineProtocol: OpenConnectProtocol = .anyConnect, cookie: String? = nil) throws {
+    var passphrase: SecretBytes?
+    if let certificatePassphrase {
+        var builder = try SecretBytesBuilder(capacity: certificatePassphrase.utf8.count)
+        for byte in certificatePassphrase.utf8 { try builder.append(byte) }
+        passphrase = builder.finish()
+    }
+    let command = try TunnelStartCommand(
+        engineProtocol: engineProtocol, connectURL: EngineConnectURL(rawValue: "https://localhost:\(gateway.port)/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: gateway.host)!, serverPin: gateway.pin,
+        cookie: tunnelCookie(cookie ?? (engineProtocol == .anyConnect ? "fixture-cookie" : "user=fixture-login&authcookie=fixture-cookie&portal=fixture-portal")), certificatePassphrase: passphrase.take()
+    )
+    let request = TunnelRunnerCommand.tunnelStart(command)
+    let frame = try RunnerFrameCodec.encode(request)
+    try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
+}
+
+private func tunnelEvent(_ runner: TunnelRunnerFixture, includeDiagnostics: Bool = false) throws -> TunnelRunnerEvent {
+    var budget = RunnerStreamBudget()
+    while true {
+        let frame = try RunnerFrameIO.readFrame(from: runner.helper, stream: .tunnelToHelper, budget: &budget)
+        let event = try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) }
+        if case .diagnostic(let line) = event, !includeDiagnostics {
+            #expect(line.rawValue.utf8.count <= EngineDiagnosticLine.maximumBytes)
+            continue
+        }
+        return event
+    }
+}
+
+private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
+    let command = TunnelRunnerCommand.stop
+    let frame = try RunnerFrameCodec.encode(command)
+    try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
+}
+
+@Test func realCSTPUsesExternalDescriptorAndReportsTypedMetadata() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start()
+    runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    let event = try tunnelEvent(runner)
+    guard case .up(let metadata) = event else { Issue.record("expected up metadata"); return }
+    #expect(metadata.ipv4?.address.rawValue == "192.0.2.10")
+    #expect(metadata.mtu == 1400)
+    #expect(metadata.dnsServers.map(\.rawValue) == ["192.0.2.53"])
+    #expect(metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+    #expect(metadata.gatewayAddress.rawValue == gateway.host)
+    try stopTunnel(runner)
+    let terminal = try tunnelEvent(runner)
+    #expect(terminal == .exited(.engineExited))
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func rejectedCookieHasTheSessionRejectedCode() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(status: 401, headers: "")
+    runner.start()
+    try startTunnel(runner, gateway)
+    let terminal = try tunnelEvent(runner)
+    #expect(terminal == .exited(.sessionRejected))
+    if terminal != .exited(.sessionRejected) {
+        Issue.record("rejected-cookie port=\(gateway.port), stage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+    }
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func invalidPushedMetadataEndsBeforeAnUpFrame() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(headers: defaultHeaders.replacingOccurrences(of: "255.255.255.0", with: "255.0.255.0"))
+    runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    #expect(try tunnelEvent(runner) == .exited(.invalidMetadata))
+    try runner.finish()
+    try gateway.finish()
+}
+
+@Test func incomingCSTPPacketHasMacOSAddressFamilyFraming() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    let packet: [UInt8] = [0x45, 0, 0, 20, 0, 0, 0, 0, 64, 17, 0, 0, 192, 0, 2, 1, 192, 0, 2, 10]
+    try gateway.sendPacket(packet)
+    var ready = pollfd(fd: runner.packets, events: Int16(POLLIN), revents: 0)
+    try #require(poll(&ready, 1, 5000) > 0)
+    var received = [UInt8](repeating: 0, count: 64)
+    let bytes = received.withUnsafeMutableBytes { read(runner.packets, $0.baseAddress, $0.count) }
+    #expect(bytes == packet.count + 4)
+    var family = UInt32(AF_INET).bigEndian
+    let prefix = withUnsafeBytes(of: &family) { Array($0) }
+    #expect(Array(received.prefix(Int(bytes))) == prefix + packet)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func socketClosureStopsAnEstablishedTunnel() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(shutdown(runner.helper, SHUT_WR) == 0)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func fourthDNSServerSetsOverflowWithoutCrossingTheListCap() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let headers = defaultHeaders + "X-CSTP-DNS: 192.0.2.54\r\nX-CSTP-DNS: 192.0.2.55\r\nX-CSTP-DNS: 192.0.2.56\r\n"
+    gateway.start(headers: headers); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(metadata.dnsServers.count == 3)
+    #expect(metadata.overflow)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func maximalTunnelMetadataFitsTheSenderStreamCap() throws {
+    let ipv4 = try IPv4Assignment(address: IPAddressLiteral(rawValue: "198.51.100.255")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!)
+    let ipv6 = try IPv6Assignment(address: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")!, prefixLength: 128)
+    let label = String(repeating: "a", count: 63)
+    let domain = DNSDomain(rawValue: [label, label, label, String(repeating: "b", count: 61)].joined(separator: "."))!
+    let v4 = IPPrefix(rawValue: "198.51.100.255/32")!
+    let v6 = IPPrefix(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff/128")!
+    let metadata = try EngineNetworkMetadata(
+        ipv4: ipv4, ipv6: ipv6, mtu: 9000,
+        dnsServers: [IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffc")!, IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffd")!, IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")!],
+        defaultDomain: domain, splitDNSDomains: Array(repeating: domain, count: 32),
+        ipv4SplitInclude: Array(repeating: v4, count: 64), ipv4SplitExclude: Array(repeating: v4, count: 64),
+        ipv6SplitInclude: Array(repeating: v6, count: 64), ipv6SplitExclude: Array(repeating: v6, count: 64),
+        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: true
+    )
+    for event in [TunnelRunnerEvent.up(metadata), .metadata(metadata)] {
+        let frame = try RunnerFrameCodec.encode(event)
+        print("Maximal tunnel metadata sender frame: \(frame.count) bytes")
+        #expect(frame.count <= RunnerStream.tunnelToHelper.maximumFrameBytes)
+        #expect(frame.count <= 20_480)
+        // Documentation-range addresses are one byte shorter than the global
+        // canonical maxima (15 for IPv4, 39 for IPv6). Account for every host,
+        // DNS server, gateway and prefix; false also needs one more byte than
+        // true. This bounds the real worst case without non-documentation
+        // addresses in the fixture. Domain and numeric fields are maximal.
+        let ipv4Padding = (15 - ipv4.address.rawValue.utf8.count) * (1 + 2 * 64)
+        let ipv6Padding = (39 - ipv6.address.rawValue.utf8.count) * (1 + 3 + 1 + 2 * 64)
+        let upperBound = frame.count + ipv4Padding + ipv6Padding + 1
+        print("Tunnel metadata sender upper bound: \(upperBound) bytes")
+        #expect(upperBound <= RunnerStream.tunnelToHelper.maximumFrameBytes)
+        let decoded = try frame.withUnsafeBytes { try RunnerFrameCodec.decodeTunnelEvent($0) }
+        #expect(decoded == event)
+    }
+}
+
+@Test func sameAddressReconnectReportsUpdatedMetadata() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "1400", with: "1450"))
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    guard case .metadata(let metadata) = try tunnelEvent(runner) else { Issue.record("expected reconnected metadata"); return }
+    #expect(metadata.ipv4?.address.rawValue == "192.0.2.10")
+    #expect(metadata.mtu == 1450)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func changedAddressReconnectKeepsTheSpecificExitReason() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "192.0.2.10", with: "192.0.2.11"))
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    let first = try tunnelEvent(runner)
+    let terminal = first == .reconnecting ? try tunnelEvent(runner) : first
+    #expect(terminal == .exited(.ipChangedOnReconnect))
+    if terminal != .exited(.ipChangedOnReconnect) {
+        Issue.record("changed-address reconnect port=\(gateway.port), serverStage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+    }
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func reconnectRechecksThePinBeforeAnyCookieRequest() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(rotateKey: true)
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    let first = try tunnelEvent(runner)
+    let terminal = first == .reconnecting ? try tunnelEvent(runner) : first
+    #expect(terminal == .exited(.pinMismatch))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test(arguments: [false, true]) func tunnelClientIdentityIsReadThroughTheOpenDescriptor(wrongPassphrase: Bool) throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-identity-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in
+        "fixture-passphrase".withCString { fake_gateway_require_identity(gateway.pointer, path, $0) }
+    } == 0)
+    let identity = path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
+    try #require(identity >= 0)
+    defer { close(identity) }
+    // Only the descriptor survives. No named path can be opened by the runner.
+    try FileManager.default.removeItem(atPath: path)
+    gateway.start(expectHandshakeFailure: wrongPassphrase); runner.start(identityDescriptor: identity)
+    try startTunnel(runner, gateway, certificatePassphrase: wrongPassphrase ? "wrong-fixture-passphrase" : "fixture-passphrase")
+    if wrongPassphrase {
+        let terminal = try tunnelEvent(runner)
+        #expect(terminal == .exited(.sessionRejected))
+        if terminal != .exited(.sessionRejected) {
+            Issue.record("wrong-passphrase tunnel port=\(gateway.port), serverStage=\(fake_gateway_stage(gateway.pointer)); fixed transitions: \(runner.transitions())")
+        }
+        #expect(fake_gateway_client_authenticated(gateway.pointer) == 0)
+        try runner.finish(); try gateway.finish()
+        return
+    }
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(fake_gateway_client_authenticated(gateway.pointer) == 1)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func invalidIdentityDescriptorFailsBeforeContactingTheGateway() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    try #require(fake_gateway_monitor_start(gateway.pointer) == 0)
+    runner.start(identityDescriptor: -1)
+    try startTunnel(runner, gateway, certificatePassphrase: "fixture-passphrase")
+    let terminal: TunnelRunnerEvent
+    do { terminal = try tunnelEvent(runner) }
+    catch {
+        Issue.record("invalid-identity receive error \(error); fixed transitions: \(runner.transitions())")
+        throw error
+    }
+    #expect(terminal == .exited(.identityFileFailed))
+    try runner.finish()
+    try #require(fake_gateway_monitor_stop(gateway.pointer) == 0)
+    #expect(fake_gateway_connections(gateway.pointer) == 0)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["ZEOVPN_PREFLIGHT_STRESS"] == "1"), .timeLimit(.minutes(10)))
+func stressImmediateIdentityPreflightAndWatcherJoin() async {
+    var failures = 0
+    for batch in 0..<625 {
+        await withTaskGroup(of: Bool.self) { group in
+            for iteration in (batch * 8)..<(batch * 8 + 8) {
+                group.addTask {
+                    var tracedRunner: TunnelRunnerFixture?
+                    do {
+                        let runner = try TunnelRunnerFixture()
+                        tracedRunner = runner
+                        defer { withExtendedLifetime(runner) {} }
+                        var passphrase = try SecretBytesBuilder(capacity: 1)
+                        try passphrase.append(UInt8(ascii: "p"))
+                        let start = try TunnelStartCommand(
+                            engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+                            gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!,
+                            serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+                            cookie: tunnelCookie(), certificatePassphrase: passphrase.finish()
+                        )
+                        let frame = try RunnerFrameCodec.encode(TunnelRunnerCommand.tunnelStart(start))
+                        try RunnerFrameIO.writeFrame(frame, to: runner.helper, stream: .helperToTunnel)
+                        runner.start(identityDescriptor: -1)
+                        let event = try tunnelEvent(runner)
+                        try runner.finish()
+                        return event == .exited(.identityFileFailed)
+                    } catch {
+                        Issue.record("identity preflight iteration \(iteration): \(error); fixed transitions: \(tracedRunner?.transitions() ?? "not-started")")
+                        return false
+                    }
+                }
+            }
+            for await passed in group { if !passed { failures += 1 } }
+        }
+    }
+    print("Identity preflight stress: \(failures)/5000 failures")
+    #expect(failures == 0)
+}
+
+@Test func invalidTunnelDescriptorFailsBeforeContactingTheGateway() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    try #require(fake_gateway_monitor_start(gateway.pointer) == 0)
+    runner.start(tunnelDescriptor: -1)
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish()
+    try #require(fake_gateway_monitor_stop(gateway.pointer) == 0)
+    #expect(fake_gateway_connections(gateway.pointer) == 0)
+}
+
+@Test func secondTunnelStartUsesTheProtocolCrashPath() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    try startTunnel(runner, gateway)
+    try runner.finish(expected: 70)
+    #expect(throws: RunnerProtocolError.endOfStream) { try tunnelEvent(runner) }
+    try gateway.finish()
+}
+
+@Test func realCSTPMapsIPv6AndBoundsEveryPushedList() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    var headers = defaultHeaders + "X-CSTP-Address-IP6: 2001:db8::10/64\r\n"
+    for _ in 0..<65 {
+        headers += "X-CSTP-Split-Include: 198.51.100.0/24\r\nX-CSTP-Split-Include: 2001:db8:1::/64\r\n"
+        headers += "X-CSTP-Split-Exclude: 203.0.113.0/24\r\nX-CSTP-Split-Exclude: 2001:db8:2::/64\r\n"
+    }
+    for _ in 0..<33 { headers += "X-CSTP-Split-DNS: extra.example.com\r\n" }
+    gateway.start(headers: headers); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(metadata.ipv6?.address.rawValue == "2001:db8::10")
+    #expect(metadata.ipv6?.prefixLength == 64)
+    #expect(metadata.ipv4SplitInclude.count == 64)
+    #expect(metadata.ipv4SplitExclude.count == 64)
+    #expect(metadata.ipv6SplitInclude.count == 64)
+    #expect(metadata.ipv6SplitExclude.count == 64)
+    #expect(metadata.splitDNSDomains.count == 32)
+    #expect(metadata.overflow)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func pushedGatewayMustEqualThePinnedPeer() throws {
+    var info = oc_ip_info()
+    let gateway = IPAddressLiteral(rawValue: "203.0.113.1")!
+    try "192.0.2.10".withCString { host in
+        try "255.255.255.0".withCString { mask in
+            try "203.0.113.2".withCString { reported in
+                info.addr = host
+                info.netmask = mask
+                info.gateway_addr = UnsafeMutablePointer(mutating: reported)
+                info.mtu = 1400
+                #expect(throws: EngineNetworkMetadataError.addressEqualsGateway) {
+                    try NetworkMetadataMapper.copy(info, gateway: gateway)
+                }
+                try gateway.rawValue.withCString { matched in
+                    info.gateway_addr = UnsafeMutablePointer(mutating: matched)
+                    let metadata = try NetworkMetadataMapper.copy(info, gateway: gateway)
+                    #expect(metadata.gatewayAddress == gateway)
+                }
+            }
+        }
+    }
+}
+
+@Test func reconnectSenderAllowsSixteenCyclesAndCrashesBeforeSeventeen() throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    let now = ContinuousClock.now
+    for _ in 0..<16 {
+        try context.beginReconnect(now: now)
+        #expect(try tunnelEvent(runner) == .reconnecting)
+        // Repeated progress in the same cycle emits no second frame.
+        try context.beginReconnect(now: now)
+        context.reconnecting = false
+    }
+    #expect(throws: RunnerProtocolError.limitExceeded) { try context.beginReconnect(now: now) }
+    #expect(control.protocolViolated)
+}
+
+@Test func reconnectSenderExpiresCyclesAtTheSixHundredSecondBoundary() throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: .anyConnect, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    let now = ContinuousClock.now
+    for _ in 0..<16 {
+        try context.beginReconnect(now: now)
+        #expect(try tunnelEvent(runner) == .reconnecting)
+        context.reconnecting = false
+    }
+    try context.beginReconnect(now: now.advanced(by: .seconds(600)))
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    #expect(!control.protocolViolated)
+}
+
+@Test func stopInterruptsANeverAnsweringReconnectHandshake() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(holdHandshake: true)
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    try gateway.waitForReconnect()
+    let started = ContinuousClock.now
+    try stopTunnel(runner)
+    let first = try tunnelEvent(runner)
+    let terminal = first == .reconnecting ? try tunnelEvent(runner) : first
+    #expect(terminal == .exited(.engineExited))
+    try runner.finish()
+    #expect(started.duration(to: .now) < .seconds(2))
+    try gateway.finish()
+}
+
+@Test func realGlobalProtectTunnelUsesTheSameExternalDescriptorAndMetadataContract() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(); runner.start()
+    try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(metadata.ipv4?.address.rawValue == "192.0.2.10")
+    #expect(metadata.dnsServers.map(\.rawValue) == ["192.0.2.53"])
+    #expect(metadata.defaultDomain?.rawValue == "example.com")
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func globalProtectKeepsFirstSearchSuffixAndMarksTheOthersAsOverflow() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(suffixes: ["example.com", "vpn.example.com", "extra.example.com"])
+    runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    #expect(metadata.defaultDomain?.rawValue == "example.com")
+    #expect(metadata.splitDNSDomains.isEmpty)
+    #expect(metadata.overflow)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func globalProtectRejectsAMalformedExtraSearchSuffix() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(suffixes: ["example.com", "invalid_domain.example.com"])
+    runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    #expect(try tunnelEvent(runner) == .exited(.invalidMetadata))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func globalProtectRejectedConfigCookieIsSessionRejected() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startGlobalProtect(rejectedCookie: true)
+    runner.start(); try startTunnel(runner, gateway, engineProtocol: .globalProtect)
+    #expect(try tunnelEvent(runner) == .exited(.sessionRejected))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test(arguments: [false, true]) func tunnelConnectionFailureRunsTheRouteProbe(unusable: Bool) throws {
+    let gateway = try TunnelGateway(refusalLease: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    try #require(fake_gateway_stop_listening(gateway.pointer) == 0)
+    runner.start(unusableRoute: unusable)
+    try startTunnel(runner, gateway)
+    let terminal = try tunnelEvent(runner)
+    #expect(terminal == .exited(unusable ? .gatewayRouteUnusable : .gatewayUnreachable))
+    try runner.finish()
+}
+
+@Test(arguments: [false, true]) func exhaustedReconnectRunsTheRouteProbe(unusable: Bool) throws {
+    let gateway = try TunnelGateway(refusalLease: true)
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(refuseReconnect: true)
+    runner.start(unusableRoute: unusable, reconnectTimeout: 1)
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    let terminal = try tunnelEvent(runner)
+    #expect(terminal == .exited(unusable ? .gatewayRouteUnusable : .gatewayUnreachable))
+    try runner.finish(); try gateway.finish()
+}
+
+@Test func realTunnelPublicFieldsExcludeItsHeldSecretsThroughReconnectAndExit() throws {
+    let markers = ["COOKIE_SENTINEL", "PASSPHRASE_SENTINEL", "PASSWORD_SENTINEL", "ANSWER_SENTINEL", "HIDDEN_SENTINEL", "USERNAME_SENTINEL", "CERTIFICATE_DATA_SENTINEL"]
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("tunnel-sentinels-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("client.p12").path
+    try #require(path.withCString { path in markers[1].withCString { fake_gateway_require_identity(gateway.pointer, path, $0) } } == 0)
+    let identity = path.withCString { open($0, O_RDONLY | O_CLOEXEC) }
+    try #require(identity >= 0)
+    defer { close(identity) }
+    gateway.startReconnect(headers: defaultHeaders.replacingOccurrences(of: "1400", with: "1450"), expectedCookie: markers[0])
+    runner.start(identityDescriptor: identity)
+    try startTunnel(runner, gateway, certificatePassphrase: markers[1], cookie: markers[0])
+    var tls = false
+    var up = false
+    var metadata = false
+    var exited = false
+    while !exited {
+        switch try tunnelEvent(runner, includeDiagnostics: true) {
+        case .diagnostic(let line): expectPublicFieldsExclude([line.rawValue], markers: markers)
+        case .tlsConnected: #expect(!tls && !up); tls = true
+        case .up(let value):
+            #expect(tls && !up)
+            expectMetadataFieldsExclude(value, markers: markers)
+            up = true
+            gateway.triggerReconnect()
+        case .reconnecting: #expect(up)
+        case .metadata(let value):
+            #expect(up)
+            expectMetadataFieldsExclude(value, markers: markers)
+            #expect(value.mtu == 1450)
+            metadata = true
+            try stopTunnel(runner)
+        case .exited(let code):
+            expectPublicFieldsExclude([code.rawValue], markers: markers)
+            #expect(code == .engineExited)
+            exited = true
+        }
+    }
+    #expect(tls && up && metadata)
+    try runner.finish(); try gateway.finish()
+}

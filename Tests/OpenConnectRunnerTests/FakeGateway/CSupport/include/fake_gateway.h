@@ -1,0 +1,39 @@
+#ifndef FAKE_GATEWAY_H
+#define FAKE_GATEWAY_H
+#include <stdint.h>
+
+typedef struct fake_gateway fake_gateway;
+/* Every server has a freshly generated key and certificate in memory only. */
+fake_gateway *fake_gateway_new(int *error);
+fake_gateway *fake_gateway_new_rsa(int *error);
+fake_gateway *fake_gateway_new_with_refusal_lease(int *error);
+uint64_t fake_gateway_keygen_microseconds(const fake_gateway *gateway);
+uint16_t fake_gateway_port(const fake_gateway *gateway);
+const char *fake_gateway_host(const fake_gateway *gateway);
+const char *fake_gateway_pin(const fake_gateway *gateway);
+/* Blocking, with finite accept/handshake/read timeouts. One owner thread. */
+int fake_gateway_read_request(fake_gateway *gateway);
+int fake_gateway_request_contains(const fake_gateway *gateway, const char *text);
+unsigned int fake_gateway_request_bytes(const fake_gateway *gateway);
+void fake_gateway_close_connection(fake_gateway *gateway);
+int fake_gateway_ca_trusted(const fake_gateway *gateway);
+/* Generates an encrypted PKCS#12 fixture and enables required client TLS. */
+int fake_gateway_require_identity(fake_gateway *gateway, const char *path, const char *passphrase);
+int fake_gateway_client_authenticated(const fake_gateway *gateway);
+/* A monitor accepts and immediately closes TCP connections, without TLS.
+ * Used only on a gateway with no scripted worker. Stop joins the monitor. */
+int fake_gateway_monitor_start(fake_gateway *gateway);
+int fake_gateway_monitor_stop(fake_gateway *gateway);
+unsigned int fake_gateway_connections(const fake_gateway *gateway);
+int fake_gateway_accept_without_tls(fake_gateway *gateway);
+int fake_gateway_cstp_response(fake_gateway *gateway, int status, const char *headers);
+int fake_gateway_cstp_packet(fake_gateway *gateway, const unsigned char *packet, unsigned int bytes);
+int fake_gateway_gp_tunnel_response(fake_gateway *gateway);
+int fake_gateway_stop_listening(fake_gateway *gateway);
+void fake_gateway_emit_progress(void *callbacks, int message_class, const char *secret);
+int fake_gateway_stage(const fake_gateway *gateway);
+int fake_gateway_rotate_server_key(fake_gateway *gateway);
+int fake_gateway_respond(fake_gateway *gateway, const char *xml);
+int fake_gateway_respond_status(fake_gateway *gateway, int status, const char *body);
+void fake_gateway_free(fake_gateway *gateway);
+#endif
