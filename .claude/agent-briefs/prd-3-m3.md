@@ -1,0 +1,89 @@
+# Brief: PRD #3 M3 — OpenConnect runner (auth and tunnel modes)
+
+- **Base:** `main` @ `e585e15` (M1 and Phase 1 merged; Phase 1 integration at `fdb028b`).
+- **Branch / worktree:** `feature/prd-3-m3-runner` in `../zeo-vpn-bar-p3-m3`. The worker writes only here. Nobody works in the `main` worktree.
+- **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract every unit codes against. `.claude/agent-briefs/prd-3-phase1.md` records what M2, M4, M5 and M6 shipped. This brief is M3's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
+- **Roles:** worker = Codex peer `vpn-buddy` (design plan, code, tests). Steerer and reviewer = the lead Claude session (verdicts, merge, PRD updates). The user approves the plan gate and every merge.
+- **Status:** G1 plan received at `e585e15`; amendments A1 recorded. Next: user decision on the worker sandbox (A1 S), then the G1 verdict.
+
+## What M3 must deliver
+
+The PRD's Phase 1 row M3: "Runner: auth and tunnel modes, trust and pin enforcement, form mapping and autofill table, metadata and redaction."
+
+- **Owned files:** `Sources/OpenConnectRunner/**`, `Sources/COpenConnect/**`, `Tests/OpenConnectRunnerTests/**`. Anything else needs an authorized edit recorded here as an amendment first (see "Edits outside owned files").
+- **PRD sections it implements:** "Authentication (auth runner)", "Tunnel runner", the runner half of "Stop and teardown" (stop frame, exit on socket closure), the runner-side route-unusable probe, redaction.
+- **Frozen contracts it codes against (M1 brief):** A1.2 (`SecretBytes`, the move-only builder, `ServerPin`, `EngineNetworkMetadata`, `GatewayAuthForm`, `ChallengeResponse`), A1.5 (`EngineRunnerProtocol` schema, constants, state machines, autofill limits, sender-side diagnostic throttle), A1.12 (C and runner skeletons), A1.13 (mapping tables), A1.14 (scans and gates). M4 implemented the codec and `RunnerFrameIO`; M3 uses them and never writes its own framing.
+- **PRD validation column (all must pass in CI, unprivileged):** auth mode against a local fake gateway for AnyConnect password, AnyConnect client certificate, GlobalProtect gateway with challenge, a CA-trusted certificate with the wrong pin rejected, SAML-required, an SSO field, an oversized form, failover-eligible and ineligible errors, the route-unusable probe; redaction sentinels.
+- **Plus the A1.5 autofill fixtures:** a GlobalProtect portal-then-gateway fixture that asks for the password in both stages and succeeds, and a same-stage re-ask that ends with `authenticationRejected`. A 17th form round ends with `unsupportedForm`.
+
+## Carry-ins from earlier rounds (each must be closed or explicitly re-carried with a reason)
+
+1. The runner never exits with statuses 200...211 (reserved for the launch shim's fixed failure statuses, so the helper can tell a shim failure from a runner exit). Pin with a test over every exit path.
+2. The `tunnelToHelper` stream cap is 20,480 bytes; the worst-case `up`/`metadata` frame must fit. Add a maximal-metadata encode test on the sender side.
+3. Sender-side diagnostic throttle: the runner drops diagnostics above `diagnosticFramesPerSecond` / `diagnosticBurst` before writing, so an honest burst never trips the helper's budget (A1.5, A3-3).
+4. `ThirdParty/LICENSES.md`: remove the sentence "Until the runner calls into OpenConnect (PRD #3 M3)…" once the runner links the stack, and say "the embedded runner" rather than "the runner target" (Phase 1 A17). Out of owned files: authorized edit E1 below.
+5. Re-check `Sources/COpenConnect/include/openconnect.h` against M2's built v9.21 headers (A1.12) and record the result.
+6. M2's link and no-build-path bundle checks only become meaningful once the runner references stack symbols (Phase 1 note at line 289): run `task app:build app:verify app:verifier-controls` and report them.
+7. The runner re-checks `ServerPin(rawValue:)` on the exact string immediately before `openconnect_check_peer_cert_hash` (A1.2).
+8. Swift 6.0-compatible move-only idioms (A1 preamble, F notes 3, 5, 6): bind before `switch consume`, `with…Bytes<R>` cannot return `SecretBytes` (fill an outer builder), no multi-pattern case labels in a consuming switch, no `deinit` on `~Copyable` types.
+9. Phase 1 auditor item 10 (degraded-start UID sweep with a corrupt journal) is helper code (`Sources/ZeoVPNHelper/**`, M5-owned), not runner work. **Re-carried to M9** (A1 D2): M9 proves the degraded-start sweep with a corrupt journal and a real reserved-UID survivor, per-record teardown still skipped. The worker does not implement it.
+
+## Edits outside owned files (authorized)
+
+- **E1:** `ThirdParty/LICENSES.md`, carry-in 4 only.
+- **E2 (A1):** `Package.swift`: a C target `OpenConnectRunnerTestSupport` at `Tests/OpenConnectRunnerTests/CSupport` (the GnuTLS fake gateway), with the stack include path as its only `unsafeFlags`; `OpenConnectRunnerTests` gains `COpenConnect` and that target as dependencies and excludes `CSupport`. Exactly the diff in the G1 plan.
+- **E3 (A1):** `Scripts/check-noncopyable-secrets.sh`: add `OpenConnectRunnerCore:RunnerSecretHandoff` and `OpenConnectRunnerCore:RunnerSecretCell` to the checked secret types, without widening the permitted field types.
+- Any other edit outside the owned files (`Package.swift`, `Taskfile.yml`, scans, `devbox.json`, Xcode project) needs an amendment first. Propose it at a check-in with the exact diff and the reason the owned files cannot hold it.
+
+## Design questions (answer in the G1 plan; cite file:line at `e585e15` for every mechanism you rely on; label each claim measured or inferred)
+
+1. **Fake gateway.** What serves AnyConnect and GlobalProtect auth XML over TLS in a SwiftPM test, unprivileged, with a test-generated key whose pin the test computes? Options to weigh: a Swift test server over Network.framework (needs a `SecIdentity` without touching the login keychain), a GnuTLS server built from the same cached stack (C test support target, which is a `Package.swift` edit), or a devbox-pinned tool. Pick one, give the reason, and name the cost. The wrong-pin case needs a server cert that some CA trusts; system trust is disabled, so show the pin callback is what rejects it.
+2. **Library seam.** Which parts are tested against the real `libopenconnect` (through the fake gateway) and which through a protocol seam over the library calls? Redaction, autofill table, form mapping and bounds should be unit-testable without TLS.
+3. **Callbacks and threads.** How the C callbacks (`process_auth_form`, peer-cert validation, progress, setup-tun, reconnected) reach Swift state without `String` copies of secrets; who owns `vpninfo`; how the watcher thread relays cancel/stop and socket closure to the command pipe; how this stays race-free under `task test:tsan`.
+4. **Progress trampoline.** The variadic `openconnect_progress_vfn` in C (`progress_trampoline.c`): format into a fixed buffer, classify into the allowlisted message classes, redact, then hand to Swift. Which classes, and how `ipChangedOnReconnect`, `samlRequired` and `reconnecting` are derived from them (PRD "Tunnel runner", "Runtime and adapter").
+5. **Autofill table.** The (protocol, form identifier, field name) → slot table, built from fixtures and the library source; the (slot, auth stage) derivation for GlobalProtect portal mode; how the stage is read from the library's form context.
+6. **Tunnel mode test reach.** What of tunnel mode can CI exercise without root (e.g. a socket pair standing in for the `utun` descriptor, the fake gateway answering CSTP CONNECT, cookie rejection → `sessionRejected`), and what stays for M9's privileged lane. Say which.
+7. **Endpoint failover and the probe.** How failover-eligible errors are told apart given OpenConnect returns generic codes; the unconnected-UDP `connect()` probe for `EADDRNOTAVAIL`, and how a test makes a candidate route-unusable without root.
+8. **Secrets.** Every path a secret takes inside the runner (frame decode → library → wipe), with no `String`, `Data` or growable buffer; how the cookie returned by `openconnect_get_cookie` is copied into `SecretBytes` and the library copy wiped or left as a recorded residual. `task check:move-only-secrets` must stay green.
+9. **Sandbox reach.** Whether your environment can run `swift build`, `xcodebuild`, write `~/Library/Caches/zeo-vpn-bar/` (the stack cache) and bind loopback sockets. If not, say exactly which commands you need run; the lead runs them and returns the output.
+
+## Quality gates (from `.claude/agent-team.md`)
+
+Every command lives in `Taskfile.yml`; name targets, never command lines. Run on macOS OUTSIDE `devbox run`/`devbox shell`: `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails.
+
+- whole gate: `task gate` (serial, fail-fast; ~16 min measured). Required green before the merge gate.
+- inner loop: `task build`, `task test`, `task check:move-only-secrets`, `task test:tsan` (red with a ThreadSanitizer report = real race; red without one = known 5 s wait flake, rerun once and say so)
+- bundle: `task app:build`, then `task app:verify`, `task app:verifier-controls`
+- content: `task check:public-content`, `task scan:secrets`, `task check:private-content` (local only)
+
+## Check-in protocol (steer and execute)
+
+- Gates where the worker stops and waits for a verdict (use a blocking request):
+  - **G1 plan:** answers to the design questions, the file list, the test list mapped to the validation column, the order of slices, and any proposed amendment. No code before APPROVE (probes in a scratch directory are fine).
+  - **G2 each slice:** commit SHAs, scoped gate results with exit codes, what's next.
+  - **G3 merge readiness:** full `task gate` EXIT=0 at a named SHA, carry-ins closed or re-carried, residuals listed.
+- Routine check-ins about every 15 minutes of active work (non-blocking): done (SHAs), next, blockers, questions.
+- Every verdict names the SHA it reviewed. A verdict on an older SHA does not cover newer commits.
+- The worker never pushes, merges, edits the PRD or edits briefs other than appending a report line under "Reports". The lead does those.
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames and local absolute paths never enter a tracked file, a commit message, a test fixture or a report quoted into one. Use `Work VPN`, `Profile A`, `vpn.example.com`. Address literals in tests use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32); `task check:public-content` rejects RFC 1918 and similar literals (Phase 1 A16 item 14).
+- Take ideas from other projects, never code; never name them in anything tracked. Captured real gateway forms, if any, are rewritten to neutral values before they become fixtures.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages. Commit messages end with the attribution line the worker's environment requires.
+- Label every claim measured or inferred; lead every report with the SHA it read.
+
+## Reports
+
+## Amendments
+
+### A1 — 2026-10-02: G1 plan decisions (lead + worker; user delegated D1 and D2 to both)
+
+- **D1 (agreed):** the lead commits this brief and the Phase 1 status correction on `feature/prd-3-m3-runner` before any code commit. This does not authorize implementation.
+- **D2 (agreed):** Phase 1 auditor item 10 moves to M9 (carry-in 9).
+- **Autofill stage rule (agreed):** the frozen rule is once per (slot, auth stage) (M1 brief A1.5, A3 U). The PRD's "once per attempt" sentence was stale and is corrected in the same commit series.
+- **Route-probe fixture (lead ruling):** fault injection at the `connect` boundary (returning `EADDRNOTAVAIL`) satisfies the CI validation item, together with a real-call test that a host UDP `connect()` succeeds and sends nothing. A natural kernel `EADDRNOTAVAIL` case moves to M9's privileged local lane.
+- **E2, E3:** authorized as listed under "Edits outside owned files".
+- **Library residual (accepted):** libopenconnect's internal copies of submitted answers, passwords and the cookie (growable HTTP/XML buffers, option and key-password copies) cannot be wiped through the public API. The no-growable-buffer rule covers runner-owned code only; the residual is recorded in the PRD at M3 close.
+- **S (open, user):** the worker's sandbox cannot write this worktree, bind loopback sockets or write the home build caches (measured by the worker). Slice 1's fake gateway needs all three. Needs a user decision before G1 can pass.

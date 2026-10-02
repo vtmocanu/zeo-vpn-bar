@@ -3,7 +3,7 @@
 - **Base:** `feature/prd-3-openconnect-engine` @ `5c5b005` (M1 complete; code at `da8a25e`; `origin/main` @ `c1b1d4d`). Branch unpushed.
 - **Integration branch / worktree:** `feature/prd-3-openconnect-engine` in `../zeo-vpn-bar-prd-3`. Only the lead writes there during the design wave. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. The M1 brief `.claude/agent-briefs/prd-3-m1.md` (amendment A1, as revised by A2-A7) is the frozen contract spec every unit codes against. This brief is the Phase 1 run's spec layer: scope, seams, roster, dated amendments. It is tracked; sweep it with `git grep`.
-- **Status:** PHASE 1 COMPLETE on the integration branch at `fdb028b` (M2, M4, M5, M6, the seam and the integrated fixes merged; not pushed, not on `main`). Next: user decisions on merging to `main` and pushing; then M3.
+- **Status:** PHASE 1 COMPLETE at `fdb028b` (M2, M4, M5, M6, the seam and the integrated fixes), merged to `main`. M3 runs from `.claude/agent-briefs/prd-3-m3.md`.
 
 ## Roster
 
