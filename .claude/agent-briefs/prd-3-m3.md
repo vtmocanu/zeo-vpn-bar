@@ -31,7 +31,7 @@ The PRD's Phase 1 row M3: "Runner: auth and tunnel modes, trust and pin enforcem
 ## Edits outside owned files (authorized)
 
 - **E1:** `ThirdParty/LICENSES.md`, carry-in 4 only.
-- **E2 (A1):** `Package.swift`: a C target `OpenConnectRunnerTestSupport` at `Tests/OpenConnectRunnerTests/CSupport` (the GnuTLS fake gateway), with the stack include path as its only `unsafeFlags`; `OpenConnectRunnerTests` gains `COpenConnect` and that target as dependencies and excludes `CSupport`. Exactly the diff in the G1 plan.
+- **E2 (A1, revised at G3):** `Package.swift`: the GnuTLS fake gateway lives in a nested local package, `Tests/OpenConnectRunnerTests/FakeGateway/` (its own manifest, one C library product, include paths to the root stack headers and the C shim headers). The root manifest adds `.package(path: "Tests/OpenConnectRunnerTests/FakeGateway")` and only `OpenConnectRunnerTests` depends on its product, so `swift build` and `swift build -c release` never compile it and need no OpenConnect stack (measured on a fresh checkout); `swift test` compiles it after `deps:openconnect`. The first form, a regular root target, broke `task build` on a fresh checkout and was replaced; no stubs, vendored headers or scanner changes remain.
 - **E3 (A1):** `Scripts/check-noncopyable-secrets.sh`: add `OpenConnectRunnerCore:RunnerSecretHandoff` and `OpenConnectRunnerCore:RunnerSecretCell` to the checked secret types, without widening the permitted field types.
 - Any other edit outside the owned files (`Package.swift`, `Taskfile.yml`, scans, `devbox.json`, Xcode project) needs an amendment first. Propose it at a check-in with the exact diff and the reason the owned files cannot hold it.
 
