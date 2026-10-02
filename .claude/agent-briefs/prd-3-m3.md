@@ -4,7 +4,7 @@
 - **Branch / worktree:** `feature/prd-3-m3-runner` in `../zeo-vpn-bar-p3-m3`. The worker writes only here. Nobody works in the `main` worktree.
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract every unit codes against. `.claude/agent-briefs/prd-3-phase1.md` records what M2, M4, M5 and M6 shipped. This brief is M3's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
 - **Roles:** worker = Codex peer `vpn-buddy` (design plan, code, tests). Steerer and reviewer = the lead Claude session (verdicts, merge, PRD updates). The user approves the plan gate and every merge.
-- **Status:** G1 plan received; A1 recorded; sandbox resolved. Next: G1 verdict (lead APPROVE pending user approval).
+- **Status:** Implementation complete at `445d355` (Reports `3bdd5a9`); G3 under lead review. Next: lead fresh-checkout `task gate`, G3 verdict, user merge decision.
 
 ## What M3 must deliver
 
@@ -141,3 +141,9 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 - The tunnel runner passes OpenConnect's own `RECONNECT_INTERVAL_MIN` (10 s, openconnect.h:376) as the `openconnect_mainloop` reconnect interval in production; the library adds it after each failed attempt up to 100 s (ssl.c:1204-1238). Tests may lower it through a seam. The earlier value of 1 was a slice 4 fixture convenience.
 - With A5's 15 s connect timeout per attempt, a dead gateway costs at most about 25 s per reconnect attempt before the next, within the reconnect window; the 600 s reconnect-cycle cap counts completed cycles, not attempts.
+
+### A8 — 2026-10-02: watcher wake and partial-frame bound (lead + worker, joint decision)
+
+- `shutdown(SHUT_RD)` did not reliably wake a watcher that entered `read()` around the same moment (measured: about 1 in 1,000 normal-build runs left the join, and so the terminal frame, stuck). The watcher now polls the IPC socket together with a wake pipe owned by `AuthControl`, calls the frozen `RunnerFrameIO.readFrame` only when the socket is readable or reports hang-up, and `finish()` writes the wake pipe before joining. No polling interval and no timeout apply to an idle session.
+- A frame that stalls mid-way is bounded by `SO_RCVTIMEO` of 5 s on the IPC socket (checked, matching `SO_SNDTIMEO`): while the session is unfinished that is a protocol violation; after `finish()` the watcher returns without changing the terminal decision.
+- The terminal frame is still written after the watcher joins; with the join fixed this adds no unbounded latency, and M7's kill backstop (A3) remains.
