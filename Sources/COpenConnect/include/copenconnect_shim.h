@@ -1,8 +1,13 @@
 #ifndef COPENCONNECT_SHIM_H
 #define COPENCONNECT_SHIM_H
 
-/* Placeholder until the runner milestone adds the progress trampoline. No
- * OpenConnect symbol is referenced here, so nothing needs to be linked. */
-void copenconnect_placeholder(void);
+#include "openconnect.h"
+
+/* Swift cannot provide a variadic progress callback. The initial auth slice
+ * discards all library text, including format arguments, before Swift sees it.
+ * Later message classification belongs in this C trampoline. */
+struct openconnect_info *copenconnect_new(
+    const char *useragent, openconnect_validate_peer_cert_vfn validate,
+    openconnect_process_auth_form_vfn form, void *context);
 
 #endif

@@ -1,9 +1,36 @@
 import Foundation
+import EngineRunnerProtocol
+import VPNCore
 
-/// The OpenConnect runner's entry point. M1 skeleton: it does no work and
-/// exits with EX_USAGE.
+/// Fixed mode arguments select the runner. Unsupported modes fail closed.
 public enum OpenConnectRunnerMain {
     public static func run() -> Never {
-        exit(64)
+        guard CommandLine.arguments.count == 2,
+              CommandLine.arguments[1] == EngineRunnerProtocolContract.authModeArgument
+        else { exit(64) }
+        exit(runAuth(on: EngineRunnerProtocolContract.socketDescriptor))
+    }
+
+    /// Runs on the process main thread, or a dedicated thread in tests.
+    /// A bad frame exits without a terminal event, taking the app's crash path.
+    static func runAuth(on descriptor: Int32) -> Int32 {
+        do {
+            var budget = RunnerStreamBudget()
+            let frame = try RunnerFrameIO.readFrame(from: descriptor, stream: .appToAuth, budget: &budget)
+            var decoded: AuthRunnerRequest?
+            try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthRequest($0) }
+            guard let request = decoded.take() else { return 70 }
+            let event: AuthRunnerEvent
+            switch consume request {
+            case .authStart(let start): event = try AnyConnectAuthentication.authenticate(start)
+            case .cancel: event = .failed(.cancelled)
+            case .formResponse: return 70
+            }
+            let body = try RunnerFrameCodec.encode(event)
+            try RunnerFrameIO.writeFrame(body, to: descriptor, stream: .authToApp)
+            return 0
+        } catch {
+            return 70
+        }
     }
 }

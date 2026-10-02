@@ -76,6 +76,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 ## Reports
 
+- 2026-10-02, worker slice 1 based on `3c22349`: measured real GnuTLS TLS and libopenconnect AnyConnect password authentication through an encoded socket-pair success frame; 5 runner tests pass, including same-stage rejection, wrong pin before HTTP and initial cancel. `swift test --disable-sandbox` EXIT=0 (994 tests, 122 suites, 1 existing known issue); header byte comparison EXIT=0; diff whitespace check EXIT=0. E1, E2 and E3 implemented. Inferred next: slice 2 adds the command watcher, interactive forms, certificate authentication and the CA-trusted wrong-pin fixture. Progress text is discarded in this slice; tunnel mode, other auth modes and failover remain refused. Task and bundle gates are lead-run at G2.
+
 ## Amendments
 
 ### A1 — 2026-10-02: G1 plan decisions (lead + worker; user delegated D1 and D2 to both)

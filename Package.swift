@@ -133,9 +133,21 @@ let package = Package(
             name: "RunnerTrustTests",
             dependencies: ["RunnerTrust"]
         ),
+        .target(
+            name: "OpenConnectRunnerTestSupport",
+            dependencies: ["COpenConnect"],
+            path: "Tests/OpenConnectRunnerTests/CSupport",
+            cSettings: [
+                .unsafeFlags(["-I\(Context.packageDirectory)/.deps/openconnect/active/include"]),
+            ]
+        ),
         .testTarget(
             name: "OpenConnectRunnerTests",
-            dependencies: ["OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore"]
+            dependencies: [
+                "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore",
+                "COpenConnect", "OpenConnectRunnerTestSupport",
+            ],
+            exclude: ["CSupport"]
         ),
         .testTarget(
             name: "ProfileStoreTests",

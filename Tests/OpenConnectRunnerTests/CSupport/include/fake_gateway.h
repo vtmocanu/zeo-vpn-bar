@@ -1,0 +1,17 @@
+#ifndef FAKE_GATEWAY_H
+#define FAKE_GATEWAY_H
+#include <stdint.h>
+
+typedef struct fake_gateway fake_gateway;
+/* Every server has a freshly generated key and certificate in memory only. */
+fake_gateway *fake_gateway_new(int *error);
+uint16_t fake_gateway_port(const fake_gateway *gateway);
+const char *fake_gateway_host(const fake_gateway *gateway);
+const char *fake_gateway_pin(const fake_gateway *gateway);
+/* Blocking, with finite accept/handshake/read timeouts. One owner thread. */
+int fake_gateway_read_request(fake_gateway *gateway);
+int fake_gateway_request_contains(const fake_gateway *gateway, const char *text);
+unsigned int fake_gateway_request_bytes(const fake_gateway *gateway);
+int fake_gateway_respond(fake_gateway *gateway, const char *xml);
+void fake_gateway_free(fake_gateway *gateway);
+#endif
