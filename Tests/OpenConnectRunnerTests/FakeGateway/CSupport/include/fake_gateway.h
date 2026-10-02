@@ -3,8 +3,6 @@
 #include <stdint.h>
 
 typedef struct fake_gateway fake_gateway;
-/* Library-only builds work without the stack; fixtures must require availability. */
-int fake_gateway_available(void);
 /* Every server has a freshly generated key and certificate in memory only. */
 fake_gateway *fake_gateway_new(int *error);
 fake_gateway *fake_gateway_new_rsa(int *error);

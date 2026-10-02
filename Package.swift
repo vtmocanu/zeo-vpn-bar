@@ -22,6 +22,9 @@ let package = Package(
         .library(name: "OpenConnectEngine", targets: ["OpenConnectEngine"]),
         .library(name: "ZeoVPNBarUI", targets: ["ZeoVPNBarUI"]),
     ],
+    dependencies: [
+        .package(path: "Tests/OpenConnectRunnerTests/FakeGateway"),
+    ],
     targets: [
         .target(name: "VPNCore"),
         .target(
@@ -133,21 +136,14 @@ let package = Package(
             name: "RunnerTrustTests",
             dependencies: ["RunnerTrust"]
         ),
-        .target(
-            name: "OpenConnectRunnerTestSupport",
-            dependencies: ["COpenConnect"],
-            path: "Tests/OpenConnectRunnerTests/CSupport",
-            cSettings: [
-                .unsafeFlags(["-I\(Context.packageDirectory)/.deps/openconnect/active/include"]),
-            ]
-        ),
         .testTarget(
             name: "OpenConnectRunnerTests",
             dependencies: [
                 "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore",
-                "COpenConnect", "OpenConnectRunnerTestSupport",
+                "COpenConnect",
+                .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ],
-            exclude: ["CSupport"]
+            exclude: ["FakeGateway"]
         ),
         .testTarget(
             name: "ProfileStoreTests",
