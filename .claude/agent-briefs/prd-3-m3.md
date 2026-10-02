@@ -121,3 +121,10 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - Mapping: every suffix is validated with the domain grammar (any invalid suffix ends the engine with `invalidMetadata`); the first becomes `defaultDomain`; more than one sets `overflow`. Search suffixes are not split-DNS domains and are not moved into that list.
 - Residuals: the dropped extra suffixes, and GlobalProtect DNS servers beyond three, which the library discards without a signal (AnyConnect's excess `X-CSTP-DNS` headers are detected and set `overflow`).
 - **For the split routing and DNS PRD:** decide whether `EngineNetworkMetadata` needs a search-domain list (a contract change), since a multi-suffix GlobalProtect gateway currently loses all but its first suffix.
+
+### A5 — 2026-10-02: per-candidate connect timeout (lead + worker, joint decision)
+
+- OpenConnect connects once and then selects with no timeout (ssl.c:87-156), so an endpoint that drops SYNs waits for the kernel's connect-establishment timer (`net.inet.tcp.keepinit` 75,000 ms on the development host, measured), longer than the 60 s automated phase. Failover on timeout could never happen.
+- The shared TCP protect-socket hook sets `TCP_CONNECTIONTIMEOUT` to a fixed runner constant of 15 s on every TCP socket, auth and tunnel (reconnects included), checked; a failure takes the protocol crash path like `SO_NOSIGPIPE`. UDP is untouched. Production has no shorter override; tests may lower it through the existing socket-setup seam only after asserting the hook installed 15 s.
+- The option bounds connection establishment only: XNU stores it as `t_keepinit` and applies it in SYN_SENT/SYN_RECEIVED (tcp_usrreq.c:2317-2333, tcp_timer.c:1401-1402, apple-oss-distributions/xnu main), and an idle established socket survived past a 1 s value on the host (worker-measured). A stalled TLS handshake on an established connection stays governed by A3, not by this timer.
+- Fixture note: a bound, non-listening TCP port on macOS loopback times out (measured 7.8 s) instead of refusing; the connection-refused fixture uses a closed port in a reserved low range instead.
