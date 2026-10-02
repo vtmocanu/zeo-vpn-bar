@@ -490,8 +490,10 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
         await withTaskGroup(of: Bool.self) { group in
             for iteration in (batch * 8)..<(batch * 8 + 8) {
                 group.addTask {
+                    var tracedRunner: TunnelRunnerFixture?
                     do {
                         let runner = try TunnelRunnerFixture()
+                        tracedRunner = runner
                         defer { withExtendedLifetime(runner) {} }
                         var passphrase = try SecretBytesBuilder(capacity: 1)
                         try passphrase.append(UInt8(ascii: "p"))
@@ -508,7 +510,7 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
                         try runner.finish()
                         return event == .exited(.identityFileFailed)
                     } catch {
-                        Issue.record("identity preflight iteration \(iteration): \(error)")
+                        Issue.record("identity preflight iteration \(iteration): \(error); fixed transitions: \(tracedRunner?.transitions() ?? "not-started")")
                         return false
                     }
                 }

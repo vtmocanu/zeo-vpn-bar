@@ -25,6 +25,8 @@ final class AuthControl: @unchecked Sendable {
     private var responseReady = false
     private var commandPipe: Int32 = -1
     private var interruptSocket: Int32 = -1
+    private var wakeReader: Int32 = -1
+    private var wakeWriter: Int32 = -1
     // Charged only on the library thread; excess diagnostics never reach I/O.
     private var diagnosticBudget: RunnerStreamBudget
 
@@ -44,6 +46,23 @@ final class AuthControl: @unchecked Sendable {
         guard setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
             throw RunnerProtocolError.ioFailure(errno: errno)
         }
+        // Idle input waits in poll indefinitely. Only a started, incomplete
+        // frame has this deadline, matching the peer's checked write timeout.
+        guard setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            throw RunnerProtocolError.ioFailure(errno: errno)
+        }
+        var wake: [Int32] = [-1, -1]
+        guard pipe(&wake) == 0 else { throw RunnerProtocolError.ioFailure(errno: errno) }
+        for end in wake {
+            let flags = fcntl(end, F_GETFL)
+            guard flags >= 0, fcntl(end, F_SETFL, flags | O_NONBLOCK) == 0,
+                  fcntl(end, F_SETFD, FD_CLOEXEC) == 0 else {
+                let code = errno
+                close(wake[0]); close(wake[1])
+                throw RunnerProtocolError.ioFailure(errno: code)
+            }
+        }
+        wakeReader = wake[0]; wakeWriter = wake[1]
     }
 
     var isCancelled: Bool {
@@ -66,7 +85,30 @@ final class AuthControl: @unchecked Sendable {
             var budget = initialBudget
             do {
                 while true {
+                    self.condition.lock()
+                    let done = self.finished
+                    self.condition.unlock()
+                    if done { return }
+                    var ready = [
+                        pollfd(fd: self.descriptor, events: Int16(POLLIN), revents: 0),
+                        pollfd(fd: self.wakeReader, events: Int16(POLLIN), revents: 0),
+                    ]
+                    let polled = poll(&ready, nfds_t(ready.count), -1)
+                    if polled < 0 {
+                        if errno == EINTR { continue }
+                        throw RunnerProtocolError.ioFailure(errno: errno)
+                    }
+                    self.condition.lock()
+                    let ending = self.finished
+                    self.condition.unlock()
+                    if ending { return }
+                    if ready[1].revents != 0 { continue }
+                    guard ready[0].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 else {
+                        if ready[0].revents & Int16(POLLNVAL) != 0 { throw RunnerProtocolError.ioFailure(errno: EBADF) }
+                        continue
+                    }
                     let stream: RunnerStream = self.secrets == nil ? .helperToTunnel : .appToAuth
+                    self.trace("watcher.readFrame.enter")
                     let frame = try RunnerFrameIO.readFrame(from: self.descriptor, stream: stream, budget: &budget)
                     if self.secrets == nil {
                         var decoded: TunnelRunnerCommand?
@@ -270,6 +312,8 @@ final class AuthControl: @unchecked Sendable {
         condition.lock()
         finished = true
         condition.broadcast()
+        let wakeResult = wakeWriter >= 0 ? copenconnect_cancel(wakeWriter) : 0
+        trace("finish.wakeWrite=\(wakeResult)")
         condition.unlock()
         // Unblocks even a partial input frame. Writing the terminal event is
         // still possible; the read side is no longer needed for this attempt.
@@ -280,7 +324,16 @@ final class AuthControl: @unchecked Sendable {
         trace("finish.joined")
         condition.lock()
         if interruptSocket >= 0 { close(interruptSocket); interruptSocket = -1 }
+        if wakeReader >= 0 { close(wakeReader); wakeReader = -1 }
+        if wakeWriter >= 0 { close(wakeWriter); wakeWriter = -1 }
         condition.unlock()
         _ = secrets?.takeResponse()
+    }
+
+    deinit {
+        // Controls used without starting a watcher (including setup failures)
+        // still own the wake descriptors. Started watchers retain the control.
+        if wakeReader >= 0 { close(wakeReader) }
+        if wakeWriter >= 0 { close(wakeWriter) }
     }
 }
