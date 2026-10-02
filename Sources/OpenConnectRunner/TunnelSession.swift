@@ -5,10 +5,11 @@ import Foundation
 import VPNCore
 
 enum TunnelSession {
+    static let reconnectIntervalSeconds = Int32(RECONNECT_INTERVAL_MIN)
     static func run(
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,
-        routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32,
+        routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32, reconnectInterval: Int32,
         trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
         let control = try AuthControl(descriptor: descriptor, trace: trace)
@@ -70,7 +71,7 @@ enum TunnelSession {
         // to TCP; the library then invokes setupTunnel with its final MTU.
         _ = openconnect_setup_dtls(vpn, 10)
         trace("tunnel.mainloop.enter")
-        let result = openconnect_mainloop(vpn, reconnectTimeout, 1)
+        let result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
         trace("tunnel.mainloop.return=\(result)")
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
         if context.failure == nil, !control.isCancelled, result < 0, context.transportFailure {

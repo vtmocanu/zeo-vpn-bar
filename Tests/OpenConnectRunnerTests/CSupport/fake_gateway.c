@@ -20,7 +20,7 @@
 #include <stdatomic.h>
 
 struct fake_gateway {
-    int listener, client;
+    int listener, client, refusal_lease;
     uint16_t port;
     char host[INET_ADDRSTRLEN], pin[56];
     gnutls_x509_privkey_t key;
@@ -56,6 +56,7 @@ void fake_gateway_free(fake_gateway *g)
     if (g->monitoring) fake_gateway_monitor_stop(g);
     close_client(g);
     if (g->listener >= 0) close(g->listener);
+    if (g->refusal_lease >= 0) close(g->refusal_lease);
     if (g->credentials) gnutls_certificate_free_credentials(g->credentials);
     if (g->cert) gnutls_x509_crt_deinit(g->cert);
     if (g->key) gnutls_x509_privkey_deinit(g->key);
@@ -90,11 +91,11 @@ static int make_certificate(gnutls_x509_crt_t *cert, gnutls_x509_privkey_t key,
 #undef CERT_CHECK
 }
 
-fake_gateway *fake_gateway_new(int *error)
+static fake_gateway *create_gateway(int *error, int refusal_lease)
 {
     fake_gateway *g = calloc(1, sizeof(*g));
     if (!g) { *error = ENOMEM; return NULL; }
-    g->listener = g->client = -1;
+    g->listener = g->client = g->refusal_lease = -1;
     atomic_init(&g->connections, 0);
     atomic_init(&g->stage, 0);
     int r;
@@ -127,12 +128,24 @@ fake_gateway *fake_gateway_new(int *error)
     CHECK(gnutls_certificate_set_x509_trust(g->credentials, &g->ca, 1));
     g->listener = socket(AF_INET, SOCK_STREAM, 0);
     if (g->listener < 0) { r = -errno; goto failed; }
-    int reuse = 1;
-    if (setsockopt(g->listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) { r = -errno; goto failed; }
     struct sockaddr_in address = { .sin_len = sizeof(address), .sin_family = AF_INET };
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (!inet_ntop(AF_INET, &address.sin_addr, g->host, sizeof(g->host))) { r = -errno; goto failed; }
-    if (bind(g->listener, (void *)&address, sizeof(address)) || listen(g->listener, 4)) { r = -errno; goto failed; }
+    if (refusal_lease) {
+        for (unsigned port = 16384; port < 32768; port++) {
+            int udp = socket(AF_INET, SOCK_DGRAM, 0);
+            if (udp < 0) { r = -errno; goto failed; }
+            address.sin_port = htons((uint16_t)port);
+            if (!bind(udp, (void *)&address, sizeof(address)) &&
+                !bind(g->listener, (void *)&address, sizeof(address))) {
+                g->refusal_lease = udp;
+                break;
+            }
+            close(udp);
+        }
+        if (g->refusal_lease < 0) { r = -EADDRINUSE; goto failed; }
+    } else if (bind(g->listener, (void *)&address, sizeof(address))) { r = -errno; goto failed; }
+    if (listen(g->listener, 4)) { r = -errno; goto failed; }
     socklen_t length = sizeof(address);
     if (getsockname(g->listener, (void *)&address, &length)) { r = -errno; goto failed; }
     g->port = ntohs(address.sin_port);
@@ -150,6 +163,9 @@ failed:
     return NULL;
 #undef CHECK
 }
+
+fake_gateway *fake_gateway_new(int *error) { return create_gateway(error, 0); }
+fake_gateway *fake_gateway_new_with_refusal_lease(int *error) { return create_gateway(error, 1); }
 
 uint16_t fake_gateway_port(const fake_gateway *g) { return g->port; }
 const char *fake_gateway_host(const fake_gateway *g) { return g->host; }
@@ -418,17 +434,12 @@ void fake_gateway_emit_progress(void *callbacks, int message_class, const char *
 
 int fake_gateway_stop_listening(fake_gateway *g)
 {
-    struct sockaddr_in address;
-    socklen_t length = sizeof(address);
-    if (getsockname(g->listener, (void *)&address, &length)) return -errno;
+    if (g->refusal_lease < 0 || g->listener < 0) return -EINVAL;
+    /* The UDP lease was acquired before the TCP listener was published.
+     * Close only TCP: no close/rebind race and no non-listening TCP blackhole. */
     close(g->listener);
-    g->listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (g->listener < 0) return -errno;
-    int reuse = 1;
-    if (setsockopt(g->listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse))) return -errno;
-    /* Reserve the same port without listen(). A racing bind must fail this
-     * fixture explicitly rather than silently testing somebody else's port. */
-    return bind(g->listener, (void *)&address, sizeof(address)) ? -errno : 0;
+    g->listener = -1;
+    return 0;
 }
 
 int fake_gateway_cstp_packet(fake_gateway *g, const unsigned char *packet, unsigned int bytes)

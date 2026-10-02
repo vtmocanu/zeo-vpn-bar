@@ -20,9 +20,9 @@ private final class TunnelGateway: @unchecked Sendable {
     private let lock = NSLock()
     private var code: Int32?
 
-    init() throws {
+    init(refusalLease: Bool = false) throws {
         var error: Int32 = 0
-        let value = fake_gateway_new(&error)
+        let value = refusalLease ? fake_gateway_new_with_refusal_lease(&error) : fake_gateway_new(&error)
         pointer = try #require(value)
         host = String(cString: fake_gateway_host(pointer))
         port = fake_gateway_port(pointer)
@@ -160,7 +160,7 @@ private final class TunnelRunnerFixture: @unchecked Sendable {
     }
     func start(identityDescriptor: Int32 = -1, tunnelDescriptor: Int32? = nil, unusableRoute: Bool = false, reconnectTimeout: Int32 = 60) {
         Thread {
-            let result = OpenConnectRunnerMain.runTunnel(on: self.runner, tunnelDescriptor: tunnelDescriptor ?? self.tunnel, identityDescriptor: identityDescriptor, routeProbe: { _ in unusableRoute }, reconnectTimeout: reconnectTimeout, trace: { self.record($0) })
+            let result = OpenConnectRunnerMain.runTunnel(on: self.runner, tunnelDescriptor: tunnelDescriptor ?? self.tunnel, identityDescriptor: identityDescriptor, routeProbe: { _ in unusableRoute }, reconnectTimeout: reconnectTimeout, reconnectInterval: 1, trace: { self.record($0) })
             self.lock.lock(); self.status = result; self.lock.unlock()
             _ = shutdown(self.runner, SHUT_WR)
             self.done.signal()
@@ -681,7 +681,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 }
 
 @Test(arguments: [false, true]) func tunnelConnectionFailureRunsTheRouteProbe(unusable: Bool) throws {
-    let gateway = try TunnelGateway()
+    let gateway = try TunnelGateway(refusalLease: true)
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
@@ -694,7 +694,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
 }
 
 @Test(arguments: [false, true]) func exhaustedReconnectRunsTheRouteProbe(unusable: Bool) throws {
-    let gateway = try TunnelGateway()
+    let gateway = try TunnelGateway(refusalLease: true)
     defer { withExtendedLifetime(gateway) {} }
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }

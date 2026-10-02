@@ -1,7 +1,13 @@
 import Darwin
+import COpenConnect
 import EngineRunnerProtocol
 @testable import OpenConnectRunnerCore
 import Testing
+
+@Test func productionReconnectIntervalUsesTheLibraryMinimum() {
+    #expect(TunnelSession.reconnectIntervalSeconds == 10)
+    #expect(TunnelSession.reconnectIntervalSeconds == Int32(RECONNECT_INTERVAL_MIN))
+}
 
 @Test func theTCPProtectHookInstallsTheFifteenSecondEstablishmentDeadline() throws {
     var pair: [Int32] = [-1, -1]

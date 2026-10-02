@@ -5,6 +5,7 @@
 typedef struct fake_gateway fake_gateway;
 /* Every server has a freshly generated key and certificate in memory only. */
 fake_gateway *fake_gateway_new(int *error);
+fake_gateway *fake_gateway_new_with_refusal_lease(int *error);
 uint16_t fake_gateway_port(const fake_gateway *gateway);
 const char *fake_gateway_host(const fake_gateway *gateway);
 const char *fake_gateway_pin(const fake_gateway *gateway);
