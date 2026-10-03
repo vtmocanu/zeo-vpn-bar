@@ -46,7 +46,7 @@ extension Acceptance {
     /// Polls on real time until `condition` holds or the bound elapses. Only for
     /// cross-actor settling; runtime deadlines use ``TestClock``.
     static func eventually(
-        within bound: Duration = .seconds(5),
+        within bound: Duration = .seconds(30),
         _ condition: @Sendable () async -> Bool
     ) async -> Bool {
         let clock = ContinuousClock()

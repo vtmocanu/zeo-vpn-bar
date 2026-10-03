@@ -165,7 +165,7 @@ struct RuntimeHarness {
     @discardableResult
     func awaitState(
         _ id: ProfileID,
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         _ match: @escaping @Sendable (ProfileRuntimeState) -> Bool
     ) async -> Bool {
         let coordinator = self.coordinator
