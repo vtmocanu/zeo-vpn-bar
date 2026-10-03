@@ -100,3 +100,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - **E4:** `Sources/ZeoVPNBar/Model/AppModel.swift`: pass `engineService:` to the `RuntimeCoordinator` initializer only.
 - **E5:** `Tests/ZeoVPNBarUITests/CompositionTests.swift`: the production-graph test expects OpenConnect available and OpenVPN not installed.
 - **E6:** `Sources/ProfileStore/**`: one public accessor for a client identity's file path (or `ProfileStorePaths.identityFile` made public), plus its test. No other ProfileStore change.
+
+### A2 — 2026-10-03: GlobalProtect portal gateway host (user decision)
+
+- Measured by the worker (S2, real runner): a GlobalProtect portal that returns a gateway whose host is not one of the profile's endpoints is refused with `invalidAuthResult`, with no `authenticated` event and no `engine.start` (`aPortalGatewayHostAbsentFromTheProfileIsRefusedWithoutRelaxingTheHostCheck`).
+- **User decision:** keep the PRD rule. Portal-mode users list every gateway host as an endpoint. No code change. M8 (editor hint) and M9 (docs) carry the user-facing explanation; the lead records it in the PRD at M7 close.
