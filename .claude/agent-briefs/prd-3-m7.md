@@ -136,3 +136,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 - Measured (worker, scratch probe, synthetic RSA-2048): M6's structural precheck accepts every file tried. `SecPKCS12Import` (M6 validation) accepts the legacy export form (SHA1 MAC, RC2/3DES bags) and refuses PBES2/AES-256-CBC exports from GnuTLS (the fake gateway's file) and LibreSSL 3.3.6 with `errSecDecode` (-26275), although their MACs verify. An EC export aborted inside `SecPKCS12Import`, consistent with the existing M6 explicit-curve residual.
 - No M7 code change. Carry to M9: import the maintainer's real certificate and record the result; if refused, document re-export in the legacy form. Follow-up PRD decides whether validation should use the bundled GnuTLS so the app does not refuse files the engine accepts.
+
+### A8 — 2026-10-03: UI test mirror wait (lead + worker, agreed)
+
+- Measured (worker, full TSan run on the S3 tree): `ProfileEditingTests.swift:149` `editor.appliesOnNextConnect` false, zero TSan reports. The test waits for the coordinator attempt and the fake session, but the assertion reads `AppModel.runtimeStates`, mirrored later on the main actor; nothing waits for the mirror (a pre-existing test race).
+- **E10 (authorized):** `Tests/ZeoVPNBarUITests/ProfileEditingTests.swift`, `renameDuringAttempt` only: wait with the existing `eventually` helper until `model.runtimeStates[profile.id]?.attemptID == first` before constructing the editor. No other change.
