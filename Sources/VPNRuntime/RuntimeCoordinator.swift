@@ -58,6 +58,13 @@ public actor RuntimeCoordinator {
         return adapters.adapter(for: profile.backend)?.credentialSlots(for: profile) ?? []
     }
 
+    /// Nil means no adapter; an installed adapter distinguishes ready profiles
+    /// from ones whose backend settings have not been supplied yet.
+    public func readiness(profileID: ProfileID) async throws -> EngineProfileReadiness? {
+        let profile = try await liveProfile(profileID)
+        return adapters.adapter(for: profile.backend)?.readiness(for: profile)
+    }
+
     public func state(of profileID: ProfileID) async -> ProfileRuntimeState {
         guard let runtime = runtimes[profileID] else { return .disconnected }
         return await runtime.state

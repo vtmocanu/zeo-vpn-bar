@@ -110,16 +110,17 @@ struct SessionWorld {
 
     static func make(launcher: AuthRunnerLauncher, endpoint: VPNEndpoint = try! VPNEndpoint(host: "vpn.example.com", port: 443),
                      pin: ServerPin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
-                     group: String? = nil) async throws -> SessionWorld {
+                     group: String? = nil, endpoints: [VPNEndpoint]? = nil,
+                     engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil) async throws -> SessionWorld {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-adapter-session-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let paths = ProfileStorePaths(baseDirectory: directory)
         let store = ProfileStore(paths: paths)
         try await store.load()
-        let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil,
+        let settings = try OpenConnectSettings(engineProtocol: engineProtocol, gpEntry: gpEntry,
             authGroup: group.flatMap(OpenConnectAuthGroup.init(rawValue:)), username: VPNUsername(rawValue: "fixture-user"),
             serverPins: [pin], clientIdentityID: nil)
-        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect, endpoints: [endpoint], backendExtension: .openConnect(settings))
+        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect, endpoints: endpoints ?? [endpoint], backendExtension: .openConnect(settings))
         let service = EngineRecorder()
         let attempt = AttemptID()
         let lease = EngineLeaseHandle(profileID: profile.id, leaseID: LeaseID(), attemptID: attempt,
@@ -154,4 +155,57 @@ func eventually(_ predicate: @escaping @Sendable () async -> Bool) async -> Bool
         try? await Task.sleep(for: .milliseconds(10))
     }
     return await predicate()
+}
+
+/// Manual time for runtime deadlines; process kill grace remains real time.
+final class EngineTestClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        let offset: Duration
+        func advanced(by value: Duration) -> Instant { Instant(offset: offset + value) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (lhs: Instant, rhs: Instant) -> Bool { lhs.offset < rhs.offset }
+    }
+    private struct Sleep {
+        let deadline: Instant
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+    private let lock = NSLock()
+    private var current = Instant(offset: .zero)
+    private var sleeps: [UUID: Sleep] = [:]
+    private var cancelled: Set<UUID> = []
+    var now: Instant { lock.withLock { current } }
+    var minimumResolution: Duration { .zero }
+    var pending: Int { lock.withLock { sleeps.count } }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let outcome: Result<Void, any Error>? = lock.withLock {
+                    if cancelled.remove(id) != nil { return .failure(CancellationError()) }
+                    if deadline <= current { return .success(()) }
+                    sleeps[id] = Sleep(deadline: deadline, continuation: continuation)
+                    return nil
+                }
+                if let outcome { continuation.resume(with: outcome) }
+            }
+        } onCancel: {
+            let sleeper: Sleep? = self.lock.withLock {
+                if let sleeper = self.sleeps.removeValue(forKey: id) { return sleeper }
+                self.cancelled.insert(id)
+                return nil as Sleep?
+            }
+            sleeper?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(_ duration: Duration) {
+        let ready = lock.withLock {
+            current = current.advanced(by: duration)
+            let due = sleeps.filter { $0.value.deadline <= current }
+            for id in due.keys { sleeps.removeValue(forKey: id) }
+            return Array(due.values)
+        }
+        for sleeper in ready { sleeper.continuation.resume() }
+    }
 }

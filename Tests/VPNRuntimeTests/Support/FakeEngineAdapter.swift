@@ -106,6 +106,19 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
     private var starts = 0
     private var stops = 0
     private var received: [CredentialSlotID: Bool] = [:]
+    private var challengeDelivery: ChallengeDelivery = .stalePrompt
+    private var challengeGate: AsyncGate?
+    private var challengeCalls: [ChallengePromptID] = []
+    private var cancelledPrompts: [ChallengePromptID] = []
+
+    func configureChallenges(delivery: ChallengeDelivery, gate: AsyncGate? = nil) {
+        lock.withLock { challengeDelivery = delivery; challengeGate = gate }
+    }
+
+    var deliveredPrompts: [ChallengePromptID] { lock.withLock { challengeCalls } }
+    var cancelledChallengePrompts: [ChallengePromptID] { lock.withLock { cancelledPrompts } }
+
+    func finishEvents() { continuation.finish() }
 
     init(
         profileID: ProfileID,
@@ -155,13 +168,16 @@ final class FakeEngineSession: EngineSession, @unchecked Sendable {
         }
     }
 
-    /// Answers every prompt as stale; the response is dropped, which wipes it.
+    /// Records only the prompt ID and consumes every secret-bearing response.
     func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
+        let prompt = response.promptID
         _ = consume response
-        return .stalePrompt
+        let (delivery, gate) = lock.withLock { challengeCalls.append(prompt); return (challengeDelivery, challengeGate) }
+        if let gate { await gate.wait() }
+        return delivery
     }
 
-    func cancelChallenge(promptID: ChallengePromptID) async {}
+    func cancelChallenge(promptID: ChallengePromptID) async { lock.withLock { cancelledPrompts.append(promptID) } }
 
     func stop() async {
         if let stopGate { await stopGate.wait() }

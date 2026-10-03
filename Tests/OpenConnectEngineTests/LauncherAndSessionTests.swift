@@ -16,6 +16,21 @@ struct LauncherAndSessionTests {
         func record(_ pid: pid_t) { lock.withLock { value = pid } }
         var pid: pid_t? { lock.withLock { value } }
     }
+
+    @Test func anUnrelatedDescriptorWithoutCloseOnExecDoesNotReachTheChild() async throws {
+        let source = open("/dev/null", O_RDONLY)
+        try #require(source >= 0)
+        defer { close(source) }
+        let descriptor = fcntl(source, F_DUPFD, 200)
+        try #require(descriptor >= 200)
+        defer { close(descriptor) }
+        #expect(fcntl(descriptor, F_GETFD) & FD_CLOEXEC == 0)
+        let fixture = try DriverFixture.shared.get()
+        let world = try await SessionWorld.make(launcher: fixture.scripted, group: "check-fd-\(descriptor)")
+        await world.start()
+        #expect(await world.service.starts == 1)
+        try await world.close()
+    }
     @Test func scriptedSuccessReachesTheHelperAndTunnel() async throws {
         let fixture = try DriverFixture.shared.get()
         let world = try await SessionWorld.make(launcher: fixture.scripted)

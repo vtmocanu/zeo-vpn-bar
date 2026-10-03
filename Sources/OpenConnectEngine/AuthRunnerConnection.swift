@@ -9,6 +9,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
     static let cancellationGrace: Duration = .seconds(2)
     let processID: pid_t
     private let descriptor: Int32
+    private let streamClock: @Sendable () -> ContinuousClock.Instant
     private let lock = NSLock()
     private let requests = DispatchSemaphore(value: 0)
     private let writer = DispatchQueue(label: "OpenConnect.auth.write")
@@ -22,9 +23,10 @@ final class AuthRunnerConnection: @unchecked Sendable {
 
     var terminationStatus: Int32? { lock.withLock { exitStatus } }
 
-    init(processID: pid_t, descriptor: Int32) {
+    init(processID: pid_t, descriptor: Int32, streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.processID = processID
         self.descriptor = descriptor
+        self.streamClock = streamClock
     }
 
     func beginReading() {
@@ -60,7 +62,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
     }
 
     private func readLoop() {
-        var budget = RunnerStreamBudget()
+        var budget = RunnerStreamBudget(now: streamClock)
         defer {
             let pending = lock.withLock {
                 readerEnded = true

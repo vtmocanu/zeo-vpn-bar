@@ -26,6 +26,29 @@ actor OpenConnectSession: EngineSession {
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
     private var diagnostics: [EngineDiagnosticLine] = []
+    private var diagnosticBudget: RunnerStreamBudget
+
+    var diagnosticSnapshot: [EngineDiagnosticLine] { diagnostics }
+
+    // Checked once and tested exhaustively. Invalid future wording cannot
+    // crash the app; the diagnostic-constant test will fail its gate instead.
+    private static let invalidCookieLine = rejectionLine("invalidCookie")
+    private static let invalidPassphraseLine = rejectionLine("invalidCertificatePassphrase")
+    private static let invalidPKCS12Line = rejectionLine("invalidPKCS12")
+    private static let disallowedIdentityLine = rejectionLine("clientIdentityNotAllowed")
+
+    private static func rejectionLine(_ caseName: String) -> EngineDiagnosticLine? {
+        EngineDiagnosticLine(rawValue: "auth result rejected: " + caseName)
+    }
+
+    static func rejectionDiagnostic(_ error: EngineRequestError) -> EngineDiagnosticLine? {
+        switch error {
+        case .invalidCookie: invalidCookieLine
+        case .invalidCertificatePassphrase: invalidPassphraseLine
+        case .invalidPKCS12: invalidPKCS12Line
+        case .clientIdentityNotAllowed: disallowedIdentityLine
+        }
+    }
 
     init(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle,
          profileStore: ProfileStore, paths: ProfileStorePaths, launcher: AuthRunnerLauncher) {
@@ -35,6 +58,7 @@ actor OpenConnectSession: EngineSession {
         self.profileStore = profileStore
         self.paths = paths
         self.launcher = launcher
+        diagnosticBudget = launcher.diagnosticBudget()
         (events, output) = AsyncStream.makeStream(of: EngineEvent.self)
     }
 
@@ -98,6 +122,7 @@ actor OpenConnectSession: EngineSession {
                     prompt = form.promptID
                     emit(.authenticationChallenge(form))
                 case .diagnostic(let line):
+                    do { try diagnosticBudget.charge() } catch { continue }
                     diagnostics.append(line)
                     if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines { diagnostics.removeFirst() }
                 case .failed(let code):
@@ -106,6 +131,7 @@ actor OpenConnectSession: EngineSession {
                     output.finish()
                     return
                 case .succeeded(let result):
+                    guard prompt == nil else { throw RunnerProtocolError.invalidBody }
                     guard profile.endpoints.contains(where: { $0.host == result.connectURL.host }),
                           settings.serverPins.contains(result.matchedPin) else {
                         emit(.failed(.invalidAuthResult)); await runner.finish(killImmediately: true); return
@@ -145,13 +171,7 @@ actor OpenConnectSession: EngineSession {
             if !stopping { emit(.failed(error == .runnerUntrusted ? .runnerUntrusted : .launchFailed)) }
         } catch let error as EngineRequestError {
             if !stopping {
-                let name: String = switch error {
-                case .invalidCookie: "invalidCookie"
-                case .invalidCertificatePassphrase: "invalidCertificatePassphrase"
-                case .invalidPKCS12: "invalidPKCS12"
-                case .clientIdentityNotAllowed: "clientIdentityNotAllowed"
-                }
-                diagnostics.append(EngineDiagnosticLine(rawValue: "auth result rejected: " + name)!)
+                if let line = Self.rejectionDiagnostic(error) { diagnostics.append(line) }
                 emit(.failed(.invalidAuthResult))
             }
         } catch is ClientIdentityError {
@@ -246,10 +266,10 @@ actor OpenConnectSession: EngineSession {
 
     private func emit(_ kind: EngineEventKind) { output.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
 
-    static func authFailure(_ code: AuthFailureCode) -> EngineEventKind? {
+    static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {
         case .authenticationRejected: .authenticationRejected
-        case .cancelled: nil
+        case .cancelled: cancellationRequested ? nil : .failed(.engineCrashed)
         case .pinMismatch: .failed(.pinMismatch)
         case .samlRequired: .failed(.samlRequired)
         case .unsupportedForm: .failed(.unsupportedForm)
