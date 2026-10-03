@@ -144,6 +144,7 @@ struct ProfileEditingTests {
         await h.model.connect(profile.id)
         let first = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
         #expect(await eventually { h.engine.session(first) != nil })
+        #expect(await eventually { h.model.runtimeStates[profile.id]?.attemptID == first })
 
         let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
         #expect(editor.appliesOnNextConnect)
