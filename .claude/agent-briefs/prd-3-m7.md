@@ -115,3 +115,10 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - The four signed-child suites in `Tests/OpenConnectEngineTests/` (`LauncherAndSessionTests`, `RealRunnerGatewayTests`, `AuthPipelineTests`, `RuntimeAuthLifecycleTests`) are `.serialized`: native child startups no longer burst across parameterized cases. Concurrent-profile coverage stays concurrent inside its own test. No existing runtime wait or production timer changes.
 - Measured context: zero-report 5 s wait failures in existing acceptance tests (CredentialJourney:94, T3b:177) appeared only in full TSan runs whose wall time doubled (~40 s to ~80 s). The lead's own full gate run in the same worktree overlapped those runs, so part of the load was the lead's.
 - Process: the lead runs gates only in a separate detached checkout at the named SHA, and never while the worker runs a full suite; the worker states in each G2 ask that it is not running a suite.
+
+### A5 — 2026-10-03: shared test wait budget (lead + worker, agreed)
+
+- Measured: with the signed-child suites serialized (A4), an isolated full TSan run at `a3dc614` still failed only existing 5 s readiness waits (SharedCredentialStoreAcceptanceTests:20) with zero TSan reports, at host load averages around 60-95 caused by unrelated processes. This is the documented "5 s wait-budget flake" of `.claude/agent-team.md`.
+- Decision: the shared test wait helpers default to a finite 30 s instead of 5 s. A condition that never arrives still fails. No production timeout, kill grace, manual-clock step or asserted state changes. One separate commit.
+- **E7 (authorized):** `Tests/ZeoVPNBarUITests/Support/UIHarness.swift` and `Tests/ZeoVPNBarUITests/Acceptance/AcceptanceRig.swift`, the wait defaults and the one explicit session-start readiness wait only.
+- The worker enumerates every 5 s wait helper and every negative use (a wait expected to time out) across `Tests/**` before editing, so none is missed and no negative wait silently grows to 30 s. The lead updates the gate note in `.claude/agent-team.md` once the change merges.
