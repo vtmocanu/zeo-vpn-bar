@@ -5,6 +5,8 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
+private enum AuthIdentityReadError: Error { case unavailable }
+
 /// Serializes one auth exchange and the ensuing helper engine operations.
 actor OpenConnectSession: EngineSession {
     nonisolated let events: AsyncStream<EngineEvent>
@@ -25,6 +27,9 @@ actor OpenConnectSession: EngineSession {
     private var engineStarted = false
     private var engineStop: Task<Void, Never>?
     private var polling: Task<Void, Never>?
+    private var lastStatus: EngineStatusResult?
+    private var helperDiagnostics: [EngineDiagnosticLine] = []
+    private var lastPublishedDiagnostics: [EngineDiagnosticLine] = []
     private var diagnostics: [EngineDiagnosticLine] = []
     private var diagnosticBudget: RunnerStreamBudget
 
@@ -85,7 +90,7 @@ actor OpenConnectSession: EngineSession {
             if let identity = settings.clientIdentityID {
                 // Read and validate the copy before launching a child. The helper
                 // receives a fresh bounded read below, after auth succeeds.
-                let bytes = try await profileStore.readClientIdentity(identity)
+                let bytes = try await readIdentity(identity)
                 _ = consume bytes
                 guard !stopping else { return }
                 passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
@@ -128,6 +133,7 @@ actor OpenConnectSession: EngineSession {
                     do { try diagnosticBudget.charge() } catch { continue }
                     diagnostics.append(line)
                     if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines { diagnostics.removeFirst() }
+                    publishDiagnostics()
                 case .failed(let code):
                     if let kind = Self.authFailure(code) { emit(kind) }
                     await runner.finish()
@@ -148,7 +154,7 @@ actor OpenConnectSession: EngineSession {
                     guard !stopping else { return }
                     let identity: EngineClientIdentity?
                     if let identityID = settings.clientIdentityID {
-                        let pkcs12 = try await profileStore.readClientIdentity(identityID)
+                        let pkcs12 = try await readIdentity(identityID)
                         guard !stopping else { return }
                         let passphrase = try Self.copyCredential(credentials, slot: OpenConnectAdapter.certificatePassphrase, maximum: 1_024)
                         identity = try EngineClientIdentity(passphrase: passphrase, pkcs12: pkcs12)
@@ -164,7 +170,7 @@ actor OpenConnectSession: EngineSession {
                         engineStarted = true
                         if stopping { await stopEngine() }
                         else { polling = Task { await self.poll() } }
-                    case .failed: if !stopping { emit(.failed(.launchFailed)) }
+                    case .failed(let failure): if !stopping { emit(.failed(Self.helperFailure(failure, starting: true))) }
                     case .leaseReleased: if !stopping { emit(.failed(.helperStopped)) }
                     }
                     return
@@ -174,10 +180,14 @@ actor OpenConnectSession: EngineSession {
             if !stopping { emit(.failed(error == .runnerUntrusted ? .runnerUntrusted : .launchFailed)) }
         } catch let error as EngineRequestError {
             if !stopping {
-                if let line = Self.rejectionDiagnostic(error) { diagnostics.append(line) }
+                if let line = Self.rejectionDiagnostic(error) {
+                    diagnostics.append(line)
+                    diagnostics = Array(diagnostics.suffix(16))
+                    publishDiagnostics()
+                }
                 emit(.failed(.invalidAuthResult))
             }
-        } catch is ClientIdentityError {
+        } catch is AuthIdentityReadError {
             if !stopping { emit(.failed(.identityFileFailed)) }
         } catch {
             if !stopping { emit(.failed(.engineCrashed)) }
@@ -196,6 +206,11 @@ actor OpenConnectSession: EngineSession {
         }
         guard found != nil, builder.count > 0 else { throw RunnerProtocolError.invalidBody }
         return builder.finish()
+    }
+
+    private func readIdentity(_ id: ClientIdentityID) async throws -> SecretBytes {
+        do { return try await profileStore.readClientIdentity(id) }
+        catch { throw AuthIdentityReadError.unavailable }
     }
 
     func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
@@ -238,38 +253,99 @@ actor OpenConnectSession: EngineSession {
         guard engineStarted else { return }
         if let engineStop { await engineStop.value; return }
         let lease = lease
-        let task = Task { _ = await lease.stop() }
+        let task = Task {
+            switch await lease.stop() {
+            case .success(let result) where result.engineState == .exited: return
+            case .success: break
+            case .failed, .leaseReleased: return
+            }
+            while true {
+                switch await lease.status() {
+                case .success(let result) where result.engineState == .exited: return
+                case .success: break
+                case .failed, .leaseReleased: return
+                }
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
         engineStop = task
         await task.value
     }
 
     private func poll() async {
         var wasUp = false
+        defer { output.finish() }
         while !stopping {
             switch await lease.status() {
             case .success(let status):
                 guard !stopping else { return }
+                helperDiagnostics = status.diagnostics
+                publishDiagnostics()
                 switch status.engineState {
                 case .up:
                     guard let name = status.interfaceName, let metadata = status.metadata else {
                         emit(.failed(.engineCrashed)); return
                     }
                     if !wasUp { emit(.tunnelUp(interfaceName: name)); wasUp = true }
-                    emit(.metadataReceived(metadata))
+                    if lastStatus?.engineState != .up || lastStatus?.metadata != metadata {
+                        emit(.metadataReceived(metadata))
+                    }
                 case .starting: break
-                case .reconnecting: emit(.reconnecting)
+                case .reconnecting:
+                    if lastStatus?.engineState != .reconnecting { emit(.reconnecting) }
                 case .stopping: emit(.failed(.helperStopped)); return
                 case .exited:
-                    emit(.failed(status.exitReason.flatMap { EngineFailureReason(rawValue: $0.rawValue) } ?? .engineExited))
+                    emit(.failed(Self.tunnelFailure(status.exitReason)))
                     return
                 }
-            case .failed, .leaseReleased: emit(.failed(.helperStopped)); return
+                lastStatus = status
+            case .failed(let failure):
+                if !stopping { emit(.failed(Self.helperFailure(failure, starting: false))) }
+                return
+            case .leaseReleased:
+                if !stopping { emit(.failed(.helperStopped)) }
+                return
             }
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
         }
     }
 
     private func emit(_ kind: EngineEventKind) { output.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
+
+    private func publishDiagnostics() {
+        let snapshot = Array((diagnostics + helperDiagnostics).suffix(16))
+        guard snapshot != lastPublishedDiagnostics else { return }
+        lastPublishedDiagnostics = snapshot
+        emit(.diagnosticsUpdated(snapshot))
+    }
+
+    static func helperFailure(_ failure: HelperFailure, starting: Bool) -> EngineFailureReason {
+        switch failure {
+        case .unavailable: .helperStopped
+        case .malformedResponse, .requestIDMismatch: .engineCrashed
+        case .protocolError: starting ? .launchFailed : .helperStopped
+        }
+    }
+
+    static func tunnelFailure(_ reason: EngineExitReason?) -> EngineFailureReason {
+        switch reason {
+        case .none: .engineExited
+        case .runnerUntrusted: .runnerUntrusted
+        case .interfaceUnavailable: .interfaceUnavailable
+        case .identityUnavailable: .identityUnavailable
+        case .identityFileFailed: .identityFileFailed
+        case .launchFailed: .launchFailed
+        case .pinMismatch: .pinMismatch
+        case .gatewayUnreachable: .gatewayUnreachable
+        case .gatewayRouteUnusable: .gatewayRouteUnusable
+        case .sessionRejected: .sessionRejected
+        case .invalidMetadata: .invalidMetadata
+        case .ipChangedOnReconnect: .ipChangedOnReconnect
+        case .engineCrashed: .engineCrashed
+        case .engineExited: .engineExited
+        case .helperStopped: .helperStopped
+        }
+    }
 
     static func authFailure(_ code: AuthFailureCode, cancellationRequested: Bool = false) -> EngineEventKind? {
         switch code {

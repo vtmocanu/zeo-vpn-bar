@@ -70,26 +70,61 @@ actor EngineRecorder: HelperEngineService {
     private(set) var starts = 0
     private(set) var stops = 0
     private(set) var cookieMatches = false
-    private var stopped = false
+    private var stopped: Set<AttemptID> = []
+    private var interfaces: [AttemptID: TunnelInterfaceName] = [:]
+    private var scriptedStatus: EngineStatusResult?
+    private var startFailure: HelperFailure?
+    private var statusFailure: HelperFailure?
+    private var stopStatusCount = 0
+    private var remainingStopStatuses = 0
+    private(set) var statusCalls = 0
+    private(set) var identityMatches = false
+    private var expectedIdentity: [UInt8]?
+    private var startPaused = false
+    private var startWaiter: CheckedContinuation<Void, Never>?
+
+    func setStatus(_ status: EngineStatusResult?) { scriptedStatus = status }
+    func failStart(_ failure: HelperFailure?) { startFailure = failure }
+    func failStatus(_ failure: HelperFailure?) { statusFailure = failure }
+    func delayStop(statusCalls: Int) { remainingStopStatuses = statusCalls }
+    func expectIdentity(_ bytes: [UInt8]) { expectedIdentity = bytes }
+    func pauseStart() { startPaused = true }
+    func resumeStart() { startPaused = false; startWaiter?.resume(); startWaiter = nil }
     func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> {
         starts += 1
+        if let startFailure { return .failed(startFailure) }
+        interfaces[request.attemptID] = TunnelInterfaceName(rawValue: "utun\(255 + starts)")
         cookieMatches = request.withCookieBytes { $0.elementsEqual("fixture-cookie".utf8) }
+        identityMatches = request.withClientIdentity { identity in
+            identity.withPKCS12Bytes { bytes in expectedIdentity.map { bytes.elementsEqual($0) } ?? false }
+                && identity.withPassphraseBytes { $0.elementsEqual("fixture-pass".utf8) }
+        } ?? false
+        if startPaused { await withCheckedContinuation { startWaiter = $0 } }
         return .success(try! EngineStartResult(engineState: .starting))
     }
     func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
+        statusCalls += 1
+        let isStopped = stopped.contains(request.attemptID)
+        if let statusFailure { return .failed(statusFailure) }
+        if isStopped, remainingStopStatuses > 0 {
+            remainingStopStatuses -= 1
+            stopStatusCount += 1
+            return .success(try! EngineStatusResult(engineState: .stopping, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: []))
+        }
+        if !isStopped, let scriptedStatus { return .success(scriptedStatus) }
         let metadata = try! EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.2")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
             ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!, overflow: false
         )
-        return .success(try! EngineStatusResult(engineState: stopped ? .exited : .up,
-            interfaceName: stopped ? nil : TunnelInterfaceName(rawValue: "utun256"),
-            metadata: stopped ? nil : metadata, exitReason: nil, diagnostics: []))
+        return .success(try! EngineStatusResult(engineState: isStopped ? .exited : .up,
+            interfaceName: isStopped ? nil : interfaces[request.attemptID],
+            metadata: isStopped ? nil : metadata, exitReason: nil, diagnostics: []))
     }
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
-        stops += 1; stopped = true
-        return .success(try! EngineStopResult(engineState: .exited))
+        stops += 1; stopped.insert(request.attemptID)
+        return .success(try! EngineStopResult(engineState: remainingStopStatuses > 0 ? .stopping : .exited))
     }
 }
 
@@ -104,7 +139,8 @@ struct SessionWorld {
     static func make(launcher: AuthRunnerLauncher, endpoint: VPNEndpoint = try! VPNEndpoint(host: "vpn.example.com", port: 443),
                      pin: ServerPin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
                      group: String? = nil, endpoints: [VPNEndpoint]? = nil,
-                     engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil) async throws -> SessionWorld {
+                     engineProtocol: OpenConnectProtocol = .anyConnect, gpEntry: GlobalProtectEntry? = nil,
+                     service suppliedService: EngineRecorder? = nil) async throws -> SessionWorld {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-adapter-session-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let paths = ProfileStorePaths(baseDirectory: directory)
@@ -114,7 +150,7 @@ struct SessionWorld {
             authGroup: group.flatMap(OpenConnectAuthGroup.init(rawValue:)), username: VPNUsername(rawValue: "fixture-user"),
             serverPins: [pin], clientIdentityID: nil)
         let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect, endpoints: endpoints ?? [endpoint], backendExtension: .openConnect(settings))
-        let service = EngineRecorder()
+        let service = suppliedService ?? EngineRecorder()
         let attempt = AttemptID()
         let lease = EngineLeaseHandle(profileID: profile.id, leaseID: LeaseID(), attemptID: attempt,
             capability: try LeaseCapability(copying: Array(repeating: 0x5a, count: 32)), service: service)

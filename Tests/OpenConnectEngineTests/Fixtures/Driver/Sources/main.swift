@@ -41,6 +41,12 @@ do {
     guard let request = decoded.take() else { exit(70) }
     switch consume request {
     case .authStart(let start):
+        if start.username?.rawValue == "fixture-a" {
+            guard start.withLoginPasswordBytes({ $0.elementsEqual("sentinel-profile-a".utf8) }) else { exit(74) }
+        }
+        if start.username?.rawValue == "fixture-b" {
+            guard start.withLoginPasswordBytes({ $0.elementsEqual("sentinel-profile-b".utf8) }) else { exit(74) }
+        }
         let scenario = start.authGroup?.rawValue ?? "success"
         if scenario.hasPrefix("check-fd-"), let descriptor = Int32(scenario.dropFirst(9)) {
             guard descriptor > 3, fcntl(descriptor, F_GETFD) == -1, errno == EBADF else { exit(73) }

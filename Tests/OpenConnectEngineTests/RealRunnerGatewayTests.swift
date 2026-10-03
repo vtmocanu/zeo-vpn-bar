@@ -95,7 +95,7 @@ struct RealRunnerGatewayTests {
         #expect(await eventually { world.recorder.kinds.contains(.tunnelUp(interfaceName: .init(rawValue: "utun256")!)) })
         #expect(await world.service.starts == 1)
         #expect(await world.service.cookieMatches)
-        #expect(world.recorder.kinds.first == .authenticated)
+        #expect(world.recorder.kinds.first { if case .diagnosticsUpdated = $0 { false } else { true } } == .authenticated)
         try gateway.finish()
         try await world.close()
     }

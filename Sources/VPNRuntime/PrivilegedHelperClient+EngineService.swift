@@ -1,0 +1,31 @@
+import HelperClient
+import PrivilegedIPC
+
+/// The runtime borrows the same client for lease and engine operations.
+/// Consumed starts are never retried after an uncertain reply.
+extension PrivilegedHelperClient: HelperEngineService {
+    public func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> {
+        do { return .success(try await startEngine(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
+    public func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
+        do { return .success(try await engineStatus(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
+    public func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
+        do { return .success(try await stopEngine(request)) }
+        catch { return .failed(Self.engineFailure(error)) }
+    }
+
+    private static func engineFailure(_ error: any Error) -> HelperFailure {
+        guard let error = error as? PrivilegedHelperClientError else { return .unavailable }
+        return switch error {
+        case .helperUnavailableOrUntrusted: .unavailable
+        case .malformedResponse: .malformedResponse
+        case .requestIDMismatch: .requestIDMismatch
+        case .protocolError(let payload): .protocolError(payload.code)
+        }
+    }
+}

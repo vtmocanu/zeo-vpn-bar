@@ -22,7 +22,8 @@ public actor RuntimeCoordinator {
         adapters: EngineAdapterRegistry = .none,
         clock: any Clock<Duration> = ContinuousClock(),
         timeouts: RuntimeTimeouts = .default,
-        observer: RuntimeStateObserver? = nil
+        observer: RuntimeStateObserver? = nil,
+        detailsObserver: RuntimeDetailsObserver? = nil
     ) {
         self.init(
             dependencies: RuntimeDependencies(
@@ -32,7 +33,8 @@ public actor RuntimeCoordinator {
                 engineService: engineService,
                 clock: clock,
                 timeouts: timeouts,
-                observer: observer
+                observer: observer,
+                detailsObserver: detailsObserver
             ),
             adapters: adapters
         )
@@ -63,6 +65,11 @@ public actor RuntimeCoordinator {
     public func readiness(profileID: ProfileID) async throws -> EngineProfileReadiness? {
         let profile = try await liveProfile(profileID)
         return adapters.adapter(for: profile.backend)?.readiness(for: profile)
+    }
+
+    public func connectionDetails(profileID: ProfileID) async -> RuntimeConnectionDetails {
+        guard let runtime = runtimes[profileID] else { return .empty }
+        return await runtime.connectionDetails
     }
 
     public func state(of profileID: ProfileID) async -> ProfileRuntimeState {
@@ -201,8 +208,13 @@ public actor RuntimeCoordinator {
         if entry == nil {
             do {
                 let intents = try await profileStore.leaseIntents().filter { $0.profileID == id }
-                let steps = [CleanupStep.credentialSweep(slot: nil, status: .pending)]
+                let profile = try await profileStore.profile(id: id)
+                let identity: ClientIdentityID?
+                if case .openConnect(let settings)? = profile?.backendExtension { identity = settings.clientIdentityID }
+                else { identity = nil }
+                var steps = [CleanupStep.credentialSweep(slot: nil, status: .pending)]
                     + intents.map { CleanupStep.helperLeaseRecover(operation: $0.operation, status: .pending) }
+                if let identity { steps.append(.removeClientIdentity(identity: identity, status: .pending)) }
                 try await profileStore.deleteProfile(id: id, cleanupSteps: steps)
                 entry = try await cleanupEntry(for: id)
             } catch {
@@ -220,6 +232,8 @@ public actor RuntimeCoordinator {
             throw RuntimeError.profileNotFound
         }
         await finish(entry, runtime: runtime)
+        do { _ = try await profileStore.removeUnreferencedClientIdentities() }
+        catch { throw Self.mapStore(error) }
     }
 
     /// Explicitly retries owed cleanup for one profile. Never loops. Steps that
@@ -281,6 +295,8 @@ public actor RuntimeCoordinator {
             _ = await runtime(for: profileID).recoverOrphanedIntents(orphans)
             await dropIfIdle(profileID)
         }
+        do { _ = try await profileStore.removeUnreferencedClientIdentities() }
+        catch { throw Self.mapStore(error) }
     }
 
     // MARK: Internals

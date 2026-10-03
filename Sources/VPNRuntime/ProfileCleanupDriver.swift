@@ -72,12 +72,22 @@ struct ProfileCleanupDriver: Sendable {
                     status = .failed(retryable: code.isRetryable, code: code.rawValue)
                     failures.append(.helper(code))
                 }
-            case .removeClientIdentity:
-                // Stub until M7's cleanup executor removes client identities
-                // through the client identity store: nothing is removed, and
-                // the step stays owed as a retryable failure.
-                status = .failed(retryable: true, code: Int(ENOTSUP))
-                failures.append(.clientIdentity(errno: ENOTSUP))
+            case .removeClientIdentity(let identity, _):
+                // Reference check and unlink are synchronous within the store
+                // actor. A live owner means ownership moved: complete without
+                // deleting; that owner's cleanup and the orphan sweep own it.
+                do {
+                    try await profileStore.removeClientIdentity(identity)
+                    status = .completed
+                } catch ClientIdentityError.identityInUse {
+                    status = .completed
+                } catch ProfileStoreError.ioFailure(let code) {
+                    status = .failed(retryable: true, code: Int(code))
+                    failures.append(.clientIdentity(errno: code))
+                } catch {
+                    status = .failed(retryable: true, code: Int(EIO))
+                    failures.append(.clientIdentity(errno: EIO))
+                }
             }
 
             do {

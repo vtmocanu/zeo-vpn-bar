@@ -25,7 +25,7 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
 }
 
 /// What an engine reported for one attempt. Fixed codes and validated values
-/// only: no free engine text, no secrets, and no profile fields, so an event
+/// only: redacted bounded diagnostics, no secrets or profile fields, so an event
 /// cannot be routed by content.
 public enum EngineEventKind: Equatable, Sendable {
     /// The gateway asked for input the user must give.
@@ -39,6 +39,7 @@ public enum EngineEventKind: Equatable, Sendable {
     case tunnelUp(interfaceName: TunnelInterfaceName)
     case metadataReceived(EngineNetworkMetadata)
     case reconnecting
+    case diagnosticsUpdated([EngineDiagnosticLine])
     case failed(EngineFailureReason)
 }
 

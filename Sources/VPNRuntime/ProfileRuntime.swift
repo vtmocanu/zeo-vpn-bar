@@ -15,6 +15,7 @@ struct RuntimeDependencies: Sendable {
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
     let observer: RuntimeStateObserver?
+    var detailsObserver: RuntimeDetailsObserver? = nil
     var removalGate = HelperRemovalGate()
     /// Test seam: awaited before each per-profile query of a removal's scan.
     var beforeRemovalScanQuery: (@Sendable (ProfileID) async -> Void)?
@@ -138,6 +139,7 @@ actor ProfileRuntime {
 
     private(set) var state: ProfileRuntimeState = .disconnected
     private var current: Attempt?
+    private(set) var connectionDetails = RuntimeConnectionDetails.empty
     private var tearingDown = false
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
     /// Set first by deletion; refuses connect, submit, and staging for this ID.
@@ -197,6 +199,8 @@ actor ProfileRuntime {
 
         let attempt = Attempt(profile: profile, adapter: adapter, prompting: prompting)
         current = attempt
+        connectionDetails = RuntimeConnectionDetails(attemptID: attempt.id)
+        publishDetails()
         publish(.connecting(attempt.id))
         startConnectTimer(attempt)
         await advance(attempt)
@@ -481,7 +485,14 @@ actor ProfileRuntime {
             guard isCurrent(attempt), attempt.phase == .finalizingCredentials else { return }
             attempt.credentialsFinalized = true
 
-        case .connected, .tunnelUp:
+        case .tunnelUp(let interfaceName):
+            guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
+            connectionDetails.interfaceName = interfaceName
+            publishDetails()
+            cancelConnectTimer(attempt)
+            publishConnected(attempt)
+
+        case .connected:
             guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
             cancelConnectTimer(attempt)
             publishConnected(attempt)
@@ -497,8 +508,18 @@ actor ProfileRuntime {
         case .exited(let status):
             await end(attempt, .failure(.processExited(status: status)))
 
-        case .metadataReceived, .reconnecting:
-            return
+        case .metadataReceived(let metadata):
+            connectionDetails.metadata = metadata
+            connectionDetails.isReconnecting = false
+            publishDetails()
+
+        case .reconnecting:
+            connectionDetails.isReconnecting = true
+            publishDetails()
+
+        case .diagnosticsUpdated(let lines):
+            connectionDetails.diagnostics = Array(lines.suffix(16))
+            publishDetails()
 
         case .failed(let reason):
             await end(attempt, .failure(RuntimeFailureCause(reason)))
@@ -588,6 +609,8 @@ actor ProfileRuntime {
     private func end(_ attempt: Attempt, _ reason: EndReason, cancelPromptID: ChallengePromptID? = nil) async {
         guard current === attempt else { return }
         current = nil
+        connectionDetails = .empty
+        publishDetails()
         tearingDown = true
         cancelConnectTimer(attempt)
         publish(.disconnecting(attempt.id))
@@ -907,6 +930,10 @@ actor ProfileRuntime {
     }
 
     // MARK: Helpers
+
+    private func publishDetails() {
+        dependencies.detailsObserver?(profileID, connectionDetails)
+    }
 
     private func isCurrent(_ attempt: Attempt) -> Bool {
         current === attempt

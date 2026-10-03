@@ -10,7 +10,7 @@ import VPNCore
 @testable import OpenConnectEngine
 @testable import VPNRuntime
 
-private actor LeaseRecorder: HelperLeaseService {
+actor LeaseRecorder: HelperLeaseService {
     private(set) var calls = 0
     func leaseCreate(profileID: ProfileID, operationID: OperationID) async -> LeaseCreateOutcome {
         calls += 1
@@ -41,7 +41,7 @@ private struct RuntimeWorld: Sendable {
     let directory: URL
 
     static func make(group: String, complete: Bool = true, timeouts: RuntimeTimeouts = .default,
-                     clock: any Clock<Duration> = ContinuousClock()) async throws -> RuntimeWorld {
+                     clock: any Clock<Duration> = ContinuousClock(), detailsObserver: RuntimeDetailsObserver? = nil) async throws -> RuntimeWorld {
         let fixture = try DriverFixture.shared.get()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-auth-runtime-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -68,7 +68,8 @@ private struct RuntimeWorld: Sendable {
         let launcher = AuthRunnerLauncher(executable: fixture.scriptURL, verifier: RunnerVerifier(identity: fixture.identity), didSpawn: { spawns.record($0) })
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
         let coordinator = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: lease,
-            engineService: engine, adapters: EngineAdapterRegistry(adapters: [adapter]), clock: clock, timeouts: timeouts)
+            engineService: engine, adapters: EngineAdapterRegistry(adapters: [adapter]), clock: clock, timeouts: timeouts,
+            detailsObserver: detailsObserver)
         return RuntimeWorld(coordinator: coordinator, profile: profile, lease: lease, engine: engine,
             backend: backend, spawns: spawns, directory: directory)
     }
@@ -90,6 +91,22 @@ private struct RuntimeWorld: Sendable {
 
 @Suite("OpenConnect runtime: readiness, cancel and automated timeout", .serialized, .timeLimit(.minutes(1)))
 struct RuntimeAuthLifecycleTests {
+    private final class DiagnosticLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [[EngineDiagnosticLine]] = []
+        func record(_ details: RuntimeConnectionDetails) { lock.withLock { lines.append(details.diagnostics) } }
+        var nonempty: [[EngineDiagnosticLine]] { lock.withLock { lines.filter { !$0.isEmpty } } }
+    }
+
+    @Test func invalidCookiePublishesExactlyOneFixedLineThenClearsDetails() async throws {
+        let log = DiagnosticLog()
+        let world = try await RuntimeWorld.make(group: "bad-cookie", detailsObserver: { _, details in log.record(details) })
+        _ = try await world.coordinator.connect(profileID: world.profile.id)
+        #expect(await eventually { await world.coordinator.state(of: world.profile.id) == .failed(.invalidAuthResult) })
+        #expect(log.nonempty == [[EngineDiagnosticLine(rawValue: "auth result rejected: invalidCookie")!]])
+        #expect(await world.coordinator.connectionDetails(profileID: world.profile.id) == .empty)
+        try await world.close()
+    }
     @Test func missingSettingsIsRefusedBeforeKeychainHelperOrLaunch() async throws {
         let world = try await RuntimeWorld.make(group: "success", complete: false)
         #expect(try await world.coordinator.readiness(profileID: world.profile.id) == .incomplete)
