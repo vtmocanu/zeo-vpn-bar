@@ -109,3 +109,9 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 ### A3 — 2026-10-03: decision authority (user)
 
 - The user delegated M7 decisions to the lead and the worker jointly ("u and buddy decide"). A decision stands only when both agree and is recorded here as an amendment; on disagreement the lead returns both positions to the user. This includes amendments, plan changes and design rulings. The lead still stops for the user before merging into `main` or pushing.
+
+### A4 — 2026-10-03: test load (lead + worker, agreed)
+
+- The four signed-child suites in `Tests/OpenConnectEngineTests/` (`LauncherAndSessionTests`, `RealRunnerGatewayTests`, `AuthPipelineTests`, `RuntimeAuthLifecycleTests`) are `.serialized`: native child startups no longer burst across parameterized cases. Concurrent-profile coverage stays concurrent inside its own test. No existing runtime wait or production timer changes.
+- Measured context: zero-report 5 s wait failures in existing acceptance tests (CredentialJourney:94, T3b:177) appeared only in full TSan runs whose wall time doubled (~40 s to ~80 s). The lead's own full gate run in the same worktree overlapped those runs, so part of the load was the lead's.
+- Process: the lead runs gates only in a separate detached checkout at the named SHA, and never while the worker runs a full suite; the worker states in each G2 ask that it is not running a suite.
