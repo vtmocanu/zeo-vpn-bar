@@ -1,0 +1,85 @@
+# Brief: PRD #3 M7 — OpenConnect adapter and runtime challenge support
+
+- **Base:** `main` @ `5d51b0e` (M1, Phase 1 and M3 merged; M3 merge `f8191d9`).
+- **Branch / worktree:** `feature/prd-3-m7-adapter` in `../zeo-vpn-bar-p3-m7`. The worker writes only here. Nobody works in the `main` worktree.
+- **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; A1.7 (VPNRuntime), A1.8 (HelperClient), A1.13 (mapping tables) and A1.14 (scans) are M7's. `.claude/agent-briefs/prd-3-phase1.md` records what M2, M4, M5 and M6 shipped; `.claude/agent-briefs/prd-3-m3.md` records the runner (A1-A8). This brief is M7's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
+- **Roles:** worker = Codex peer `zeo-vpn-bar-a5` (design plan, code, tests). Steerer and reviewer = the lead Claude session (verdicts, lead-run `task` gates, merge, PRD updates). The user approves the plan gate and every merge.
+- **Status:** G0 (sandbox probe) and G1 (plan) pending.
+
+## What M7 must deliver
+
+The PRD's Phase 2 row M7: "OpenConnect adapter and runtime challenge support: auth-runner launch and verification, failover, challenge submit and cancel, engine operations through the client, cleanup executor for client identities, production registry wiring."
+
+- **Owned files:** new `Sources/OpenConnectEngine/**`, `Tests/OpenConnectEngineTests/**`, `Sources/VPNRuntime/**` (and its tests under `Tests/VPNRuntimeTests/**`), `Sources/ZeoVPNBar/Composition/AppComposition.swift`, the `noEngineShipsInSources` scan in `Tests/VPNRuntimeTests/Acceptance/HygieneAcceptanceTests.swift`, `Tests/ZeoVPNBarUITests/Acceptance/ProductionHonestyAcceptanceTests.swift`. Anything else needs an authorized edit recorded here as an amendment first.
+- **PRD sections it implements:** "Authentication (auth runner)" (the app side: launch, verification, frame exchange, caps, diagnostics ring), "Runtime and adapter" (all of it), "Credentials and client identities" (slot declaration, connect-time identity read, the `removeClientIdentity` executor), the app half of "Stop and teardown".
+- **PRD validation column (all must pass in CI, unprivileged):** concurrent profiles; after `cancel`, a runner that sends no terminal frame within a short grace (about 2 s) is killed with SIGKILL and reaped, and the attempt ends as cancelled (M3 A3); runner verification failure; stale-form rejection; failover and its codes; stop during auth and during tunnel; credential wiping; identity cleanup; the engine allowlist and the rewritten honesty test.
+- **Frozen obligations from the M1 brief (A1.7, A1.13):**
+  - `PrivilegedHelperClient: HelperEngineService` conformance and production wiring (`RuntimeDependencies.engineService`).
+  - `EngineRequestError` from `EngineStartParameters.init` ends the attempt with `.failed(.invalidAuthResult)` plus exactly one fixed diagnostic line `auth result rejected: <case name>`, no value.
+  - `RuntimeCoordinator.readiness(profileID:) async throws -> EngineProfileReadiness?` (nil when no adapter is installed), for M8.
+  - L5: a wrong prompt throws `.stalePrompt`, and so does a `promptID` argument that differs from `response.promptID`; the response is wiped either way; the connect timer restarts on a submitted answer.
+  - `ProfileRuntime` stops ignoring `.metadataReceived` and `.reconnecting`.
+  - Every row of both A1.13 mapping tables (wire exit reason to `EngineFailureReason`, including the two `null` rows; `AuthFailureCode` to app event) and the four app-side-only rules, each with its own test.
+  - One `RunnerStreamBudget` per stream for the stream's lifetime; a flood test: 65 frames within one second ends the attempt with `engineCrashed` (M1 A4 item 4).
+  - `RunnerFrameIO.readFrame` is blocking: one dedicated thread per stream, never Swift's cooperative pool (M1 A3 U).
+
+## Carry-ins from earlier rounds (each must be closed or explicitly re-carried with a reason)
+
+1. **M3 A3 (required):** the cancel backstop. After sending `cancel`, `AuthRunnerLauncher` (or the session that owns it) waits a fixed grace constant (about 2 s) for the terminal frame, then sends SIGKILL to the unreaped auth runner, reaps it, and ends the attempt as cancelled. The 60 s automated-phase timeout does the same. Test: a runner stub that never answers is killed within the grace, and no zombie or descriptor remains.
+2. **M1 A1.14:** add the existence and positive-match assertion for `Sources/OpenConnectEngine/AuthRunnerLauncher.swift` to `Tests/IntegrationTests/RepositorySourceScanTests.swift` (authorized edit E1). Launcher tokens are the allowlisted set only; any further token is an amendment, one token at a time, with a reason.
+3. **Phase 1 A25 item 4 / reviewer-int 2:** re-check the comments on `.removeClientIdentity` in `Sources/VPNRuntime/ProfileCleanupDriver.swift` and on `UnavailableHelperEngineService` in `Sources/VPNRuntime/EngineLeaseHandle.swift`; once M7 implements them, they must describe what the code now does.
+4. **Phase 1 A6 / tester-m6 N6:** a pending `removeClientIdentity` step plus a new reference to the same identity ID fails `identityInUse` on every retry. Decide (G1) whether the executor treats "referenced again" as a terminal skip, a retry, or something else, and test it.
+5. **Phase 1 R N1 (reviewer-m6):** `Sources/ZeoVPNBar/Model/AppModel+Store.swift` saveDraft `.edit` rebuilds the profile without `existing.backendExtension`, so an edit would drop the extension and the sweep would delete the released identity. The file is M8's. Default: re-carry to M8 with the reason that no M7 path edits a profile. If your plan finds an M7 path that triggers it, propose an amendment instead.
+6. **M1 A1.18 O3:** decide how `tunnelUp`'s interface name, metadata, reconnecting and diagnostics reach the UI. Constraint: no new `ProfileRuntimeState` case. M8 consumes the result, so the API must be stable enough for M8 to build on without reopening VPNRuntime.
+
+## Edits outside owned files (authorized)
+
+- **E1:** `Tests/IntegrationTests/RepositorySourceScanTests.swift`, carry-in 2 only.
+- Any other edit outside the owned files (`Package.swift`, `Taskfile.yml`, scans, the Xcode project, `Sources/ZeoVPNBar/**` other than `AppComposition.swift`, M5's helper code, M6's ProfileStore) needs an amendment first. Propose it at a check-in with the exact diff and the reason the owned files cannot hold it. A test runner executable or test-support target that needs a `Package.swift` change counts.
+
+## Design questions (answer in the G1 plan; cite file:line at `5d51b0e` for every mechanism you rely on; label each claim measured or inferred)
+
+1. **Launching and verifying the auth runner.** How `AuthRunnerLauncher` spawns the runner (allowlisted `posix_spawn*` tokens only; `POSIX_SPAWN_CLOEXEC_DEFAULT` with the socket end made inheritable; signal mask and defaults reset; descriptors 0-2 to `/dev/null`; empty environment; fixed arguments), where it finds the runner in the bundle, and how `RunnerVerifier.verifyRunningProcess` runs on the unreaped child before the first byte is written. Which seam lets tests run without an installed identity, and why that seam cannot weaken the production path (the verification path is compile-time, owned by `RunnerTrust`; no M7 code may contain `ZEOVPN_ADHOC_RUNNER`).
+2. **What CI runs against.** Which auth tests drive the real `OpenConnectRunner` binary against M3's fake gateway (`Tests/OpenConnectRunnerTests/FakeGateway/`), and which drive a scripted runner stub speaking `EngineRunnerProtocol`. How each test binary gets built and located, and whether that needs a `Package.swift` amendment. At least one end-to-end auth test through the real runner is expected unless you show it cannot run unprivileged.
+3. **The auth session state machine.** Frame reader thread, budgets, `maximumFramesPerAuthAttempt`, `maximumFormRoundsPerAttempt`, the 16-line diagnostics ring, prompt-ID mapping to `GatewayAuthForm`, how `submitChallengeResponse` / `cancelChallenge` reach the runner, and how every terminal path (success, failure frame, protocol violation, exit without terminal frame, timeout, user cancel, `stop()`) reaps the child exactly once. How this stays race-free under `task test:tsan`.
+4. **Timers.** Where the 60 s automated-phase timer lives (`RuntimeTimeouts`, the session, or both), how it pauses while a prompt waits for the user and restarts on an answer, and how it covers several endpoint candidates.
+5. **Secrets.** Every path a secret takes on the app side: Keychain slot to `AttemptCredentials`, into the `appToAuth` frame; cookie and passphrase from the auth result into `EngineStartParameters`; the PKCS#12 through M6's bounded connect-time reader into `pkcs12Chunks`; challenge answers from `ChallengeResponse` to the frame. No `String`, `Data` or growable buffer; `task check:move-only-secrets` stays green and gains entries for any new secret-bearing type. Show that `EngineSession.start` returns only after `engine.start` was sent or the attempt ended, so the runtime's wipe on return is correct.
+6. **Tunnel phase.** After `engine.start` returns `starting`: how the session learns `up`, metadata, reconnecting and exit (`engine.status` never waits; polling interval and its cost, or another mechanism with its file:line), how wire states map to `EngineEventKind`, and how `stop()` ends the engine within the app's 15 s disconnect timeout (the helper's own stop takes up to 5 s).
+7. **Failover and the connect URL.** Failover runs in the runner (M3 A5). What the app adds: candidate list order, the check that the auth result's connect URL host is one of the profile's endpoints, and the failover codes surfaced as events.
+8. **O3 (carry-in 6).** The API that carries interface name, metadata, reconnecting and diagnostics to the UI, and how it is cleared when the attempt ends.
+9. **Cleanup executor.** `removeClientIdentity` in `ProfileCleanupDriver` through M6's store API, retry semantics, carry-in 4.
+10. **Concurrency.** Two profiles authenticating and tunnelling at once: what is per-attempt, what is shared, and what test proves independence (cancel one while the other proceeds).
+11. **Sandbox reach (G0).** Before any code: loopback bind, a write to each writable root, `git update-ref` and a commit (staging explicit paths only), `task deps:openconnect` or a confirmed stack cache hit, and a filtered `swift test --disable-sandbox`. Report each result. If something is blocked, say exactly which command you need run; the lead runs it and returns the output. Settings: `.claude/agent-team.md` "Codex worker sandbox".
+
+## Quality gates (from `.claude/agent-team.md`)
+
+Every command lives in `Taskfile.yml`; name targets, never command lines. Run on macOS OUTSIDE `devbox run`/`devbox shell`: `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. Inside the Codex sandbox, use `swift build|test --disable-sandbox`; the lead runs the `task` targets outside any sandbox at each gate.
+
+- whole gate: `task gate` (serial, fail-fast; ~16 min measured). Required green before the merge gate.
+- inner loop: `task build`, `task test`, `task check:move-only-secrets`, `task test:tsan` (red with a ThreadSanitizer report = real race; red without one = known 5 s wait flake, rerun once and say so)
+- bundle: `task app:build`, then `task app:verify`, `task app:verifier-controls`
+- content: `task check:public-content`, `task scan:secrets`, `task check:private-content` (local only)
+
+## Check-in protocol (steer and execute)
+
+- Gates where the worker stops and waits for a verdict (blocking `ask` to the lead):
+  - **G0 sandbox:** the probe results from design question 11. No code before the lead acknowledges.
+  - **G1 plan:** answers to the design questions, the file list, the test list mapped to the validation column and every frozen obligation above, the order of slices (smallest end-to-end slice first; the riskiest assumption checked earliest), and any proposed amendment. No code before APPROVE (probes in a scratch directory are fine).
+  - **G2 each slice:** commit SHAs, scoped results with exit codes, what's next.
+  - **G3 merge readiness:** every carry-in closed or re-carried, residuals listed, lead-run full `task gate` EXIT=0 at a named SHA.
+- Routine check-ins about every 15 minutes of active work (non-blocking `dispatch`, awaited at the next check-in): done (SHAs), next, blockers, questions.
+- Every verdict names the SHA it reviewed. A verdict on an older SHA does not cover newer commits.
+- The worker never pushes, merges, edits the PRD or edits briefs other than appending a report line under "Reports". The lead does those.
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames and local absolute paths never enter a tracked file, a commit message, a test fixture or a report quoted into one. Use `Work VPN`, `Profile A`, `vpn.example.com`. Address literals in tests use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32).
+- Take ideas from other projects, never code; never name them in anything tracked.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages. Commit messages end with the attribution line the worker's environment requires.
+- Label every claim measured or inferred; lead every report with the SHA it read.
+- Swift 6.0-compatible move-only idioms (M1 brief preamble): bind before `switch consume`, `with…Bytes<R>` cannot return `SecretBytes` (fill an outer builder), no multi-pattern case labels in a consuming switch, no `deinit` on `~Copyable` types.
+
+## Reports
+
+## Amendments
