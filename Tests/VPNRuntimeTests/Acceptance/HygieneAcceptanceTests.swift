@@ -243,14 +243,25 @@ struct HygieneAcceptanceTests {
         #expect(findings.isEmpty, "\(findings)")
     }
 
-    @Test("no production source adopts EngineAdapter or EngineSession: the fake engine is test-only")
+    @Test("only the OpenConnect adapter and session ship in production sources")
     func noEngineShipsInSources() throws {
         let files = try Self.swiftFiles(under: "Sources")
         #expect(files.contains { $0.0.lastPathComponent == "EngineAdapter.swift" }, "scan root is wrong")
+        let allowed = [
+            "Sources/OpenConnectEngine/OpenConnectEngine.swift": "public struct OpenConnectAdapter: EngineAdapter {",
+            "Sources/OpenConnectEngine/OpenConnectSession.swift": "actor OpenConnectSession: EngineSession {",
+        ]
         var findings: [String] = []
+        var matched: Set<String> = []
         for (url, source) in files {
-            findings += Acceptance.engineConformances(in: source).map { "\(url.lastPathComponent): \($0)" }
+            let path = String(url.path.dropFirst(Self.repositoryRoot.path.count + 1))
+            for line in Acceptance.engineConformances(in: source) {
+                if allowed[path] == line.trimmingCharacters(in: .whitespaces) {
+                    #expect(matched.insert(path).inserted, "duplicate allowed conformance")
+                } else { findings.append("\(path): \(line)") }
+            }
         }
+        #expect(matched == Set(allowed.keys), "allowlist must positively match both production types")
         #expect(findings.isEmpty, "\(findings)")
     }
 }
