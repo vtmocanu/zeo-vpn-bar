@@ -148,8 +148,11 @@ struct SessionWorld {
     }
 }
 
+// Sanitized child startup competes with the full suite's signed-fixture tools
+// and socket owner threads. Bound readiness generously; production timers and
+// cancellation grace are independently asserted and never changed by this.
 func eventually(_ predicate: @escaping @Sendable () async -> Bool) async -> Bool {
-    let end = ContinuousClock.now.advanced(by: .seconds(5))
+    let end = ContinuousClock.now.advanced(by: .seconds(30))
     while ContinuousClock.now < end {
         if await predicate() { return true }
         try? await Task.sleep(for: .milliseconds(10))

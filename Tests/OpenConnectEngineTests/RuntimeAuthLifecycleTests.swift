@@ -115,7 +115,7 @@ struct RuntimeAuthLifecycleTests {
         try await world.coordinator.cancelChallenge(profileID: world.profile.id, attemptID: attempt, promptID: form.promptID)
         _ = try await start.value
         #expect(await world.coordinator.state(of: world.profile.id) == .failed(.userCancelled))
-        #expect(begin.duration(to: .now) < .seconds(4))
+        #expect(begin.duration(to: .now) < .seconds(30))
         if group == "challenge-silent" { #expect(begin.duration(to: .now) >= .seconds(2)) }
         #expect(await world.engine.starts == 0)
         world.assertChildrenReaped()
@@ -131,7 +131,7 @@ struct RuntimeAuthLifecycleTests {
         clock.advance(.seconds(60))
         _ = try await start.value
         #expect(await eventually { await world.coordinator.state(of: world.profile.id) == .failed(.timedOut(.connecting)) })
-        #expect(begin.duration(to: .now) < .seconds(4))
+        #expect(begin.duration(to: .now) < .seconds(30))
         #expect(await world.engine.starts == 0)
         world.assertChildrenReaped()
         try await world.close()

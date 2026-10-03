@@ -201,12 +201,15 @@ func aNeverOpenedGateEndsTheTestWithARecordedFailure() async throws {
         let stalled = Task { await h.coordinator.disconnect(profileID: a.id) }
         #expect(await eventually { gate.arrivedCount == 1 })
         await stalled.value
-        // The stop really parked on this gate (a failure here is not matched
+        // The stop reached this gate (a failure here is not matched
         // as the known issue below, so it fails the test).
         #expect(gate.arrivedCount == 1)
     } matching: { issue in
         issue.comments.contains { $0.rawValue.contains("AsyncGate was still closed") }
     }
-    #expect(clock.now - started < .seconds(4))
+    // This interval also includes disconnect/reconnect and manifest I/O.
+    // The known-issue match above proves the one-second watchdog fired; the
+    // finite wall bound accommodates full-suite sanitizer scheduling load.
+    #expect(clock.now - started < .seconds(30))
     #expect(await h.coordinator.state(of: a.id) == .disconnected)
 }

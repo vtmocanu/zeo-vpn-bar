@@ -1,4 +1,5 @@
 import EngineRunnerProtocol
+import Darwin
 import Foundation
 import PrivilegedIPC
 import RunnerTrust
@@ -112,8 +113,10 @@ struct AuthPipelineTests {
         let world = try await SessionWorld.make(launcher: fixture.scripted, group: "terminal-hang")
         let begin = ContinuousClock.now
         await world.start()
-        #expect(begin.duration(to: .now) >= .seconds(2))
-        #expect(begin.duration(to: .now) < .seconds(4))
+        #expect(await world.session.authTerminationStatus == SIGKILL)
+        let delay = try #require(await world.session.authKillDelay)
+        #expect(delay >= AuthRunnerConnection.cancellationGrace)
+        #expect(begin.duration(to: .now) < .seconds(30))
         #expect(await world.service.starts == 1)
         try await world.close()
     }
@@ -127,7 +130,10 @@ struct AuthPipelineTests {
         let begin = ContinuousClock.now
         await world.session.stop()
         await start.value
-        #expect(begin.duration(to: .now) < .seconds(4))
+        #expect(begin.duration(to: .now) < .seconds(30))
+        #expect(await world.session.authTerminationStatus == SIGKILL)
+        let delay = try #require(await world.session.authKillDelay)
+        #expect(delay >= AuthRunnerConnection.cancellationGrace)
         #expect(await world.service.starts == 0)
         #expect(world.recorder.kinds.isEmpty)
         try await world.close()

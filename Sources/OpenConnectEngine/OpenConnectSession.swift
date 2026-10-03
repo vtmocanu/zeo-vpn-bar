@@ -29,6 +29,8 @@ actor OpenConnectSession: EngineSession {
     private var diagnosticBudget: RunnerStreamBudget
 
     var diagnosticSnapshot: [EngineDiagnosticLine] { diagnostics }
+    var authTerminationStatus: Int32? { connection?.terminationStatus }
+    var authKillDelay: Duration? { connection?.killDelay }
 
     // Checked once and tested exhaustively. Invalid future wording cannot
     // crash the app; the diagnostic-constant test will fail its gate instead.
@@ -179,7 +181,9 @@ actor OpenConnectSession: EngineSession {
         } catch {
             if !stopping { emit(.failed(.engineCrashed)) }
         }
-        if let connection { await connection.finish(killImmediately: true) }
+        // A stop may win while the initial write is suspended, before the
+        // receive loop starts. Its grace remains authoritative on this path.
+        if let connection { await connection.finish(killImmediately: !stopping) }
         output.finish()
     }
 
@@ -202,7 +206,7 @@ actor OpenConnectSession: EngineSession {
             return .accepted
         } catch {
             if !stopping { emit(.failed(.engineCrashed)) }
-            await connection.finish(killImmediately: true)
+            await connection.finish(killImmediately: !stopping)
             return .accepted
         }
     }

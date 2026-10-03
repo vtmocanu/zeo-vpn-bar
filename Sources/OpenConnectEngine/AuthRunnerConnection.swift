@@ -13,15 +13,24 @@ final class AuthRunnerConnection: @unchecked Sendable {
     private let lock = NSLock()
     private let requests = DispatchSemaphore(value: 0)
     private let writer = DispatchQueue(label: "OpenConnect.auth.write")
-    private var receiver: CheckedContinuation<AuthFrameHandoff, any Error>?
+    private var receiver: CheckedContinuation<Void, any Error>?
+    private var receivedFrame: AuthFrameHandoff?
     private var readerEnded = true
     private var shuttingDown = false
     private var reaped = false
     private var exitStatus: Int32?
+    private var graceBegan: ContinuousClock.Instant?
+    private var killIssued: ContinuousClock.Instant?
     private var closed = false
     private var cleanup: Task<Void, Never>?
 
     var terminationStatus: Int32? { lock.withLock { exitStatus } }
+    var killDelay: Duration? {
+        lock.withLock {
+            guard let graceBegan, let killIssued else { return nil }
+            return graceBegan.duration(to: killIssued)
+        }
+    }
 
     init(processID: pid_t, descriptor: Int32, streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
         self.processID = processID
@@ -35,7 +44,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
     }
 
     func receive() async throws -> AuthFrameHandoff {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             let accepted = lock.withLock {
                 guard !shuttingDown, !readerEnded, receiver == nil else { return false }
                 receiver = continuation
@@ -43,6 +52,14 @@ final class AuthRunnerConnection: @unchecked Sendable {
             }
             if accepted { requests.signal() }
             else { continuation.resume(throwing: RunnerProtocolError.endOfStream) }
+        }
+        // Continuation resumption only wakes the consumer. Publication of the
+        // handoff, its lock, and the buffer's initialized contents all uses this
+        // shared mutex, establishing an explicit cross-thread happens-before.
+        return try lock.withLock {
+            guard let frame = receivedFrame else { throw RunnerProtocolError.endOfStream }
+            receivedFrame = nil
+            return frame
         }
     }
 
@@ -78,8 +95,13 @@ final class AuthRunnerConnection: @unchecked Sendable {
             do {
                 let frame = try RunnerFrameIO.readFrame(from: descriptor, stream: .authToApp, budget: &budget)
                 let handoff = AuthFrameHandoff(frame)
-                let pending = lock.withLock { let p = receiver; receiver = nil; return p }
-                pending?.resume(returning: handoff)
+                let pending = lock.withLock {
+                    let p = receiver
+                    if p != nil { receivedFrame = handoff }
+                    receiver = nil
+                    return p
+                }
+                pending?.resume()
             } catch {
                 let pending = lock.withLock { let p = receiver; receiver = nil; return p }
                 pending?.resume(throwing: error)
@@ -99,7 +121,10 @@ final class AuthRunnerConnection: @unchecked Sendable {
                 reaped = true
                 return true
             }
-            if killNow { _ = Darwin.kill(processID, SIGKILL) }
+            if killNow {
+                if killIssued == nil { killIssued = .now }
+                _ = Darwin.kill(processID, SIGKILL)
+            }
             return false
         }
     }
@@ -107,7 +132,10 @@ final class AuthRunnerConnection: @unchecked Sendable {
     func finish(killImmediately: Bool = false) async {
         // A cancelled runtime consumer must not abandon its child's cleanup.
         let task = lock.withLock {
-            if killImmediately, !reaped { _ = Darwin.kill(processID, SIGKILL) }
+            if killImmediately, !reaped {
+                if killIssued == nil { killIssued = .now }
+                _ = Darwin.kill(processID, SIGKILL)
+            }
             if let cleanup { return cleanup }
             let task = Task.detached { await self.finishUncancelled(killImmediately: killImmediately) }
             cleanup = task
@@ -117,11 +145,13 @@ final class AuthRunnerConnection: @unchecked Sendable {
     }
 
     private func finishUncancelled(killImmediately: Bool) async {
-        let deadline = ContinuousClock.now.advanced(by: Self.cancellationGrace)
+        let began = ContinuousClock.now
+        lock.withLock { graceBegan = began }
+        let deadline = began.advanced(by: Self.cancellationGrace)
         while !reapOrKill(killNow: killImmediately || ContinuousClock.now >= deadline) {
             try? await Task.sleep(for: .milliseconds(10))
         }
-        lock.withLock { shuttingDown = true }
+        lock.withLock { shuttingDown = true; receivedFrame = nil }
         _ = shutdown(descriptor, SHUT_RDWR)
         requests.signal()
         while !lock.withLock({ readerEnded }) { try? await Task.sleep(for: .milliseconds(1)) }

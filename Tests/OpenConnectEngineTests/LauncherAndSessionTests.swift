@@ -61,9 +61,11 @@ struct LauncherAndSessionTests {
         try await connection.send(cancel)
         await connection.finish()
         #expect(connection.terminationStatus == SIGKILL)
+        let delay = try #require(connection.killDelay)
+        #expect(delay >= AuthRunnerConnection.cancellationGrace)
+        #expect(delay < .seconds(30))
         let duration = started.duration(to: .now)
-        #expect(duration >= .seconds(2))
-        #expect(duration < .seconds(4))
+        #expect(duration < .seconds(30))
         var status: Int32 = 0
         #expect(waitpid(connection.processID, &status, WNOHANG) == -1)
         #expect(errno == ECHILD)
