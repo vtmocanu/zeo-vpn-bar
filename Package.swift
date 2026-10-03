@@ -168,17 +168,11 @@ let package = Package(
             name: "VPNRuntimeTests",
             dependencies: ["VPNRuntime", "VPNCore", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "PrivilegedIPC"]
         ),
-        .executableTarget(
-            name: "OpenConnectEngineTestDriver",
-            dependencies: ["OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore"],
-            path: "Tests/OpenConnectEngineTests/Fixtures/Driver"
-        ),
         .testTarget(
             name: "OpenConnectEngineTests",
             dependencies: [
                 "OpenConnectEngine", "VPNRuntime", "EngineRunnerProtocol", "RunnerTrust", "HelperClient",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "VPNCore",
-                "OpenConnectEngineTestDriver",
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ],
             exclude: ["Fixtures/Driver"]

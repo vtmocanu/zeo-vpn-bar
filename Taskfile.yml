@@ -105,14 +105,20 @@ tasks:
   test:
     desc: Run the unit tests
     cmds:
-      - task: deps:openconnect
+      - task: test:engine-driver
       - swift test
 
   test:tsan:
     desc: Run the unit tests under Thread Sanitizer (about two minutes)
     cmds:
-      - task: deps:openconnect
+      - task: test:engine-driver
       - swift test --sanitize=thread
+
+  test:engine-driver:
+    desc: Build the unprivileged auth runner fixture for tests
+    cmds:
+      - task: deps:openconnect
+      - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in

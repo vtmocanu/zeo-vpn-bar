@@ -12,8 +12,6 @@ import VPNCore
 @testable import OpenConnectEngine
 @testable import VPNRuntime
 
-private final class DriverBundleMarker: NSObject {}
-
 struct DriverFixture: Sendable {
     static let shared: Result<DriverFixture, any Error> = Result { try DriverFixture() }
     let directory: URL
@@ -25,16 +23,11 @@ struct DriverFixture: Sendable {
     private init() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-adapter-driver-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let testExecutable = Bundle(for: DriverBundleMarker.self).bundleURL
-        // macOS SwiftPM puts the test executable inside its xctest bundle.
-        var folder = testExecutable.deletingLastPathComponent()
-        var source: URL?
-        for _ in 0..<5 {
-            let candidate = folder.appendingPathComponent("OpenConnectEngineTestDriver")
-            if FileManager.default.isExecutableFile(atPath: candidate.path) { source = candidate; break }
-            folder.deleteLastPathComponent()
-        }
-        let original = try #require(source, "SwiftPM must build the test driver dependency beside \(testExecutable.path)")
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let original = repository.appendingPathComponent(".build/engine-test-driver/debug/OpenConnectEngineTestDriver")
+        try #require(FileManager.default.isExecutableFile(atPath: original.path),
+                     "Auth runner fixture missing: run task test (or task test:engine-driver before a filtered swift test)")
         let realURL = directory.appendingPathComponent("RealAuthRunner")
         scriptURL = directory.appendingPathComponent("ScriptedAuthRunner")
         try FileManager.default.copyItem(at: original, to: realURL)
