@@ -15,16 +15,19 @@ struct AuthRunnerLauncher: Sendable {
     private let verifier: RunnerVerifier?
     private let didSpawn: (@Sendable (pid_t) -> Void)?
     private let streamClock: @Sendable () -> ContinuousClock.Instant
+    private let afterInitialWrite: (@Sendable () async -> Void)?
 
-    init() { executable = nil; verifier = nil; didSpawn = nil; streamClock = { .now } }
+    init() { executable = nil; verifier = nil; didSpawn = nil; streamClock = { .now }; afterInitialWrite = nil }
 
     /// Tests supply a concrete pinned verifier, never a trust bypass.
     init(executable: URL, verifier: RunnerVerifier, didSpawn: (@Sendable (pid_t) -> Void)? = nil,
-         streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+         streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         afterInitialWrite: (@Sendable () async -> Void)? = nil) {
         self.executable = executable
         self.verifier = verifier
         self.didSpawn = didSpawn
         self.streamClock = streamClock
+        self.afterInitialWrite = afterInitialWrite
     }
 
     func launch() async throws -> AuthRunnerConnection {
@@ -106,7 +109,8 @@ struct AuthRunnerLauncher: Sendable {
         let result = posix_spawn(&pid, path, &actions, &attributes, &args, &environment)
         guard result == 0 else { throw AuthRunnerLaunchError.launchFailed }
         didSpawn?(pid)
-        let connection = AuthRunnerConnection(processID: pid, descriptor: parent, streamClock: streamClock)
+        let connection = AuthRunnerConnection(processID: pid, descriptor: parent, streamClock: streamClock,
+                                              afterInitialWrite: afterInitialWrite)
         ownsParent = false
         do { try trust.verifyRunningProcess(pid) }
         catch {

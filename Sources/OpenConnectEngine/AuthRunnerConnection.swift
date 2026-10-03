@@ -10,6 +10,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
     let processID: pid_t
     private let descriptor: Int32
     private let streamClock: @Sendable () -> ContinuousClock.Instant
+    private let afterInitialWrite: (@Sendable () async -> Void)?
     private let lock = NSLock()
     private let requests = DispatchSemaphore(value: 0)
     private let writer = DispatchQueue(label: "OpenConnect.auth.write")
@@ -23,6 +24,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
     private var killIssued: ContinuousClock.Instant?
     private var closed = false
     private var cleanup: Task<Void, Never>?
+    private var initialWriteClaimed = false
 
     var terminationStatus: Int32? { lock.withLock { exitStatus } }
     var killDelay: Duration? {
@@ -32,10 +34,12 @@ final class AuthRunnerConnection: @unchecked Sendable {
         }
     }
 
-    init(processID: pid_t, descriptor: Int32, streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+    init(processID: pid_t, descriptor: Int32, streamClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+         afterInitialWrite: (@Sendable () async -> Void)? = nil) {
         self.processID = processID
         self.descriptor = descriptor
         self.streamClock = streamClock
+        self.afterInitialWrite = afterInitialWrite
     }
 
     func beginReading() {
@@ -64,6 +68,11 @@ final class AuthRunnerConnection: @unchecked Sendable {
     }
 
     func send(_ bytes: consuming SecretBytes) async throws {
+        let initial = lock.withLock {
+            let initial = !initialWriteClaimed
+            initialWriteClaimed = true
+            return initial
+        }
         let handoff = AuthFrameHandoff(bytes)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             writer.async {
@@ -76,6 +85,7 @@ final class AuthRunnerConnection: @unchecked Sendable {
                 } catch { continuation.resume(throwing: error) }
             }
         }
+        if initial, let afterInitialWrite { await afterInitialWrite() }
     }
 
     private func readLoop() {

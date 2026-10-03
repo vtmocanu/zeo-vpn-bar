@@ -9,8 +9,19 @@ import VPNRuntime
 @testable import OpenConnectEngine
 @testable import VPNCore
 
-@Suite("OpenConnect adapter: auth outcomes, caps and challenge delivery", .timeLimit(.minutes(1)))
+@Suite("OpenConnect adapter: auth outcomes, caps and challenge delivery", .serialized, .timeLimit(.minutes(1)))
 struct AuthPipelineTests {
+    private actor FirstWriteGate {
+        var arrived = false
+        private var released = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func wait() async {
+            arrived = true
+            guard !released else { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func open() { released = true; continuation?.resume(); continuation = nil }
+    }
     private final class AdvancingBudgetClock: @unchecked Sendable {
         private let lock = NSLock()
         private var instant = ContinuousClock.now
@@ -136,6 +147,28 @@ struct AuthPipelineTests {
         #expect(delay >= AuthRunnerConnection.cancellationGrace)
         #expect(await world.service.starts == 0)
         #expect(world.recorder.kinds.isEmpty)
+        try await world.close()
+    }
+
+    @Test func stopWhileAuthStartWriteReturnsPreservesTheFullGrace() async throws {
+        let fixture = try DriverFixture.shared.get()
+        let gate = FirstWriteGate()
+        let launcher = AuthRunnerLauncher(executable: fixture.scriptURL, verifier: RunnerVerifier(identity: fixture.identity),
+            afterInitialWrite: { await gate.wait() })
+        let world = try await SessionWorld.make(launcher: launcher, group: "never-answer")
+        let start = Task { await world.start() }
+        defer { Task { await gate.open(); await world.session.stop() } }
+        try #require(await eventually { await gate.arrived })
+        let stop = Task { await world.session.stop() }
+        try #require(await eventually { await world.session.cancellationRequested })
+        await gate.open()
+        await start.value
+        await stop.value
+        #expect(await world.session.authTerminationStatus == SIGKILL)
+        let delay = try #require(await world.session.authKillDelay)
+        #expect(delay >= AuthRunnerConnection.cancellationGrace)
+        #expect(delay < .seconds(30))
+        #expect(await world.service.starts == 0)
         try await world.close()
     }
 

@@ -88,7 +88,7 @@ private struct RuntimeWorld: Sendable {
     }
 }
 
-@Suite("OpenConnect runtime: readiness, cancel and automated timeout", .timeLimit(.minutes(1)))
+@Suite("OpenConnect runtime: readiness, cancel and automated timeout", .serialized, .timeLimit(.minutes(1)))
 struct RuntimeAuthLifecycleTests {
     @Test func missingSettingsIsRefusedBeforeKeychainHelperOrLaunch() async throws {
         let world = try await RuntimeWorld.make(group: "success", complete: false)

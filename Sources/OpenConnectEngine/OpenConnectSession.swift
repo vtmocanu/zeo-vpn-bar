@@ -31,6 +31,7 @@ actor OpenConnectSession: EngineSession {
     var diagnosticSnapshot: [EngineDiagnosticLine] { diagnostics }
     var authTerminationStatus: Int32? { connection?.terminationStatus }
     var authKillDelay: Duration? { connection?.killDelay }
+    var cancellationRequested: Bool { stopping }
 
     // Checked once and tested exhaustively. Invalid future wording cannot
     // crash the app; the diagnostic-constant test will fail its gate instead.

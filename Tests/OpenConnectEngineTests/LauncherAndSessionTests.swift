@@ -8,7 +8,7 @@ import VPNCore
 @testable import OpenConnectEngine
 @testable import VPNRuntime
 
-@Suite("OpenConnect adapter: verified launch and first session", .timeLimit(.minutes(1)))
+@Suite("OpenConnect adapter: verified launch and first session", .serialized, .timeLimit(.minutes(1)))
 struct LauncherAndSessionTests {
     private final class SpawnRecorder: @unchecked Sendable {
         private let lock = NSLock()

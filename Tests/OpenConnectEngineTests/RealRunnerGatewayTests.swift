@@ -84,7 +84,7 @@ private final class PasswordGateway: @unchecked Sendable {
     }
 }
 
-@Suite("OpenConnect adapter: real verified runner", .timeLimit(.minutes(1)))
+@Suite("OpenConnect adapter: real verified runner", .serialized, .timeLimit(.minutes(1)))
 struct RealRunnerGatewayTests {
     @Test func passwordAuthenticationRunsOutOfProcessAndStartsTheHelperEngine() async throws {
         let fixture = try DriverFixture.shared.get()
