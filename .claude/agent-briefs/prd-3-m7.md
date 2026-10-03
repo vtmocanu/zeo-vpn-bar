@@ -105,3 +105,7 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 - Measured by the worker (S2, real runner): a GlobalProtect portal that returns a gateway whose host is not one of the profile's endpoints is refused with `invalidAuthResult`, with no `authenticated` event and no `engine.start` (`aPortalGatewayHostAbsentFromTheProfileIsRefusedWithoutRelaxingTheHostCheck`).
 - **User decision:** keep the PRD rule. Portal-mode users list every gateway host as an endpoint. No code change. M8 (editor hint) and M9 (docs) carry the user-facing explanation; the lead records it in the PRD at M7 close.
+
+### A3 — 2026-10-03: decision authority (user)
+
+- The user delegated M7 decisions to the lead and the worker jointly ("u and buddy decide"). A decision stands only when both agree and is recorded here as an amendment; on disagreement the lead returns both positions to the user. This includes amendments, plan changes and design rulings. The lead still stops for the user before merging into `main` or pushing.
