@@ -83,3 +83,20 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 ## Reports
 
 ## Amendments
+
+### A1 — 2026-10-03: G1 plan decisions (lead; user approved the plan with C1 and C2)
+
+- **Plan approved** as submitted at `71ce403` (worker G1), with C1 and C2 below. Slices S1-S4 in the submitted order.
+- **C1 (identity path):** the adapter does not re-derive `identities/<id>`. ProfileStore exposes the path through one public accessor (E6), so the path is built in one place.
+- **C2 (carry-in 4):** when a pending `removeClientIdentity` step finds the identity referenced by a live profile, the step completes without deleting: ownership has moved to that profile, whose own cleanup and the orphan sweep cover the file. No permanent EBUSY failure. Test it, including the reference check and removal being atomic in the store.
+- **O3 (carry-in 6):** new `RuntimeConnectionDetails` with a coordinator query and a defaulted observer; `EngineEventKind` gains `diagnosticsUpdated([EngineDiagnosticLine])`. This reopens a frozen M1 contract and is recorded in the PRD decision log at M7 close.
+- **Tunnel phase:** one serial `engine.status` poll per live session every 500 ms.
+- **App-side identity read failure** before auth maps to `identityFileFailed` (closest frozen reason).
+- **Carry-in 5** re-carried to M8: no M7 path edits profile fields.
+
+**Authorized edits (in addition to E1):**
+- **E2:** `Package.swift`: test-only `OpenConnectEngineTestDriver` executable target under `Tests/OpenConnectEngineTests/Fixtures/Driver`, and the `OpenConnectEngineTests` dependencies on it and on the FakeGateway `OpenConnectRunnerTestSupport` product, exactly as in the G1 diff.
+- **E3:** `Scripts/check-noncopyable-secrets.sh`: the container entry `OpenConnectEngine:AuthFrameHandoff` only.
+- **E4:** `Sources/ZeoVPNBar/Model/AppModel.swift`: pass `engineService:` to the `RuntimeCoordinator` initializer only.
+- **E5:** `Tests/ZeoVPNBarUITests/CompositionTests.swift`: the production-graph test expects OpenConnect available and OpenVPN not installed.
+- **E6:** `Sources/ProfileStore/**`: one public accessor for a client identity's file path (or `ProfileStorePaths.identityFile` made public), plus its test. No other ProfileStore change.
