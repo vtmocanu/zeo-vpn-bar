@@ -7,8 +7,8 @@ import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
 
-/// PRD M7 row: "production UI does not imply a real backend exists"; brief
-/// D1, D11.5. Every test starts from `AppComposition.make` and replaces only
+/// Installed adapters, incomplete profiles and helper availability remain
+/// separate claims. Every test starts from `AppComposition.make` and replaces only
 /// the collaborator it needs to observe.
 @Suite("Acceptance: production honesty", .timeLimit(.minutes(1)))
 @MainActor
@@ -29,8 +29,8 @@ struct ProductionHonestyAcceptanceTests {
         return AppModel(dependencies: observed)
     }
 
-    @Test("every backend shows a noninteractive not-installed control, declares no slots, and neither the menu action nor a direct connect touches helper or Keychain")
-    func everyBackendIsNotInstalled() async throws {
+    @Test("incomplete OpenConnect and absent OpenVPN refuse a direct connect before helper or Keychain access")
+    func incompleteAndAbsentBackendsFailClosed() async throws {
         let paths = AccFixtures.temporaryPaths()
         let profiles = try VPNBackend.allCases.map { try AccFixtures.profile("Profile \($0.rawValue)", backend: $0) }
         try await AccFixtures.seed(paths, profiles: profiles)
@@ -44,14 +44,16 @@ struct ProductionHonestyAcceptanceTests {
 
         #expect(!VPNBackend.allCases.isEmpty)
         for profile in profiles {
-            #expect(model.connectControl(for: profile) == .notInstalled(profile.backend))
+            let installed = profile.backend == .openConnect
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.helperNotReady) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             #expect(model.promptedSlots(profile.id).isEmpty)
-            #expect(try await model.coordinator.availability(profileID: profile.id) == .backendNotInstalled(profile.backend))
+            #expect(try await model.coordinator.availability(profileID: profile.id) == (installed ? .available : .backendNotInstalled(profile.backend)))
+            #expect(try await model.coordinator.readiness(profileID: profile.id) == (installed ? .incomplete : nil))
 
             await model.connect(profile.id)
             #expect(model.profileMessages[profile.id] == nil)
-            await #expect(throws: RuntimeError.backendNotInstalled(profile.backend)) {
+            await #expect(throws: installed ? RuntimeError.profileIncomplete : .backendNotInstalled(profile.backend)) {
                 try await model.coordinator.connect(profileID: profile.id)
             }
             #expect(await model.coordinator.state(of: profile.id) == .disconnected)
@@ -61,7 +63,7 @@ struct ProductionHonestyAcceptanceTests {
         #expect(backend.operations.isEmpty)
     }
 
-    @Test("the unmodified production graph shows not installed and refuses a direct connect with that text")
+    @Test("the unmodified production graph refuses an incomplete OpenConnect profile before any Keychain read")
     func unmodifiedProductionGraphRefusesConnect() async throws {
         let paths = AccFixtures.temporaryPaths()
         let profile = try AccFixtures.profile()
@@ -69,19 +71,42 @@ struct ProductionHonestyAcceptanceTests {
         let model = AppModel(dependencies: AppComposition.make(profileStorePaths: paths))
         await model.start()
 
-        #expect(model.connectControl(for: profile) == .notInstalled(profile.backend))
+        #expect(model.connectControl(for: profile) == .unavailable(.helperNotReady))
         do {
             try await model.coordinator.connect(profileID: profile.id)
             Issue.record("connect succeeded")
         } catch let error as RuntimeError {
-            #expect(error == .backendNotInstalled(profile.backend))
-            #expect(UIMessage.runtime(error).text.contains("not installed"))
+            #expect(error == .profileIncomplete)
         }
         #expect(await model.coordinator.state(of: profile.id) == .disconnected)
     }
 
-    /// Positive control for the two tests above: the same instruments, with an
-    /// engine installed, observe slots, a prompt, and Keychain reads. Without
+    @Test("a complete OpenConnect profile declares its real slot but the missing helper keeps Connect unavailable")
+    func installedAdapterDoesNotImplyAnAvailableHelper() async throws {
+        let paths = AccFixtures.temporaryPaths()
+        let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil, username: nil,
+            serverPins: [ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!], clientIdentityID: nil)
+        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)], backendExtension: .openConnect(settings))
+        try await AccFixtures.seed(paths, profiles: [profile])
+        let helper = AccHelper()
+        let backend = InMemoryCredentialBackend()
+        let model = observedProduction(paths, helper: helper, backend: backend)
+        await model.start()
+        let beforeConnect = backend.operations
+        #expect(try await model.coordinator.availability(profileID: profile.id) == .available)
+        #expect(try await model.coordinator.readiness(profileID: profile.id) == .ready)
+        #expect(model.credentialSlots[profile.id]?.map(\.id) == [CredentialSlotID(rawValue: "login-password")!])
+        #expect(model.connectControl(for: profile) == .unavailable(.helperNotReady))
+        await model.connect(profile.id)
+        #expect(model.promptedSlots(profile.id).isEmpty)
+        #expect(await model.coordinator.state(of: profile.id) == .disconnected)
+        #expect(helper.calls.isEmpty)
+        #expect(backend.operations == beforeConnect)
+    }
+
+    /// Positive control: the same instruments, with a fake engine and an
+    /// available helper, observe slots, a prompt, and Keychain reads. Without
     /// this, "empty" could mean the instruments see nothing at all.
     @Test("control: with an engine installed the same instruments observe slots, a prompt, and Keychain reads")
     func controlInstalledEngineIsObservable() async throws {

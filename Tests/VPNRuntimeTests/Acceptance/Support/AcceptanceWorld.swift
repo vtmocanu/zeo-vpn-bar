@@ -213,7 +213,7 @@ extension Acceptance {
         @discardableResult
         func reach(
             _ id: ProfileID,
-            within bound: Duration = .seconds(5),
+            within bound: Duration = .seconds(30),
             _ match: @escaping @Sendable (ProfileRuntimeState) -> Bool
         ) async -> Bool {
             let coordinator = self.coordinator

@@ -40,7 +40,7 @@ private final class CountingLeaseService: HelperLeaseService, @unchecked Sendabl
 struct HonestyAndHygieneTests {
     // MARK: Production honesty (D11.5)
 
-    @Test("the production graph offers no Connect, no credential fields, and no prompt; a direct connect makes no helper call")
+    @Test("incomplete OpenConnect and absent OpenVPN offer no Connect or prompt; a direct connect makes no helper call")
     func productionIsHonest() async throws {
         let production = AppComposition.make(profileStorePaths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase()))
         let counting = CountingLeaseService(production.helperLeaseService)
@@ -64,11 +64,12 @@ struct HonestyAndHygieneTests {
         #expect(model.profiles.count == VPNBackend.allCases.count)
 
         for profile in model.profiles {
-            #expect(model.connectControl(for: profile) == .notInstalled(profile.backend))
+            let installed = profile.backend == .openConnect
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.helperNotReady) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             await model.connect(profile.id)
             #expect(model.promptedSlots(profile.id).isEmpty)
-            await #expect(throws: RuntimeError.backendNotInstalled(profile.backend)) {
+            await #expect(throws: installed ? RuntimeError.profileIncomplete : .backendNotInstalled(profile.backend)) {
                 try await model.coordinator.connect(profileID: profile.id)
             }
         }

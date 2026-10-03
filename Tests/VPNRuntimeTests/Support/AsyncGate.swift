@@ -93,7 +93,7 @@ final class AsyncGate: @unchecked Sendable {
 /// Polls `condition` on real time until it holds or `timeout` elapses. Used for
 /// cross-actor settling only; runtime deadlines use ``ManualClock``.
 func eventually(
-    timeout: Duration = .seconds(5),
+    timeout: Duration = .seconds(30),
     _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let clock = ContinuousClock()

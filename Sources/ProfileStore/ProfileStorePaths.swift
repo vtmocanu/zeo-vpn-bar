@@ -56,7 +56,9 @@ public struct ProfileStorePaths: Sendable {
         storeDirectory.appendingPathComponent("identities", isDirectory: true)
     }
 
-    func identityFile(_ id: ClientIdentityID) -> URL {
+    /// The app-owned encrypted identity copy used by an auth runner. Reading
+    /// its contents still goes through ProfileStore's bounded, no-follow API.
+    public func identityFile(_ id: ClientIdentityID) -> URL {
         identitiesDirectory.appendingPathComponent(id.rawValue, isDirectory: false)
     }
 

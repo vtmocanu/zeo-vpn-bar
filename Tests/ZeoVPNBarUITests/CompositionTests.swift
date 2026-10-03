@@ -1,5 +1,6 @@
 import CredentialStore
 import Foundation
+import HelperClient
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -35,12 +36,14 @@ struct CompositionTests {
 
     // The production graph uses the real Keychain: tests built on it must not
     // read credentials through it.
-    @Test("the production graph installs no engine and reports the helper not included in this build")
-    func productionGraphHasNoEngineAndNoHelper() async {
+    @Test("the production graph installs OpenConnect, leaves OpenVPN unavailable, and reports the helper not included in this build")
+    func productionGraphInstallsOpenConnectWithoutClaimingAHelper() async throws {
         let dependencies = AppComposition.make(profileStorePaths: ProfileStorePaths(baseDirectory: UIFixtures.makeBase()))
-        for backend in VPNBackend.allCases {
-            #expect(dependencies.adapters.availability(for: backend) == .backendNotInstalled(backend))
-        }
+        #expect(dependencies.adapters.availability(for: .openConnect) == .available)
+        #expect(dependencies.adapters.availability(for: .openVPN) == .backendNotInstalled(.openVPN))
+        let leaseClient = try #require(dependencies.helperLeaseService as? PrivilegedHelperClient)
+        let engineClient = try #require(dependencies.engineService as? PrivilegedHelperClient)
+        #expect(leaseClient === engineClient)
         let observation = await dependencies.helperStatusSource.observe()
         #expect(HelperStatus.resolve(registration: observation.registration, probe: observation.probe) == .notIncludedInThisBuild)
     }

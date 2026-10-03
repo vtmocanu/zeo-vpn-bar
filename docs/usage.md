@@ -7,7 +7,7 @@ Scripts/build-unsigned-app.sh
 open DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-A shield icon appears in the macOS menu bar. Its menu shows, in order: the application version; the profile-store state ("Loading profiles…", "Profile storage needs attention", or "No profiles" when the store is ready and empty); one status line per profile ("`<name>` · `<backend>` engine not installed" today, since no engine is installed); a pending-deletion count when one exists; the privileged-helper status line ("Helper: not included in this build" in every current build); "Open Zeo VPN Bar…"; and Quit (⌘Q).
+A shield icon appears in the macOS menu bar. Its menu shows, in order: the application version; the profile-store state ("Loading profiles…", "Profile storage needs attention", or "No profiles" when the store is ready and empty); one status line per profile ("`<name>` · Disconnected" for an OpenConnect profile, "`<name>` · OpenVPN engine not installed" for an OpenVPN one); a pending-deletion count when one exists; the privileged-helper status line ("Helper: not included in this build" in every current build); "Open Zeo VPN Bar…"; and Quit (⌘Q).
 
 "Open Zeo VPN Bar…" opens the main window: a sidebar of profiles and pending deletions, a New Profile button, and a detail pane for the selected item. From there you can:
 
@@ -17,4 +17,4 @@ A shield icon appears in the macOS menu bar. Its menu shows, in order: the appli
 - Install, remove, resume, or recover the privileged helper, once a build includes the live helper lane.
 - Restore or discard damaged profile-storage or cleanup records, and remove a retained copy of a restored file; removing that copy only works in the same session, not after a relaunch.
 
-The embedded helper binary exits immediately unless the build defines `ZEOVPN_LIVE_XPC`, so every current build reports "not included in this build" and offers no helper actions; see [Signed verification](signed-verification.md). No connect action is available yet either: every profile's engine is not installed, so Connect never appears; see [Architecture](architecture.md). No VPN engine is installed, so nothing can actually connect, and notifications are not implemented. Launching a second instance of the app is not prevented.
+The embedded helper binary exits immediately unless the build defines `ZEOVPN_LIVE_XPC`, so every current build reports "not included in this build" and offers no helper actions; see [Signed verification](signed-verification.md). No connect action is available yet either: OpenVPN has no engine, and the OpenConnect engine needs the privileged helper, so Connect never appears; see [Architecture](architecture.md). Nothing can actually connect yet, and notifications are not implemented. Launching a second instance of the app is not prevented.

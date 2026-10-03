@@ -15,6 +15,7 @@ struct RuntimeDependencies: Sendable {
     let clock: any Clock<Duration>
     let timeouts: RuntimeTimeouts
     let observer: RuntimeStateObserver?
+    var detailsObserver: RuntimeDetailsObserver? = nil
     var removalGate = HelperRemovalGate()
     /// Test seam: awaited before each per-profile query of a removal's scan.
     var beforeRemovalScanQuery: (@Sendable (ProfileID) async -> Void)?
@@ -96,6 +97,7 @@ actor ProfileRuntime {
         let descriptors: [CredentialSlotDescriptor]
         let secrets = AttemptSecrets()
         var phase: Phase = .connecting
+        var latestChallenge: ChallengePromptID?
         var unresolved: [CredentialSlotID]
         var prompt: [CredentialSlotID]
         var staged: Set<CredentialSlotID> = []
@@ -137,6 +139,7 @@ actor ProfileRuntime {
 
     private(set) var state: ProfileRuntimeState = .disconnected
     private var current: Attempt?
+    private(set) var connectionDetails = RuntimeConnectionDetails.empty
     private var tearingDown = false
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
     /// Set first by deletion; refuses connect, submit, and staging for this ID.
@@ -196,6 +199,8 @@ actor ProfileRuntime {
 
         let attempt = Attempt(profile: profile, adapter: adapter, prompting: prompting)
         current = attempt
+        connectionDetails = RuntimeConnectionDetails(attemptID: attempt.id)
+        publishDetails()
         publish(.connecting(attempt.id))
         startConnectTimer(attempt)
         await advance(attempt)
@@ -259,28 +264,48 @@ actor ProfileRuntime {
         }
     }
 
-    /// Challenge answers. Stub until the engine adapter lands: a stale attempt
-    /// throws `staleAttempt`, anything else `invalidPhase`. The response is
-    /// dropped, which wipes it.
+    /// Claims the current prompt before delivery, so reentrant submissions
+    /// cannot answer it twice. Every refusal consumes and wipes the response.
     func submitChallengeResponse(
         attemptID: AttemptID,
         promptID: ChallengePromptID,
         response: consuming ChallengeResponse
     ) async throws {
-        _ = consume response
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
-        throw RuntimeError.invalidPhase
+        guard response.promptID == promptID else { throw RuntimeError.stalePrompt }
+        guard case .waitingForAuthentication(.engineChallenge(let form)) = attempt.phase,
+              let session = attempt.session else {
+            throw attempt.latestChallenge == nil ? RuntimeError.invalidPhase : RuntimeError.stalePrompt
+        }
+        guard form.promptID == promptID else { throw RuntimeError.stalePrompt }
+        attempt.phase = .connecting
+        publish(.connecting(attempt.id))
+        startConnectTimer(attempt)
+        let delivery = await session.submitChallengeResponse(response)
+        guard isCurrent(attempt) else { throw RuntimeError.staleAttempt }
+        if delivery == .stalePrompt {
+            if attempt.phase == .connecting {
+                cancelConnectTimer(attempt)
+                attempt.phase = .waitingForAuthentication(.engineChallenge(form))
+                publish(.waitingForAuthentication(attempt.id, .engineChallenge(form)))
+            }
+            throw RuntimeError.stalePrompt
+        }
     }
 
-    /// Abandons a prompt. Stub until the engine adapter lands, with the same
-    /// errors as ``submitChallengeResponse(attemptID:promptID:response:)``.
+    /// Ends runtime ownership before awaiting cancellation, so late frames or
+    /// a finished stream cannot replace the user's cancellation outcome.
     func cancelChallenge(attemptID: AttemptID, promptID: ChallengePromptID) async throws {
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
-        throw RuntimeError.invalidPhase
+        guard case .waitingForAuthentication(.engineChallenge(let form)) = attempt.phase else {
+            throw RuntimeError.invalidPhase
+        }
+        guard form.promptID == promptID else { throw RuntimeError.stalePrompt }
+        await end(attempt, .failure(.userCancelled), cancelPromptID: promptID)
     }
 
-    /// Re-reads saved credentials after the Keychain unlocks. No polling: M7
-    /// calls this from the unlock notification.
+    /// Re-reads saved credentials after an explicit retry or Keychain unlock
+    /// notification; the runtime does not poll credential access.
     func retryCredentialAccess(attemptID: AttemptID) async throws {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
@@ -397,6 +422,7 @@ actor ProfileRuntime {
             for await event in session.events {
                 await self?.handle(event, sessionAttempt: attemptID)
             }
+            await self?.streamEnded(sessionAttempt: attemptID)
         }
         let credentials = AttemptCredentials(box: attempt.secrets)
         attempt.starting = true
@@ -421,8 +447,12 @@ actor ProfileRuntime {
         }
         switch event.kind {
         case .authenticationChallenge(let form):
-            guard attempt.phase == .connecting else { return }
+            switch attempt.phase {
+            case .connecting, .waitingForAuthentication(.engineChallenge): break
+            default: return
+            }
             cancelConnectTimer(attempt)
+            attempt.latestChallenge = form.promptID
             attempt.phase = .waitingForAuthentication(.engineChallenge(form))
             publish(.waitingForAuthentication(attempt.id, .engineChallenge(form)))
 
@@ -455,7 +485,14 @@ actor ProfileRuntime {
             guard isCurrent(attempt), attempt.phase == .finalizingCredentials else { return }
             attempt.credentialsFinalized = true
 
-        case .connected, .tunnelUp:
+        case .tunnelUp(let interfaceName):
+            guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
+            connectionDetails.interfaceName = interfaceName
+            publishDetails()
+            cancelConnectTimer(attempt)
+            publishConnected(attempt)
+
+        case .connected:
             guard attempt.phase == .finalizingCredentials, attempt.credentialsFinalized else { return }
             cancelConnectTimer(attempt)
             publishConnected(attempt)
@@ -471,12 +508,27 @@ actor ProfileRuntime {
         case .exited(let status):
             await end(attempt, .failure(.processExited(status: status)))
 
-        case .metadataReceived, .reconnecting:
-            return
+        case .metadataReceived(let metadata):
+            connectionDetails.metadata = metadata
+            connectionDetails.isReconnecting = false
+            publishDetails()
+
+        case .reconnecting:
+            connectionDetails.isReconnecting = true
+            publishDetails()
+
+        case .diagnosticsUpdated(let lines):
+            connectionDetails.diagnostics = Array(lines.suffix(16))
+            publishDetails()
 
         case .failed(let reason):
             await end(attempt, .failure(RuntimeFailureCause(reason)))
         }
+    }
+
+    private func streamEnded(sessionAttempt: AttemptID) async {
+        guard let attempt = current, attempt.id == sessionAttempt else { return }
+        await end(attempt, .failure(.engineCrashed))
     }
 
     private func publishConnected(_ attempt: Attempt) {
@@ -526,7 +578,7 @@ actor ProfileRuntime {
 
     /// Stops the session, bounded by the disconnect timeout. Returns false when
     /// the deadline passed first.
-    private func stopWithinDeadline(_ session: any EngineSession) async -> Bool {
+    private func stopWithinDeadline(_ session: any EngineSession, cancelPromptID: ChallengePromptID?) async -> Bool {
         let clock = dependencies.clock
         let timeout = dependencies.timeouts.disconnect
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
@@ -541,6 +593,7 @@ actor ProfileRuntime {
             }
             once.onResume { deadline.cancel() }
             Task {
+                if let cancelPromptID { await session.cancelChallenge(promptID: cancelPromptID) }
                 await session.stop()
                 once.resume(true)
             }
@@ -553,9 +606,11 @@ actor ProfileRuntime {
     /// secrets (unless a start is in flight: the post-start wipe then empties
     /// the box when `start` returns, so a start that never returns keeps it),
     /// release the lease. No automatic reconnect.
-    private func end(_ attempt: Attempt, _ reason: EndReason) async {
+    private func end(_ attempt: Attempt, _ reason: EndReason, cancelPromptID: ChallengePromptID? = nil) async {
         guard current === attempt else { return }
         current = nil
+        connectionDetails = .empty
+        publishDetails()
         tearingDown = true
         cancelConnectTimer(attempt)
         publish(.disconnecting(attempt.id))
@@ -564,7 +619,7 @@ actor ProfileRuntime {
         if case .failure(let failure) = reason { cause = failure }
 
         if let session = attempt.session {
-            let stopped = await stopWithinDeadline(session)
+            let stopped = await stopWithinDeadline(session, cancelPromptID: cancelPromptID)
             if !stopped, cause == nil { cause = .timedOut(.disconnecting) }
         }
         attempt.consumer?.cancel()
@@ -875,6 +930,10 @@ actor ProfileRuntime {
     }
 
     // MARK: Helpers
+
+    private func publishDetails() {
+        dependencies.detailsObserver?(profileID, connectionDetails)
+    }
 
     private func isCurrent(_ attempt: Attempt) -> Bool {
         current === attempt

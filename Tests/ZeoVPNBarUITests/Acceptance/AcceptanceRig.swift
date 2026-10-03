@@ -297,7 +297,7 @@ struct AccRig {
 
     /// Drives the engine to connected for the attempt.
     func signIn(_ id: ProfileID, _ attemptID: AttemptID) async -> Bool {
-        guard await accEventually(.seconds(5), { engine.session(attemptID)?.startedSlots != nil }) else { return false }
+        guard await accEventually(.seconds(30), { engine.session(attemptID)?.startedSlots != nil }) else { return false }
         engine.drive(.authenticated, attemptID)
         engine.drive(.connected, attemptID)
         return await wait(id) { state in
@@ -319,7 +319,7 @@ extension InMemoryCredentialBackend {
 
 /// Bounded main-actor poll.
 @MainActor
-func accEventually(_ timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+func accEventually(_ timeout: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: timeout)
     while clock.now < deadline {

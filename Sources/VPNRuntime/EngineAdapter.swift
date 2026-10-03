@@ -25,7 +25,7 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
 }
 
 /// What an engine reported for one attempt. Fixed codes and validated values
-/// only: no free engine text, no secrets, and no profile fields, so an event
+/// only: redacted bounded diagnostics, no secrets or profile fields, so an event
 /// cannot be routed by content.
 public enum EngineEventKind: Equatable, Sendable {
     /// The gateway asked for input the user must give.
@@ -39,6 +39,7 @@ public enum EngineEventKind: Equatable, Sendable {
     case tunnelUp(interfaceName: TunnelInterfaceName)
     case metadataReceived(EngineNetworkMetadata)
     case reconnecting
+    case diagnosticsUpdated([EngineDiagnosticLine])
     case failed(EngineFailureReason)
 }
 
@@ -90,8 +91,8 @@ public protocol EngineSession: AnyObject, Sendable {
     func stop() async
 }
 
-/// A VPN engine backend. Production foundation builds install none; the
-/// deterministic fake lives only in the test target.
+/// A VPN engine backend. Production installs the OpenConnect adapter; the
+/// deterministic fake lives only in test targets.
 public protocol EngineAdapter: Sendable {
     var backend: VPNBackend { get }
 
@@ -118,7 +119,7 @@ public enum EngineAvailability: Equatable, Sendable {
 public struct EngineAdapterRegistry: Sendable {
     private let adapters: [VPNBackend: any EngineAdapter]
 
-    /// No adapters: the production foundation state. Connect reports
+    /// No adapters, for graphs without a backend. Connect reports
     /// `backendNotInstalled` and no credential slots are declared.
     public static let none = EngineAdapterRegistry(adapters: [])
 

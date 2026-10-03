@@ -127,6 +127,9 @@ secret_containers=(
     # secret roots only; neither widens the permitted stored field types.
     OpenConnectRunnerCore:RunnerSecretHandoff
     OpenConnectRunnerCore:RunnerSecretCell
+    # One wipeable runner frame crosses a dedicated I/O thread boundary.
+    # Stores only the existing secret root and its single-consumer lock.
+    OpenConnectEngine:AuthFrameHandoff
 )
 
 # Listed containers that store no root, each with the root member that stores

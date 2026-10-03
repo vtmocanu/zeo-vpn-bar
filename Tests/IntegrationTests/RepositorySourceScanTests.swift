@@ -188,6 +188,16 @@ struct RepositorySourceScanTests {
         #expect(found == Self.allowlist[Self.launchRule]?[path])
     }
 
+    @Test("the auth launcher exists and positively matches its launch allowlist")
+    func authLauncherMatchesItsAllowlist() throws {
+        let path = "Sources/OpenConnectEngine/AuthRunnerLauncher.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.launchRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found.contains("posix_spawn"))
+        #expect(found.isSubset(of: try #require(Self.allowlist[Self.launchRule]?[path])))
+    }
+
     /// Positive control: each planted line trips exactly the rule it names,
     /// and a lookalike identifier trips none.
     @Test("control: every rule fires on a planted token", arguments: [

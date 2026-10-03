@@ -173,7 +173,9 @@ let package = Package(
             dependencies: [
                 "OpenConnectEngine", "VPNRuntime", "EngineRunnerProtocol", "RunnerTrust", "HelperClient",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedIPC", "VPNCore",
-            ]
+                .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
+            ],
+            exclude: ["Fixtures/Driver"]
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",

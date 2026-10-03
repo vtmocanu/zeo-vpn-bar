@@ -170,7 +170,7 @@ private final class IncompleteEngine: EngineAdapter, @unchecked Sendable {
     }
 }
 
-@Suite("Runtime: readiness and the challenge API stubs", .timeLimit(.minutes(1)))
+@Suite("Runtime: readiness and challenge API guards", .timeLimit(.minutes(1)))
 struct ReadinessAndChallengeStubTests {
     @Test
     func anIncompleteProfileIsRefusedAfterTheBackendCheckAndBeforeAnyCredentialOrHelperCall() async throws {
