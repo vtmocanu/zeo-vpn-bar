@@ -31,6 +31,26 @@ private final class SpawnLog: @unchecked Sendable {
     var pids: [pid_t] { lock.withLock { log } }
 }
 
+private final class SessionLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: (any EngineSession)?
+    func record(_ session: any EngineSession) { lock.withLock { held = session } }
+    var session: (any EngineSession)? { lock.withLock { held } }
+}
+
+private struct ObservedAdapter: EngineAdapter {
+    let adapter: OpenConnectAdapter
+    let observe: @Sendable (any EngineSession) -> Void
+    var backend: VPNBackend { adapter.backend }
+    func readiness(for profile: VPNProfile) -> EngineProfileReadiness { adapter.readiness(for: profile) }
+    func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { adapter.credentialSlots(for: profile) }
+    func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
+        let session = adapter.makeSession(profile: profile, attemptID: attemptID, lease: lease)
+        observe(session)
+        return session
+    }
+}
+
 private struct RuntimeWorld: Sendable {
     let coordinator: RuntimeCoordinator
     let profile: VPNProfile
@@ -41,7 +61,8 @@ private struct RuntimeWorld: Sendable {
     let directory: URL
 
     static func make(group: String, complete: Bool = true, timeouts: RuntimeTimeouts = .default,
-                     clock: any Clock<Duration> = ContinuousClock(), detailsObserver: RuntimeDetailsObserver? = nil) async throws -> RuntimeWorld {
+                     clock: any Clock<Duration> = ContinuousClock(), detailsObserver: RuntimeDetailsObserver? = nil,
+                     sessionObserver: @escaping @Sendable (any EngineSession) -> Void = { _ in }) async throws -> RuntimeWorld {
         let fixture = try DriverFixture.shared.get()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-auth-runtime-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -68,7 +89,7 @@ private struct RuntimeWorld: Sendable {
         let launcher = AuthRunnerLauncher(executable: fixture.scriptURL, verifier: RunnerVerifier(identity: fixture.identity), didSpawn: { spawns.record($0) })
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
         let coordinator = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: lease,
-            engineService: engine, adapters: EngineAdapterRegistry(adapters: [adapter]), clock: clock, timeouts: timeouts,
+            engineService: engine, adapters: EngineAdapterRegistry(adapters: [ObservedAdapter(adapter: adapter, observe: sessionObserver)]), clock: clock, timeouts: timeouts,
             detailsObserver: detailsObserver)
         return RuntimeWorld(coordinator: coordinator, profile: profile, lease: lease, engine: engine,
             backend: backend, spawns: spawns, directory: directory)
@@ -91,6 +112,35 @@ private struct RuntimeWorld: Sendable {
 
 @Suite("OpenConnect runtime: readiness, cancel and automated timeout", .serialized, .timeLimit(.minutes(1)))
 struct RuntimeAuthLifecycleTests {
+    @Test func disconnectDeadlineRevokesTheLeaseAndEndsAStopThatKeepsReportingStopping() async throws {
+        let clock = EngineTestClock()
+        let sessions = SessionLog()
+        let world = try await RuntimeWorld.make(group: "success", clock: clock, sessionObserver: { sessions.record($0) })
+        let attempt = try await world.coordinator.connect(profileID: world.profile.id)
+        try #require(await eventually { await world.coordinator.state(of: world.profile.id) == .connected(attempt) })
+        try #require(await eventually { clock.pending == 0 })
+        let session = try #require(sessions.session)
+        await world.engine.delayStop(statusCalls: Int.max)
+        let disconnect = Task { await world.coordinator.disconnect(profileID: world.profile.id) }
+        try #require(await eventually { await world.engine.stops == 1 && clock.pending == 1 })
+        let afterStop = await world.engine.statusCalls
+        try #require(await eventually { await world.engine.statusCalls > afterStop })
+        #expect(await world.coordinator.state(of: world.profile.id) == .disconnecting(attempt))
+        clock.advance(.seconds(15))
+        await disconnect.value
+        #expect(await world.coordinator.state(of: world.profile.id) == .failed(.timedOut(.disconnecting)))
+        #expect(await world.lease.calls == 2)
+        // This joins the same stop task, proving that revocation ended its
+        // status loop even though the service never returned exited.
+        await session.stop()
+        let finalCalls = await world.engine.statusCalls
+        await session.stop()
+        #expect(await world.engine.statusCalls == finalCalls)
+        #expect(await world.engine.stops == 1)
+        world.assertChildrenReaped()
+        try await world.close()
+    }
+
     private final class DiagnosticLog: @unchecked Sendable {
         private let lock = NSLock()
         private var lines: [[EngineDiagnosticLine]] = []

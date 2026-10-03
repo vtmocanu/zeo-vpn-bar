@@ -1,6 +1,7 @@
 import CredentialStore
 import Foundation
 import HelperClient
+import OpenConnectEngine
 import PrivilegedIPC
 import ProfileStore
 import VPNCore
@@ -18,6 +19,9 @@ struct AppDependencies: Sendable {
     let timeouts: RuntimeTimeouts
     /// Helper removal and resume. Not included unless the live helper lane is.
     var helperRemoval: any HelperRemovalSource = HelperRemovalNotIncluded()
+    /// Uses the same production client as lease operations; injected graphs
+    /// default to an unavailable engine service.
+    var engineService: any HelperEngineService = UnavailableHelperEngineService()
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -31,15 +35,17 @@ enum AppComposition {
     static func make(profileStorePaths: ProfileStorePaths) -> AppDependencies {
         let client = try? PrivilegedHelperClient(transport: transport())
         let leaseService: any HelperLeaseService = client ?? UnavailableHelperLeaseService()
+        let store = ProfileStore(paths: profileStorePaths)
         return AppDependencies(
-            profileStore: ProfileStore(paths: profileStorePaths),
+            profileStore: store,
             credentialStore: CredentialStore(),
             helperLeaseService: leaseService,
             helperStatusSource: statusSource(client: client),
-            adapters: .none,
+            adapters: EngineAdapterRegistry(adapters: [OpenConnectAdapter(profileStore: store, paths: profileStorePaths)]),
             clock: ContinuousClock(),
             timeouts: .default,
-            helperRemoval: removalSource(client: client)
+            helperRemoval: removalSource(client: client),
+            engineService: client ?? UnavailableHelperEngineService()
         )
     }
 

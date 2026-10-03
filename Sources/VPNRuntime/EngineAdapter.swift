@@ -91,8 +91,8 @@ public protocol EngineSession: AnyObject, Sendable {
     func stop() async
 }
 
-/// A VPN engine backend. Production foundation builds install none; the
-/// deterministic fake lives only in the test target.
+/// A VPN engine backend. Production installs the OpenConnect adapter; the
+/// deterministic fake lives only in test targets.
 public protocol EngineAdapter: Sendable {
     var backend: VPNBackend { get }
 
@@ -119,7 +119,7 @@ public enum EngineAvailability: Equatable, Sendable {
 public struct EngineAdapterRegistry: Sendable {
     private let adapters: [VPNBackend: any EngineAdapter]
 
-    /// No adapters: the production foundation state. Connect reports
+    /// No adapters, for graphs without a backend. Connect reports
     /// `backendNotInstalled` and no credential slots are declared.
     public static let none = EngineAdapterRegistry(adapters: [])
 

@@ -304,8 +304,8 @@ actor ProfileRuntime {
         await end(attempt, .failure(.userCancelled), cancelPromptID: promptID)
     }
 
-    /// Re-reads saved credentials after the Keychain unlocks. No polling: M7
-    /// calls this from the unlock notification.
+    /// Re-reads saved credentials after an explicit retry or Keychain unlock
+    /// notification; the runtime does not poll credential access.
     func retryCredentialAccess(attemptID: AttemptID) async throws {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }

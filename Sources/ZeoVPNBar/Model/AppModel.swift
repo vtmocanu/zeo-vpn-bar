@@ -110,6 +110,7 @@ final class AppModel {
             profileStore: dependencies.profileStore,
             credentialStore: dependencies.credentialStore,
             helper: dependencies.helperLeaseService,
+            engineService: dependencies.engineService,
             adapters: dependencies.adapters,
             clock: dependencies.clock,
             timeouts: dependencies.timeouts,
