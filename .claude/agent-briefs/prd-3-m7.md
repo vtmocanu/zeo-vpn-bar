@@ -141,3 +141,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 - Measured (worker, full TSan run on the S3 tree): `ProfileEditingTests.swift:149` `editor.appliesOnNextConnect` false, zero TSan reports. The test waits for the coordinator attempt and the fake session, but the assertion reads `AppModel.runtimeStates`, mirrored later on the main actor; nothing waits for the mirror (a pre-existing test race).
 - **E10 (authorized):** `Tests/ZeoVPNBarUITests/ProfileEditingTests.swift`, `renameDuringAttempt` only: wait with the existing `eventually` helper until `model.runtimeStates[profile.id]?.attemptID == first` before constructing the editor. No other change.
+
+### A9 — 2026-10-03: S3 approval and the unexplained TSan stall (lead)
+
+- S3 approved at `2da8ed9` (implementation `ec91457`, E10 `2da8ed9`). Lead gates in a fresh detached checkout: build, build:release, move-only, test (1,150 tests) and test:tsan (0 reports) all EXIT=0.
+- One full TSan run froze at about 7 s with 17 threads waiting in the sanitizer's slot lock and no M7 launch, kill or wait stack in the sample; the holder was not identified. It did not recur in 6 further worker runs or the lead run. Recorded as an unexplained sanitizer stall, not shown harmless; G3's full `task gate` watches for it, and a recurrence reopens it as a defect.
