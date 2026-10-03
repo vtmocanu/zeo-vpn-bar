@@ -26,8 +26,8 @@
 #   a gate, and listing targets runs no shell. No variable is spliced into a
 #   command.
 # - Serial: composed targets call members through cmds, not deps. The Swift
-#   suites have 5-second waits that flake under CPU contention (see the
-#   thread-sanitizer note in the workflow), so running them concurrently would
+#   suites have finite readiness waits (30 s) that host CPU contention
+#   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
 #   trade a trustworthy verdict for speed.
 # - output: prefixed streams each target's output as it runs, labelled by
 #   target.

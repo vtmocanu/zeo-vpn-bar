@@ -217,7 +217,7 @@ jobs:
           key: openconnect-stack-${{ needs.openconnect-stack.outputs.key }}
           fail-on-cache-miss: true
       # A red run with a ThreadSanitizer report is a data race: fix it, never retry it away.
-      # A red run without one is the known 5-second wait-budget flake under host load.
+      # A red run without one is a readiness wait (30 s) that timed out under host load; investigate it.
       - name: Run unit tests under Thread Sanitizer
         run: task test:tsan
 
