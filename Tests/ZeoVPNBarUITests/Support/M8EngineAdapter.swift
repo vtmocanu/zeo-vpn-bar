@@ -5,7 +5,7 @@ import VPNRuntime
 final class M8EngineAdapter: EngineAdapter, @unchecked Sendable {
     let backend = VPNBackend.openConnect
     let slots: [CredentialSlotDescriptor]
-    private let expectedCredentials: [CredentialSlotID: [UInt8]]
+    private var expectedCredentials: [CredentialSlotID: [UInt8]]
     private let lock = NSLock()
     private var sessions: [AttemptID: M8EngineSession] = [:]
 
@@ -15,8 +15,12 @@ final class M8EngineAdapter: EngineAdapter, @unchecked Sendable {
     }
     func credentialSlots(for profile: VPNProfile) -> [CredentialSlotDescriptor] { slots }
     func readiness(for profile: VPNProfile) -> EngineProfileReadiness { .ready }
+    func expectCredential(_ text: String, for slot: CredentialSlotID) {
+        lock.withLock { expectedCredentials[slot] = Array(text.utf8) }
+    }
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
-        let session = M8EngineSession(attemptID: attemptID, expectedCredentials: expectedCredentials)
+        let expectations = lock.withLock { expectedCredentials }
+        let session = M8EngineSession(attemptID: attemptID, expectedCredentials: expectations)
         lock.withLock { sessions[attemptID] = session }
         return session
     }

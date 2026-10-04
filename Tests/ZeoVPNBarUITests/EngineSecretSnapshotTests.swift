@@ -9,7 +9,8 @@ import VPNRuntime
 @MainActor
 struct EngineSecretSnapshotTests {
     static let sentinels = [UIFixtures.loginSentinel, UIFixtures.certificateSentinel,
-                            GatewayChallengeUITests.textSentinel, GatewayChallengeUITests.passwordSentinel]
+                            GatewayChallengeUITests.textSentinel, GatewayChallengeUITests.passwordSentinel,
+                            M8IdentityFixture.passphrase]
 
     static func leaks(_ snapshot: String) -> [String] {
         let bytes = snapshot.split(separator: "\n").map { $0.drop { $0 == " " } }.joined(separator: "\n")
@@ -111,5 +112,32 @@ struct EngineSecretSnapshotTests {
         }
         #expect(declarations == names.count)
         #expect(Set(names) == ["AppModel", "ProfileEditor"])
+    }
+
+    @Test("the real import passphrase never enters the editor or observable model before, during, or after import and discard")
+    func importSnapshot() async throws {
+        let h = try await UIHarness.make()
+        defer { try? FileManager.default.removeItem(at: h.base) }
+        let editor = ProfileEditor(model: h.model, mode: .create)
+        editor.configureOpenConnect()
+        let source = h.base.appendingPathComponent("source.p12")
+        try M8IdentityFixture.data.write(to: source)
+        var entry = M8IdentityFixture.passphrase
+        guard let secret = SecretEntry.take(&entry, maximumBytes: 1_024) else {
+            Issue.record("passphrase missing")
+            return
+        }
+        #expect(entry.isEmpty)
+        snapshot(h.model, editor)
+        let started = editor.importClientIdentity(from: source, passphrase: secret)
+        snapshot(h.model, editor)
+        let task = try #require(started)
+        await task.value
+        #expect(editor.formMessage == nil)
+        #expect(editor.importedIdentities.count == 1)
+        snapshot(h.model, editor)
+        await editor.discard()
+        #expect(editor.importedIdentities.isEmpty)
+        snapshot(h.model, editor)
     }
 }

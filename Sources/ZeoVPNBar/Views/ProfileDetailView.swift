@@ -163,6 +163,15 @@ struct CredentialsSection: View {
                 }
             }
         }
+        ForEach(model.forgottenSlotsWithoutDescriptor(profileID), id: \.rawValue) { slot in
+            let key = CredentialKey(profileID: profileID, slotID: slot)
+            if let status = model.forgetFailures[key] {
+                HStack {
+                    Text(verbatim: "A previously saved credential could not be removed. " + UIText.keychain(status: status))
+                    Button("Retry Forget") { Task { await model.forget(profileID, slot) } }
+                }
+            }
+        }
     }
 }
 
@@ -208,7 +217,8 @@ struct SecretSlotEntryView: View {
                 Toggle("Remember", isOn: $remember)
             }
             Button("Submit") {
-                guard let secret = SecretEntry.take(&entry) else {
+                let limit = SecretEntry.maximumBytes(for: slot)
+                guard let secret = SecretEntry.take(&entry, maximumBytes: limit) else {
                     model.secretTooLong(profileID)
                     return
                 }

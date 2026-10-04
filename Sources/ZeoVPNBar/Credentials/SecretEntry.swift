@@ -1,5 +1,6 @@
 import Darwin
 import VPNCore
+import ProfileStore
 
 /// The one place a typed secret crosses from a view's `String` into
 /// ``VPNCore/SecretBytes``. A secure field binds a view-local string, never a
@@ -9,6 +10,10 @@ import VPNCore
 enum SecretEntry {
     /// Upper bound on a typed secret, in UTF-8 bytes.
     static let maximumBytes = 4096
+
+    static func maximumBytes(for slot: CredentialSlotDescriptor) -> Int {
+        slot.id.rawValue == "certificate-passphrase" ? ClientIdentityContract.maximumPassphraseBytes : maximumBytes
+    }
 
     /// Moves the typed text into a secret and empties the entry. An entry
     /// over ``maximumBytes`` is refused: nil is returned and the entry is left

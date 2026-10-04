@@ -83,6 +83,11 @@ final class AppModel {
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
     @ObservationIgnored var readinessGeneration: UInt64 = 0
+    /// Covers a connect call before its runtime state reaches the mirror.
+    var connectionStarts: [ProfileID: Int] = [:]
+    /// Held through identity persistence and cleanup, independently of queries.
+    var identitySaves: Set<ProfileID> = []
+    var identityCleanupFailures: [ClientIdentityID: UIMessage] = [:]
 
     // MARK: Credentials
 

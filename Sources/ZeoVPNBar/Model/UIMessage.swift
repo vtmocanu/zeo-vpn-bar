@@ -12,6 +12,8 @@ enum UIMessage: Equatable, Sendable {
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
     case clientIdentity(ClientIdentityError)
+    case certificateNeedsIdle
+    case profileSaveBusy
     case helperRegistrationFailed
     /// Removal is refused while these profiles (sanitized names) have an
     /// attempt under way.
@@ -36,6 +38,8 @@ enum UIMessage: Equatable, Sendable {
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .clientIdentity(let error): return UIText.clientIdentity(error)
+        case .certificateNeedsIdle: return "Disconnect this profile before saving a changed client certificate. The current attempt still needs its original copy."
+        case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
         case .helperRemovalBlocked(let profiles):
             return "Disconnect these profiles before removing the helper: " + profiles.joined(separator: ", ") + "."
@@ -86,7 +90,7 @@ enum ProfileEditingBlock: Equatable, Sendable {
 enum UIText {
     static func clientIdentity(_ error: ClientIdentityError) -> String {
         switch error {
-        case .identityInUse: return "That client certificate is already used by another profile."
+        case .identityInUse: return "That client certificate is already referenced by a profile."
         case .importRequiresMacOS15: return "Importing a client certificate requires macOS 15 or later."
         case .fileNotFound: return "The client certificate file could not be found."
         case .notRegularFile: return "Choose a regular file, rather than a symbolic link or directory."

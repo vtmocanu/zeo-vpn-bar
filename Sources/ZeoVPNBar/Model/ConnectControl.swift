@@ -11,6 +11,7 @@ enum ConnectUnavailableReason: Equatable, Sendable {
     case profileIncomplete
     case checkingSettings
     case settingsUnavailable
+    case profileSaveBusy
 
     var text: String {
         switch self {
@@ -22,6 +23,7 @@ enum ConnectUnavailableReason: Equatable, Sendable {
         case .profileIncomplete: return "Connection settings are incomplete. Choose Edit to configure this profile."
         case .checkingSettings: return "Checking connection settings…"
         case .settingsUnavailable: return "Connection settings could not be checked. Reload the profiles and try again."
+        case .profileSaveBusy: return "Connecting waits until this profile's certificate changes finish saving."
         }
     }
 }
@@ -62,6 +64,7 @@ extension AppModel {
         }
         if storeStatus != .ready { return .unavailable(.storeUnavailable) }
         if manifestInRecovery { return .unavailable(.cleanupRecordsNeedRecovery) }
+        if identitySaves.contains(profile.id) { return .unavailable(.profileSaveBusy) }
         switch profileReadiness[profile.id] {
         case .ready?: break
         case .incomplete?: return .unavailable(.profileIncomplete)
@@ -89,6 +92,15 @@ extension AppModel {
     }
 
     func startAttempt(_ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>) async {
+        guard !identitySaves.contains(profileID) else {
+            profileMessages[profileID] = .connectUnavailable(.profileSaveBusy)
+            return
+        }
+        connectionStarts[profileID, default: 0] += 1
+        defer {
+            let remaining = connectionStarts[profileID, default: 1] - 1
+            connectionStarts[profileID] = remaining > 0 ? remaining : nil
+        }
         do {
             try await coordinator.connect(profileID: profileID, promptingFor: slots)
             profileMessages[profileID] = nil

@@ -37,26 +37,34 @@ struct ProfileEditorView: View {
                 fieldError(.endpointCount)
             }
             if editor.appliesOnNextConnect {
-                Text("A connection is in progress. Changes apply the next time it connects.")
+                Text("A connection is in progress. Other changes apply the next time it connects; disconnect before changing the client certificate.")
                     .foregroundStyle(.secondary)
+            }
+            if editor.draft.backend == .openConnect, editor.draft.openConnect?.engineProtocol == .anyConnect {
+                ClientIdentityImportView(editor: editor)
             }
             if let message = editor.formMessage {
                 Text(verbatim: message.text)
                     .foregroundStyle(.red)
             }
             HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Cancel", role: .cancel) {
+                    Task { await editor.discard(); dismiss() }
+                }
+                .disabled(editor.saving)
                 Button("Save") {
                     Task {
                         if await editor.save() { dismiss() }
                     }
                 }
-                .disabled(editor.saving)
+                .disabled(editor.saving || editor.importing)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding()
         .frame(minWidth: 460)
+        .interactiveDismissDisabled(editor.saving)
+        .onDisappear { Task { await editor.discard() } }
     }
 
     @ViewBuilder

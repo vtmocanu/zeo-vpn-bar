@@ -155,6 +155,8 @@ extension AppModel {
     /// Create mints a new profile ID; edit keeps the existing profile ID.
     func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+        var markedProfile: ProfileID?
+        defer { if let id = markedProfile { identitySaves.remove(id) } }
         var effectiveDraft = draft
         if case .edit(let id) = mode {
             do {
@@ -173,6 +175,7 @@ extension AppModel {
         guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
         do {
             let profile: VPNProfile
+            var releasedIdentity: ClientIdentityID?
             switch mode {
             case .create:
                 profile = try VPNProfile(
@@ -188,6 +191,18 @@ extension AppModel {
                     return .failed(.profileStore(.profileNotFound))
                 }
                 if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+                let oldIdentity = Self.clientIdentity(existing.backendExtension)
+                let newIdentity = Self.clientIdentity(validation.backendExtension)
+                if oldIdentity != newIdentity {
+                    guard !identitySaves.contains(id) else { return .failed(.profileSaveBusy) }
+                    identitySaves.insert(id)
+                    markedProfile = id
+                    guard connectionStarts[id, default: 0] == 0 else { return .failed(.certificateNeedsIdle) }
+                    let state = await coordinator.state(of: id)
+                    guard state.attemptID == nil else { return .failed(.certificateNeedsIdle) }
+                    if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+                    releasedIdentity = oldIdentity
+                }
                 profile = try VPNProfile(
                     id: existing.id,
                     displayName: draft.displayName,
@@ -199,6 +214,12 @@ extension AppModel {
             readinessGeneration &+= 1
             profileReadiness[profile.id] = nil
             try await profileStore.upsert(profile)
+            if let releasedIdentity {
+                await discardClientIdentity(releasedIdentity)
+                if let slot = CredentialSlotID(rawValue: "certificate-passphrase") {
+                    await forget(profile.id, slot)
+                }
+            }
             await reloadLists()
             return .saved(profile.id)
         } catch let error as ProfileStoreError {
@@ -210,6 +231,30 @@ extension AppModel {
         } catch {
             await reloadReadiness()
             return .invalid
+        }
+    }
+
+    private static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
+        switch backendExtension {
+        case .openConnect(let settings)?: settings.clientIdentityID
+        case nil: nil
+        }
+    }
+
+    /// Explicit removal releases unsavedImports; a sweep alone cannot do so.
+    func discardClientIdentity(_ identity: ClientIdentityID) async {
+        do {
+            try await profileStore.removeClientIdentity(identity)
+            identityCleanupFailures[identity] = nil
+        } catch ClientIdentityError.identityInUse {
+            // A saved profile now owns the copy; it is no longer an orphan.
+            identityCleanupFailures[identity] = nil
+        } catch let error as ClientIdentityError {
+            identityCleanupFailures[identity] = .clientIdentity(error)
+        } catch let error as ProfileStoreError {
+            identityCleanupFailures[identity] = .profileStore(error)
+        } catch {
+            identityCleanupFailures[identity] = .unexpected
         }
     }
 
