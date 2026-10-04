@@ -90,3 +90,25 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - Carry-in 5 also covers `ClientIdentityError` from profile save, `identityInUse` in particular (measured: `save(_:mode:)` maps every non-`ProfileStoreError` to `.invalid`).
 - Existing UI tests may gain focused extensions; existing assertions change only when M8 behaviour makes them wrong; every existing test-file edit is listed in G1.
 - Worker sandbox (permission profile, not write probes): the worktree, the main `.git` and the build caches are not writable; network restricted. The worker relaunches from a shell with the documented flags before G0.
+
+### A2 — 2026-10-04: engine-neutral shared UI (lead proposal, worker AGREE in G1; user delegated: "u and buddy decide pls")
+
+- OpenConnect-specific: the protocol settings section of the editor (selected by backend) and client-certificate import. Everything else is engine-neutral, with no OpenConnect type or wording: connection details, diagnostics, failure text, Connect / credential-slot / Remember flows, and the challenge prompt (renders VPNCore's `GatewayAuthForm`).
+- `UIMessage` text for `RuntimeError.profileIncomplete` becomes "The profile is missing settings required by its engine."
+- No OpenVPN code or placeholder UI in M8. Shared-view source tests assert the absence of OpenConnect wording and imports.
+
+### A3 — 2026-10-04: typed-channel sanitization controls (worker proposal, lead agreed)
+
+- `EngineDiagnosticLine` and `DNSDomain` cannot hold a sanitizer-replaced scalar by construction (`EngineValues.swift:73-86, 167-180` at `0fe3e47`), so a bypass-sanitize mutant on those channels is not killable at runtime. For them: keep the sanitizer call, test grammar refusal plus distinctive positive rendering and literal Markdown text, and add source-boundary assertions with planted controls proving the sanitizer calls cannot be removed. Untyped form strings (message, banner, error, labels, options) still need a per-call-site runtime mutation control.
+
+### A4 — 2026-10-04: noncopyable gate entry (authorized edit)
+
+- **E1:** `Scripts/check-noncopyable-secrets.sh`, add `ZeoVPNBarUI:ChallengeHandoff` to the secret containers immediately after `ZeoVPNBarUI:SecretHandoff`, plus an unlisted-container control proving the line is required. Any further entry is its own amendment.
+
+### A5 — 2026-10-04: G1 plan decisions (lead + worker)
+
+- **G1 approved** at `e74e8ae` (plan `eb47e3a2`), slices S1-S4 in the submitted order.
+- **Incomplete profiles (agreed):** VPNCore's null extension stays valid; an OpenConnect profile may be saved without settings, is shown "Connection settings are incomplete" with a Configure action, and cannot connect. Once configured, the settings form must validate before Save. Backend stays fixed on edit.
+- **Remember for the certificate passphrase (agreed):** import validates with the passphrase and drops it; the `certificate-passphrase` slot and its Remember choice appear in the existing credential prompt at Connect, next to `login-password`. No Keychain write before the profile exists, no secret in editor state. PRD wording in "Configure an AnyConnect profile" (Remember at configure time) is updated at M8 close.
+- **Replacing or removing a persisted identity (lead counter, worker to confirm at S3):** after a successful save, Forget the old `certificate-passphrase` slot; on failure show the error with Retry. No Connect gate: a stale passphrase travels the same verified path as any wrong passphrase, and the existing rejection flow re-prompts, so the gate adds state without a security gain. If the worker disagrees, both positions go to the user before S3 implements it.
+- **Carry-in 4** re-carried to M9 / follow-up: helper mismatch records have no wire channel.
