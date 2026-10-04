@@ -5,7 +5,7 @@
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; `.claude/agent-briefs/prd-3-m7.md` (A1-A10) records the runtime API M8 consumes. This brief is M8's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
 - **Roles:** worker = Codex peer `zeo-vpn-bar-5c` (`01a107ae`) (design plan, code, tests). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
 - **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
-- **Status:** brief reviewed by the worker at `2a7d33c` (REVISE: 3, applied in A1); worker relaunch with the M8 sandbox pending; then G0 (sandbox probe) and G1 (plan).
+- **Status:** G0 acknowledged and G1 approved at `e74e8ae` (A5); S1 in progress.
 
 ## What M8 must deliver
 
