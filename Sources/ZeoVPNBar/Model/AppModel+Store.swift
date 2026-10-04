@@ -152,7 +152,7 @@ extension AppModel {
     }
 
     /// Creates or updates a profile from a draft that already validated.
-    /// Create always mints a new identity; edit keeps the existing one.
+    /// Create mints a new profile ID; edit keeps the existing profile ID.
     func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
         var effectiveDraft = draft

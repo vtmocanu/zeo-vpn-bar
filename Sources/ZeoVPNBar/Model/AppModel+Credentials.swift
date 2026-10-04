@@ -165,7 +165,7 @@ extension AppModel {
         }
     }
 
-    /// Reports an entry refused by ``SecretEntry/take(_:)``.
+    /// Reports an entry refused by ``SecretEntry/take(_:maximumBytes:)``.
     func secretTooLong(_ profileID: ProfileID) {
         profileMessages[profileID] = .secretTooLong
     }

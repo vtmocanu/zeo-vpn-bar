@@ -88,6 +88,10 @@ struct AttemptSection: View {
         switch state {
         case .waitingForAuthentication(_, .credentials):
             CredentialPromptView(model: model, profileID: profileID)
+        case .waitingForAuthentication(let attemptID, .engineChallenge(let form)):
+            GatewayChallengeView(model: model, profileID: profileID, attemptID: attemptID,
+                                 form: GatewayChallengeDisplay(form))
+                .id(GatewayChallengeIdentity(profileID: profileID, attemptID: attemptID, promptID: form.promptID))
         case .waitingForCredentialAccess:
             // No secret fields here: a locked Keychain is not a rejection.
             VStack(alignment: .leading, spacing: 6) {

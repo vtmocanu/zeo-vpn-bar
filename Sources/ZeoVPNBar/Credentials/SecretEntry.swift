@@ -13,8 +13,8 @@ enum SecretEntry {
     /// Moves the typed text into a secret and empties the entry. An entry
     /// over ``maximumBytes`` is refused: nil is returned and the entry is left
     /// for the user to shorten.
-    static func take(_ entry: inout String) -> SecretBytes? {
-        guard entry.utf8.count <= maximumBytes else { return nil }
+    static func take(_ entry: inout String, maximumBytes: Int = SecretEntry.maximumBytes) -> SecretBytes? {
+        guard fits(entry, maximumBytes: maximumBytes) else { return nil }
         var bytes = Array(entry.utf8)
         let secret = SecretBytes(copying: bytes)
         bytes.withUnsafeMutableBytes { buffer in
@@ -22,6 +22,10 @@ enum SecretEntry {
         }
         entry = ""
         return secret
+    }
+
+    static func fits(_ entry: String, maximumBytes: Int) -> Bool {
+        entry.utf8.count <= maximumBytes
     }
 
     /// Empties the entry without taking it (dismiss, cancel, disappear).
@@ -42,5 +46,74 @@ final class SecretHandoff: @unchecked Sendable {
 
     func take() -> SecretBytes? {
         secret.take()
+    }
+}
+
+enum ChallengeEntryError: Equatable, Sendable {
+    case incomplete
+    case tooLong
+    case invalidSelection
+    case invalidResponse
+
+    var text: String {
+        switch self {
+        case .incomplete: return "Complete every sign-in field."
+        case .tooLong: return "Each sign-in answer must fit within 1,024 UTF-8 bytes."
+        case .invalidSelection: return "Choose an option from the sign-in form."
+        case .invalidResponse: return "The sign-in answers could not be submitted."
+        }
+    }
+}
+
+/// Used only with view-local control entries, never an observable model.
+enum ChallengeEntry {
+    static func take(
+        form: GatewayChallengeDisplay,
+        entries: inout [GatewayAuthFieldName: String],
+        selections: [GatewayAuthFieldName: UInt8],
+        error failure: inout ChallengeEntryError?
+    ) -> ChallengeResponse? {
+        failure = nil
+        for field in form.fields {
+            switch field.kind {
+            case .text, .password:
+                guard let entry = entries[field.name], !entry.isEmpty else { failure = .incomplete; return nil }
+                guard SecretEntry.fits(entry, maximumBytes: ChallengeResponse.maximumAnswerBytes) else {
+                    failure = .tooLong
+                    return nil
+                }
+            case .select(let options):
+                let selected = selections[field.name] ?? options.first?.index ?? 0
+                guard options.contains(where: { $0.index == selected }) else { failure = .invalidSelection; return nil }
+            }
+        }
+        var response = ChallengeResponse(promptID: form.promptID)
+        do {
+            for field in form.fields {
+                switch field.kind {
+                case .text, .password:
+                    guard let secret = SecretEntry.take(&entries[field.name, default: ""],
+                                                       maximumBytes: ChallengeResponse.maximumAnswerBytes) else {
+                        clear(&entries)
+                        failure = .invalidResponse
+                        return nil
+                    }
+                    try response.setText(secret, for: field.name)
+                case .select(let options):
+                    try response.setSelection(selections[field.name] ?? options.first?.index ?? 0, for: field.name)
+                }
+            }
+        } catch {
+            clear(&entries)
+            failure = .invalidResponse
+            return nil
+        }
+        clear(&entries)
+        return response
+    }
+
+    static func clear(_ entries: inout [GatewayAuthFieldName: String]) {
+        for name in Array(entries.keys) { SecretEntry.clear(&entries[name, default: ""]) }
+        entries.removeAll()
     }
 }

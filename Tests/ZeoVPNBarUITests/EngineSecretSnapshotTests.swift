@@ -1,0 +1,115 @@
+import Foundation
+@testable import ProfileStore
+import Testing
+import VPNCore
+import VPNRuntime
+@testable import ZeoVPNBarUI
+
+@Suite("Engine UI secret snapshots", .timeLimit(.minutes(1)))
+@MainActor
+struct EngineSecretSnapshotTests {
+    static let sentinels = [UIFixtures.loginSentinel, UIFixtures.certificateSentinel,
+                            GatewayChallengeUITests.textSentinel, GatewayChallengeUITests.passwordSentinel]
+
+    static func leaks(_ snapshot: String) -> [String] {
+        let bytes = snapshot.split(separator: "\n").map { $0.drop { $0 == " " } }.joined(separator: "\n")
+        return sentinels.filter { sentinel in
+            snapshot.contains(sentinel) || bytes.contains(sentinel.utf8.map { "- \($0)" }.joined(separator: "\n"))
+        }
+    }
+
+    private func snapshot(_ model: AppModel, _ editor: ProfileEditor) {
+        let owned = SecretPathAcceptanceTests.uiOwnedDump(model)
+        #expect(!owned.labels.isEmpty)
+        #expect(Self.leaks(owned.text).isEmpty)
+        // The editor's model reference leads into stores/test dependencies;
+        // its own fields, including the entire draft, remain in scope.
+        var labels: [String] = []
+        var text = ""
+        for child in Mirror(reflecting: editor).children {
+            let label = child.label ?? "?"
+            if label == "model" || label.contains("observationRegistrar") { continue }
+            labels.append(label)
+            text += label + "\n" + accDeepDump(child.value)
+        }
+        #expect(labels.contains(where: { $0.contains("draft") }))
+        #expect(Self.leaks(text).isEmpty)
+        #expect(Self.leaks(accDeepDump(editor.draft)).isEmpty)
+    }
+
+    @Test("login, certificate passphrase and both challenge kinds reach their sinks without entering observable state")
+    func credentialAndChallengeJourney() async throws {
+        let login = CredentialSlotID(rawValue: "login-password")!
+        let certificate = CredentialSlotID(rawValue: "certificate-passphrase")!
+        let slots = try [
+            CredentialSlotDescriptor(id: login, kind: .password, persistencePolicy: .allowed, label: "Login password"),
+            CredentialSlotDescriptor(id: certificate, kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase"),
+        ]
+        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectEditorTests.settings(identity: ClientIdentityID())))
+        let h = try await M8UIHarness.make(profiles: [profile], slots: slots,
+            expectedCredentials: [login: Array(UIFixtures.loginSentinel.utf8), certificate: Array(UIFixtures.certificateSentinel.utf8)])
+        defer { try? FileManager.default.removeItem(at: h.rig.paths.storeDirectory.deletingLastPathComponent()) }
+        let editor = ProfileEditor(model: h.model, mode: .edit(profile.id))
+        snapshot(h.model, editor)
+        await h.model.connect(profile.id)
+        #expect(await eventually { h.model.promptedSlots(profile.id).count == 2 })
+        snapshot(h.model, editor)
+        for (slot, typed) in [(login, UIFixtures.loginSentinel), (certificate, UIFixtures.certificateSentinel)] {
+            var entry = typed
+            guard let secret = SecretEntry.take(&entry) else { Issue.record("credential missing"); return }
+            #expect(entry.isEmpty)
+            let task = h.model.submitCredential(profileID: profile.id, slotID: slot, secret: secret, remember: slot == login)
+            await task?.value
+            snapshot(h.model, editor)
+        }
+        let attempt = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
+        #expect(await eventually { h.engine.session(attempt)?.startedSlots == [login, certificate] })
+        let session = try #require(h.engine.session(attempt))
+        #expect(session.startedCredentialMatches == [login: true, certificate: true])
+        let form = try GatewayChallengeUITests.form()
+        session.expect(GatewayChallengeUITests.textSentinel, for: GatewayChallengeUITests.text)
+        session.expect(GatewayChallengeUITests.passwordSentinel, for: GatewayChallengeUITests.password)
+        session.emit(.authenticationChallenge(form))
+        #expect(await h.wait(profile.id, for: .waitingForAuthentication(attempt, .engineChallenge(form))))
+        snapshot(h.model, editor)
+        let operationsBefore = h.rig.backend.secretOperations
+        guard let response = GatewayChallengeUITests.response(form) else { Issue.record("response missing"); return }
+        let submitted = h.model.submitChallenge(profileID: profile.id, attemptID: attempt,
+                                                promptID: form.promptID, response: response)
+        let task = try #require(submitted)
+        #expect(await task.value == nil)
+        #expect(session.receipts.first?.textMatches == [GatewayChallengeUITests.text: true, GatewayChallengeUITests.password: true])
+        #expect(h.rig.backend.secretOperations == operationsBefore)
+        snapshot(h.model, editor)
+        session.emit(.authenticated)
+        session.emit(.connected)
+        #expect(await h.wait(profile.id, for: .connected(attempt)))
+        #expect(await eventually { h.model.slotDisplay(profile.id, login) == .state(.saved) })
+        #expect(h.model.slotDisplay(profile.id, certificate) == .memoryOnly)
+        snapshot(h.model, editor)
+        await h.model.disconnect(profile.id)
+        #expect(await h.wait(profile.id, for: .disconnected))
+        snapshot(h.model, editor)
+    }
+
+    @Test("snapshot controls find planted String and byte-array copies; every observable UI type is explicitly covered")
+    func snapshotControls() {
+        for sentinel in Self.sentinels {
+            #expect(Self.leaks(accDeepDump(["leak": sentinel])) == [sentinel])
+            #expect(Self.leaks(accDeepDump(["leak": Array(sentinel.utf8)])) == [sentinel])
+        }
+        let expression = try! NSRegularExpression(pattern: #"@Observable\s+(?:final\s+)?class\s+(\w+)"#)
+        var names: [String] = []
+        var declarations = 0
+        for (_, source) in ProductionSourceScanAcceptanceTests.swiftFiles() {
+            declarations += source.components(separatedBy: "@Observable").count - 1
+            for match in expression.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                if let range = Range(match.range(at: 1), in: source) { names.append(String(source[range])) }
+            }
+        }
+        #expect(declarations == names.count)
+        #expect(Set(names) == ["AppModel", "ProfileEditor"])
+    }
+}
