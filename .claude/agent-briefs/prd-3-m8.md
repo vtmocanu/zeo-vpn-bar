@@ -112,3 +112,15 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - **Remember for the certificate passphrase (agreed):** import validates with the passphrase and drops it; the `certificate-passphrase` slot and its Remember choice appear in the existing credential prompt at Connect, next to `login-password`. No Keychain write before the profile exists, no secret in editor state. PRD wording in "Configure an AnyConnect profile" (Remember at configure time) is updated at M8 close.
 - **Replacing or removing a persisted identity (lead counter, worker to confirm at S3):** after a successful save, Forget the old `certificate-passphrase` slot; on failure show the error with Retry. No Connect gate: a stale passphrase travels the same verified path as any wrong passphrase, and the existing rejection flow re-prompts, so the gate adds state without a security gain. If the worker disagrees, both positions go to the user before S3 implements it.
 - **Carry-in 4** re-carried to M9 / follow-up: helper mismatch records have no wire channel.
+
+### A6 — 2026-10-04: render-channel instrument (lead proposal, worker AGREE)
+
+- Measured (worker, scratch, compiled): an `NSHostingView` hosting SwiftUI text, a labelled field and a picker exposed no SwiftUI accessibility descendants, both laid out alone and attached to a hidden window with 0.2 s of run loop. A failed positive control; hosted accessibility assertions are not counted as coverage.
+- A bounded scratch investigation (about 30 minutes) checks whether a running application, a visible window or an assistive-client flag populates the tree.
+- Kept in any case: one `GatewayDisplayText` type whose only initializer sanitizes and caps; every gateway-derived parameter of the shared views takes it; views render it with `Text(verbatim:)` and use the same value for accessibility labels. Tests cover the type, the descriptor builders and per-call-site mutations of untyped form strings (A3); a source contract with planted controls covers the verbatim and accessibility sinks and the absence of help, title and pasteboard uses.
+- If the investigation finds no reliable unprivileged path, hosted accessibility verification moves to M9's local app lane and M8 does not claim it.
+
+### A7 — 2026-10-04: production honesty expectations (authorized edit, lead + worker)
+
+- **E2:** `Tests/ZeoVPNBarUITests/Acceptance/ProductionHonestyAcceptanceTests.swift` lines 48 and 74 (at `68b5148`): an incomplete OpenConnect profile's connect control expects `.unavailable(.profileIncomplete)` instead of `.unavailable(.helperNotReady)`, because the approved readiness-first UI (A5) explains missing settings before a missing helper. Every other assertion stays, including zero helper and Keychain calls, empty slots and the coordinator's own `profileIncomplete`. Missed from the G1 existing-test list; measured as the only two failures in the S1 UI run (160 tests).
+- Carry-in 1 positive control measured on unfixed code: `editPreservesIdentity` failed with four named assertions (extension nil, identity reference lost, sweep removed the ID, file missing).
