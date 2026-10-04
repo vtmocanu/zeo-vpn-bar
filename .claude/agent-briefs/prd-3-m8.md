@@ -1,0 +1,83 @@
+# Brief: PRD #3 M8 — OpenConnect UI
+
+- **Base:** `main` @ `0fe3e47` (M1-M7 merged; M7 merge `d394142`).
+- **Branch / worktree:** `feature/prd-3-m8-ui` in `../zeo-vpn-bar-p3-m8`. The worker writes only here. Nobody works in the `main` worktree.
+- **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; `.claude/agent-briefs/prd-3-m7.md` (A1-A10) records the runtime API M8 consumes. This brief is M8's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
+- **Roles:** worker = Codex peer `zeo-vpn-bar-5c` (`01a107ae`) (design plan, code, tests). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
+- **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
+- **Status:** brief review (worker) pending; then G0 (sandbox probe) and G1 (plan).
+
+## What M8 must deliver
+
+The PRD's Phase 2 row M8: "UI: OpenConnect profile editor, identity import, challenge prompt, interface and metadata display, diagnostics view", plus the carry-ins below.
+
+- **Owned files:** `Sources/ZeoVPNBar/**` except `Composition/AppComposition.swift`; focused UI tests under `Tests/ZeoVPNBarUITests/**` (new files, and edits to existing tests only where an M8 behaviour change makes an existing assertion wrong; list each such edit in the G1 plan with the reason). Anything else needs an authorized edit recorded here as an amendment first.
+- **PRD sections it implements (UI side):**
+  - "User journeys": configure a GlobalProtect gateway profile; configure an AnyConnect profile with a client certificate; connect with a second factor (prompt, interface, pushed address, "received, not applied" metadata); run two profiles (independent UI state).
+  - "Profile extension": the editor accepts exactly the VPNCore grammar (`OpenConnectSettings` and its scalar types); a profile with backend `openConnect` and a null extension is shown as incomplete and cannot connect.
+  - "Credentials and client identities": the `login-password` slot always, the `certificate-passphrase` slot only with a `clientIdentityID`, each with an optional Remember; certificate import through `ProfileStore.importClientIdentity` (macOS 15 only, its own refusal message on macOS 14); the passphrase entry limit of 1,024 bytes; second-factor answers never touch a slot.
+  - "Runtime and adapter" (consumer side): `AuthenticationPrompt.engineChallenge(GatewayAuthForm)` rendered as a structured prompt; `RuntimeCoordinator.submitChallengeResponse` and `cancelChallenge`; `stalePrompt` and `staleAttempt` handled; every new `RuntimeFailureCause` case has user text.
+  - "Display sanitization": every gateway-derived string (form message, banner, error, field labels, option labels, diagnostics, domains) goes through the existing sanitizer (`Sources/ZeoVPNBar/Model/DisplayText.swift`), is length-capped, and is rendered as verbatim text, never Markdown.
+  - "Network metadata": the latest record per attempt shown read-only and labelled as received, not applied.
+- **PRD validation column (all must pass in CI, unprivileged):** editor validation; prompt flows; sanitization of hostile text; no secret in view-state snapshots.
+
+## Carry-ins (each must be closed or explicitly re-carried with a reason)
+
+1. **M7 carry-in 5 / Phase 1 R N1 (required, data loss):** `Sources/ZeoVPNBar/Model/AppModel+Store.swift` `save(_:mode:)` `.edit` rebuilds the profile without `existing.backendExtension` (measured at `0fe3e47`: lines 168-178 pass only id, displayName, backend, endpoints). An edit therefore drops the OpenConnect settings, and the unreferenced-identity sweep would then delete the released client certificate copy. Fix so an edit carries the extension the editor produced (or the existing one when the editor did not touch it). Test: edit a profile with a `clientIdentityID`, then run the sweep; the identity file and the extension survive. Positive control: the test fails on the unfixed code.
+2. **M7 A2 (required):** the editor explains, next to GlobalProtect portal entry, that every gateway the portal may hand over must be listed as an endpoint, because a gateway whose host is not an endpoint is refused.
+3. **M7 O3 (required):** the UI consumes `RuntimeCoordinator.connectionDetails(profileID:)` and `RuntimeDetailsObserver` (`Sources/VPNRuntime/RuntimeConnectionDetails.swift`) for interface name, metadata, reconnecting and diagnostics. The observer runs in the profile runtime and must not block it; details clear when the attempt ends. No VPNRuntime change is expected; if one is needed, propose an amendment.
+4. **PRD "Stop and teardown" (helper mismatch records):** the PRD carries "surfacing the record" of a partially matching journaled PID "to the diagnostics view, M8 and M9". Measured in `.claude/agent-briefs/prd-3-phase1-reviews.md:154`: the records live in helper memory (cap 16) and are not on the wire. Surfacing them needs a helper and wire change outside M8's files. Default: re-carry to M9 or a follow-up with that reason, unless G1 finds an existing channel.
+5. **A7 residual awareness:** certificate import refuses PBES2/AES-256 PKCS#12 exports with `errSecDecode`. The import error text must not claim the passphrase is wrong when the store reports a decode or format failure; check what `ClientIdentityError` distinguishes and map each case to accurate text. The re-export documentation itself is M9's.
+
+## Edits outside owned files (authorized)
+
+- None yet. Any edit outside the owned files (`Package.swift`, `Taskfile.yml`, scans, the Xcode project, `Sources/ZeoVPNBar/Composition/AppComposition.swift`, `Sources/VPNRuntime/**`, `Sources/VPNCore/**`, `Sources/ProfileStore/**`, scripts) needs an amendment first. Propose it at a check-in with the exact diff and the reason the owned files cannot hold it. A new secret-bearing type that needs an entry in `Scripts/check-noncopyable-secrets.sh` counts.
+
+## Design questions (answer in the G1 plan; cite file:line at `0fe3e47` for every mechanism you rely on; label each claim measured or inferred)
+
+1. **Draft and validation.** How `ProfileDraft` and `ProfileDraftValidator` grow to carry the OpenConnect settings (protocol, GlobalProtect entry, auth group, username, server pins, client identity) while keeping the rule that values stay exactly as typed and the form accepts exactly what VPNCore accepts. Which field errors are new, and which VPNCore validator decides each one (no second grammar in the UI). Pins: one per row or a list field; how a truncated pin and a 4-character prefix are refused with a specific message. What happens to the extension when the backend is OpenVPN, and whether backend can change on edit (today `.edit` keeps `existing.backend`).
+2. **Incomplete profiles.** How a profile with backend `openConnect` and a null extension (or an extension the adapter's `readiness` reports incomplete) is shown, and how Connect is disabled or explained, using `RuntimeCoordinator.readiness(profileID:)` and `availability`. No credential or helper call before the runtime's own `profileIncomplete` check.
+3. **Identity import.** The file picker flow, the passphrase entry (move-only, never a `String`; reuse `Sources/ZeoVPNBar/Credentials/SecretEntry.swift` patterns), the 1,024-byte limit, the macOS 14 refusal, the Remember choice for the passphrase slot, the error mapping (carry-in 5), what happens to an imported but unsaved identity when the editor is cancelled (`unsavedImports`, the orphan sweep), and replacing or removing a profile's certificate (the old copy's cleanup path). How import runs without blocking the main actor.
+4. **Challenge prompt.** Rendering `GatewayAuthForm` (message, banner, error, up to 16 fields of text, password and select kinds; hidden fields are never sent), building a move-only `ChallengeResponse` from the entries without a `String` copy of a secret answer, submit and cancel through the coordinator, the paused connect timer (runtime-owned), `stalePrompt` and `staleAttempt` handling, a second `_challenge` round on retry, and two profiles prompting at once. Where the prompt lives (menu, window, sheet) and why.
+5. **Connection details.** How `RuntimeConnectionDetails` reaches views: the observer hop to the main actor, ordering against `runtimeStates` updates (M7 A8 measured a mirror race in tests), clearing on attempt end, and what is shown: interface name, IPv4 and IPv6 addresses, MTU, DNS servers, default and split domains, split include and exclude prefixes, gateway address, overflow, reconnecting. All labelled "received, not applied" except the host address and MTU, which are applied.
+6. **Diagnostics view.** Where the 16 bounded diagnostic lines appear, how they are sanitized and capped, how failure causes and diagnostics relate in the UI, and whether lines persist after the attempt ends (they are memory-only today; say what the runtime does).
+7. **Sanitization channels.** Enumerate every channel gateway-derived text reaches: view text, accessibility labels and values, help tooltips, window titles, pasteboard copies if any. For each, the test that proves the sanitizer runs there, with a positive assertion that the hostile value actually reaches the channel (the agent-team "An assertion defines its CHANNEL" rule) and a mutation control at each call site, not only in the shared helper.
+8. **No secret in view state.** Which observable model types could hold a secret (draft, editor, prompt state, import state), and the snapshot test that proves none does: sentinel values for the login password, certificate passphrase and challenge answer, checked across every `@Observable` model and `Mirror` dump after each flow.
+9. **Failure text.** Every `RuntimeFailureCause` and `RuntimeError` case added since PRD #1 has user text; which exist already (`ConnectControl.swift` measured at 114-129) and which are missing; a test that walks every case so a future case without text fails to compile or fails the test.
+10. **Existing tests.** Which existing UI tests change and why (each one listed, no blanket rewrite), and that hygiene and source scans (`HonestyAndHygieneTests`, `ProductionSourceScanAcceptanceTests`, `RenderBoundaryAcceptanceTests`, `HelperRemovalViewTextScanTests`) still hold or are extended rather than weakened.
+11. **Sandbox reach (G0).** Before any code: loopback bind, a write to each writable root, `git update-ref` and a commit (staging explicit paths only), `task deps:openconnect` or a confirmed stack cache hit, and a filtered `swift test --disable-sandbox` over `ZeoVPNBarUITests`. Report each result. If something is blocked, say exactly which command you need run; the lead runs it only if the user authorized that action, and returns the output. Settings: `.claude/agent-team.md` "Codex worker sandbox".
+
+## Quality gates (from `.claude/agent-team.md`)
+
+Every command lives in `Taskfile.yml`; name targets, never command lines. Run on macOS OUTSIDE `devbox run`/`devbox shell`: `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. Inside the Codex sandbox, use `swift build|test --disable-sandbox`; the lead runs the `task` targets outside any sandbox at each gate, in a separate detached checkout at the named SHA, never while the worker runs a full suite (M7 A4).
+
+- whole gate: `task gate` (serial, fail-fast; ~16 min measured). Required green before the merge gate.
+- inner loop: `task build`, `task test`, `task check:move-only-secrets`, `task test:tsan` (red with a ThreadSanitizer report = real race, fix it; red without one = a 30 s readiness wait timed out under host load: investigate, one rerun at most, say so)
+- bundle: `task app:build`, then `task app:verify`, `task app:verifier-controls`
+- content: `task check:public-content`, `task scan:secrets`, `task check:private-content` (local only)
+
+## Check-in protocol (steer and execute)
+
+- Gates where the worker stops and waits for a verdict (blocking `ask` to the lead):
+  - **G0 sandbox:** the probe results from design question 11. No code before the lead acknowledges.
+  - **G1 plan:** answers to the design questions, the file list, the test list mapped to the validation column and each carry-in, the order of slices (smallest end-to-end slice first; the riskiest assumption checked earliest: carry-in 1 and the challenge prompt's move-only answer path are the first candidates), and any proposed amendment. No code before APPROVE (probes in a scratch directory are fine).
+  - **G2 each slice:** commit SHAs, scoped results with exit codes, whether a suite is running, what's next.
+  - **G3 merge readiness:** every carry-in closed or re-carried, residuals listed, lead-run full `task gate` EXIT=0 at a named SHA, independent review findings resolved.
+- Routine check-ins about every 15 minutes of active work (non-blocking `dispatch`, awaited at the next check-in): done (SHAs), next, blockers, questions.
+- Every verdict names the SHA it reviewed. A verdict on an older SHA does not cover newer commits.
+- The worker's own review never counts as independent review; the lead reviews each slice's diff and arranges an independent reviewer and auditor before G3; the worker verifies their findings.
+- The worker never pushes, merges, edits the PRD or edits briefs other than appending a report line under "Reports". The lead does those.
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames and local absolute paths never enter a tracked file, a commit message, a test fixture, a screenshot or a report quoted into one. Use `Work VPN`, `Profile A`, `vpn.example.com`. Address literals in tests use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32).
+- Take ideas from other projects, never code; never name them in anything tracked.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages. Commit messages end with the attribution line the worker's environment requires.
+- Label every claim measured or inferred; lead every report with the SHA it read.
+- Swift 6.0-compatible move-only idioms (M1 brief preamble): bind before `switch consume`, `with…Bytes<R>` cannot return `SecretBytes` (fill an outer builder), no multi-pattern case labels in a consuming switch, no `deinit` on `~Copyable` types.
+- A hostile fixture must reach the sink it targets (agent-team "A hostile fixture that cannot reach the sink"): run a positive control that the unsanitized path fails the check.
+
+## Reports
+
+## Amendments
