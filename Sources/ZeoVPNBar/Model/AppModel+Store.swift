@@ -87,6 +87,7 @@ extension AppModel {
             profiles = []
             pendingDeletions = []
             profilesWithLeaseRecords = []
+            profileReadiness = [:]
             return
         }
         do {
@@ -101,6 +102,7 @@ extension AppModel {
         }
         await reloadCleanupLists()
         await reloadCredentialSlots()
+        await reloadReadiness()
         await seedRuntimeStates()
     }
 
@@ -153,7 +155,21 @@ extension AppModel {
     /// Create always mints a new identity; edit keeps the existing one.
     func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
-        let validation = ProfileDraftValidator.validate(draft)
+        var effectiveDraft = draft
+        if case .edit(let id) = mode {
+            do {
+                guard let existing = try await profileStore.profile(id: id) else {
+                    return .failed(.profileStore(.profileNotFound))
+                }
+                effectiveDraft.backend = existing.backend
+                if effectiveDraft.openConnect == nil, case .openConnect(let settings)? = existing.backendExtension {
+                    effectiveDraft.openConnect = OpenConnectDraft(settings)
+                }
+            } catch let error as ProfileStoreError {
+                return .failed(.profileStore(error))
+            } catch { return .failed(.unexpected) }
+        }
+        let validation = ProfileDraftValidator.validate(effectiveDraft)
         guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
         do {
             let profile: VPNProfile
@@ -163,7 +179,8 @@ extension AppModel {
                     id: ProfileID(),
                     displayName: draft.displayName,
                     backend: draft.backend,
-                    endpoints: endpoints
+                    endpoints: endpoints,
+                    backendExtension: validation.backendExtension
                 )
             case .edit(let id):
                 // Editing must never re-add a profile that is gone.
@@ -175,16 +192,43 @@ extension AppModel {
                     id: existing.id,
                     displayName: draft.displayName,
                     backend: existing.backend,
-                    endpoints: endpoints
+                    endpoints: endpoints,
+                    backendExtension: validation.backendExtension
                 )
             }
+            readinessGeneration &+= 1
+            profileReadiness[profile.id] = nil
             try await profileStore.upsert(profile)
             await reloadLists()
             return .saved(profile.id)
         } catch let error as ProfileStoreError {
+            await reloadReadiness()
             return .failed(.profileStore(error))
+        } catch let error as ClientIdentityError {
+            await reloadReadiness()
+            return .failed(.clientIdentity(error))
         } catch {
+            await reloadReadiness()
             return .invalid
+        }
+    }
+
+    /// A result belongs only to the query generation and profile it read.
+    func reloadReadiness() async {
+        readinessGeneration &+= 1
+        let generation = readinessGeneration
+        profileReadiness = [:]
+        for profile in profiles {
+            let result: ProfileReadinessDisplay
+            do {
+                switch try await coordinator.availability(profileID: profile.id) {
+                case .backendNotInstalled(let backend): result = .notInstalled(backend)
+                case .available:
+                    result = try await coordinator.readiness(profileID: profile.id) == .ready ? .ready : .incomplete
+                }
+            } catch { result = .unavailable }
+            guard readinessGeneration == generation, profiles.contains(profile) else { return }
+            profileReadiness[profile.id] = result
         }
     }
 

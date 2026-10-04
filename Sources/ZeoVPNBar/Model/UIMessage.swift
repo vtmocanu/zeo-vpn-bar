@@ -11,6 +11,7 @@ enum UIMessage: Equatable, Sendable {
     case runtime(RuntimeError)
     case profileStore(ProfileStoreError)
     case credentialStore(CredentialStoreError)
+    case clientIdentity(ClientIdentityError)
     case helperRegistrationFailed
     /// Removal is refused while these profiles (sanitized names) have an
     /// attempt under way.
@@ -34,6 +35,7 @@ enum UIMessage: Equatable, Sendable {
         case .runtime(let error): return UIText.runtime(error)
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
+        case .clientIdentity(let error): return UIText.clientIdentity(error)
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
         case .helperRemovalBlocked(let profiles):
             return "Disconnect these profiles before removing the helper: " + profiles.joined(separator: ", ") + "."
@@ -82,6 +84,26 @@ enum ProfileEditingBlock: Equatable, Sendable {
 }
 
 enum UIText {
+    static func clientIdentity(_ error: ClientIdentityError) -> String {
+        switch error {
+        case .identityInUse: return "That client certificate is already used by another profile."
+        case .importRequiresMacOS15: return "Importing a client certificate requires macOS 15 or later."
+        case .fileNotFound: return "The client certificate file could not be found."
+        case .notRegularFile: return "Choose a regular file, rather than a symbolic link or directory."
+        case .fileTooLarge: return "The client certificate file exceeds the 30,720-byte limit."
+        case .fileEmpty: return "The client certificate file is empty."
+        case .readFailed(let code): return "The client certificate file could not be read (error \(code))."
+        case .passphraseTooLong: return "The certificate passphrase exceeds the 1,024-byte limit."
+        case .passphraseNotUTF8: return "The certificate passphrase is not valid UTF-8."
+        case .wrongPassphrase: return "The passphrase is wrong or the client certificate file is damaged."
+        case .notPKCS12: return "macOS cannot decode this PKCS#12 file. Its export format may be unsupported."
+        case .noIdentity: return "The file does not contain a certificate with its private key."
+        case .iterationCountTooHigh: return "The file's protection requires more work than the import limit allows."
+        case .unsupportedProtection: return "The file uses protection that cannot be safely validated."
+        case .validationFailed(let status): return "Client certificate validation failed (status \(status))."
+        }
+    }
+
     static func backend(_ backend: VPNBackend) -> String {
         switch backend {
         case .openConnect: return "OpenConnect"
@@ -117,7 +139,7 @@ enum UIText {
         case .invalidPhase:
             return "That action does not apply right now."
         case .profileIncomplete:
-            return "The profile is missing its OpenConnect settings."
+            return "The profile is missing settings required by its engine."
         case .stalePrompt:
             return "That sign-in prompt has already been answered or replaced."
         case .unexpectedSlot:

@@ -45,7 +45,7 @@ struct ProductionHonestyAcceptanceTests {
         #expect(!VPNBackend.allCases.isEmpty)
         for profile in profiles {
             let installed = profile.backend == .openConnect
-            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.helperNotReady) : .notInstalled(profile.backend)))
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.profileIncomplete) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             #expect(model.promptedSlots(profile.id).isEmpty)
             #expect(try await model.coordinator.availability(profileID: profile.id) == (installed ? .available : .backendNotInstalled(profile.backend)))
@@ -71,7 +71,7 @@ struct ProductionHonestyAcceptanceTests {
         let model = AppModel(dependencies: AppComposition.make(profileStorePaths: paths))
         await model.start()
 
-        #expect(model.connectControl(for: profile) == .unavailable(.helperNotReady))
+        #expect(model.connectControl(for: profile) == .unavailable(.profileIncomplete))
         do {
             try await model.coordinator.connect(profileID: profile.id)
             Issue.record("connect succeeded")

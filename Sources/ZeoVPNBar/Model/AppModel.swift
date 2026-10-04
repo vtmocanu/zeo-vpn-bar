@@ -81,6 +81,8 @@ final class AppModel {
     var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
     /// The latest action error per profile.
     var profileMessages: [ProfileID: UIMessage] = [:]
+    var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
+    @ObservationIgnored var readinessGeneration: UInt64 = 0
 
     // MARK: Credentials
 

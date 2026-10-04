@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 /// Brief D1, D3, D4, D11.4: the app target's sources contain no test double,
-/// no engine, no development switch, and name the service-management API in
+/// no engine implementation, no DEBUG branch, and name the service-management API in
 /// one file only. Reads the files directly, so it holds for every build
 /// configuration, including ones CI never compiles.
 @Suite("Acceptance: production source scan")

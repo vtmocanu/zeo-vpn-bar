@@ -8,6 +8,9 @@ enum ConnectUnavailableReason: Equatable, Sendable {
     case cleanupRecordsNeedRecovery
     case deletionPending
     case busy
+    case profileIncomplete
+    case checkingSettings
+    case settingsUnavailable
 
     var text: String {
         switch self {
@@ -16,8 +19,18 @@ enum ConnectUnavailableReason: Equatable, Sendable {
         case .cleanupRecordsNeedRecovery: return "Connecting waits until the cleanup records are recovered."
         case .deletionPending: return "This profile is being deleted."
         case .busy: return "Disconnecting…"
+        case .profileIncomplete: return "Connection settings are incomplete. Choose Edit to configure this profile."
+        case .checkingSettings: return "Checking connection settings…"
+        case .settingsUnavailable: return "Connection settings could not be checked. Reload the profiles and try again."
         }
     }
+}
+
+enum ProfileReadinessDisplay: Equatable, Sendable {
+    case ready
+    case incomplete
+    case notInstalled(VPNBackend)
+    case unavailable
 }
 
 /// The one connection control a profile shows. With no engine installed for
@@ -49,6 +62,13 @@ extension AppModel {
         }
         if storeStatus != .ready { return .unavailable(.storeUnavailable) }
         if manifestInRecovery { return .unavailable(.cleanupRecordsNeedRecovery) }
+        switch profileReadiness[profile.id] {
+        case .ready?: break
+        case .incomplete?: return .unavailable(.profileIncomplete)
+        case .notInstalled(let backend)?: return .notInstalled(backend)
+        case .unavailable?: return .unavailable(.settingsUnavailable)
+        case nil: return .unavailable(.checkingSettings)
+        }
         if !helperStatus.allowsPrivilegedActions { return .unavailable(.helperNotReady) }
         return .connect
     }

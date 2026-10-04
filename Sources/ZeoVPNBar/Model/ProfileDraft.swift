@@ -16,17 +16,24 @@ struct ProfileDraft: Equatable, Sendable {
     var displayName: String
     var backend: VPNBackend
     var endpoints: [Endpoint]
+    /// Nil represents an incomplete profile until Configure is chosen.
+    var openConnect: OpenConnectDraft?
 
     init(displayName: String = "", backend: VPNBackend = .openConnect, endpoints: [Endpoint] = [Endpoint()]) {
         self.displayName = displayName
         self.backend = backend
         self.endpoints = endpoints
+        openConnect = nil
     }
 
     init(_ profile: VPNProfile) {
         displayName = profile.displayName
         backend = profile.backend
         endpoints = profile.endpoints.map { Endpoint(host: $0.host, port: String($0.port)) }
+        switch profile.backendExtension {
+        case .openConnect(let settings)?: openConnect = OpenConnectDraft(settings)
+        case nil: openConnect = nil
+        }
     }
 }
 
@@ -38,6 +45,12 @@ enum ProfileField: Hashable, Sendable {
     case port(Int)
     /// The row repeats an earlier row's normalized host and port.
     case duplicate(Int)
+    case username
+    case authGroup
+    case gpEntry
+    case serverPinCount
+    case serverPin(Int)
+    case clientIdentity
 }
 
 enum ProfileFieldError: Equatable, Sendable {
@@ -46,6 +59,15 @@ enum ProfileFieldError: Equatable, Sendable {
     case invalidHost
     case invalidPort
     case duplicateEndpoint
+    case invalidUsername
+    case invalidAuthGroup
+    case gpEntryRequired
+    case gpEntryNotAllowed
+    case authGroupNotAllowed
+    case clientIdentityNotAllowed
+    case invalidServerPinCount
+    case invalidServerPin
+    case duplicateServerPin
 
     var text: String {
         switch self {
@@ -59,6 +81,18 @@ enum ProfileFieldError: Equatable, Sendable {
             return "Enter a port from 1 to 65535."
         case .duplicateEndpoint:
             return "This endpoint repeats an earlier one."
+        case .invalidUsername:
+            return "Enter a username of 1 to 128 UTF-8 bytes without control, format, or separator characters."
+        case .invalidAuthGroup:
+            return "Enter an authentication group of 1 to 64 printable ASCII bytes, without colon, quote, backslash, or surrounding spaces."
+        case .gpEntryRequired: return "Choose a GlobalProtect portal or gateway."
+        case .gpEntryNotAllowed: return "AnyConnect does not use a GlobalProtect entry."
+        case .authGroupNotAllowed: return "GlobalProtect does not use an AnyConnect authentication group."
+        case .clientIdentityNotAllowed: return "A client certificate is supported only for AnyConnect."
+        case .invalidServerPinCount: return "Add between 1 and 4 server public-key pins."
+        case .invalidServerPin:
+            return "Enter a full pin-sha256: pin followed by the canonical base64 encoding of a 32-byte SHA-256 digest. Prefixes and truncated pins are refused."
+        case .duplicateServerPin: return "This pin repeats an earlier one."
         }
     }
 }
@@ -67,6 +101,7 @@ struct ProfileDraftValidation: Equatable, Sendable {
     let errors: [ProfileField: ProfileFieldError]
     /// The normalized endpoints, when every row is valid.
     let endpoints: [VPNEndpoint]?
+    var backendExtension: BackendExtension? = nil
 
     var isValid: Bool { errors.isEmpty }
 }
@@ -120,6 +155,13 @@ enum ProfileDraftValidator {
             // Endpoint count and duplicates are reported per field above.
         }
 
-        return ProfileDraftValidation(errors: errors, endpoints: rowsValid ? endpoints : nil)
+        var backendExtension: BackendExtension?
+        if draft.backend == .openConnect, let settingsDraft = draft.openConnect {
+            let result = settingsDraft.validate()
+            errors.merge(result.errors) { _, new in new }
+            if let settings = result.settings { backendExtension = .openConnect(settings) }
+        }
+        return ProfileDraftValidation(errors: errors, endpoints: rowsValid ? endpoints : nil,
+                                      backendExtension: backendExtension)
     }
 }
