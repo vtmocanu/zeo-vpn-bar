@@ -240,7 +240,12 @@ struct OpenConnectEditorTests {
         adapter.release(2)
         await newer.value
         #expect(model.profileReadiness[profile.id] == .ready)
+        #expect(model.profileMessages[profile.id] == nil)
         #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
+        model.profileMessages[profile.id] = .runtime(.stalePrompt)
+        adapter.release(3)
+        await model.reloadReadiness()
+        #expect(model.profileMessages[profile.id] == .runtime(.stalePrompt))
     }
 }
 

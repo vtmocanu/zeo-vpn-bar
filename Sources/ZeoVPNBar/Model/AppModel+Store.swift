@@ -279,6 +279,9 @@ extension AppModel {
             } catch { result = .unavailable }
             guard readinessGeneration == generation, profiles.contains(profile) else { return }
             profileReadiness[profile.id] = result
+            if profileMessages[profile.id] == .connectUnavailable(.checkingSettings) {
+                profileMessages[profile.id] = nil
+            }
         }
     }
 
