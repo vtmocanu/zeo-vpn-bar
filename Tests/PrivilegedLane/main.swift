@@ -19,6 +19,9 @@ enum LaneRole: String {
     case survivor = "--survivor"
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
+    case liveTemplate = "--live-template"
+    case liveAgent = "--live-agent"
+    case publicPin = "--public-pin"
 
     var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver }
 }
@@ -153,6 +156,9 @@ func selfTest() async throws {
     try await control("scoped-route-controls") { try RootScopedRoute.selfTest() }
     try await control("certificate-relay-controls") { try certificateRelayControls() }
     try await control("root-driver-controls") { try rootDriverControls() }
+    try await control("live-configuration-controls") { try LiveConfiguration.selfTest() }
+    try await control("live-terminal-controls") { try LiveTerminal.selfTest() }
+    try await control("live-report-controls") { try LiveSlotReport.selfTest() }
     try await control("file-controls") { try fileControls() }
     try await control("survivor-controls") { try survivorControls() }
     var isolation = zeovpn_lane_isolation_report()
@@ -306,9 +312,20 @@ do {
     }
     try validateRole(role, euid: geteuid())
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
+    if role == .liveTemplate {
+        guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }
+        try LiveConfiguration.writeTemplate(CommandLine.arguments[2])
+        report("live-template", "pass", "private-outside-repository-template-created"); exit(0)
+    }
+    if role == .publicPin {
+        guard CommandLine.arguments.count == 4 else { throw LiveConfigurationFailure.location }
+        try await publicPinCase(configPath: CommandLine.arguments[2], runner: URL(fileURLWithPath: CommandLine.arguments[3]))
+        exit(0)
+    }
     if role == .isolationProbe { try runIsolationProbe(); exit(0) }
     if role == .survivor { try runSurvivor(); exit(0) }
     if role == .authAgent { try await runAuthAgent(); exit(0) }
+    if role == .liveAgent { try await runLiveAgent(); exit(0) }
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
         try await selfTest(); exit(0)
@@ -322,13 +339,23 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-        guard CommandLine.arguments.count == 2, let runner = installedProducts?.runner,
+        guard CommandLine.arguments.count == (role == .live ? 3 : 2), let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)
             report("macos-14", "blocked", "no-host")
+            finishLane(0)
+        }
+        if role == .live {
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+            guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.executableUnsafe }
+            let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            let invocation = try RootLaneLock()
+            defer { withExtendedLifetime(invocation) {} }
+            _ = try installDevelopmentRunnerIdentity(at: runner)
+            try rootLiveCase(config: CommandLine.arguments[2], invoking: identity, source: source, runner: runner, cancellation: cancellation)
             finishLane(0)
         }
     }

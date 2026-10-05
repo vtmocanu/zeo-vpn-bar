@@ -65,7 +65,7 @@ corrected without changing the journey assertions.
 
 The wrong-pin case verifies the generated certificate against the fixture's
 in-memory CA. That CA is not installed into system trust. Rejection of a
-publicly trusted certificate remains a separate pending behavioral check.
+publicly trusted certificate uses a separate opt-in real-runner check.
 
 The additive legacy PKCS#12 fixture uses 3DES bags, a SHA1 MAC and matching
 key/leaf `localKeyID` attributes. The real import validator and both TLS runner
@@ -109,7 +109,8 @@ process inventory, interface/ioctl and route checks remain unexecuted. The
 root entry is now prepared for local cases 1-8, with the invocation lock,
 interrupt handling and owned-resource cleanup. A non-root invocation refuses
 before installing handlers or touching root state. The live entry remains
-blocked pending its separate preparation.
+prepared separately for the two configured real gateways; its root execution
+remains pending the user session.
 Preflight also refuses a registered production helper launchd job, including
 one that is currently stopped. Every new coordinator may run the production
 full-range startup sweep, so preflight is refreshed immediately before each
@@ -208,6 +209,68 @@ does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 Only sanitized named-case results belong here. Do not record real endpoints,
 profile names, usernames, pins, secrets, or private screenshots.
+
+## Live-run preparation
+
+Build with `task privileged:build` and `task app:build` as the desktop user.
+Create a private config in an existing canonical directory outside any Git
+repository (use the real path, rather than a symlink such as `/tmp`):
+
+```sh
+.build/privileged-lane/debug/ZeoVPNPrivilegedLane --live-template /absolute/private-directory/m9.json
+```
+
+The command creates a new 0600 file and refuses to overwrite an existing file.
+Fill its two fixed slots locally: A is GlobalProtect gateway mode; B is
+AnyConnect with a client certificate. Provide endpoints, full server pins,
+usernames and the absolute certificate-file path only. Never put passwords,
+passphrases or second-factor answers in the config. The desktop loader refuses
+symlinks, hard links, other owners or modes, unknown fields and files over
+32 KiB. Keep the certificate outside the repository too.
+
+Print the installation and live command, then run those printed commands:
+
+```sh
+Scripts/print-privileged-lane-command.sh --live /absolute/private-directory/m9.json
+```
+
+The root process passes only the config path to its dropped desktop agent.
+That agent opens the invoking terminal, masks secret input, and uses the real
+profile store, importer, credential store, runtime, adapter and verified auth
+runner. Credentials are held in the lane's in-memory credential backend;
+they are not remembered in Keychain. The current auth-start contract requires
+a nonempty login-password slot even for the certificate profile, so both
+profiles prompt for it. Certificate passphrases and gateway answers also use
+masked terminal prompts. For a select field, enter its numeric option index;
+labels are not echoed into the report. The two profiles must be connected
+simultaneously before the parent verifies both real kernel runners, reserved
+UIDs, installed host addresses and MTU. It then requests cooperative shutdown
+and requires runner reaping, empty UIDs and interface departure.
+
+The report contains slots A/B, date, macOS version, cookie lengths and grammar,
+and form categories and field kinds. Autofill is behavioural evidence
+(no unfilled login form presented), not per-field hit counts. Slot A is
+expected to expose only `_challenge` forms, and slot B none; other forms are
+reported as a finding. Real gateway and certificate results remain pending.
+
+To opt into the public HTTPS wrong-pin check, set `publicTrustControl.enabled`
+to `true` locally and use a public host with a system-trusted certificate:
+
+```sh
+.build/privileged-lane/debug/ZeoVPNPrivilegedLane --public-pin /absolute/private-directory/m9.json DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner
+```
+
+This desktop-only case uses the actual Development auth runner, an intentionally
+wrong pin and synthetic input. It requires the `pinMismatch` result before
+HTTP login. A separate scratch control using the pinned OpenConnect stack with
+system trust enabled was measured on 2026-10-05: no certificate callback
+rejection, an HTTP response and an established TLS cipher, EXIT=0. The scratch
+source and executable are not committed. This positive control establishes
+system trust separately; it does not claim that the product enables CA trust.
+The real Development runner's wrong-pin case also passed on 2026-10-05,
+EXIT=0, with `pinMismatch` observed before HTTP login. Desktop runner pins
+come from the Development bundle at start; this does not establish build
+provenance or the signed path.
 
 ## Cleanup and residuals
 

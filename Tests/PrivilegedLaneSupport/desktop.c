@@ -42,6 +42,7 @@ static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
         errno = saved;
         return child;
     }
+    if (root_helper && setsid() < 0) _exit(208);
     struct sigaction action = { .sa_handler = SIG_DFL, .sa_flags = 0 };
     sigemptyset(&action.sa_mask);
     for (int number = 1; number < NSIG; ++number) {
@@ -84,4 +85,8 @@ pid_t zeovpn_lane_spawn_desktop_route_probe(const char *path, uid_t uid, gid_t g
 
 pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel) {
     return spawn_desktop(path, 0, 0, channel, "ZeoVPNPrivilegedLane", "--helper-kill-driver", 1);
+}
+
+pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--live-agent", 0);
 }

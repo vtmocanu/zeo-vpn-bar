@@ -1,4 +1,5 @@
 #if DEBUG
+import Darwin
 import Foundation
 import RunnerTrust
 import Security
@@ -26,7 +27,8 @@ func installDevelopmentRunnerIdentity(at runner: URL) throws -> RunnerCodeIdenti
     let identity = try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: hashes)
     RunnerIdentityRegistry.install(identity)
     try RunnerVerifier.installed().verifyStagedExecutable(at: runner)
-    report("runner-identity", "explained", "pins-from-root-staged-development-build")
+    report("runner-identity", "explained", geteuid() == 0
+        ? "pins-from-root-staged-development-build" : "pins-from-development-bundle-at-start")
     return identity
 }
 #endif

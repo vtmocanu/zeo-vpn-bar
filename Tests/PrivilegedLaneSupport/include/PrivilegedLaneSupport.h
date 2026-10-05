@@ -40,4 +40,5 @@ void zeovpn_lane_signal_noop(int number);
 /* Fixed root helper role, same AS-safe exec/descriptor policy; refuses desktop callers. */
 pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel);
 int zeovpn_lane_root_parent(int descriptor);
+pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);
 #endif

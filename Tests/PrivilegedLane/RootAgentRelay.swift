@@ -12,6 +12,8 @@ final class RootAgentRelay: @unchecked Sendable {
     private let descriptor: Int32
     private let handle: @Sendable (Data) -> (Data?, Error?)
     private let invalidateConnection: @Sendable () -> Void
+    private let observeReply: @Sendable (Data) throws -> Void
+    private let live: Bool
     private let end = DispatchSemaphore(value: 0)
     private var connected = false
     private var terminal: AgentProgress?
@@ -21,13 +23,17 @@ final class RootAgentRelay: @unchecked Sendable {
     private var reconnecting = false
     private var reconnected = false
     private var certificateReason: EngineExitReason?
-    init(descriptor: Int32, router: HelperRequestRouter) {
+    private var liveReports: [String: LiveSlotReport] = [:]
+    init(descriptor: Int32, router: HelperRequestRouter, live: Bool = false,
+         observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
         self.descriptor = descriptor
+        self.live = live; self.observeReply = observeReply
         handle = { router.handle($0) }
         invalidateConnection = { router.connectionInvalidated() }
     }
     init(descriptor: Int32, driver: RootDriverConnection) {
         self.descriptor = descriptor
+        live = false; observeReply = { _ in }
         handle = { data in
             do { return (try driver.request(data), nil) }
             catch { return (nil, error) }
@@ -41,6 +47,7 @@ final class RootAgentRelay: @unchecked Sendable {
     var isReconnecting: Bool { lock.withLock { reconnecting } }
     var hasReconnected: Bool { lock.withLock { reconnected } }
     var certificateExitReason: EngineExitReason? { lock.withLock { certificateReason } }
+    var reports: [LiveSlotReport] { lock.withLock { liveReports.values.sorted { $0.slot < $1.slot } } }
 
     func start(lifetime: Duration = .seconds(180)) {
         let deadline = ContinuousClock.now.advanced(by: lifetime)
@@ -57,7 +64,15 @@ final class RootAgentRelay: @unchecked Sendable {
                         guard lock.withLock({ terminal == nil }) else { throw LaneMessageError.unknownKind }
                         let (reply, error) = handle(message.body)
                         guard error == nil, let reply else { throw LaneMessageError.ioFailure }
+                        try observeReply(reply)
                         try LaneMessage(kind: .helperReply, body: reply).write(to: descriptor)
+                    case .setup:
+                        guard live else { throw LaneMessageError.unknownKind }
+                        let report = try LiveSlotReport.decode(message.body)
+                        try lock.withLock {
+                            guard terminal == nil, liveReports[report.slot] == nil else { throw LaneMessageError.unknownKind }
+                            liveReports[report.slot] = report
+                        }
                     case .progress:
                         if message.body.starts(with: Data("certificate-outcome:".utf8)) {
                             let outcome = try LaneCertificateOutcome.decode(message.body)

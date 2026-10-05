@@ -14,10 +14,13 @@ enum HelperKillFailure: Error { case snapshot, survived, retainedFile, recovery 
 func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         owner: RootResources, cancellation: LaneCancellation) throws {
     try RootPreflight.check()
-    let files = try RootLaneFiles(identity: invoking)
-    let resources = try RootResources()
     let identity = try RunnerVerifier.installed()
-    let pins = RunnerIdentityRegistry.installed!
+    guard let pins = RunnerIdentityRegistry.installed,
+          let arm64 = pins.codeDirectoryHashes[.arm64], let x86 = pins.codeDirectoryHashes[.x86_64] else {
+        throw RootJourneyFailure.runnerIdentity
+    }
+    let resources = try RootResources()
+    let files = try RootLaneFiles(identity: invoking)
     let fixturePath = URL(fileURLWithPath: source).deletingLastPathComponent().appendingPathComponent("ZeoVPNPrivilegedGatewayFixture").path
     var driver: LaneChild?
     var connection: RootDriverConnection?
@@ -68,6 +71,10 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     func knownEnginesGone() -> Bool {
         if let snapshot { return (try? orphanGone(snapshot)) == true }
         var info = stat()
+        // EngineSupervisor.reserve:460 requires reserveEngine's persisted
+        // intent (LeaseCoordinator:644-655) before run reaches launchTunnel:385.
+        // PID/start identity is added later at EngineSupervisor:406; the
+        // persisted UID/unit intent already makes the engine visible here.
         if lstat(files.storePath + "/journal.json", &info) != 0 { return errno == ENOENT }
         guard let journal = try? readOwnedLaneJournal(files.path) else { return false }
         return journal.leases.compactMap(\.engine).allSatisfy {
@@ -123,7 +130,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         let reader = RootAgentRelay(descriptor: agentFD, driver: remote)
         relay = reader; reader.start()
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
-            arm64Hash: pins.codeDirectoryHashes[.arm64]!.hex, x86Hash: pins.codeDirectoryHashes[.x86_64]!.hex,
+            arm64Hash: arm64.hex, x86Hash: x86.hex,
             host: ready.host, port: ready.port, pin: ready.pin, identityFile: ready.identityFile)
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let upDeadline = ContinuousClock.now.advanced(by: .seconds(120))
@@ -140,9 +147,11 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try identity.verifyRunningProcess(value.p)
         try KernelInterfaceSnapshot.read(value.interface).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         let killedAt = ContinuousClock.now
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
         guard try helper.killForCrashCase() == LaneChildOutcome(forced: false, exitStatus: nil, signal: SIGKILL) else { throw HelperKillFailure.snapshot }
         let eofDeadline = killedAt.advanced(by: .seconds(15))
         while !(try orphanGone(value)) && ContinuousClock.now < eofDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
         guard try orphanGone(value) else {
             reportDepartureFailure(value)
             throw HelperKillFailure.survived
@@ -155,6 +164,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         var retained = stat()
         guard lstat(certificatePath, &retained) == 0, retained.st_mode & S_IFMT == S_IFREG,
               retained.st_mode & 0o7777 == 0o400, retained.st_uid == value.u, retained.st_gid == value.u else { throw HelperKillFailure.retainedFile }
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
         report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery")
         let runtime = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
         recoveryRuntime = runtime
@@ -177,6 +187,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         while try gateway.poll() == nil && ContinuousClock.now < endDeadline { Thread.sleep(forTimeInterval: 0.01) }
         guard try gateway.poll()?.exitStatus == 0 else { throw LaneChildError.waitFailed }
         try cleanup()
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
         report("helper-kill-and-restart", "pass", "kernel-eof-departure-and-production-startup-identity-journal-uid-recovery")
     } catch {
         let failure = error

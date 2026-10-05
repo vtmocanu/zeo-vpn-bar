@@ -1,0 +1,108 @@
+#if DEBUG
+import Darwin
+import Foundation
+import VPNCore
+
+enum LiveTerminalFailure: Error { case unavailable, cancelled, empty, oversized, io }
+
+/// Inputs never become Strings or enter argv/environment/config files.
+final class LiveTerminal {
+    private let descriptor: Int32
+    init() throws {
+        guard getuid() != 0, geteuid() != 0 else { throw GuardFailure.desktopRequired }
+        descriptor = Darwin.open("/dev/tty", O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0, isatty(descriptor) == 1 else {
+            if descriptor >= 0 { Darwin.close(descriptor) }
+            throw LiveTerminalFailure.unavailable
+        }
+    }
+    deinit { Darwin.close(descriptor) }
+    private static func hideInput(_ descriptor: Int32) throws -> termios {
+        var previous = termios()
+        guard tcgetattr(descriptor, &previous) == 0 else { throw LiveTerminalFailure.unavailable }
+        var hidden = previous
+        hidden.c_lflag &= ~tcflag_t(ECHO | ECHONL | ICANON)
+        withUnsafeMutableBytes(of: &hidden.c_cc) { bytes in
+            bytes[Int(VMIN)] = 0
+            bytes[Int(VTIME)] = 0
+        }
+        guard tcsetattr(descriptor, TCSAFLUSH, &hidden) == 0 else { throw LiveTerminalFailure.unavailable }
+        return previous
+    }
+    func secret(prompt: String, maximumBytes: Int, cancellation: LaneCancellation) throws -> SecretBytes {
+        let previous = try Self.hideInput(descriptor)
+        var restored = previous
+        defer { _ = tcsetattr(descriptor, TCSAFLUSH, &restored) }
+        guard writeLaneReport(Data(prompt.utf8), to: descriptor) == .written else { throw LiveTerminalFailure.io }
+        defer { _ = writeLaneReport(Data([10]), to: descriptor) }
+        return try Self.readSecret(descriptor: descriptor, maximumBytes: maximumBytes, cancellation: cancellation)
+    }
+    static func readSecret(descriptor: Int32, maximumBytes: Int, cancellation: LaneCancellation) throws -> SecretBytes {
+        var bytes: [UInt8] = []
+        defer { bytes.withUnsafeMutableBytes { if let base = $0.baseAddress { _ = memset_s(base, $0.count, 0, $0.count) } } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        while ContinuousClock.now < deadline {
+            if cancellation.isRequested { throw LiveTerminalFailure.cancelled }
+            var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            let code = poll(&ready, 1, 100)
+            if code < 0 && errno == EINTR { continue }
+            guard code >= 0 else { throw LiveTerminalFailure.io }
+            if code == 0 { continue }
+            var byte: UInt8 = 0
+            let count = Darwin.read(descriptor, &byte, 1)
+            if count < 0 && errno == EINTR { continue }
+            guard count == 1 else { throw LiveTerminalFailure.io }
+            if byte == 10 || byte == 13 {
+                guard !bytes.isEmpty else { throw LiveTerminalFailure.empty }
+                return SecretBytes(copying: bytes)
+            }
+            if byte == 127 || byte == 8 {
+                if !bytes.isEmpty { bytes[bytes.count - 1] = 0; bytes.removeLast() }
+                continue
+            }
+            guard bytes.count < maximumBytes, byte != 0 else { throw LiveTerminalFailure.oversized }
+            bytes.append(byte)
+        }
+        throw LiveTerminalFailure.cancelled
+    }
+
+    static func selfTest() throws {
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LiveTerminalFailure.io }
+        defer { Darwin.close(master); Darwin.close(slave) }
+        var previous = try hideInput(slave)
+        var hidden = termios()
+        guard previous.c_lflag & tcflag_t(ECHO) != 0, tcgetattr(slave, &hidden) == 0,
+              hidden.c_lflag & tcflag_t(ECHO | ECHONL | ICANON) == 0 else { throw LiveTerminalFailure.io }
+        let planted = Data("masked-control\n".utf8)
+        guard writeLaneReport(planted, to: master) == .written else { throw LiveTerminalFailure.io }
+        let masked = try readSecret(descriptor: slave, maximumBytes: 32, cancellation: LaneCancellation())
+        guard masked.withUnsafeBytes({ Data($0) == Data(planted.dropLast()) }) else { throw LiveTerminalFailure.io }
+        var echo = pollfd(fd: master, events: Int16(POLLIN), revents: 0)
+        guard poll(&echo, 1, 50) == 0, tcsetattr(slave, TCSAFLUSH, &previous) == 0 else { throw LiveTerminalFailure.io }
+        var restored = termios()
+        guard tcgetattr(slave, &restored) == 0, restored.c_lflag == previous.c_lflag else { throw LiveTerminalFailure.io }
+        // Positive control on the actual echo channel with masking removed.
+        guard writeLaneReport(planted, to: master) == .written, poll(&echo, 1, 1000) == 1 else { throw LiveTerminalFailure.io }
+        var echoed = [UInt8](repeating: 0, count: 64)
+        let count = Darwin.read(master, &echoed, echoed.count)
+        guard count > 0, Data(echoed.prefix(count)).range(of: Data("masked-control".utf8)) != nil else { throw LiveTerminalFailure.io }
+        func input(_ bytes: [UInt8], maximum: Int = 8, cancelled: Bool = false) throws -> SecretBytes {
+            var pair: [Int32] = [-1, -1]
+            guard pipe(&pair) == 0 else { throw LiveTerminalFailure.io }
+            defer { pair.forEach { Darwin.close($0) } }
+            guard writeLaneReport(Data(bytes), to: pair[1]) == .written else { throw LiveTerminalFailure.io }
+            let cancellation = LaneCancellation()
+            if cancelled { cancellation.request() }
+            return try readSecret(descriptor: pair[0], maximumBytes: maximum, cancellation: cancellation)
+        }
+        let secret = try input([97, 98, 127, 99, 10])
+        guard secret.withUnsafeBytes({ Array($0) == [97, 99] }) else { throw LiveTerminalFailure.io }
+        do { _ = try input([10]); throw LiveTerminalFailure.io } catch LiveTerminalFailure.empty {}
+        do { _ = try input([97, 98, 10], maximum: 1); throw LiveTerminalFailure.io } catch LiveTerminalFailure.oversized {}
+        do { _ = try input([0, 10]); throw LiveTerminalFailure.io } catch LiveTerminalFailure.oversized {}
+        do { _ = try input([97, 10], cancelled: true); throw LiveTerminalFailure.io } catch LiveTerminalFailure.cancelled {}
+    }
+}
+#endif

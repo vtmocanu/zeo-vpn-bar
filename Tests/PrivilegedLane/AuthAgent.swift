@@ -50,6 +50,10 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
         try write(LaneMessage(kind: .progress, body: LaneCertificateOutcome(reason: reason).body))
     }
 
+    func liveReport(_ report: LiveSlotReport) throws {
+        try write(LaneMessage(kind: .setup, body: JSONEncoder().encode(report)))
+    }
+
     private func write(_ message: LaneMessage) throws {
         try writer.withLock {
             guard !failed else { throw LaneMessageError.ioFailure }

@@ -1,0 +1,160 @@
+#if DEBUG
+import CredentialStore
+import CredentialStoreTestSupport
+import Darwin
+import Foundation
+import HelperClient
+import PrivilegedIPC
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
+import ProfileStore
+import RunnerTrust
+import VPNCore
+import VPNRuntime
+@testable import OpenConnectEngine
+
+struct LiveAgentSetup: Codable {
+    let directory: String
+    let config: String
+    let runner: String
+    let arm64: String
+    let x86: String
+    static func decode(_ body: Data) throws -> Self {
+        guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              Set(fields.keys) == ["directory", "config", "runner", "arm64", "x86"] else { throw LaneMessageError.malformedHeader }
+        let setup = try JSONDecoder().decode(Self.self, from: body)
+        var info = stat()
+        guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
+              lstat(setup.directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700,
+              setup.config.hasPrefix("/"), !setup.config.contains("\0"),
+              setup.runner.hasPrefix("/"), !setup.runner.contains("\0"),
+              RunnerCodeDirectoryHash(hex: setup.arm64) != nil, RunnerCodeDirectoryHash(hex: setup.x86) != nil else { throw LaneMessageError.malformedHeader }
+        return setup
+    }
+}
+
+func runLiveAgent() async throws {
+    guard getuid() != 0, geteuid() != 0 else { throw GuardFailure.desktopRequired }
+    let cancellation = LaneCancellation()
+    let handled = [SIGINT, SIGTERM, SIGHUP, SIGQUIT]
+    let previous = handled.map { signal($0, zeovpn_lane_signal_noop) }
+    let sources = handled.map { number in
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler { cancellation.request() }; return source
+    }
+    defer { sources.forEach { $0.cancel() }; for (number, handler) in zip(handled, previous) { signal(number, handler) } }
+    for source in sources {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            source.setRegistrationHandler { continuation.resume() }; source.resume()
+        }
+    }
+    try LaneMessage.configureSocket(3, timeoutSeconds: 30)
+    let transport = LaneAgentTransport(descriptor: 3)
+    try transport.progress(.ready)
+    let frame = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(30)))
+    guard frame.kind == .setup else { throw LaneMessageError.unknownKind }
+    let setup = try LiveAgentSetup.decode(frame.body)
+    let config = try LiveConfiguration.load(setup.config)
+    let terminal = try LiveTerminal()
+    guard let arm64 = RunnerCodeDirectoryHash(hex: setup.arm64), let x86 = RunnerCodeDirectoryHash(hex: setup.x86) else { throw LaneMessageError.malformedHeader }
+    RunnerIdentityRegistry.install(try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: [.arm64: arm64, .x86_64: x86]))
+    let runner = URL(fileURLWithPath: setup.runner)
+    let verifier = try RunnerVerifier.installed()
+    try verifier.verifyStagedExecutable(at: runner)
+    let measurements = LiveMeasurements()
+    let client = try PrivilegedHelperClient(transport: LiveMeasuredTransport(wrapped: transport, measurements: measurements))
+    try await client.negotiate()
+    let paths = ProfileStorePaths(baseDirectory: URL(fileURLWithPath: setup.directory).appendingPathComponent("app"))
+    let store = ProfileStore(paths: paths); try await store.load()
+    let credentials = CredentialStore(backend: InMemoryCredentialBackend())
+    let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: AuthRunnerLauncher(executable: runner, verifier: verifier))
+    var ids: [String: ProfileID] = [:]
+    for value in config.profiles.sorted(by: { $0.slot < $1.slot }) {
+        let id = ProfileID(rawValue: value.slot == "A" ? "00000000-0000-4000-8000-000000000011" : "00000000-0000-4000-8000-000000000012")!
+        ids[value.slot] = id
+        var identity: ClientIdentityID?
+        if let file = value.certificateFile {
+            try LiveConfiguration.requireOutsideRepository(file)
+            let passphrase = try terminal.secret(prompt: "Profile B certificate passphrase: ", maximumBytes: 1024, cancellation: cancellation)
+            var passphraseBytes = passphrase.withUnsafeBytes { Array($0) }
+            defer { passphraseBytes.withUnsafeMutableBytes { if let base = $0.baseAddress { _ = memset_s(base, $0.count, 0, $0.count) } } }
+            let copy = SecretBytes(copying: passphraseBytes)
+            identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file), passphrase: copy)
+            let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.certificatePassphrase, kind: .passphrase, persistencePolicy: .allowed, label: "Certificate passphrase")
+            try await credentials.save(profileID: id, descriptor: descriptor, secret: passphrase)
+        }
+        let settings = try OpenConnectSettings(engineProtocol: value.slot == "A" ? .globalProtect : .anyConnect,
+            gpEntry: value.slot == "A" ? .gateway : nil, authGroup: nil, username: VPNUsername(rawValue: value.username),
+            serverPins: value.pins.map { ServerPin(rawValue: $0)! }, clientIdentityID: identity)
+        let profile = try VPNProfile(id: id, displayName: "Profile " + value.slot, backend: .openConnect,
+            endpoints: value.endpoints.map { try VPNEndpoint(host: $0.host, port: $0.port) }, backendExtension: .openConnect(settings))
+        try await store.upsert(profile)
+        let login = try terminal.secret(prompt: "Profile \(value.slot) login password: ", maximumBytes: 4096, cancellation: cancellation)
+        let descriptor = try CredentialSlotDescriptor(id: OpenConnectAdapter.loginPassword, kind: .password, persistencePolicy: .allowed, label: "Login password")
+        try await credentials.save(profileID: id, descriptor: descriptor, secret: login)
+    }
+    let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
+        engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]))
+    var prompted: Set<String> = []
+    var connected: Set<String> = []
+    var failures: [String: String] = [:]
+    do {
+        for slot in ["A", "B"] { _ = try await runtime.connect(profileID: ids[slot]!) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(300))
+        while !cancellation.isRequested && ContinuousClock.now < deadline {
+            connected.removeAll()
+            for slot in ["A", "B"] {
+                let id = ids[slot]!
+                switch await runtime.state(of: id) {
+                case .connected, .connectedWithPersistenceWarning: connected.insert(slot)
+                case .waitingForAuthentication(let attempt, .engineChallenge(let form)):
+                    let key = slot + ":" + String(form.promptID.rawValue)
+                    if prompted.insert(key).inserted {
+                        measurements.observeForm(slot: slot, form: form)
+                        var response = ChallengeResponse(promptID: form.promptID)
+                        for (index, field) in form.fields.enumerated() {
+                            let secret = try terminal.secret(prompt: "Profile \(slot) \(form.isSecondFactor ? "second factor" : "gateway form") field \(index + 1): ", maximumBytes: 1024, cancellation: cancellation)
+                            switch field.kind {
+                            case .text, .password: try response.setText(secret, for: field.name)
+                            case .select(let options):
+                                let number = secret.withUnsafeBytes { bytes -> UInt8? in
+                                    guard (1...2).contains(bytes.count), bytes.allSatisfy({ (48...57).contains($0) }) else { return nil }
+                                    return bytes.reduce(UInt8(0)) { $0 * 10 + ($1 - 48) }
+                                }
+                                guard let number, options.contains(where: { $0.index == number }) else { throw LiveTerminalFailure.io }
+                                try response.setSelection(number, for: field.name)
+                            }
+                        }
+                        try await runtime.submitChallengeResponse(profileID: id, attemptID: attempt, promptID: form.promptID, response: response)
+                    }
+                case .failed: failures[slot] = "runtime-failed"
+                case .cleanupPending: failures[slot] = "cleanup-pending"
+                default: break
+                }
+            }
+            if !failures.isEmpty { break }
+            if connected.count == 2 { try transport.progress(.connected); break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        if connected.count != 2 && failures.isEmpty {
+            for slot in ["A", "B"] where !connected.contains(slot) { failures[slot] = "connect-timeout" }
+        }
+        if connected.count == 2 && failures.isEmpty {
+            let hold = ContinuousClock.now.advanced(by: .seconds(120))
+            while !cancellation.isRequested && ContinuousClock.now < hold { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        for slot in ["A", "B"] { await runtime.disconnect(profileID: ids[slot]!) }
+        for slot in ["A", "B"] {
+            let report = measurements.report(slot: slot, id: ids[slot]!, connected: connected.contains(slot), failure: failures[slot])
+            try transport.liveReport(report)
+        }
+        if connected.count == 2 && failures.isEmpty { try transport.progress(.disconnected) }
+        else { try transport.progress(.failed); throw LaneMessageError.ioFailure }
+    } catch {
+        for id in ids.values { await runtime.disconnect(profileID: id) }
+        try? transport.progress(.failed)
+        throw error
+    }
+}
+#endif
