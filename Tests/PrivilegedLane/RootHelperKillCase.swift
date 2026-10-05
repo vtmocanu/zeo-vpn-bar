@@ -115,7 +115,8 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     do {
         let (gateway, gatewayFD) = try spawn(0)
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject:
-            ["directory": files.desktopPath, "clientCertificate": true])).write(to: gatewayFD)
+            ["directory": files.desktopPath, "clientCertificate": true,
+             "certificateMode": SyntheticCertificateMode.helperCrash.rawValue])).write(to: gatewayFD)
         let readyFrame = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyFrame.kind == .setup else { throw LaneMessageError.unknownKind }
         let ready = try RootGatewayReady.decode(readyFrame.body, directory: files.desktopPath, certificate: true)
@@ -133,19 +134,40 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             arm64Hash: arm64.hex, x86Hash: x86.hex,
             host: ready.host, port: ready.port, pin: ready.pin, identityFile: ready.identityFile)
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
-        let upDeadline = ContinuousClock.now.advanced(by: .seconds(120))
-        while !reader.hasConnected && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < upDeadline {
+        let heldDeadline = ContinuousClock.now.advanced(by: .seconds(120))
+        var held = false
+        while ContinuousClock.now < heldDeadline {
             if cancellation.isRequested { throw RootRunFailure.interrupted }
-            guard try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
-            Thread.sleep(forTimeInterval: 0.025)
+            guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
+                  try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
+            var input = pollfd(fd: gatewayFD, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&input, 1, 100)
+            if ready < 0 && errno == EINTR { continue }
+            guard ready >= 0 else { throw LaneMessageError.ioFailure }
+            if ready > 0 {
+                try waitForFixedProgress(descriptor: gatewayFD, code: "cstp-connect-held", lifetime: .seconds(30))
+                held = true; break
+            }
         }
-        guard reader.hasConnected, !reader.hasFailed else { throw HelperKillFailure.snapshot }
-        try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-established", lifetime: .seconds(30))
+        guard held else { throw HelperKillFailure.snapshot }
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
+              try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
         let value = try remote.snapshot()
         try resources.adoptDriverEngine(helper, snapshot: value)
         snapshot = value
         try identity.verifyRunningProcess(value.p)
-        try KernelInterfaceSnapshot.read(value.interface).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+        guard if_nametoindex(value.interface) != 0 else { throw HelperKillFailure.snapshot }
+        let before = try readOwnedLaneJournal(files.path)
+        guard let lease = before.leases.first(where: { $0.leaseID.rawValue == value.l }),
+              lease.engine?.process == value.identity, lease.engine?.engineUID == value.u else { throw HelperKillFailure.retainedFile }
+        let certificatePath = files.storePath + "/leases/" + value.l + "/client.p12"
+        var retained = stat()
+        func requireRetainedFile() throws {
+            guard lstat(certificatePath, &retained) == 0, retained.st_mode & S_IFMT == S_IFREG,
+                  retained.st_mode & 0o7777 == 0o400, retained.st_uid == value.u, retained.st_gid == value.u else { throw HelperKillFailure.retainedFile }
+        }
+        try requireRetainedFile()
         let killedAt = ContinuousClock.now
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         guard try helper.killForCrashCase() == LaneChildOutcome(forced: false, exitStatus: nil, signal: SIGKILL) else { throw HelperKillFailure.snapshot }
@@ -157,13 +179,9 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             throw HelperKillFailure.survived
         }
         resources.engineReaped(pid: value.p)
-        let before = try readOwnedLaneJournal(files.path)
-        guard let lease = before.leases.first(where: { $0.leaseID.rawValue == value.l }),
-              lease.engine?.process == value.identity, lease.engine?.engineUID == value.u else { throw HelperKillFailure.retainedFile }
-        let certificatePath = files.storePath + "/leases/" + value.l + "/client.p12"
-        var retained = stat()
-        guard lstat(certificatePath, &retained) == 0, retained.st_mode & S_IFMT == S_IFREG,
-              retained.st_mode & 0o7777 == 0o400, retained.st_uid == value.u, retained.st_gid == value.u else { throw HelperKillFailure.retainedFile }
+        let crashed = try readOwnedLaneJournal(files.path)
+        guard crashed.leases.first(where: { $0.leaseID.rawValue == value.l })?.engine?.process == value.identity else { throw HelperKillFailure.retainedFile }
+        try requireRetainedFile()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery")
         let runtime = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
@@ -188,7 +206,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         guard try gateway.poll()?.exitStatus == 0 else { throw LaneChildError.waitFailed }
         try cleanup()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
-        report("helper-kill-and-restart", "pass", "kernel-eof-departure-and-production-startup-identity-journal-uid-recovery")
+        report("helper-kill-and-restart", "pass", "pre-up-cstp-eof-departure-and-production-startup-identity-journal-uid-recovery")
     } catch {
         let failure = error
         do { try cleanup() }

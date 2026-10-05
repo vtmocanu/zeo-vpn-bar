@@ -88,6 +88,13 @@ func serve(_ setup: GatewaySetup) throws {
     guard fake_gateway_read_request(gateway) == 0,
           fake_gateway_request_contains(gateway, "CONNECT /CSCOSSLC/tunnel") == 1,
           fake_gateway_request_contains(gateway, "fixture-cookie") == 1 else { throw FixtureFailure.gateway }
+    if setup.certificateMode == .helperCrash {
+        guard fake_gateway_client_authenticated(gateway) == 1 else { throw FixtureFailure.gateway }
+        try LaneMessage(kind: .progress, body: Data("cstp-connect-held".utf8)).write(to: 3)
+        // Do not return the CSTP response: tlsConnected and up must not occur.
+        try stop()
+        return
+    }
     let headers = """
     X-CSTP-Version: 1\r
     X-CSTP-Address: 192.0.2.10\r
@@ -124,7 +131,7 @@ func selfTest() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let base: [String: Any] = ["directory": directory.path, "clientCertificate": true]
     _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: base))
-    for mode in [SyntheticCertificateMode.reconnect, .wrongPassphrase] {
+    for mode in [SyntheticCertificateMode.reconnect, .wrongPassphrase, .helperCrash] {
         var configuration = base
         configuration["certificateMode"] = mode.rawValue
         _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))

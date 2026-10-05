@@ -28,7 +28,7 @@ struct OpenConnectEndToEndTests {
     func passwordJourney() async throws {
         let gateway = try EngineGateway()
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin()
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8)], name: "password app/helper logs")
         logs.writeAnchor()
         defer {
             world.processes.cleanUp()
@@ -70,8 +70,7 @@ struct OpenConnectEndToEndTests {
             #expect(world.sandbox.health.activeLeaseCount == 0)
             try gateway.finish()
             try SentinelScanner.check(try await logs.finish(), absent: [
-                Data(EngineGateway.password.utf8), Data(EngineGateway.passphrase.utf8),
-                Data(EngineGateway.cookie.utf8), Data(EngineGateway.answer.utf8),
+                Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8),
             ], name: "app/helper stdout and stderr")
         } catch {
             await world.coordinator.disconnect(profileID: world.profileID)
@@ -85,7 +84,7 @@ struct OpenConnectEndToEndTests {
     func globalProtectChallenge() async throws {
         let gateway = try EngineGateway()
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin()
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.answer.utf8), Data(EngineGateway.cookie.utf8)], name: "challenge app/helper logs")
         logs.writeAnchor()
         defer { world.processes.cleanUp() }
         try await world.addProfile(gateway: gateway, id: world.profileID, engineProtocol: .globalProtect)
@@ -119,7 +118,7 @@ struct OpenConnectEndToEndTests {
     func clientCertificate() async throws {
         let gateway = try EngineGateway(rsa: true)
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin()
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.passphrase.utf8), Data(EngineGateway.cookie.utf8)], name: "certificate app/helper logs")
         logs.writeAnchor()
         defer { world.processes.cleanUp() }
         let source = URL(fileURLWithPath: world.sandbox.base).appendingPathComponent("source.p12")
@@ -127,6 +126,7 @@ struct OpenConnectEndToEndTests {
         let identity = try await world.profileStore.importClientIdentity(from: source,
             passphrase: SecretBytes(copying: Array(EngineGateway.passphrase.utf8)))
         let encrypted = try Data(contentsOf: source)
+        logs.addMarker(encrypted)
         try await world.addProfile(gateway: gateway, id: world.profileID, identity: identity)
         gateway.start()
         _ = try await Self.connected(world)

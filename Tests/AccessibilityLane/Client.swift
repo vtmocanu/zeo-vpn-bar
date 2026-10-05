@@ -67,7 +67,7 @@ func requireFixtureProcess(_ pid: pid_t) throws {
 
 func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     guard AXIsProcessTrusted() else {
-        axReport("accessibility", "blocked", "grant-accessibility-to-the-lane-client-and-rerun")
+        axReport("accessibility", "blocked", "grant-accessibility-to-the-launching-terminal-and-rerun")
         throw AXObservationFailure.untrusted
     }
     try requireFixtureProcess(hostPID)
@@ -94,7 +94,9 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
             do {
                 let snapshot = try AXSnapshot.read(root)
                 if production { try AXTextPolicy.requireProduction(snapshot.strings) }
-                else if !snapshot.strings.contains(where: { $0.contains(AXFixtures.rawMessage) }) { throw AXObservationFailure.missingExpectedText }
+                else if !AXFixtures.rawValues.allSatisfy({ raw in snapshot.strings.contains(where: { $0.contains(raw) }) }) {
+                    throw AXObservationFailure.missingExpectedText
+                }
                 return snapshot
             } catch AXObservationFailure.missingExpectedText {}
             catch AXObservationFailure.unavailable {}

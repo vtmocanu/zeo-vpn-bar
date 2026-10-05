@@ -38,8 +38,10 @@ Login passwords and challenge answers go only to the unprivileged auth runner.
 The helper receives the tunnel cookie and, for a certificate profile, the
 encrypted PKCS#12 bytes and passphrase over the validated in-memory protocol.
 It supplies them to the verified tunnel runner through its socket and an
-inherited descriptor for the engine-owned 0400 identity file. Verified stop
-or startup recovery removes that encrypted file. Gateways may ask for further
+inherited descriptor for the engine-owned 0400 identity file. The helper unlinks
+it once the tunnel reports `tlsConnected`; the runner keeps the open descriptor
+for reconnects. Stop or startup recovery removes files left by failures before
+that event. Gateways may ask for further
 text, password or select fields; `_challenge` forms are always shown as a
 second factor and are never autofilled or remembered.
 

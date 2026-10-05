@@ -19,13 +19,22 @@ final class LiveTerminal {
     deinit { Darwin.close(descriptor) }
     static func displayLabel(_ value: String) -> String {
         var scalars = String.UnicodeScalarView()
-        for scalar in value.unicodeScalars {
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator: scalars.append("\u{FFFD}")
-            default: scalars.append(scalar)
+        var count = 0
+        clusters: for character in value {
+            var marks = 0
+            for scalar in character.unicodeScalars {
+                if count == 128 { break clusters }
+                switch scalar.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator: scalars.append("\u{FFFD}")
+                case .nonspacingMark, .enclosingMark:
+                    guard marks < 4 else { continue }
+                    marks += 1; scalars.append(scalar)
+                default: scalars.append(scalar)
+                }
+                count += 1
             }
         }
-        return String(String(scalars).prefix(128))
+        return String(scalars)
     }
     func options(_ values: [GatewayAuthForm.Option]) throws {
         for value in values {
@@ -85,7 +94,10 @@ final class LiveTerminal {
 
     static func selfTest() throws {
         guard displayLabel("option\u{001B}[31m\n\u{202E}tail") == "option\u{FFFD}[31m\u{FFFD}\u{FFFD}tail",
-              displayLabel(String(repeating: "a", count: 129)).count == 128 else { throw LiveTerminalFailure.io }
+              displayLabel(String(repeating: "a", count: 129)).count == 128,
+              displayLabel("A" + String(repeating: "\u{0301}", count: 64) + "B") == "A" + String(repeating: "\u{0301}", count: 4) + "B",
+              displayLabel("A" + String(repeating: "\u{20DD}", count: 64)).unicodeScalars.count == 5,
+              displayLabel(String(repeating: "a\u{0301}", count: 128)).unicodeScalars.count == 128 else { throw LiveTerminalFailure.io }
         var master: Int32 = -1
         var slave: Int32 = -1
         guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LiveTerminalFailure.io }

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Testing
 
 /// A bounded capture of the in-process app/helper's stdout and stderr. Runner
 /// children still get /dev/null through their production/test launch actions.
@@ -29,16 +30,19 @@ final class LaneConsoleCapture: @unchecked Sendable {
     private let savedError: Int32
     private var writeDescriptor: Int32
     private var finished = false
+    private var absent: [Data]
+    private let channel: String
     private var ownsGate = true
     private let finishLock = NSLock()
 
-    static func begin() async throws -> LaneConsoleCapture {
+    static func begin(absent: [Data], name: String) async throws -> LaneConsoleCapture {
         await gate.acquire()
-        do { return try LaneConsoleCapture() }
+        do { return try LaneConsoleCapture(absent: absent, name: name) }
         catch { await gate.release(); throw error }
     }
 
-    private init() throws {
+    private init(absent: [Data], name: String) throws {
+        self.absent = absent; channel = name
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { throw POSIXError(.EIO) }
         guard fcntl(pipeFDs[0], F_SETFD, FD_CLOEXEC) == 0,
@@ -82,13 +86,27 @@ final class LaneConsoleCapture: @unchecked Sendable {
     }
 
     deinit {
-        _ = try? finishSync()
+        do { _ = try finishSync() } catch { Issue.record(error) }
         if takeGate() { Task { await Self.gate.release() } }
     }
 
     func writeAnchor() {
         let anchor = Array("app-helper-log-capture-active\n".utf8)
         anchor.withUnsafeBytes { _ = Darwin.write(STDOUT_FILENO, $0.baseAddress, $0.count) }
+    }
+
+    func addMarker(_ marker: Data) { finishLock.withLock { absent.append(marker) } }
+
+    private static func replay(_ bytes: Data, to descriptor: Int32) {
+        bytes.withUnsafeBytes { buffer in
+            var offset = 0
+            while offset < buffer.count {
+                let count = Darwin.write(descriptor, buffer.baseAddress!.advanced(by: offset), buffer.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { return }
+                offset += count
+            }
+        }
     }
 
     func finish() async throws -> Data {
@@ -115,10 +133,20 @@ final class LaneConsoleCapture: @unchecked Sendable {
         if !finished {
             _ = dup2(savedOutput, STDOUT_FILENO)
             _ = dup2(savedError, STDERR_FILENO)
-            Darwin.close(savedOutput); Darwin.close(savedError)
             Darwin.close(writeDescriptor); writeDescriptor = -1
             finished = true
+            defer {
+                // The capture has always merged fd1/fd2. Replay that combined
+                // channel after scanning, including on failed journeys.
+                Self.replay(state.lock.withLock { state.bytes }, to: savedOutput)
+                Darwin.close(savedOutput); Darwin.close(savedError)
+            }
             guard done.wait(timeout: .now() + 5) == .success else { throw POSIXError(.ETIMEDOUT) }
+            let bytes = try state.lock.withLock {
+                guard !state.overflow else { throw POSIXError(.EOVERFLOW) }
+                return state.bytes
+            }
+            try SentinelScanner.check(bytes, absent: absent, name: channel)
         }
         return try state.lock.withLock {
             guard !state.overflow else { throw POSIXError(.EOVERFLOW) }

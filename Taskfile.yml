@@ -160,6 +160,7 @@ tasks:
   privileged:build:
     desc: Build the debug root and desktop accessibility lane executables as the desktop user
     cmds:
+      - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
   privileged:command:

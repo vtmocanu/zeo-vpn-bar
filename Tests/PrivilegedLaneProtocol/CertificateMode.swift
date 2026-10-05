@@ -1,8 +1,8 @@
 import Foundation
 import PrivilegedIPC
 
-package enum SyntheticCertificateMode: String, Codable, Sendable {
-    case reconnect, wrongPassphrase
+public enum SyntheticCertificateMode: String, Codable, Sendable {
+    case reconnect, wrongPassphrase, helperCrash
 }
 
 package struct LaneCertificateOutcome {

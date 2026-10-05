@@ -30,6 +30,7 @@ struct SanitizedLiveReport: Encodable {
     let macOS: String
     let profiles: [LiveSlotReport]
     let autofillEvidence = "behavioural-no-unfilled-login-form-not-field-hit-counts"
+    let cookieGrammarEvidence = "accepted-by-engine-start-request-decoder"
 }
 
 func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,

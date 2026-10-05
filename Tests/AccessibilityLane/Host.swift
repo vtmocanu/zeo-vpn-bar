@@ -54,8 +54,11 @@ final class AXHost: NSObject, NSApplicationDelegate {
             production.contentView = NSHostingView(rootView: view)
             production.center(); production.makeKeyAndOrderFront(nil)
             let control = window(AXFixtures.controlTitle, size: NSSize(width: 460, height: 180))
-            control.contentView = NSHostingView(rootView: Text(verbatim: AXFixtures.rawMessage)
-                .accessibilityLabel(Text(verbatim: AXFixtures.rawMessage)).padding(20))
+            control.contentView = NSHostingView(rootView: VStack(alignment: .leading) {
+                ForEach(Array(AXFixtures.rawValues.enumerated()), id: \.offset) { _, value in
+                    Text(verbatim: value).accessibilityLabel(Text(verbatim: value))
+                }
+            }.padding(20))
             control.setFrameOrigin(NSPoint(x: 30, y: 30)); control.orderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             axReport("fixture-host", "ready", "production-views-and-unfiltered-ax-control")

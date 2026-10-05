@@ -8,12 +8,14 @@ import VPNCore
 
 enum InterfaceCaseFailure: Error { case noUnit, busyAccepted, disappearedEarly, remained, routeDump, routeChanged, mask }
 
-/// Whole-table snapshots. Only narrowly identified, expiring neighbour-cache
-/// rows on other non-loopback interfaces are excluded; planted controls keep
-/// non-volatile changes on every interface observable.
+/// Whole-table snapshots preserve destination, gateway and interface changes.
+/// Only flags/expiry of other host-cache entries are normalized. Additions,
+/// removals and protected routes are never hidden.
 enum LaneRoutes {
     private static let fixtureDestinations: Set<String> = ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"]
-    private static let protectedDestinations = fixtureDestinations.union(["198.51.100.77", "198.51.100.77/32"])
+    private static let protectedDestinations = fixtureDestinations.union([
+        "198.51.100.77", "198.51.100.77/32", "default", "0.0.0.0", "0.0.0.0/0", "::", "::/0",
+    ])
 
     static func rows(_ dump: String, interface: String?) -> Set<String> {
         Set(dump.split(separator: "\n").compactMap { line in
@@ -21,17 +23,17 @@ enum LaneRoutes {
             guard fields.count >= 4, fields[0] != "Destination" else { return nil }
             let destination = String(fields[0])
             let flags = fields[2]
-            let parts = fields[1].split(separator: ":", omittingEmptySubsequences: false)
-            let mac = parts.count == 6 && parts.allSatisfy { part in
-                (1...2).contains(part.count) && part.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
-            }
             let expiringNeighbour = fields.count == 5 && UInt32(fields[4]) != nil,
                 otherInterface = fields[3] != "lo0" && String(fields[3]) != interface,
-                neighbourGateway = mac || fields[1] == "(incomplete)",
                 neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
                 literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
-            if expiringNeighbour && otherInterface && neighbourGateway && neighbourFlags && literal
-                && !protectedDestinations.contains(destination) { return nil }
+            let unscoped = destination.components(separatedBy: "%")[0]
+            let protected = protectedDestinations.contains(destination) || protectedDestinations.contains(unscoped)
+            if otherInterface && neighbourFlags && literal && !protected {
+                if fields.count == 4 || expiringNeighbour {
+                    return [destination, String(fields[1]), "HOST-CACHE", String(fields[3])].joined(separator: " ")
+                }
+            }
             return fields.joined(separator: " ")
         })
     }
@@ -97,7 +99,8 @@ enum LaneRoutes {
               !hostOnly(rows("192.0.2.10 link#9 U utun256", interface: name)),
               !hostOnly(rows(hosts + "\ndefault 192.0.2.1 UG en0", interface: name)),
               !hostOnly(rows(hosts + "\n198.51.100.7 link#1 UH lo0", interface: name)),
-              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWi en0", interface: name),
               !rows("198.51.100/24 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
               !rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
               !rows("198.51.100.77 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
@@ -106,6 +109,19 @@ enum LaneRoutes {
               && !validAddressDelta(before: baseline, after: parsed)
               && !validAddressDelta(before: baseline, after: parsed.union(rows("default 198.51.100.1 UG en0", interface: name)))
         else { throw InterfaceCaseFailure.routeDump }
+        for (before, after) in [
+            ("2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWI en0", "2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWIi en0"),
+            ("198.51.100.7 192.0.2.1 UHWI utun12", "198.51.100.7 192.0.2.1 UHWIi utun12 30"),
+        ] {
+            guard rows(before, interface: name) == rows(after, interface: name),
+                  rows(before, interface: name) != rows(after.replacingOccurrences(of: "198.51.100.7", with: "198.51.100.8").replacingOccurrences(of: "2001:db8::7", with: "2001:db8::8"), interface: name),
+                  !validAddressDelta(before: baseline, after: baseline.union(rows(after, interface: name))) else { throw InterfaceCaseFailure.routeDump }
+        }
+        for row in ["default 192.0.2.1 UHLWI en0", "192.0.2.10 192.0.2.1 UHLWI en0",
+                    "198.51.100.77 192.0.2.1 UHLWI en0", "198.51.100.7 192.0.2.1 UHLWI utun256"] {
+            guard rows(row, interface: name) != rows(row + "i", interface: name),
+                  rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHLWI", with: "UHLWIi"), interface: name) else { throw InterfaceCaseFailure.routeDump }
+        }
     }
 }
 

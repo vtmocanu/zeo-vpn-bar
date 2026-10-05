@@ -28,6 +28,12 @@ checks role, invoking-identity, and executable ownership rules. A symbol scan
 requires no OpenConnect or crypto-stack symbols in that executable, with the
 real runner as a positive control. Both Release entry points refuse lane
 execution. The accessibility executable is separate and refuses root.
+The crypto-bearing desktop gateway fixture has its own nested package under
+`Tests/PrivilegedGatewayFixtures`. `privileged:build` prepares the OpenConnect
+stack, builds that fixture in `.build/privileged-gateway-fixture`, and stages
+its executable beside the root lane for fixed-role controls and installation.
+Plain root `build` and `build:release` do not require the stack. The framing
+library is shared through a test-only root product, without source symlinks.
 
 ## Sentinel channels
 
@@ -41,13 +47,18 @@ The checks capture helper requests before handling and client wiping, helper
 responses and transport errors, forwarded tunnel commands, validated tunnel
 events, the kernel argv/environment of each auth and tunnel child, runtime
 events, app view-state mirrors, diagnostics, and files in the owned app/helper
-sandbox. Serialized stdout/stderr capture covers the password, challenge and
+sandbox. Serialized capture of the combined stdout/stderr stream covers the password, challenge and
 certificate journeys. A separate descriptor control proves both streams are
 observable; runner stdio remains `/dev/null`. The repository source ban is the
 separate unified-logging instrument.
 
-Every forbidden channel has a control planting each marker into a copy of the
-actual capture. Additional controls cover chunk boundaries under an unfamiliar
+Every forbidden channel has a control planting each relevant marker into a
+copy of the actual capture. Those planted controls prove the scanner, not
+capture of a secret that was never emitted there. Password-journey logs check
+only the login and cookie markers; certificate and challenge journeys check
+the additional secrets they actually use. Captured bytes are scanned and then
+replayed to saved stdout, including on failure, so parallel test output is
+preserved. Additional controls cover chunk boundaries under an unfamiliar
 JSON field name, byte-array view-state copies, and a borrowed wire buffer wiped
 after capture. Legitimate cookie/passphrase/identity travel must be observed,
 so a recorder retaining already-wiped bytes cannot produce a passing result.
@@ -138,7 +149,9 @@ role, with the same installed lane binary, empty environment, fd3-only channel
 and null stdio. The driver requires a root lane parent matching its socket peer
 PID and credentials. The parent keeps the desktop agent and fixture and relays
 helper envelopes without changing their bytes; snapshot requests share the
-serialized driver channel. It kills only its unreaped driver child, then gives
+serialized driver channel. The fixture holds the authenticated CSTP CONNECT
+response, before `tlsConnected` or `up`, and the parent requires the real 0400
+file and journal record before the kill. It kills only its unreaped driver child, then gives
 the orphaned runner 15 seconds from that kill to leave by EOF. Kernel start
 identity, UID inventory and interface departure are checked without claiming
 to reap the orphan. Survival fails before any owned-UID cleanup sweep.
@@ -187,8 +200,10 @@ reports `pins-from-root-staged-development-build`.
 Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
-Only expiring host neighbour-cache entries on other non-loopback interfaces
-are excluded, with controls showing unrelated stable route changes still fail.
+Only flags/expiry of host neighbour/cloned rows (L/W) on other non-loopback
+interfaces are normalized. Their destination, gateway and interface remain
+observable. Additions/removals and every change to the test interface,
+protected destinations or default routes still fail, with planted controls.
 The separate accessibility executable mounts the production views and provides
 fixture-policy controls; its external AX and visual results remain user-assisted.
 The desktop gateway fixture
@@ -246,13 +261,18 @@ a nonempty login-password slot even for the certificate profile, so both
 profiles prompt for it. Certificate passphrases and gateway answers also use
 masked terminal prompts. For a select field, sanitized, capped labels and
 their numeric indices appear only on the invoking terminal; enter the chosen
-index. Labels never enter the report. The two profiles must be connected
+index. Labels never enter the report. Terminal labels are bounded to 128
+Unicode scalars and four nonspacing/enclosing marks per grapheme cluster.
+The two profiles must be connected
 simultaneously before the parent verifies both real kernel runners, reserved
 UIDs, installed host addresses and MTU. It then requests cooperative shutdown
 and requires runner reaping, empty UIDs and interface departure.
 
 The report contains slots A/B, date, macOS version, cookie lengths and grammar,
-and form categories and field kinds. Autofill is behavioural evidence
+where grammar success means the production `EngineStartRequest` decoder
+accepted that cookie. This is validation by construction, not an independent
+second grammar check. It also records form categories and field kinds.
+Autofill is behavioural evidence
 (no unfilled login form presented), not per-field hit counts. Slot A is
 expected to expose only `_challenge` forms, and slot B none; other forms are
 reported as a finding. Real gateway and certificate results remain pending.
@@ -279,8 +299,10 @@ provenance or the signed path.
 ## Accessibility and visual preparation
 
 `task privileged:accessibility` prints the desktop commands after the lane
-and Development app have been built. Grant Accessibility to the separate
-`ZeoVPNAccessibilityLane` client, then run the commands as the desktop user.
+and Development app have been built. The AX trust check applies to the
+launching terminal app. If it already has Accessibility, no new grant is
+needed; otherwise grant the terminal in System Settings, then run the separate
+`ZeoVPNAccessibilityLane` client as the desktop user.
 Use one running Development app instance and open its main window. The client
 verifies its fixture host's executable path and user identity, waits up to
 30 seconds for the two fixture windows, and reads the production window's AX
@@ -293,14 +315,15 @@ diagnostics views. Text/password/select labels and the selected option use
 hostile synthetic text; details use validated documentation addresses and a
 domain, and diagnostics include literal Markdown characters. Required sanitized
 values must be present and original hostile values absent. An unfiltered
-control in a separate window must expose its planted raw text through AX and
+control in a separate window must expose every planted raw value through AX and
 fail the same safety policy. In-process self-tests check the fixture types,
 expected/absent values and rejection policy. The external AX result remains
 pending a user grant; compilation is not that result.
 
 The client separately reads the running Development app identified by its
-bundle and Development path. That reachability result does not establish a
-real gateway prompt in the app. The fixture model is never started and its
+bundle and Development path. This selects the reachability target, without
+proving its code identity or a real gateway prompt in the app. The fixture
+model is never started and its
 prompt controls are disabled, so the fixture reads no real profiles or
 credentials and opens no helper connection.
 
@@ -338,7 +361,8 @@ they do not require the user to supply root or private credentials.
    sanitized JSON and exit status. Actual endpoints, usernames and pins stay
    in the private config. The opt-in public-pin case is already measured and
    can be repeated without private credentials if desired.
-4. **AX and overdraw:** grant the separate desktop client Accessibility;
+4. **AX and overdraw:** use the launching terminal's Accessibility grant,
+   adding one only if needed;
    `task privileged:accessibility` prints the fixture and Development-app
    commands. Open the Development main window, run the commands and record
    hosted-AX and app-reachability results separately. Visually assess the
@@ -349,7 +373,9 @@ they do not require the user to supply root or private credentials.
    below, restore the terminal if needed and remove the intentional lock and
    empty lane parent after verification is complete. Keep or securely remove
    the private config and encrypted exports according to your own retention
-   policy; none belong in Git. The lead records sanitized evidence and runs
+   policy; none belong in Git. If you added the terminal Accessibility grant
+   for this session, remove it afterwards in System Settings > Privacy &
+   Security > Accessibility. The lead records sanitized evidence and runs
    the final reviews, scans and `gate` before asking to merge or push.
 
 | Carry-in | Current disposition |

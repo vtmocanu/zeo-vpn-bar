@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import PrivilegedIPC
 
-package enum LaneMessageKind: UInt8, Sendable {
+public enum LaneMessageKind: UInt8, Sendable {
     case setup = 1
     case helperRequest = 2
     case helperReply = 3
@@ -27,12 +27,12 @@ package enum LaneMessageError: Error, Equatable {
 /// not decode or rewrite helper request/reply bodies. Each body is allocated
 /// only after its type-specific cap is checked. A refused frame ends the caller's
 /// session; there is no search for another header or resynchronization.
-package struct LaneMessage: Sendable {
-    package let kind: LaneMessageKind
-    package let body: Data
+public struct LaneMessage: Sendable {
+    public let kind: LaneMessageKind
+    public let body: Data
     package static let headerBytes = 6
 
-    package init(kind: LaneMessageKind, body: Data = Data()) throws {
+    public init(kind: LaneMessageKind, body: Data = Data()) throws {
         guard body.count <= kind.maximumBytes else { throw LaneMessageError.oversized }
         self.kind = kind
         self.body = body
@@ -65,13 +65,13 @@ package struct LaneMessage: Sendable {
     /// deadlines bound short reads/writes; the framing never consumes bytes
     /// beyond the single declared body. Extra stream bytes form the next header
     /// and must validate independently, rather than being silently discarded.
-    package static func read(from descriptor: Int32, deadline: ContinuousClock.Instant? = nil) throws -> LaneMessage {
+    public static func read(from descriptor: Int32, deadline: ContinuousClock.Instant? = nil) throws -> LaneMessage {
         let prefix = try readExactly(headerBytes, from: descriptor, deadline: deadline)
         let (kind, count) = try header(prefix)
         return try LaneMessage(kind: kind, body: readExactly(count, from: descriptor, deadline: deadline))
     }
 
-    package func write(to descriptor: Int32) throws {
+    public func write(to descriptor: Int32) throws {
         let bytes = encoded()
         try bytes.withUnsafeBytes { buffer in
             var offset = 0
@@ -87,7 +87,7 @@ package struct LaneMessage: Sendable {
     /// The sender half-closes after its terminal stop. Require EOF rather than
     /// accepting a stop followed by ignored bytes; a silent peer is bounded by
     /// the configured socket receive deadline.
-    package static func requireEnd(from descriptor: Int32) throws {
+    public static func requireEnd(from descriptor: Int32) throws {
         var byte: UInt8 = 0
         var received: Int
         repeat { received = Darwin.read(descriptor, &byte, 1) } while received < 0 && errno == EINTR
@@ -123,7 +123,7 @@ package struct LaneMessage: Sendable {
         return bytes
     }
 
-    package static func configureSocket(_ descriptor: Int32, timeoutSeconds: Int = 15) throws {
+    public static func configureSocket(_ descriptor: Int32, timeoutSeconds: Int = 15) throws {
         var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
         var on: Int32 = 1
         guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0,
@@ -133,7 +133,7 @@ package struct LaneMessage: Sendable {
         else { throw LaneMessageError.ioFailure }
     }
 
-    package static func selfTest() throws {
+    public static func selfTest() throws {
         let valid = try LaneMessage(kind: .setup, body: Data("fixture".utf8))
         let decoded = try decode(valid.encoded())
         guard decoded.kind == valid.kind, decoded.body == valid.body else { throw LaneMessageError.ioFailure }

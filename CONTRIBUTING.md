@@ -82,7 +82,10 @@ runtime, client, codec and helper while injecting only privileged kernel and
 identity seams. `task test` includes those journeys and their sentinel
 controls. They do not replace a root run or the live daemon lane.
 
-The separate debug lanes are prepared and checked as the desktop user:
+The separate debug lanes are prepared and checked as the desktop user.
+`privileged:build` prepares the stack and builds the crypto-bearing desktop
+fixture from its nested package, then stages it beside the root lane.
+Plain `build` and `build:release` remain stack-free:
 
 ```sh
 PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:build

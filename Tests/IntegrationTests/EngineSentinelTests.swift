@@ -49,7 +49,7 @@ struct EngineSentinelTests {
     }
     @Test("the log instrument sees planted stdout and stderr bytes on their real descriptors")
     func logDescriptorControls() async throws {
-        let capture = try await LaneConsoleCapture.begin()
+        let capture = try await LaneConsoleCapture.begin(absent: [], name: "descriptor positive controls")
         let stdout = Data("sentinel-stdout-control".utf8)
         let stderr = Data("sentinel-stderr-control".utf8)
         stdout.withUnsafeBytes { #expect(Darwin.write(STDOUT_FILENO, $0.baseAddress, $0.count) == $0.count) }
