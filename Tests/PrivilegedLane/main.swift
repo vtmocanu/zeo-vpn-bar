@@ -90,7 +90,7 @@ struct LaneRecord: Encodable {
 func report(_ caseID: String, _ status: String, _ reason: String) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    // Only fixed strings from this executable are passed into the report.
+    // Only fixed identifiers or closed enum values are passed into the report.
     if let bytes = try? encoder.encode(LaneRecord(caseID: caseID, status: status, reason: reason)) {
         FileHandle.standardOutput.write(bytes)
         FileHandle.standardOutput.write(Data([10]))
@@ -116,6 +116,9 @@ func selfTest() async throws {
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("gateway-setup-controls") { try RootGatewayReady.selfTest() }
     try await control("kernel-interface-controls") { try KernelInterfaceSnapshot.selfTest() }
+    try await control("desktop-route-probe-controls") { try desktopRouteProbeControls() }
+    try await control("scoped-route-controls") { try RootScopedRoute.selfTest() }
+    try await control("certificate-relay-controls") { try certificateRelayControls() }
     try await control("file-controls") { try fileControls() }
     try await control("survivor-controls") { try survivorControls() }
     var isolation = zeovpn_lane_isolation_report()
@@ -135,6 +138,10 @@ func selfTest() async throws {
     try refuses(.rootRequired) { _ = try RootResources() }
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
+    do {
+        try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"))
+        throw GuardFailure.buildProductMissing
+    } catch GuardFailure.rootRequired {}
     for role in [LaneRole.rootCases, .live] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
@@ -271,10 +278,17 @@ do {
         guard app.pathExtension == "app", FileManager.default.isExecutableFile(atPath: runner.path) else {
             throw GuardFailure.buildProductMissing
         }
+        if role == .rootCases {
+            try await runRootCases(invoking: identity, runner: runner)
+            report("macos-14", "blocked", "no-host")
+            exit(0)
+        }
     }
     report("entry", "blocked", "case-implementation-pending")
     report("macos-14", "blocked", "no-host")
     exit(69)
+} catch RootRunFailure.interrupted {
+    report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); exit(130)
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); exit(77)
 } catch {

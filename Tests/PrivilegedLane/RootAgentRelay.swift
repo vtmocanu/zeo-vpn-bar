@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import PrivilegedLaneProtocol
+import PrivilegedIPC
 @testable import ZeoVPNHelperCore
 
 /// Root reads only lane framing and production helper envelopes; gateway
@@ -14,12 +15,19 @@ final class RootAgentRelay: @unchecked Sendable {
     private var connected = false
     private var terminal: AgentProgress?
     private var failed = false
+    private var protocolFailed = false
     private var ended = false
+    private var reconnecting = false
+    private var reconnected = false
+    private var certificateReason: EngineExitReason?
     init(descriptor: Int32, router: HelperRequestRouter) { self.descriptor = descriptor; self.router = router }
     var hasConnected: Bool { lock.withLock { connected } }
     var terminalProgress: AgentProgress? { lock.withLock { terminal } }
     var hasFailed: Bool { lock.withLock { failed } }
     var hasEnded: Bool { lock.withLock { ended } }
+    var isReconnecting: Bool { lock.withLock { reconnecting } }
+    var hasReconnected: Bool { lock.withLock { reconnected } }
+    var certificateExitReason: EngineExitReason? { lock.withLock { certificateReason } }
 
     func start(lifetime: Duration = .seconds(180)) {
         let deadline = ContinuousClock.now.advanced(by: lifetime)
@@ -38,6 +46,14 @@ final class RootAgentRelay: @unchecked Sendable {
                         guard error == nil, let reply else { throw LaneMessageError.ioFailure }
                         try LaneMessage(kind: .helperReply, body: reply).write(to: descriptor)
                     case .progress:
+                        if message.body.starts(with: Data("certificate-outcome:".utf8)) {
+                            let outcome = try LaneCertificateOutcome.decode(message.body)
+                            try lock.withLock {
+                                guard !connected, terminal == nil, certificateReason == nil else { throw LaneMessageError.unknownKind }
+                                certificateReason = outcome.reason
+                            }
+                            continue
+                        }
                         guard let progress = AgentProgress(rawValue: String(decoding: message.body, as: UTF8.self)), progress != .ready else {
                             throw LaneMessageError.unknownKind
                         }
@@ -52,6 +68,16 @@ final class RootAgentRelay: @unchecked Sendable {
                                 terminal = progress
                             case .cancelled: terminal = progress
                             case .failed: terminal = progress; failed = true
+                            case .reconnecting:
+                                guard connected, !reconnecting, !reconnected else { throw LaneMessageError.unknownKind }
+                                reconnecting = true
+                            case .reconnected:
+                                guard connected, reconnecting, !reconnected else { throw LaneMessageError.unknownKind }
+                                reconnecting = false
+                                reconnected = true
+                            case .certificateRejected:
+                                guard !connected, certificateReason != nil else { throw LaneMessageError.unknownKind }
+                                terminal = progress
                             case .ready: throw LaneMessageError.unknownKind
                             }
                         }
@@ -64,15 +90,18 @@ final class RootAgentRelay: @unchecked Sendable {
                     }
                 }
             } catch {
-                lock.withLock { failed = true }
+                lock.withLock { failed = true; protocolFailed = true }
                 router.connectionInvalidated()
                 _ = shutdown(descriptor, SHUT_RDWR)
             }
         }.start()
     }
 
-    func finish() throws {
-        guard end.wait(timeout: .now() + 5) == .success, !hasFailed else { throw LaneMessageError.ioFailure }
+    func finish(expectedAgentFailure: Bool = false) throws {
+        guard end.wait(timeout: .now() + 5) == .success,
+              lock.withLock({ !protocolFailed && (!failed || expectedAgentFailure && terminal == .failed) }) else {
+            throw LaneMessageError.ioFailure
+        }
     }
 
     func invalidate() {

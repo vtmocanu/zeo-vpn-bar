@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
+import PrivilegedIPC
 import RunnerTrust
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -73,8 +74,11 @@ struct RootGatewayReady: Decodable {
 /// and ownership ledger, so cleanup cannot reach another journey's resources.
 func rootSyntheticJourney(
     certificate: Bool, invoking: InvokingIdentity, source: String,
-    fixture: String, runner: URL, identity: RunnerCodeIdentity
+    fixture: String, runner: URL, identity: RunnerCodeIdentity, killTunnel: Bool = false,
+    certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil
 ) throws {
+    guard certificateMode == nil || certificate,
+          !killTunnel || certificateMode != .wrongPassphrase else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let files = try RootLaneFiles(identity: invoking)
@@ -142,8 +146,9 @@ func rootSyntheticJourney(
         let (gateway, gatewayFD) = try spawn(agent: false)
         fixtureChild = gateway
         fixtureChannel = gatewayFD
-        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject:
-            ["directory": files.desktopPath, "clientCertificate": certificate])).write(to: gatewayFD)
+        var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": certificate]
+        if let certificateMode { gatewaySetup["certificateMode"] = certificateMode.rawValue }
+        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
@@ -161,13 +166,46 @@ func rootSyntheticJourney(
         }
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
-            pin: ready.pin, identityFile: ready.identityFile)
+            pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode)
         let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper))
         relay = reader
         reader.start()
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+        if certificateMode == .wrongPassphrase {
+            while reader.terminalProgress == nil && !reader.hasFailed && ContinuousClock.now < deadline {
+                guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
+                if let exit = try agent.poll(), exit.exitStatus != 0 { throw RootJourneyFailure.childExit }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            guard reader.terminalProgress == .certificateRejected, let reason = reader.certificateExitReason else {
+                throw RootJourneyFailure.connection
+            }
+            try reader.finish()
+            let exitDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
+            guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil),
+                  environment.processes.launched.count == 1, let launch = environment.processes.launched.first,
+                  let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid, file.mode == 0o400,
+                  (1...30_720).contains(file.size), environment.channels.startCount == 1,
+                  let process = environment.processes.kernelObservation(launch.pid),
+                  process.realUID == launch.uid, process.effectiveUID == launch.uid, process.executablePath == launch.path,
+                  !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
+                  try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
+                  resources.interfaceNames.count == 1, resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }),
+                  helper.currentHealth().activeLeaseCount == 0 else { throw RootJourneyFailure.engineTeardown }
+            try waitForFixedProgress(descriptor: gatewayFD, code: "certificate-rejected-at-fixture", lifetime: .seconds(30))
+            try stopFixture()
+            try cleanup()
+            reader.invalidate()
+            // Closed enum only, never framework or gateway text.
+            report("certificate-exit-reason", "measured", reason.rawValue)
+            if reason == .engineExited { report("certificate-diagnostic", "explained", "generic-engine-exited-for-wrong-passphrase") }
+            report("engine-certificate-wrong-passphrase", "pass", "targeted-auth-bypass-fd5-owned-0400-no-certificate-cookie-cleanup")
+            return
+        }
         while !reader.hasConnected && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < deadline {
+            guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
             guard try agent.poll() == nil, try gateway.poll() == nil else { throw RootJourneyFailure.childExit }
             Thread.sleep(forTimeInterval: 0.025)
         }
@@ -179,16 +217,58 @@ func rootSyntheticJourney(
               process.realUID == launch.uid, process.effectiveUID == launch.uid,
               process.executablePath == launch.path else { throw RootJourneyFailure.runnerIdentity }
         try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
+        try verifyRootStagedGeneration(launch.path, root: files.path)
         let interfaceNames = resources.interfaceNames
         guard interfaceNames.count == 1, interfaceNames.allSatisfy({ if_nametoindex($0) != 0 }) else {
             throw RootJourneyFailure.connection
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
             [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
-        let outcome = try agent.stop()
-        guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
-        try reader.finish()
-        guard reader.terminalProgress == .disconnected else { throw RootJourneyFailure.engineTeardown }
+        if certificate {
+            guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,
+                  file.mode == 0o400, (1...30_720).contains(file.size), environment.channels.startCount == 1 else {
+                throw RootJourneyFailure.runnerIdentity
+            }
+        }
+        if certificateMode == .reconnect {
+            try LaneMessage(kind: .progress, body: Data("reconnect".utf8)).write(to: gatewayFD)
+            try waitForFixedProgress(descriptor: gatewayFD, code: "reconnect-authenticated", lifetime: .seconds(30))
+            let reconnectDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while !reader.isReconnecting && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < reconnectDeadline {
+                guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            guard reader.isReconnecting, !reader.hasFailed, reader.terminalProgress == nil else { throw RootJourneyFailure.connection }
+            try LaneMessage(kind: .progress, body: Data("finish-reconnect".utf8)).write(to: gatewayFD)
+            try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-reconnected", lifetime: .seconds(30))
+            let metadataDeadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while !reader.hasReconnected && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < metadataDeadline {
+                guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            guard reader.hasReconnected, !reader.hasFailed, reader.terminalProgress == nil,
+                  environment.processes.launched.count == 1,
+                  let reconnected = environment.processes.inspect(launch.pid),
+                  reconnected.identity == process.identity, reconnected.realUID == launch.uid,
+                  reconnected.effectiveUID == launch.uid, reconnected.executablePath == launch.path else {
+                throw RootJourneyFailure.runnerIdentity
+            }
+            try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
+            try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+        }
+        if killTunnel {
+            environment.processes.killChild(launch.pid)
+            let exitDeadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
+            guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw RootJourneyFailure.childExit }
+            try reader.finish(expectedAgentFailure: true)
+            guard reader.terminalProgress == .failed else { throw RootJourneyFailure.engineTeardown }
+        } else {
+            let outcome = try agent.stop()
+            guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
+            try reader.finish()
+            guard reader.terminalProgress == .disconnected else { throw RootJourneyFailure.engineTeardown }
+        }
         let teardownDeadline = ContinuousClock.now.advanced(by: .seconds(15))
         while (helper.engineSupervisor.hasActiveEngines || !environment.processes.isClean) && ContinuousClock.now < teardownDeadline {
             Thread.sleep(forTimeInterval: 0.01)
@@ -196,10 +276,15 @@ func rootSyntheticJourney(
         guard !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
               try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
               interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw RootJourneyFailure.engineTeardown }
+        if killTunnel {
+            guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
+        }
         try stopFixture()
         try cleanup()
         reader.invalidate()
-        report(certificate ? "synthetic-certificate" : "synthetic-password", "pass", "real-auth-drop-tunnel-kernel-identity-clean-disconnect")
+        if killTunnel { report("runner-sigkill-detach", "pass", "supervisor-reaped-sigkill-interface-disappeared-before-cleanup") }
+        else if certificateMode == .reconnect { report("engine-certificate-reconnect", "pass", "fd5-owned-0400-second-tls-runtime-metadata-same-runner-kernel-host-mtu-cleanup") }
+        else { report(certificate ? "synthetic-certificate" : "synthetic-password", "pass", "real-auth-drop-tunnel-kernel-identity-clean-disconnect") }
     } catch {
         let failure = error
         do { try cleanup() }

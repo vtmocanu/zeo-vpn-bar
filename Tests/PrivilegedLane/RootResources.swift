@@ -16,6 +16,7 @@ final class RootResources: @unchecked Sendable {
     private var children: [pid_t: LaneChild] = [:]
     private var enginePIDs: Set<pid_t> = []
     private var interfaces: [any TunnelInterface] = []
+    private var routes: [RootScopedRoute] = []
     private var descriptors: Set<Int32> = []
     private var cleaned = false
     private var cleaning = false
@@ -63,6 +64,10 @@ final class RootResources: @unchecked Sendable {
         lock.withLock { precondition(!cleaned); interfaces.append(interface) }
     }
 
+    func record(_ route: RootScopedRoute) {
+        lock.withLock { precondition(!cleaned); routes.append(route) }
+    }
+
     func record(descriptor: Int32) {
         lock.withLock { precondition(!cleaned && descriptor >= 0); descriptors.insert(descriptor) }
     }
@@ -106,15 +111,24 @@ final class RootResources: @unchecked Sendable {
         guard enginesGone() else { throw RootResourceFailure.engineRemains }
         let ownedIdentities = lock.withLock { identities.sorted() }
         for uid in ownedIdentities {
+            let recorded = lock.withLock { (Array(children.values), enginePIDs) }
+            var owned = recorded.1
+            for child in recorded.0 where try child.poll() == nil { owned.insert(child.pid) }
+            guard try POSIXEngineProcesses().processes(ownedBy: uid).allSatisfy({ owned.contains($0) }) else {
+                throw RootResourceFailure.foreignReservedProcess
+            }
             guard sweep(uid), try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty else { throw RootResourceFailure.sweepFailed }
         }
         let opened = lock.withLock { interfaces }
+        let ownedRoutes = lock.withLock { routes }
+        for route in ownedRoutes { try route.remove() }
         for interface in opened { interface.removeHostAddresses(); interface.close() }
         let interfaceDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while opened.contains(where: { if_nametoindex($0.name.rawValue) != 0 }) && ContinuousClock.now < interfaceDeadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
         guard opened.allSatisfy({ if_nametoindex($0.name.rawValue) == 0 }) else { throw RootResourceFailure.interfaceRemains }
+        for route in ownedRoutes { try route.verifyRestored() }
         lock.withLock {
             descriptors.forEach { Darwin.close($0) }
             descriptors.removeAll()

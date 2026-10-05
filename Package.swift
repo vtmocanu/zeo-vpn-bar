@@ -45,6 +45,7 @@ let package = Package(
         .executableTarget(
             name: "ZeoVPNPrivilegedGatewayFixture",
             dependencies: [
+                "OpenConnectRunnerCore",
                 "COpenConnect", "VPNCore", "EngineRunnerProtocol", "RunnerTrust", "OpenConnectEngine",
                 "VPNRuntime", "HelperClient", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport",
                 "PrivilegedLaneSupport", "PrivilegedLaneProtocol",

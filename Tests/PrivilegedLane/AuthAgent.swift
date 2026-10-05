@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import HelperClient
 import PrivilegedLaneProtocol
+import PrivilegedIPC
 import ProfileStore
 import RunnerTrust
 import VPNCore
@@ -45,6 +46,10 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
         try write(LaneMessage(kind: .progress, body: Data(progress.rawValue.utf8)))
     }
 
+    func certificateOutcome(_ reason: EngineExitReason) throws {
+        try write(LaneMessage(kind: .progress, body: LaneCertificateOutcome(reason: reason).body))
+    }
+
     private func write(_ message: LaneMessage) throws {
         try writer.withLock {
             guard !failed else { throw LaneMessageError.ioFailure }
@@ -58,7 +63,9 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
     }
 }
 
-enum AgentProgress: String { case ready, connected, disconnected, cancelled, failed }
+enum AgentProgress: String {
+    case ready, connected, disconnected, cancelled, failed, reconnecting, reconnected, certificateRejected
+}
 
 /// Synthetic setup only. Live credentials will use a separate interactive
 /// desktop path; no real password is accepted in this configuration.
@@ -71,10 +78,11 @@ struct AuthAgentSetup: Codable {
     let port: UInt16
     let pin: String
     let identityFile: String?
+    var certificateMode: SyntheticCertificateMode? = nil
 
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile"])
+              Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile", "certificateMode"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -86,7 +94,8 @@ struct AuthAgentSetup: Codable {
               RunnerCodeDirectoryHash(hex: setup.arm64Hash) != nil,
               RunnerCodeDirectoryHash(hex: setup.x86Hash) != nil,
               ServerPin(rawValue: setup.pin) != nil,
-              setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12"
+              setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12",
+              setup.certificateMode == nil || setup.identityFile != nil
         else { throw LaneMessageError.malformedHeader }
         return setup
     }
@@ -114,6 +123,15 @@ struct AuthAgentSetup: Codable {
         let bytes = try JSONEncoder().encode(valid)
         _ = try decode(bytes)
         let fields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        for mode in [SyntheticCertificateMode.reconnect, .wrongPassphrase] {
+            var certificate = fields
+            certificate["identityFile"] = directory.path + "/fixture.p12"
+            certificate["certificateMode"] = mode.rawValue
+            _ = try decode(JSONSerialization.data(withJSONObject: certificate))
+            certificate.removeValue(forKey: "identityFile")
+            do { _ = try decode(JSONSerialization.data(withJSONObject: certificate)); throw LaneMessageError.ioFailure }
+            catch LaneMessageError.malformedHeader {}
+        }
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
                              ("host", valid.host + "\0vpn.example.com"),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
@@ -125,6 +143,10 @@ struct AuthAgentSetup: Codable {
                 throw LaneMessageError.ioFailure
             } catch LaneMessageError.malformedHeader {}
         }
+        var unknown = fields
+        unknown["certificateMode"] = "unknown"
+        do { _ = try decode(JSONSerialization.data(withJSONObject: unknown)); throw LaneMessageError.ioFailure }
+        catch is DecodingError {}
         guard chmod(directory.path, 0o755) == 0 else { throw LaneMessageError.ioFailure }
         do { _ = try decode(bytes); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}
@@ -167,6 +189,10 @@ func runAuthAgent() async throws {
     try verifier.verifyStagedExecutable(at: runner)
     let client = try PrivilegedHelperClient(transport: transport)
     try await client.negotiate()
+    if setup.certificateMode == .wrongPassphrase {
+        try await runWrongCertificateAgent(setup: setup, client: client, transport: transport, cancellation: cancellation)
+        return
+    }
     let paths = ProfileStorePaths(baseDirectory: URL(fileURLWithPath: setup.directory).appendingPathComponent("app"))
     let store = ProfileStore(paths: paths)
     try await store.load()
@@ -190,8 +216,11 @@ func runAuthAgent() async throws {
         let value = slot.id == OpenConnectAdapter.certificatePassphrase ? "fixture-passphrase" : "fixture-password"
         try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(value.utf8)))
     }
+    let reconnect = AgentReconnectObservation(transport: transport)
     let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
-        engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]))
+        engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]), detailsObserver: { _, details in
+            if setup.certificateMode == .reconnect { reconnect.observe(details) }
+        })
     do {
         if cancellation.isRequested { try transport.progress(.cancelled); return }
         _ = try await runtime.connect(profileID: id)
@@ -199,6 +228,7 @@ func runAuthAgent() async throws {
         var connected = false
         while !cancellation.isRequested && ContinuousClock.now < deadline {
             let state = await runtime.state(of: id)
+            guard !reconnect.hasFailed else { throw LaneMessageError.ioFailure }
             if case .connected = state, !connected {
                 connected = true
                 try transport.progress(.connected)

@@ -12,6 +12,7 @@ enum InterfaceCaseFailure: Error { case noUnit, busyAccepted, disappearedEarly, 
 /// non-volatile changes on every interface observable.
 enum LaneRoutes {
     private static let fixtureDestinations: Set<String> = ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"]
+    private static let protectedDestinations = fixtureDestinations.union(["198.51.100.77", "198.51.100.77/32"])
 
     static func rows(_ dump: String, interface: String?) -> Set<String> {
         Set(dump.split(separator: "\n").compactMap { line in
@@ -29,7 +30,7 @@ enum LaneRoutes {
                 neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
                 literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
             if expiringNeighbour && otherInterface && neighbourGateway && neighbourFlags && literal
-                && !fixtureDestinations.contains(destination) { return nil }
+                && !protectedDestinations.contains(destination) { return nil }
             return fields.joined(separator: " ")
         })
     }
@@ -98,6 +99,7 @@ enum LaneRoutes {
               rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
               !rows("198.51.100/24 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
               !rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("198.51.100.77 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
               !rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW utun256 20", interface: name).isEmpty
               && validAddressDelta(before: baseline, after: baseline.union(parsed))
               && !validAddressDelta(before: baseline, after: parsed)

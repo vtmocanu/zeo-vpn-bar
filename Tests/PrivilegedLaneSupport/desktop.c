@@ -75,3 +75,7 @@ pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, 
 pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel) {
     return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--auth-agent");
 }
+
+pid_t zeovpn_lane_spawn_desktop_route_probe(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--route-probe");
+}

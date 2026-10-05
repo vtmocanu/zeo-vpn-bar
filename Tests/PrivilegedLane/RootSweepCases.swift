@@ -13,17 +13,45 @@ final class RootSweepProcesses: EngineProcessControl, @unchecked Sendable {
     private let system = POSIXEngineProcesses()
     private let lock = NSLock()
     private var swept: Set<UInt32> = []
+    private var signalled: [Int32] = []
+    private let refuseSweeper: Bool
+    init(refuseSweeper: Bool = false) { self.refuseSweeper = refuseSweeper }
     var sweptIdentities: Set<UInt32> { lock.withLock { swept } }
+    var fallbackSignals: [Int32] { lock.withLock { signalled } }
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 { try system.launchTunnel(launch) }
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
         lock.withLock { _ = swept.insert(uid) }
+        if refuseSweeper { throw LaneChildError.signalFailed }
         return try system.launchSweeper(uid: uid, gid: gid)
     }
     func pollExit(_ pid: Int32) -> ChildExit? { system.pollExit(pid) }
     func inspect(_ pid: Int32) -> InspectedProcess? { system.inspect(pid) }
     func processes(ownedBy uid: UInt32) throws -> [Int32] { try system.processes(ownedBy: uid) }
     func killChild(_ pid: Int32) { system.killChild(pid) }
-    func kill(_ pid: Int32) { system.kill(pid) }
+    func kill(_ pid: Int32) { lock.withLock { signalled.append(pid) }; system.kill(pid) }
+}
+
+func rootFallbackSweepCase(
+    files: RootLaneFiles, resources: RootResources, source: String, invokingUID: UInt32
+) throws {
+    guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+    let uid = UInt32(EngineIdentityRange.first)
+    let (survivor, descriptor) = try startOwnedProbe(uid: uid, survivor: true, files: files,
+        resources: resources, source: source, invokingUID: invokingUID)
+    try waitForFixedProgress(descriptor: descriptor, code: "survivor-ready", lifetime: .seconds(15))
+    try verifyReservedChild(survivor, uid: uid)
+    let reaper = RootProbeReaper(child: survivor)
+    let processes = RootSweepProcesses(refuseSweeper: true)
+    let supervisor = EngineSupervisor(environment: sweepEnvironment(processes))
+    var swept = supervisor.sweep(uid: uid, gid: uid)
+    try reaper.finish()
+    if !swept, try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty { swept = supervisor.sweep(uid: uid, gid: uid) }
+    guard swept, processes.fallbackSignals == [survivor.pid],
+          try survivor.poll()?.signal == SIGKILL,
+          try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty else { throw RootSweepFailure.sweep }
+    resources.release(descriptor: descriptor)
+    report("helper-fallback-seam", "explained", "injected-sweeper-refusal-only")
+    report("helper-fallback-kill", "pass", "real-posix-identity-check-signal-and-parent-reap")
 }
 
 /// Reap the planted child as its real parent would after SIGCHLD, so a zombie

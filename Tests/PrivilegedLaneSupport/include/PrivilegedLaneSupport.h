@@ -15,6 +15,8 @@ pid_t zeovpn_lane_spawn_tunnel(const char *path, int channel, int tunnel, int id
 pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel);
 /* Same drop and descriptor policy, fixed --auth-agent role only. */
 pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel);
+/* Same drop and descriptor policy, fixed desktop --route-probe role only. */
+pid_t zeovpn_lane_spawn_desktop_route_probe(const char *path, uid_t uid, gid_t gid, int channel);
 
 struct zeovpn_lane_isolation_report {
     uid_t uid, effective_uid;
@@ -31,4 +33,8 @@ struct zeovpn_lane_isolation_report {
 int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_report *report);
 /* Read-only kernel interface query. Returns MTU or -1 and errno. */
 int zeovpn_lane_interface_mtu(const char *name);
+/* Root-only, one fixed documentation IPv4 host route on utun256...383.
+ * add is 1 for ADD or 0 for DELETE; bounded correlated kernel reply. */
+int zeovpn_lane_documentation_route(const char *name, int add, int sequence);
+void zeovpn_lane_signal_noop(int number);
 #endif

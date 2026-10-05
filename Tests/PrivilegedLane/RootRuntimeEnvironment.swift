@@ -7,29 +7,41 @@ import RunnerTrust
 /// Observe the production operations without substituting kernel identities,
 /// descriptors, interface creation, address ioctls, signature checks or drops.
 final class RootRuntimeProcesses: EngineProcessControl, @unchecked Sendable {
-    struct Launch: Sendable { let pid: Int32; let uid: UInt32; let path: String }
+    struct IdentityFile: Sendable { let uid: UInt32; let gid: UInt32; let mode: UInt16; let size: Int64 }
+    struct Launch: Sendable { let pid: Int32; let uid: UInt32; let path: String; let identityFile: IdentityFile? }
     private let lock = NSLock()
     private let system = POSIXEngineProcesses()
     private let resources: RootResources
+    private let root: String
     private var pending: Set<Int32> = []
     private var tunnelPIDs: Set<Int32> = []
     private var completed: [Int32: ChildExit] = [:]
     private var launches: [Launch] = []
     private var invalidPoll = false
     private var inFlight = 0
-    init(resources: RootResources) { self.resources = resources }
+    private var observations: [Int32: InspectedProcess] = [:]
+    init(resources: RootResources, root: String) { self.resources = resources; self.root = root }
     var launched: [Launch] { lock.withLock { launches } }
     var isClean: Bool { lock.withLock { pending.isEmpty && inFlight == 0 && !invalidPoll } }
+    func recordedExit(_ pid: Int32) -> ChildExit? { lock.withLock { completed[pid] } }
+    func kernelObservation(_ pid: Int32) -> InspectedProcess? { lock.withLock { observations[pid] } }
 
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
         lock.withLock { inFlight += 1 }
         defer { lock.withLock { inFlight -= 1 } }
         try resources.claim(launch.uid)
+        try verifyRootStagedGeneration(launch.executablePath, root: root)
+        let identityFile: IdentityFile?
+        if let descriptor = launch.identityDescriptor {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw RootJourneyFailure.runnerIdentity }
+            identityFile = IdentityFile(uid: info.st_uid, gid: info.st_gid, mode: UInt16(info.st_mode & 0o7777), size: Int64(info.st_size))
+        } else { identityFile = nil }
         let pid = try system.launchTunnel(launch)
         lock.withLock {
             pending.insert(pid)
             tunnelPIDs.insert(pid)
-            launches.append(Launch(pid: pid, uid: launch.uid, path: launch.executablePath))
+            launches.append(Launch(pid: pid, uid: launch.uid, path: launch.executablePath, identityFile: identityFile))
         }
         try resources.recordEngine(pid: pid, uid: launch.uid)
         return pid
@@ -51,7 +63,17 @@ final class RootRuntimeProcesses: EngineProcessControl, @unchecked Sendable {
             return exit
         }
     }
-    func inspect(_ pid: Int32) -> InspectedProcess? { system.inspect(pid) }
+    func inspect(_ pid: Int32) -> InspectedProcess? {
+        let inspected = system.inspect(pid)
+        if let inspected {
+            lock.withLock {
+                if let launch = launches.first(where: { $0.pid == pid }), inspected.realUID == launch.uid, inspected.effectiveUID == launch.uid {
+                    observations[pid] = inspected
+                }
+            }
+        }
+        return inspected
+    }
     func processes(ownedBy uid: UInt32) throws -> [Int32] { try system.processes(ownedBy: uid) }
     func killChild(_ pid: Int32) {
         lock.withLock { if pending.contains(pid) { system.killChild(pid) } }
@@ -71,14 +93,17 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
 struct RootRuntimeEnvironment {
     let environment: EngineEnvironment
     let processes: RootRuntimeProcesses
+    let channels: RootRuntimeChannels
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
-        let processes = RootRuntimeProcesses(resources: resources)
+        let processes = RootRuntimeProcesses(resources: resources, root: files.path)
+        let channels = RootRuntimeChannels()
         self.processes = processes
+        self.channels = channels
         environment = EngineEnvironment(
             staging: RunnerStager(source: runner.path, directory: files.path + "/runners", owner: 0, group: 0),
             interfaces: RootRuntimeInterfaces(resources: resources), addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(), processes: processes,
-            channels: SocketTunnelChannels(), scheduler: ThreadEngineScheduler())
+            channels: channels, scheduler: ThreadEngineScheduler())
     }
 }
 #endif

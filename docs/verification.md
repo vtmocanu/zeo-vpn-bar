@@ -105,13 +105,28 @@ bounded progress frame.
 Root preflight code refuses directory records, lookup errors, reserved-UID
 processes, a live helper, failed process inspection and fixture address overlap.
 Its parsing and policy controls run without root. The actual root lock,
-process inventory, interface/ioctl and route checks remain unexecuted; the
-root entry remains blocked until orchestration and cleanup are complete.
+process inventory, interface/ioctl and route checks remain unexecuted. The
+root entry is now prepared for local cases 1-8, with the invocation lock,
+interrupt handling and owned-resource cleanup. A non-root invocation refuses
+before installing handlers or touching root state. The live entry remains
+blocked pending its separate preparation.
 Root case bodies now compile for isolation/limits, survivor sweep and UID reuse,
 and startup with a corrupt journal or unverifiable store. Their actual root
 execution is pending. The parent relay has an unprivileged real-client/router
 control, with malformed helper data and terminal trailing-byte refusal controls.
 Compilation does not establish a root-case result.
+The prepared case 7 adds one fixed documentation IPv4 host route scoped to
+a lane-owned, unaddressed utun, then invokes the actual production UDP route
+probe in the desktop fixture. It refuses an existing exact target, checks
+the whole-table delta, deletes that scoped route and verifies the pre-case
+table after detach. Kernel acknowledgements have a bounded wait and correlated
+PID/sequence. A non-root control refuses the route operation without mutation.
+This route case has not executed as root.
+The helper-context fallback case injects only sweeper-launch refusal; kernel
+inspection, enumeration, signal and parent reaping remain real. The separate
+SIGKILL tunnel case requires the supervisor's recorded signal exit and interface
+absence before cleanup. Staged generation names, ownership, modes and directory
+traversability are checked. These root assertions remain unexecuted.
 The synthetic parent now compiles password and certificate journeys using
 the desktop fixture and auth agent, the real helper router and production
 root environment. It checks the running tunnel's UID, executable path and
@@ -124,6 +139,16 @@ an absent or extra address, a subnet mask and a different MTU. A shortened
 Darwin IPv4 netmask is zero-padded within its supplied length, with a control.
 Setup parsing has valid and malformed controls;
 the actual root journeys and interruption entry remain unexecuted.
+Certificate reconnect preparation holds the second authenticated TLS response
+until the real runtime reports reconnecting, then requires metadata completion
+and the same kernel runner identity and host/MTU. A targeted wrong-passphrase
+attempt bypasses authentication explicitly and uses the real typed helper lease
+operations, with encrypted fixture bytes. It records the inherited identity
+descriptor's owner, GID and mode, the kernel runner observation and successful
+start handoff, then requires no client-certificate success or cookie at the
+fixture and complete teardown. The actual helper exit reason is reported;
+it is not predicted from the unprivileged baseline. Progress/order, setup
+mode and malformed-outcome controls run without root.
 The lane derives its architecture pins from the Development bundle's runner
 at startup, then uses the production verifier for staging and running code.
 It trusts that bundle as found; these comparisons do not establish bundle
@@ -146,7 +171,7 @@ the actual root groups/GID/UID drop remains unexecuted. The printed sudo command
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 - macOS 14: blocked, no host.
-- Current macOS root cases: pending implementation and a user session.
+- Current macOS local root cases 1-8: prepared, pending review and a user session.
 - Concurrent real gateways and real certificate import: pending a user session.
 - Hosted accessibility and combining-mark overdraw: pending implementation and
   a user Accessibility grant.

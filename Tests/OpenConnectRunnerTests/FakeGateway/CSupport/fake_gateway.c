@@ -426,9 +426,21 @@ int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
     char first[128];
     int size = snprintf(first, sizeof(first), "HTTP/1.1 %d Fixture\r\n", status);
     if (size < 0 || (size_t)size >= sizeof(first)) return -EINVAL;
-    int result = send_bytes(g, first, (size_t)size);
-    if (!result) result = send_bytes(g, headers, strlen(headers));
-    if (!result) result = send_bytes(g, "\r\n", 2);
+    size_t header_size = strlen(headers);
+    if (header_size > SIZE_MAX - (size_t)size - 2) return -EMSGSIZE;
+    size_t total = (size_t)size + header_size + 2;
+    /* OpenConnect 9.21 cstp.c:361-382 returns immediately on HTTP 401;
+     * gnutls.c:2561 closes without close_notify. Keep the complete response
+     * in one TLS record so there is no later send racing that valid close.
+     * Source: https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz */
+    if (total > gnutls_record_get_max_size(g->session)) return -EMSGSIZE;
+    char *response = malloc(total);
+    if (!response) return -ENOMEM;
+    memcpy(response, first, (size_t)size);
+    memcpy(response + size, headers, header_size);
+    memcpy(response + size + header_size, "\r\n", 2);
+    int result = send_bytes(g, response, total);
+    free(response);
     return result;
 }
 
