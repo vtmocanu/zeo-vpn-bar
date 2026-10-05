@@ -59,6 +59,19 @@ final class RootResources: @unchecked Sendable {
 
     func engineReaped(pid: pid_t) { lock.withLock { _ = enginePIDs.remove(pid) } }
 
+    /// Adopt only the attested engine of this still-owned helper child. The
+    /// parent observes this engine's departure; it does not own waitpid.
+    func adoptDriverEngine(_ driver: LaneChild, snapshot: RootDriverSnapshot) throws {
+        guard lock.withLock({ children[driver.pid] === driver && !cleaned && !cleaning }),
+              try driver.poll() == nil, POSIXEngineIdentityDirectory().lookup(snapshot.u) == .noRecord,
+              let process = POSIXEngineProcesses().inspect(snapshot.p), process.identity == snapshot.identity,
+              process.realUID == snapshot.u, process.effectiveUID == snapshot.u,
+              try Set(POSIXEngineProcesses().processes(ownedBy: snapshot.u)) == [snapshot.p] else {
+            throw RootResourceFailure.foreignReservedProcess
+        }
+        lock.withLock { identities.insert(snapshot.u); enginePIDs.insert(snapshot.p) }
+    }
+
     func preflightSurvivor(_ child: LaneChild, uid: UInt32) throws -> OwnedReservedProcess {
         guard lock.withLock({ children[child.pid] === child && identities.contains(uid) }),
               try child.poll() == nil, let inspected = POSIXEngineProcesses().inspect(child.pid),

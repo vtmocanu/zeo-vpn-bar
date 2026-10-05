@@ -13,11 +13,12 @@
 #endif
 
 static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
-                          char *name, char *role) {
+                          char *name, char *role, int root_helper) {
     int root = getuid() == 0 && geteuid() == 0;
-    if (!path || path[0] != '/' || channel < 0 || uid < 500 || gid == 0
+    if (root_helper && (!root || getgid() != 0 || getegid() != 0)) { errno = EPERM; return -1; }
+    if (!path || path[0] != '/' || channel < 0 || (!root_helper && (uid < 500 || gid == 0
         || (uid >= 34000 && uid <= 34127)
-        || (!root && (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid))) {
+        || (!root && (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid))))) {
         errno = EINVAL;
         return -1;
     }
@@ -63,19 +64,24 @@ static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
         gid_t groups[2];
         if (getgroups(2, groups) != 1 || groups[0] != gid) _exit(206);
     }
-    if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid || setuid(0) == 0) _exit(206);
+    if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid) _exit(206);
+    if (!root_helper && setuid(0) == 0) _exit(206);
     execve(path, arguments, environment);
     _exit(207);
 }
 
 pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel) {
-    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--serve");
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--serve", 0);
 }
 
 pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel) {
-    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--auth-agent");
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--auth-agent", 0);
 }
 
 pid_t zeovpn_lane_spawn_desktop_route_probe(const char *path, uid_t uid, gid_t gid, int channel) {
-    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--route-probe");
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--route-probe", 0);
+}
+
+pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel) {
+    return spawn_desktop(path, 0, 0, channel, "ZeoVPNPrivilegedLane", "--helper-kill-driver", 1);
 }

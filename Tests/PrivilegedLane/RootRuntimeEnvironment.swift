@@ -95,12 +95,15 @@ struct RootRuntimeEnvironment {
     let processes: RootRuntimeProcesses
     let channels: RootRuntimeChannels
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
-        let processes = RootRuntimeProcesses(resources: resources, root: files.path)
+        self.init(runner: runner, root: files.path, resources: resources)
+    }
+    init(runner: URL, root: String, resources: RootResources) {
+        let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
         self.channels = channels
         environment = EngineEnvironment(
-            staging: RunnerStager(source: runner.path, directory: files.path + "/runners", owner: 0, group: 0),
+            staging: RunnerStager(source: runner.path, directory: root + "/runners", owner: 0, group: 0),
             interfaces: RootRuntimeInterfaces(resources: resources), addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())

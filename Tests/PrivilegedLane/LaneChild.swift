@@ -61,10 +61,19 @@ final class LaneChild: @unchecked Sendable {
     /// Startup refusal: no cooperative signal is safe to assume before the
     /// auth agent proves that its cancellation handler is installed.
     func killAndReap() throws -> LaneChildOutcome {
+        try killAndReap(markForced: true)
+    }
+
+    /// Deliberate crash injection, distinct from a cleanup grace timeout.
+    func killForCrashCase() throws -> LaneChildOutcome {
+        try killAndReap(markForced: false)
+    }
+
+    private func killAndReap(markForced: Bool) throws -> LaneChildOutcome {
         try lock.withLock {
             if try pollLocked() != nil { return }
             guard Darwin.kill(pid, SIGKILL) == 0 else { throw LaneChildError.signalFailed }
-            forced = true
+            forced = forced || markForced
         }
         let reapDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while ContinuousClock.now < reapDeadline {

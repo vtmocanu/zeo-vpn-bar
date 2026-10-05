@@ -69,6 +69,9 @@ func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCan
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, killTunnel: true, cancellation: cancellation)
         }
+        try run("helper-kill-and-restart") {
+            try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation)
+        }
         try cleanup()
         report("root-cases", "pass", "prepared-local-cases-and-owned-resource-cleanup")
     } catch {

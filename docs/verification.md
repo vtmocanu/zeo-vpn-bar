@@ -132,6 +132,20 @@ inspection, enumeration, signal and parent reaping remain real. The separate
 SIGKILL tunnel case requires the supervisor's recorded signal exit and interface
 absence before cleanup. Staged generation names, ownership, modes and directory
 traversability are checked. These root assertions remain unexecuted.
+The helper-kill/restart case is prepared in a separate fixed root-only driver
+role, with the same installed lane binary, empty environment, fd3-only channel
+and null stdio. The driver requires a root lane parent matching its socket peer
+PID and credentials. The parent keeps the desktop agent and fixture and relays
+helper envelopes without changing their bytes; snapshot requests share the
+serialized driver channel. It kills only its unreaped driver child, then gives
+the orphaned runner 15 seconds from that kill to leave by EOF. Kernel start
+identity, UID inventory and interface departure are checked without claiming
+to reap the orphan. Survival fails before any owned-UID cleanup sweep.
+The parent requires the 0400 identity file and engine journal record to remain
+before a fresh production coordinator removes them through startup recovery;
+it then recovers the stale lease and checks journal and UID cleanup. The root
+case is unexecuted. Non-root controls cover role/launcher refusal, bounded
+setup/snapshot fields, byte-preserving RPC and malformed-reply closure.
 The synthetic parent now compiles password and certificate journeys using
 the desktop fixture and auth agent, the real helper router and production
 root environment. It checks the running tunnel's UID, executable path and
@@ -227,11 +241,12 @@ persist. Closing the lock descriptor releases it. No `run.*` or `bin.*`
 directories remain after a successful invocation. `/private/var/run` is not
 used: its measured group-writable mode on this host fails the unchanged strict
 parent check. A non-root self-test checks the real `/Library` ancestor chain.
-After M9 is finished and no lane invocation is active, remove the intentional
-parent and lock with this exact one-path command:
+After M9 is finished and no lane invocation is active, remove only the lock,
+then remove the empty parent. `rmdir` refuses if any run/bin directory remains;
+inspect and recover such leftovers using the commands above.
 
 ```sh
-sudo rm -rf "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9"
+sudo rm -f "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9/lane.lock" && sudo rmdir "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9"
 ```
 
 Descriptor-relative cleanup refuses device crossings, more than 4,096 entries

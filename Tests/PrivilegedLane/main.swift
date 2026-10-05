@@ -18,8 +18,9 @@ enum LaneRole: String {
     case isolationProbe = "--isolation-probe"
     case survivor = "--survivor"
     case selfTest = "--self-test"
+    case helperKillDriver = "--helper-kill-driver"
 
-    var requiresRoot: Bool { self == .rootCases || self == .live }
+    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver }
 }
 
 enum GuardFailure: String, Error {
@@ -151,6 +152,7 @@ func selfTest() async throws {
     try await control("desktop-route-probe-controls") { try desktopRouteProbeControls() }
     try await control("scoped-route-controls") { try RootScopedRoute.selfTest() }
     try await control("certificate-relay-controls") { try certificateRelayControls() }
+    try await control("root-driver-controls") { try rootDriverControls() }
     try await control("file-controls") { try fileControls() }
     try await control("survivor-controls") { try survivorControls() }
     var isolation = zeovpn_lane_isolation_report()
@@ -174,7 +176,7 @@ func selfTest() async throws {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
-    for role in [LaneRole.rootCases, .live] {
+    for role in [LaneRole.rootCases, .live, .helperKillDriver] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
     for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
@@ -303,6 +305,7 @@ do {
         report("entry", "fail", "invalid-role"); exit(64)
     }
     try validateRole(role, euid: geteuid())
+    if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
     if role == .isolationProbe { try runIsolationProbe(); exit(0) }
     if role == .survivor { try runSurvivor(); exit(0) }
     if role == .authAgent { try await runAuthAgent(); exit(0) }

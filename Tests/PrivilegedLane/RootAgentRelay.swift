@@ -10,7 +10,8 @@ import PrivilegedIPC
 final class RootAgentRelay: @unchecked Sendable {
     private let lock = NSLock()
     private let descriptor: Int32
-    private let router: HelperRequestRouter
+    private let handle: @Sendable (Data) -> (Data?, Error?)
+    private let invalidateConnection: @Sendable () -> Void
     private let end = DispatchSemaphore(value: 0)
     private var connected = false
     private var terminal: AgentProgress?
@@ -20,7 +21,19 @@ final class RootAgentRelay: @unchecked Sendable {
     private var reconnecting = false
     private var reconnected = false
     private var certificateReason: EngineExitReason?
-    init(descriptor: Int32, router: HelperRequestRouter) { self.descriptor = descriptor; self.router = router }
+    init(descriptor: Int32, router: HelperRequestRouter) {
+        self.descriptor = descriptor
+        handle = { router.handle($0) }
+        invalidateConnection = { router.connectionInvalidated() }
+    }
+    init(descriptor: Int32, driver: RootDriverConnection) {
+        self.descriptor = descriptor
+        handle = { data in
+            do { return (try driver.request(data), nil) }
+            catch { return (nil, error) }
+        }
+        invalidateConnection = { driver.invalidate() }
+    }
     var hasConnected: Bool { lock.withLock { connected } }
     var terminalProgress: AgentProgress? { lock.withLock { terminal } }
     var hasFailed: Bool { lock.withLock { failed } }
@@ -42,7 +55,7 @@ final class RootAgentRelay: @unchecked Sendable {
                     switch message.kind {
                     case .helperRequest:
                         guard lock.withLock({ terminal == nil }) else { throw LaneMessageError.unknownKind }
-                        let (reply, error) = router.handle(message.body)
+                        let (reply, error) = handle(message.body)
                         guard error == nil, let reply else { throw LaneMessageError.ioFailure }
                         try LaneMessage(kind: .helperReply, body: reply).write(to: descriptor)
                     case .progress:
@@ -83,7 +96,7 @@ final class RootAgentRelay: @unchecked Sendable {
                         }
                         if lock.withLock({ terminal != nil }) {
                             try LaneMessage.requireEnd(from: descriptor)
-                            router.connectionInvalidated()
+                            invalidateConnection()
                             return
                         }
                     default: throw LaneMessageError.unknownKind
@@ -91,7 +104,7 @@ final class RootAgentRelay: @unchecked Sendable {
                 }
             } catch {
                 lock.withLock { failed = true; protocolFailed = true }
-                router.connectionInvalidated()
+                invalidateConnection()
                 _ = shutdown(descriptor, SHUT_RDWR)
             }
         }.start()
@@ -105,7 +118,7 @@ final class RootAgentRelay: @unchecked Sendable {
     }
 
     func invalidate() {
-        router.connectionInvalidated()
+        invalidateConnection()
         _ = shutdown(descriptor, SHUT_RDWR)
     }
 }
