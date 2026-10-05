@@ -1,0 +1,134 @@
+# Brief: PRD #3 M9 — End-to-end verification, privileged local lane, documentation
+
+- **Base:** `main` @ `03d02de` (M1-M8 merged; M8 merge `5583a83`).
+- **Branch / worktree:** `feature/prd-3-m9-verification` in `../zeo-vpn-bar-p3-m9`. The worker writes only here. Nobody works in the `main` worktree.
+- **Durable spec:** `prds/3-openconnect-engine.md` is authoritative (M9 row, "Validation strategy", "Success criteria", "Recorded residuals"). `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; `prd-3-m7.md` and `prd-3-m8.md` record the runtime and UI M9 verifies; `prd-3-phase1.md` and `prd-3-phase1-reviews.md` record what M5 left for root. This brief is M9's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
+- **Roles:** worker = Codex peer `01a10a60` (thread in `../zeo-vpn-bar-p3-m9`) (design plan, code, tests, docs). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
+- **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
+- **User availability (2026-10-05):** "do as much possible without me … i will help u later". Everything that needs the user (root, real gateways, real secrets, macOS privacy grants) is batched into one **user session list** (below), prepared so the user only runs commands and answers prompts. Nothing else waits on the user.
+- **Status:** G0 pending.
+
+## What M9 must deliver
+
+The PRD's Phase 2 row M9: "End-to-end verification, privileged local lane, documentation", plus the carry-ins below.
+
+- **Owned files:** integration tests (`Tests/IntegrationTests/**`), a new privileged-lane harness under `Tests/**` (its own executable target), scripts (`Scripts/**`, new files only unless an amendment authorizes an edit), `docs/**`, `CONTRIBUTING.md`, `README.md`, and an authorized `Package.swift` edit limited to adding the harness executable target (and its test-support dependencies) under `Tests/**` (M1 O1). A `Taskfile.yml` edit adding the harness build and run targets is authorized (E1 below). Anything else needs an amendment first.
+- **Product code is out of scope by default.** M9 verifies; it does not redesign. A defect the lane or the integration tests find gets a minimal fix under its own amendment (exact diff, reason, regression test with a positive control on the unfixed code).
+
+## Workstreams
+
+### W1 — In-process client-to-helper engine integration (CI, unprivileged)
+
+PRD: "The app-to-helper engine path first runs end to end in M9, because M7 exercises the helper through the client against a scripted helper." Build on `Tests/IntegrationTests/Support/{HelperSandbox,RuntimeStack}.swift`.
+
+- The real `RuntimeCoordinator` + `OpenConnectEngine` adapter + real auth runner (the `test:engine-driver` build) against the FakeGateway package, through the real `HelperClient` and `PrivilegedIPCCodec`, into the real helper router, `LeaseCoordinator` and `EngineSupervisor`, with only the root-only seams injected (spawn, control socket, address ioctls, process list, directory lookup). The tunnel side runs the real runner in tunnel mode where an unprivileged stand-in descriptor (socket pair) suffices (M3 Q6 measured what CI can reach); say exactly which seam each test injects.
+- Journeys: AnyConnect password; AnyConnect client certificate; GlobalProtect gateway with `_challenge`; two profiles concurrently and independently; stop during auth and during tunnel; app connection invalidation tears the engine down; failover to a second endpoint; wrong pin with a CA-trusted certificate; `sessionRejected`.
+- **Sentinels across every channel** (PRD success criterion 2): distinct sentinels for login password, certificate passphrase, PKCS#12 bytes, cookie and challenge answer, checked in every wire exchange the client sends to the helper (login password and challenge answer must be absent from every helper-bound frame), the helper journal and lease files, helper and app logs captured by the test, diagnostics, runtime events, view state, process arguments and environment of every launched child (auth runner and the tunnel runner's spawn request), and persistent files other than the encrypted PKCS#12 copy. Each sentinel needs a positive control proving the scan sees it on the channel where it legitimately travels (agent-team "An assertion defines its CHANNEL").
+
+### W2 — Privileged local lane harness (built and controls proven without root; executed by the user)
+
+The PRD "Privileged local lane" section is the spec: a debug test executable under `Tests/**`, built as the desktop user into its own build path, only the built product run with `sudo`; links the helper engine supervisor and codec path; uses the Development-built, ad hoc signed runner from `task app:build`; the auth side stays unprivileged in a separate desktop-user process that hands over the auth result through a local socket pair; runner hashes injected through `RunnerIdentityRegistry.install(_:)` (M1, line 644), selecting no verification path of its own.
+
+Checks (each a named case with pass/fail output, sanitized, no hosts, names or secrets in output):
+
+1. `utun` at units 256+ with a real control socket; `EBUSY` on a taken unit; the interface disappears after the runner is reaped and the descriptor closed, including after `SIGKILL`.
+2. Drop before `execve`: UID and GID with no directory record, a single group, `setuid(0)` fails, a runner cannot signal a sibling runner; the fallback path (dedicated system user) exercised or explained.
+3. Fork attempt fails under `RLIMIT_NPROC = 1`; a survivor planted under the engine's UID is killed by the sweep before the UID is reused; `setuid` to an engine UID with survivors present (phase1 M5 worklist 3).
+4. **Degraded-start sweep (M3 carry-in 9, Phase 1 auditor item 10):** corrupt journal plus a planted reserved-UID survivor; the startup range sweep kills it (`LeaseCoordinator.degrade` → `sweepReservedRangeWhileDegraded`), per-record teardown still skipped. Also the `.unverifiableStore` branch (phase1 A14 item 14).
+5. `/32` IPv4 point-to-point and `/128` IPv6 install no route beyond the host route; removal leaves nothing (compare `netstat -rn` / routing-socket dumps before and after, restricted to the test interface).
+6. `/dev/fd/N` as OpenConnect's certificate path for the engine-owned 0400 `client.p12`, read as the dropped UID (M3 carry-in), including an in-session reconnect and a wrong-passphrase attempt. If it fails, the PRD Open questions fallback applies, under its own amendment.
+7. Natural kernel `EADDRNOTAVAIL` for the route probe (M3 A ruling): a real gateway-route-unusable condition produced without fault injection, or a measured explanation why the kernel cannot produce it locally.
+8. `proc_pidpath` equality and the helper's own-context fallback kill (phase1-reviews:134); staging under a root-owned directory (component walk, traversable runner directory, generation names).
+9. Live: two tunnels against the maintainer's real gateways (one GlobalProtect gateway with second factor, one AnyConnect with client certificate), concurrently; record date, macOS version, pass/fail per profile, measured cookie length and whether each cookie matches the `cookie` grammar, autofill table hits against real forms (PRD:206), no hosts or names. Real endpoints, pins and usernames come from a local, untracked config file outside the repository whose path the harness takes as an argument; never committed, never echoed.
+
+The worker proves everything that does not need root: the harness builds, refuses to run without root and without the expected build product, its non-root self-test mode exercises the parsing, reporting and sanitization, and each check's failure branch has a control where one can be produced unprivileged. The user runs the root cases in the user session.
+
+### W3 — Real client certificate and local app lane (user-assisted)
+
+- **M7 A7:** import the maintainer's real client certificate through the app (macOS 15) and record the result. If `SecPKCS12Import` refuses it, document re-export in the legacy SHA1/3DES/RC2 PKCS#12 form (generic `openssl pkcs12 -legacy` style instructions, no private names) and record it.
+- **M8 A6:** hosted accessibility verification of the gateway prompt, connection details and diagnostics views with a trusted-host accessibility client (the running Development app, granted Accessibility permission by the user); assert the sanitized text reaches the accessibility channel and hostile fixture text does not. Prepare it as a script or test executable the user runs after one grant.
+- **M8 audit:** combining-mark overdraw check: a gateway string with many combining marks per character; record whether it draws over neighbouring rows, with a screenshot reviewed visually and not committed if it shows anything private.
+
+### W4 — Documentation (docs describe only implemented behaviour)
+
+- `README.md`, `docs/usage.md`, `docs/configuration.md`, `docs/credentials.md`, `docs/troubleshooting.md`, `docs/architecture.md`, `docs/installation.md`, `CONTRIBUTING.md`: OpenConnect profiles (AnyConnect-compatible and GlobalProtect gateway and portal), endpoints and failover, server pins, client certificate import (macOS 15 only, legacy PKCS#12 re-export if needed), Remember at Connect (M8 A5), second-factor prompts, connection details "received, not applied", diagnostics, failure texts, the idle rule for changing a certificate (M8 A9), what is not supported (SAML, HIP/CSD, other protocols, routes and DNS not applied yet).
+- **M7 A2:** portal mode: every gateway the portal may hand over must be listed as an endpoint.
+- The privileged local lane: how to build and run it (`CONTRIBUTING.md`), what it proves, where results are recorded.
+- Phase 1 docs note: `swift test` needs the OpenConnect stack first (`task deps:openconnect`); verify it is already stated (M2 was authorized to fix it) and fix only if not.
+- Correct any doc found stale. Generic hosts only (`vpn.example.com`), documentation address ranges only.
+
+## Carry-ins (each must be closed or explicitly re-carried with a reason)
+
+1. M3 carry-in 9 / Phase 1 auditor item 10: degraded-start sweep with a corrupt journal and a planted survivor (W2 check 4).
+2. M3: natural kernel `EADDRNOTAVAIL` for the route probe (W2 check 7).
+3. M3: identity descriptor read as the dropped UID (W2 check 6).
+4. Phase 1 M5 worklist 3: the sweep's effect, and `setuid` with survivors under `RLIMIT_NPROC=1` (W2 check 3).
+5. Phase 1 reviews:134: real utun/ioctls, `kill(-1)` and the fallback kill, `proc_pidpath` equality, `/dev/fd` owner re-check, staging (W2 checks 1, 3, 6, 8).
+6. M7 A7: real certificate import and PBES2 / EC residuals (W3).
+7. M8 A6 and audit: hosted accessibility and combining-mark overdraw (W3).
+8. M7 A2: portal-mode endpoint docs (W4).
+9. M8 carry-in 4 / M5 L3: helper partial-PID-match records. Default: **re-carry to a follow-up** with the reason that surfacing them needs a new helper-to-app wire channel, which is a frozen-contract change (envelope v1, operation protocol v2) outside a verification milestone, unless G1 finds an existing channel.
+10. Phase 1 M2 carries that need the signed lane (Integration Sign phase keychain access, signed-mode verifier controls, the `#error` guard, Release marker absence, codesign `--entitlements` error path) and design-wave N7 (process group under launchd): **stay blocked with PRD #1's signed and live daemon lanes**; record them as such, no M9 action.
+
+## Edits outside owned files (authorized)
+
+- **E1:** `Taskfile.yml`: add targets to build the privileged-lane harness as the desktop user and to print the exact `sudo` command for the built product (the target itself never calls `sudo`). Not added to `gate`.
+- Any other edit outside the owned files needs an amendment first: propose it at a check-in with the exact diff and the reason the owned files cannot hold it.
+
+## Design questions (answer in the G1 plan; cite file:line at `03d02de` for every mechanism you rely on; label each claim measured or inferred)
+
+1. **W1 seams.** Which helper seams the in-process integration injects and which run real; how the real auth runner and FakeGateway are reached from `IntegrationTests` (the M7 A6 nested package); how the tunnel runner runs (or why a scripted runner is used for a given case), and what that leaves to W2.
+2. **Sentinel channels.** The full channel list with, for each, the capture mechanism, the positive control, and the sentinel that must be absent versus the one that must be present.
+3. **Harness shape.** Target name and location, how it links the helper core and codec without exposing new public API from product modules (prefer `package` access or `@testable` builds; say which works for an executable), how it finds the Development app's runner, the desktop-user auth process and the socket-pair handoff, the non-root self-test mode, output format, and how a failed check leaves the host clean (interfaces, processes, UIDs, files, addresses).
+4. **Host safety.** The lane runs as root on the maintainer's machine. List every system change each check makes and its undo; prove cleanup runs on every exit path including `SIGINT`; never touch routes, DNS or interfaces the harness did not create; unit range 256+ only.
+5. **Live run config.** Format and location of the untracked local config (outside the repo), how secrets reach the auth side (Keychain via the existing credential path or typed at a prompt; never arguments, environment or files), and how output is sanitized before it is pasted into the PRD.
+6. **Accessibility instrument.** How a trusted-host client reads the running app's tree (AX API from a separate signed or ad hoc process the user grants), how hostile text is injected into the running app without a real gateway (FakeGateway via a Development-only path, or the W2 harness), and the positive control.
+7. **Docs plan.** Per file: sections added or changed, and the source (code path or PRD line) each statement is verified against.
+8. **Sandbox reach (G0).** Before any code: loopback bind, a write to each writable root, `git update-ref` and a commit (explicit paths only), `task deps:openconnect` or a confirmed stack cache hit, a filtered `swift test --disable-sandbox` over `IntegrationTests`, and whether the `test:engine-driver` nested package builds. Report each result. If something is blocked, say exactly which command you need run; the lead runs it only if the user authorized that action, and returns the output. Settings: `.claude/agent-team.md` "Codex worker sandbox".
+
+## User session list (prepared by the worker, run by the user later)
+
+Kept current at each check-in; the lead presents it to the user once everything unprivileged is done.
+
+- `sudo` run of the harness root cases (W2 checks 1-8), with the exact command.
+- Live two-tunnel run (W2 check 9): fill in the local config, enter credentials and the second factor.
+- Real certificate import through the app (W3).
+- Accessibility permission grant and the accessibility and overdraw runs (W3).
+
+## Quality gates (from `.claude/agent-team.md`)
+
+Every command lives in `Taskfile.yml`; name targets, never command lines. Run on macOS OUTSIDE `devbox run`/`devbox shell`: `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. Inside the Codex sandbox, use `swift build|test --disable-sandbox`; the lead runs the `task` targets outside any sandbox at each gate, in a separate detached checkout at the named SHA, never while the worker runs a full suite (M7 A4).
+
+- whole gate: `task gate` (serial, fail-fast; ~16 min measured). Required green before the merge gate.
+- inner loop: `task build`, `task test`, `task check:move-only-secrets`, `task test:tsan` (red with a ThreadSanitizer report = real race, fix it; red without one = a 30 s readiness wait timed out under host load: investigate, one rerun at most, say so)
+- bundle: `task app:build`, then `task app:verify`, `task app:verifier-controls`
+- content: `task check:public-content`, `task scan:secrets`, `task check:private-content` (local only; required before G3 because W2 and W3 handle real hosts locally)
+
+## Check-in protocol (steer and execute)
+
+- Gates where the worker stops and waits for a verdict (blocking `ask` to the lead):
+  - **Brief review:** `APPROVE` or `REVISE: N items` on this brief before G0.
+  - **G0 sandbox:** the probe results from design question 8. No code before the lead acknowledges.
+  - **G1 plan:** answers to the design questions, the file list, the test and check list mapped to the PRD validation items and each carry-in, the order of slices (smallest end-to-end W1 slice first; the riskiest assumption checked earliest: whether the harness can link the helper core as an executable, and whether the real tunnel runner can run unprivileged against a stand-in descriptor), the user session list draft, and any proposed amendment. No code before APPROVE (probes in a scratch directory are fine).
+  - **G2 each slice:** commit SHAs, scoped results with exit codes, whether a suite is running, what's next.
+  - **G3 merge readiness:** every carry-in closed or re-carried; user-session results recorded (sanitized); residuals listed; lead-run full `task gate` EXIT=0 at a named SHA; independent review findings resolved.
+- Routine check-ins about every 15 minutes of active work (non-blocking `dispatch`, awaited at the next check-in): done (SHAs), next, blockers, questions.
+- Every verdict names the SHA it reviewed. A verdict on an older SHA does not cover newer commits.
+- The worker's own review never counts as independent review; the lead reviews each slice's diff and arranges an independent reviewer and auditor before G3; the worker verifies their findings.
+- The worker never pushes, merges, edits the PRD or edits briefs other than appending a report line under "Reports". The lead does those.
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames, certificate pins of real gateways and local absolute paths never enter a tracked file, a commit message, a test fixture, a screenshot or a report quoted into one. Use `Work VPN`, `Profile A`, `vpn.example.com`. Address literals in tests use documentation ranges only (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32).
+- Take ideas from other projects, never code; never name them in anything tracked.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages and user-facing docs. Commit messages end with the attribution line the worker's environment requires.
+- Label every claim measured or inferred; lead every report with the SHA it read.
+- Swift 6.0-compatible move-only idioms (M1 brief preamble): bind before `switch consume`, `with…Bytes<R>` cannot return `SecretBytes` (fill an outer builder), no multi-pattern case labels in a consuming switch, no `deinit` on `~Copyable` types.
+- The harness never weakens a product check to make a case pass; a lane failure is a finding, recorded and routed through an amendment.
+- A hostile fixture must reach the sink it targets: run a positive control that the unsanitized path fails the check.
+- Docs describe only implemented, verified behaviour; anything blocked (signed lane, live daemon lane, routes and DNS) is described as not yet available.
+
+## Reports
+
+## Amendments
