@@ -23,6 +23,10 @@ int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_repo
     struct rlimit limit;
     if (getrlimit(RLIMIT_NPROC, &limit) != 0) return -1;
     report->process_limit = limit.rlim_cur;
+    if (getrlimit(RLIMIT_CORE, &limit) != 0) return -1;
+    report->core_limit = limit.rlim_cur;
+    if (getrlimit(RLIMIT_FSIZE, &limit) != 0) return -1;
+    report->file_size_limit = limit.rlim_cur;
     errno = 0;
     report->regain_root_errno = setuid(0) == 0 ? 0 : errno;
     /* Do not attempt a fork if an unexpected setup left root available. */

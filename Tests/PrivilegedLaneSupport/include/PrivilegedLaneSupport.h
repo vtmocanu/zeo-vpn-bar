@@ -21,6 +21,7 @@ struct zeovpn_lane_isolation_report {
     gid_t gid, effective_gid, group;
     int group_count;
     unsigned long long process_limit;
+    unsigned long long core_limit, file_size_limit;
     int regain_root_errno;
     int fork_errno;
     int sibling_signal_errno;

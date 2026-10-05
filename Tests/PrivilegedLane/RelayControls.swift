@@ -67,7 +67,13 @@ func authAgentControls() throws {
         let pid = ownPath.withCString { zeovpn_lane_spawn_desktop_auth_agent($0, getuid(), getgid(), pair[1]) }
         guard pid > 0 else { throw LaneMessageError.ioFailure }
         let child = LaneChild(pid: pid)
-        defer { _ = try? child.stop(grace: .zero) }
+        var initialized = false
+        defer {
+            if initialized { _ = try? child.stop(grace: .zero) }
+            else { _ = try? child.killAndReap() }
+        }
+        try waitForAgentReady(descriptor: pair[0], lifetime: .seconds(15))
+        initialized = true
         if force {
             // This is still our unreaped child. Confirm the stopped state;
             // SIGTERM cannot run its handler until resumed, forcing SIGKILL.
@@ -77,7 +83,10 @@ func authAgentControls() throws {
             repeat { waited = waitpid(pid, &status, WUNTRACED) } while waited < 0 && errno == EINTR
             guard waited == pid, status & 0xFF == 0x7F else { throw LaneMessageError.ioFailure }
             let outcome = try child.stop(grace: .zero)
-            guard outcome.forced, outcome.signal == SIGKILL, outcome.exitStatus == nil else { throw LaneMessageError.ioFailure }
+            guard outcome.forced, outcome.signal == SIGKILL, outcome.exitStatus == nil else {
+                report("agent-exec-controls", "fail", outcome.signal == SIGTERM ? "terminated-before-force" : "unexpected-forced-outcome")
+                throw LaneMessageError.ioFailure
+            }
             // Polling/repeating stop preserves the recorded outcome and does
             // not signal a PID whose ownership ended with waitpid.
             guard try child.poll() == outcome, try child.stop(grace: .zero) == outcome else { throw LaneMessageError.ioFailure }
@@ -93,7 +102,10 @@ func authAgentControls() throws {
                 if outcome != nil { break }
                 Thread.sleep(forTimeInterval: 0.01)
             }
-            guard outcome == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw LaneMessageError.ioFailure }
+            guard outcome == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else {
+                report("agent-exec-controls", "fail", "unexpected-refusal-outcome")
+                throw LaneMessageError.ioFailure
+            }
         }
     }
 }

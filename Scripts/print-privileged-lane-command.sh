@@ -8,4 +8,5 @@ product="$(cd "$root/.build/privileged-lane/debug" && pwd -P)/ZeoVPNPrivilegedLa
 app="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app"
 # printf %q preserves literal spaces/metacharacters. This only prints; it
 # does not execute sudo and never requests a password or edits sudoers.
+printf '%s\n' 'Disconnect other VPN clients before root cases 1-8; the lane compares global routing state.'
 printf 'sudo %q --root-cases %q\n' "$product" "$app"

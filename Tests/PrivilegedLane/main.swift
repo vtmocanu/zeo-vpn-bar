@@ -13,6 +13,7 @@ enum LaneRole: String {
     case live = "--live"
     case authAgent = "--auth-agent"
     case isolationProbe = "--isolation-probe"
+    case survivor = "--survivor"
     case selfTest = "--self-test"
 
     var requiresRoot: Bool { self == .rootCases || self == .live }
@@ -97,13 +98,23 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
 }
 
 func selfTest() async throws {
-    try LaneMessage.selfTest()
-    try desktopFixtureControl()
-    try await relayControls()
-    try authAgentControls()
-    try RootPreflight.selfTest()
-    try LaneRoutes.selfTest()
-    try AuthAgentSetup.selfTest()
+    func control(_ name: String, _ operation: () async throws -> Void) async throws {
+        do { try await operation() }
+        catch {
+            report(name, "fail", "control-failed")
+            throw error
+        }
+    }
+    try await control("framing-controls") { try LaneMessage.selfTest() }
+    try await control("fixture-exec-controls") { try desktopFixtureControl() }
+    try await control("relay-controls") { try await relayControls() }
+    try await control("agent-exec-controls") { try authAgentControls() }
+    try await control("agent-ready-controls") { try readinessControls() }
+    try await control("preflight-controls") { try RootPreflight.selfTest() }
+    try await control("route-parser-controls") { try LaneRoutes.selfTest() }
+    try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
+    try await control("file-controls") { try fileControls() }
+    try await control("survivor-controls") { try survivorControls() }
     var isolation = zeovpn_lane_isolation_report()
     guard zeovpn_lane_probe_isolation(getpid(), &isolation) == -1, errno == EINVAL else {
         throw LaneMessageError.ioFailure
@@ -118,11 +129,12 @@ func selfTest() async throws {
     try validateRole(.authAgent, euid: 501)
     try refuses(.rootRequired) { try RootPreflight.check() }
     try refuses(.rootRequired) { _ = try RootLaneLock() }
+    try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
     for role in [LaneRole.rootCases, .live] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
-    for role in [LaneRole.authAgent, .selfTest, .isolationProbe] {
+    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
         try refuses(.desktopRequired) { try validateRole(role, euid: 0) }
     }
     let accepts: (UInt32, UInt32) -> Bool = { $0 == 501 && $1 == 20 }
@@ -193,7 +205,7 @@ func desktopFixtureControl() throws {
     throw LaneMessageError.ioFailure
 }
 
-struct IsolationObservation: Encodable {
+struct IsolationObservation: Codable {
     let uid: UInt32
     let effectiveUID: UInt32
     let gid: UInt32
@@ -201,6 +213,8 @@ struct IsolationObservation: Encodable {
     let group: UInt32
     let groupCount: Int32
     let processLimit: UInt64
+    let coreLimit: UInt64
+    let fileSizeLimit: UInt64
     let regainRootErrno: Int32
     let forkErrno: Int32
     let siblingSignalErrno: Int32
@@ -222,6 +236,7 @@ func runIsolationProbe() throws {
     let result = IsolationObservation(uid: measured.uid, effectiveUID: measured.effective_uid,
         gid: measured.gid, effectiveGID: measured.effective_gid, group: measured.group,
         groupCount: measured.group_count, processLimit: measured.process_limit,
+        coreLimit: measured.core_limit, fileSizeLimit: measured.file_size_limit,
         regainRootErrno: measured.regain_root_errno, forkErrno: measured.fork_errno,
         siblingSignalErrno: measured.sibling_signal_errno)
     try LaneMessage(kind: .progress, body: JSONEncoder().encode(result)).write(to: 3)
@@ -234,6 +249,7 @@ do {
     }
     try validateRole(role, euid: geteuid())
     if role == .isolationProbe { try runIsolationProbe(); exit(0) }
+    if role == .survivor { try runSurvivor(); exit(0) }
     if role == .authAgent { try await runAuthAgent(); exit(0) }
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }

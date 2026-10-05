@@ -55,6 +55,12 @@ final class LaneChild: @unchecked Sendable {
             if let value = try poll() { return value }
             Thread.sleep(forTimeInterval: 0.01)
         }
+        return try killAndReap()
+    }
+
+    /// Startup refusal: no cooperative signal is safe to assume before the
+    /// auth agent proves that its cancellation handler is installed.
+    func killAndReap() throws -> LaneChildOutcome {
         try lock.withLock {
             if try pollLocked() != nil { return }
             guard Darwin.kill(pid, SIGKILL) == 0 else { throw LaneChildError.signalFailed }

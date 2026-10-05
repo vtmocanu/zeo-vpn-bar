@@ -65,10 +65,10 @@ package struct LaneMessage: Sendable {
     /// deadlines bound short reads/writes; the framing never consumes bytes
     /// beyond the single declared body. Extra stream bytes form the next header
     /// and must validate independently, rather than being silently discarded.
-    package static func read(from descriptor: Int32) throws -> LaneMessage {
-        let prefix = try readExactly(headerBytes, from: descriptor)
+    package static func read(from descriptor: Int32, deadline: ContinuousClock.Instant? = nil) throws -> LaneMessage {
+        let prefix = try readExactly(headerBytes, from: descriptor, deadline: deadline)
         let (kind, count) = try header(prefix)
-        return try LaneMessage(kind: kind, body: readExactly(count, from: descriptor))
+        return try LaneMessage(kind: kind, body: readExactly(count, from: descriptor, deadline: deadline))
     }
 
     package func write(to descriptor: Int32) throws {
@@ -95,13 +95,26 @@ package struct LaneMessage: Sendable {
         guard received == 0 else { throw LaneMessageError.ioFailure }
     }
 
-    private static func readExactly(_ count: Int, from descriptor: Int32) throws -> Data {
+    private static func readExactly(_ count: Int, from descriptor: Int32, deadline: ContinuousClock.Instant?) throws -> Data {
         var bytes = Data(count: count)
         try bytes.withUnsafeMutableBytes { buffer in
             var offset = 0
             while offset < count {
-                let received = Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset)
+                if let deadline {
+                    let remaining = ContinuousClock.now.duration(to: deadline).components
+                    guard remaining.seconds > 0 || remaining.attoseconds > 0 else { throw LaneMessageError.ioFailure }
+                    let milliseconds = min(1_000, max(1, Int(remaining.seconds) * 1_000 + Int(remaining.attoseconds / 1_000_000_000_000_000)))
+                    var socket = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                    let ready = Darwin.poll(&socket, 1, Int32(milliseconds))
+                    if ready < 0 && errno == EINTR { continue }
+                    guard ready >= 0 else { throw LaneMessageError.ioFailure }
+                    if ready == 0 { continue }
+                }
+                let received = deadline == nil
+                    ? Darwin.read(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset)
+                    : recv(descriptor, buffer.baseAddress!.advanced(by: offset), count - offset, MSG_DONTWAIT)
                 if received < 0 && errno == EINTR { continue }
+                if deadline != nil && received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { continue }
                 guard received != 0 else { throw LaneMessageError.truncated }
                 guard received > 0 else { throw LaneMessageError.ioFailure }
                 offset += received
@@ -163,5 +176,20 @@ package struct LaneMessage: Sendable {
         let streamed = try read(from: pair[1])
         guard streamed.kind == valid.kind, streamed.body == valid.body else { throw LaneMessageError.ioFailure }
         try requireEnd(from: pair[1])
+        // One absolute deadline spans header and body; partial input without
+        // EOF cannot extend it by resetting a per-read socket timeout.
+        for partial in [Data([1]), Data(valid.encoded().dropLast())] {
+            var timed: [Int32] = [-1, -1]
+            guard socketpair(AF_UNIX, SOCK_STREAM, 0, &timed) == 0 else { throw LaneMessageError.ioFailure }
+            defer { timed.forEach { Darwin.close($0) } }
+            try timed.forEach { try configureSocket($0) }
+            guard partial.withUnsafeBytes({ Darwin.write(timed[0], $0.baseAddress, $0.count) }) == partial.count else { throw LaneMessageError.ioFailure }
+            let start = ContinuousClock.now
+            do {
+                _ = try read(from: timed[1], deadline: start.advanced(by: .milliseconds(30)))
+                throw LaneMessageError.unknownKind
+            } catch let error as LaneMessageError { guard error == .ioFailure else { throw error } }
+            guard start.duration(to: .now) < .seconds(5) else { throw LaneMessageError.ioFailure }
+        }
     }
 }

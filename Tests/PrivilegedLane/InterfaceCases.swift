@@ -7,28 +7,47 @@ import VPNCore
 
 enum InterfaceCaseFailure: Error { case noUnit, busyAccepted, disappearedEarly, remained, routeDump, routeChanged, mask }
 
-/// Only rows whose interface column names our own interface are retained.
-/// The route destination parser is shared with planted non-host controls.
+/// Whole-table snapshots. Only narrowly identified, expiring neighbour-cache
+/// rows on other non-loopback interfaces are excluded; planted controls keep
+/// non-volatile changes on every interface observable.
 enum LaneRoutes {
-    static func rows(_ dump: String, interface: String) -> Set<String> {
+    private static let fixtureDestinations: Set<String> = ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"]
+
+    static func rows(_ dump: String, interface: String?) -> Set<String> {
         Set(dump.split(separator: "\n").compactMap { line in
             let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-            // netstat may append an expiry column after Netif.
-            guard fields.count >= 4, fields[3] == Substring(interface) else { return nil }
-            return fields.prefix(4).joined(separator: " ")
+            guard fields.count >= 4, fields[0] != "Destination" else { return nil }
+            let destination = String(fields[0])
+            let flags = fields[2]
+            let parts = fields[1].split(separator: ":", omittingEmptySubsequences: false)
+            let mac = parts.count == 6 && parts.allSatisfy { part in
+                (1...2).contains(part.count) && part.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+            }
+            let expiringNeighbour = fields.count == 5 && UInt32(fields[4]) != nil,
+                otherInterface = fields[3] != "lo0" && String(fields[3]) != interface,
+                neighbourGateway = mac || fields[1] == "(incomplete)",
+                neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
+                literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
+            if expiringNeighbour && otherInterface && neighbourGateway && neighbourFlags && literal
+                && !fixtureDestinations.contains(destination) { return nil }
+            return fields.joined(separator: " ")
         })
     }
 
-    static func hostOnly(_ rows: Set<String>, interface: String) -> Bool {
+    static func hostOnly(_ rows: Set<String>) -> Bool {
         guard !rows.isEmpty else { return false }
         return rows.allSatisfy { row in
             let fields = row.split(separator: " ")
-            guard fields.count == 4, fields[3] == Substring(interface), fields[2].contains("H") else { return false }
-            return ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"].contains(String(fields[0]))
+            guard fields.count >= 4, fields[2].contains("H") else { return false }
+            return fixtureDestinations.contains(String(fields[0]))
         }
     }
 
-    static func capture(interface: String) throws -> Set<String> {
+    static func validAddressDelta(before: Set<String>, after: Set<String>) -> Bool {
+        before.isSubset(of: after) && hostOnly(after.subtracting(before))
+    }
+
+    static func capture(interface: String?) throws -> Set<String> {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
@@ -56,20 +75,33 @@ enum LaneRoutes {
             bytes.append(chunk)
         }
         process.waitUntilExit()
-        guard process.terminationStatus == 0, let dump = String(data: bytes, encoding: .utf8),
-              dump.contains("Destination"), dump.contains("Netif") else { throw InterfaceCaseFailure.routeDump }
+        guard process.terminationStatus == 0, let dump = String(data: bytes, encoding: .utf8) else { throw InterfaceCaseFailure.routeDump }
+        let headers = dump.split(separator: "\n").map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
+            .filter { $0.first == "Destination" }
+        guard !headers.isEmpty, headers.allSatisfy({ Array($0.prefix(4)) == ["Destination", "Gateway", "Flags", "Netif"] }) else {
+            throw InterfaceCaseFailure.routeDump
+        }
         return rows(dump, interface: interface)
     }
 
     static func selfTest() throws {
         let name = "utun256"
-        let hosts = "192.0.2.10 192.0.2.10 UH utun256\n2001:db8::10 link#9 UHL utun256 0"
-        let parsed = rows(hosts + "\n192.0.2/24 link#1 U en0", interface: name)
-        guard parsed.count == 2, hostOnly(parsed, interface: name),
-              !hostOnly([], interface: name),
-              !hostOnly(rows("192.0.2/24 link#9 U utun256", interface: name), interface: name),
-              !hostOnly(rows("2001:db8::/64 link#9 U utun256", interface: name), interface: name),
-              !hostOnly(rows("192.0.2.10 link#9 U utun256", interface: name), interface: name)
+        let hosts = "192.0.2.10 192.0.2.10 UH utun256\n2001:db8::10 link#9 UHL lo0 0"
+        let parsed = rows(hosts, interface: name)
+        let baseline = rows("default 192.0.2.1 UG en0", interface: name)
+        guard parsed.count == 2, hostOnly(parsed), !hostOnly([]),
+              !hostOnly(rows("192.0.2/24 link#9 U utun256", interface: name)),
+              !hostOnly(rows("2001:db8::/64 link#9 U en0", interface: name)),
+              !hostOnly(rows("192.0.2.10 link#9 U utun256", interface: name)),
+              !hostOnly(rows(hosts + "\ndefault 192.0.2.1 UG en0", interface: name)),
+              !hostOnly(rows(hosts + "\n198.51.100.7 link#1 UH lo0", interface: name)),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("198.51.100/24 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW utun256 20", interface: name).isEmpty
+              && validAddressDelta(before: baseline, after: baseline.union(parsed))
+              && !validAddressDelta(before: baseline, after: parsed)
+              && !validAddressDelta(before: baseline, after: parsed.union(rows("default 198.51.100.1 UG en0", interface: name)))
         else { throw InterfaceCaseFailure.routeDump }
     }
 }
@@ -78,6 +110,7 @@ enum LaneRoutes {
 /// checks remain separate; closing our descriptors alone cannot prove them.
 func rootInterfaceCases() throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+    let beforeCreation = try LaneRoutes.capture(interface: nil)
     let provider = POSIXTunnelInterfaces()
     var selected: (Int, any TunnelInterface)?
     for unit in 256...383 {
@@ -99,15 +132,16 @@ func rootInterfaceCases() throws {
     let before = try LaneRoutes.capture(interface: name)
     try interface.applyHostAddresses(ipv4: IPAddressLiteral(rawValue: "192.0.2.10"),
         ipv6: IPAddressLiteral(rawValue: "2001:db8::10"), mtu: 1400)
-    let installed = try LaneRoutes.capture(interface: name).subtracting(before)
-    guard LaneRoutes.hostOnly(installed, interface: name),
+    let afterInstallation = try LaneRoutes.capture(interface: name)
+    let installed = afterInstallation.subtracting(before)
+    guard LaneRoutes.validAddressDelta(before: before, after: afterInstallation),
           installed.contains(where: { $0.hasPrefix("192.0.2.10 ") || $0.hasPrefix("192.0.2.10/32 ") }),
           installed.contains(where: { $0.hasPrefix("2001:db8::10 ") || $0.hasPrefix("2001:db8::10/128 ") }) else {
         throw InterfaceCaseFailure.routeChanged
     }
     interface.removeHostAddresses()
     guard try LaneRoutes.capture(interface: name) == before else { throw InterfaceCaseFailure.routeChanged }
-    report("host-address-routes", "pass", "only-host-routes-added-and-removed")
+    let routeRecord = try hostRouteRecord(installed, testInterface: name)
     interface.close()
     guard if_nametoindex(name) != 0 else { throw InterfaceCaseFailure.disappearedEarly }
     Darwin.close(duplicate)
@@ -115,6 +149,42 @@ func rootInterfaceCases() throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
+    guard try LaneRoutes.capture(interface: nil) == beforeCreation else { throw InterfaceCaseFailure.routeChanged }
+    try reportHostRoutes(routeRecord)
     report("utun-control-descriptors", "pass", "busy-and-final-descriptor-detach")
+}
+
+private struct HostRouteObservation: Encodable {
+    let family: String
+    let interfaceKind: String
+    let interfaceIndex: UInt32
+}
+
+private struct HostRouteRecord: Encodable {
+    let caseID = "host-address-routes"
+    let status = "pass"
+    let reason = "only-host-routes-added-and-removed"
+    let observations: [HostRouteObservation]
+}
+
+private func hostRouteRecord(_ rows: Set<String>, testInterface: String) throws -> HostRouteRecord {
+    let observations = try rows.map { row in
+        let fields = row.split(separator: " ")
+        guard fields.count >= 4 else { throw InterfaceCaseFailure.routeDump }
+        let interface = String(fields[3])
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw InterfaceCaseFailure.routeChanged }
+        return HostRouteObservation(family: fields[0].hasPrefix("192.0.2.10") ? "ipv4" : "ipv6",
+            interfaceKind: interface == testInterface ? "test-interface" : interface == "lo0" ? "loopback" : "other-interface",
+            interfaceIndex: index)
+    }.sorted { ($0.family, $0.interfaceIndex) < ($1.family, $1.interfaceIndex) }
+    return HostRouteRecord(observations: observations)
+}
+
+private func reportHostRoutes(_ record: HostRouteRecord) throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    FileHandle.standardOutput.write(try encoder.encode(record))
+    FileHandle.standardOutput.write(Data([10]))
 }
 #endif

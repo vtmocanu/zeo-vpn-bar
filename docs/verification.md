@@ -83,12 +83,35 @@ the channel; a later send is refused. Self-tests cover empty and maximum-size
 round trips, concurrent RPC/progress traffic, malformed-input child refusal,
 forced kill, reaping and repeated teardown after reaping. These controls do
 not establish an authenticated root journey or a clean runtime disconnect.
+The auth agent announces readiness after the kernel signal source registers.
+Its parent checks the exact readiness frame under one absolute deadline;
+missing or malformed readiness requires a direct kill and reap. This corrects
+a control race where SIGTERM could terminate the child before its handler
+was installed. After the correction, 200 ordinary and 20 ThreadSanitizer
+self-test repetitions passed. Child stdio remains `/dev/null`; sanitizer
+output observations cover the parent stream.
+
+The root file helpers copy the test probe without following links, compare
+SHA-256 digests before each reserved-UID launch, and clean only entries under
+an owned directory descriptor, with entry/depth bounds and no device crossing.
+Unprivileged controls observe matching copies, a changed hash after mutation,
+symlink refusal, and outside file/directory targets surviving cleanup. The
+probe and survivor use the production C drop with fixed test roles; their
+actual root launch remains pending. The survivor's terminal framing and
+absolute deadline have unprivileged controls. Probe observations include
+core, file-size and process limits, and the expected numeric schema fits the
+bounded progress frame.
 
 Root preflight code refuses directory records, lookup errors, reserved-UID
 processes, a live helper, failed process inspection and fixture address overlap.
 Its parsing and policy controls run without root. The actual root lock,
 process inventory, interface/ioctl and route checks remain unexecuted; the
 root entry remains blocked until orchestration and cleanup are complete.
+Before root cases 1-8, disconnect other VPN clients. The host-address case
+compares the whole routing table, including routes on other interfaces and
+loopback, before/after address assignment, removal and final interface detach.
+Only expiring host neighbour-cache entries on other non-loopback interfaces
+are excluded, with controls showing unrelated stable route changes still fail.
 The accessibility executable still provides guard and linkage controls.
 The desktop gateway fixture
 now builds independently, refuses root and validates a real synthetic legacy

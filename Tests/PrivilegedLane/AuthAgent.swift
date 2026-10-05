@@ -58,7 +58,7 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
     }
 }
 
-enum AgentProgress: String { case connected, disconnected, cancelled, failed }
+enum AgentProgress: String { case ready, connected, disconnected, cancelled, failed }
 
 /// Synthetic setup only. Live credentials will use a separate interactive
 /// desktop path; no real password is accepted in this configuration.
@@ -92,6 +92,7 @@ struct AuthAgentSetup: Codable {
     }
 
     private static func isFixtureHost(_ host: String) -> Bool {
+        guard !host.contains("\0") else { return false }
         var address = in_addr()
         return host.withCString { inet_pton(AF_INET, $0, &address) } == 1
             && address.s_addr == UInt32(INADDR_LOOPBACK).bigEndian
@@ -114,6 +115,7 @@ struct AuthAgentSetup: Codable {
         _ = try decode(bytes)
         let fields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
+                             ("host", valid.host + "\0vpn.example.com"),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
                              ("unexpected", true)] {
             var invalid = fields
@@ -142,9 +144,18 @@ func runAuthAgent() async throws {
     signal(SIGTERM, SIG_IGN)
     let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
     stop.setEventHandler { cancellation.request() }
-    stop.resume()
+    // Registration, rather than resume alone, proves the kernel signal source
+    // is watching before ready authorizes the parent's cooperative stop.
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        stop.setRegistrationHandler { continuation.resume() }
+        stop.resume()
+    }
     defer { stop.cancel() }
     try LaneMessage.configureSocket(3, timeoutSeconds: 15)
+    let transport = LaneAgentTransport(descriptor: 3)
+    // Ready proves handler installation before a cooperative disconnect.
+    // A freshly exec'd child otherwise still has the default disposition.
+    try transport.progress(.ready)
     let message = try LaneMessage.read(from: 3)
     guard message.kind == .setup else { throw LaneMessageError.unknownKind }
     let setup = try AuthAgentSetup.decode(message.body)
@@ -154,7 +165,6 @@ func runAuthAgent() async throws {
     let verifier = try RunnerVerifier.installed()
     let runner = URL(fileURLWithPath: setup.runner)
     try verifier.verifyStagedExecutable(at: runner)
-    let transport = LaneAgentTransport(descriptor: 3)
     let client = try PrivilegedHelperClient(transport: transport)
     try await client.negotiate()
     let paths = ProfileStorePaths(baseDirectory: URL(fileURLWithPath: setup.directory).appendingPathComponent("app"))
