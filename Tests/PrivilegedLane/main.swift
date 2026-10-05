@@ -99,6 +99,10 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
 func selfTest() throws {
     try LaneMessage.selfTest()
     try desktopFixtureControl()
+    var isolation = zeovpn_lane_isolation_report()
+    guard zeovpn_lane_probe_isolation(getpid(), &isolation) == -1, errno == EINVAL else {
+        throw LaneMessageError.ioFailure
+    }
     func refuses(_ expected: GuardFailure, _ operation: () throws -> Void) throws {
         do { try operation(); throw GuardFailure.buildProductMissing }
         catch let failure as GuardFailure {
@@ -181,12 +185,46 @@ func desktopFixtureControl() throws {
     throw LaneMessageError.ioFailure
 }
 
+struct IsolationObservation: Encodable {
+    let uid: UInt32
+    let effectiveUID: UInt32
+    let gid: UInt32
+    let effectiveGID: UInt32
+    let group: UInt32
+    let groupCount: Int32
+    let processLimit: UInt64
+    let regainRootErrno: Int32
+    let forkErrno: Int32
+    let siblingSignalErrno: Int32
+}
+
+func runIsolationProbe() throws {
+    guard (34_000...34_127).contains(getuid()), geteuid() == getuid() else { throw GuardFailure.invokingIdentity }
+    try LaneMessage.configureSocket(3)
+    let request = try LaneMessage.read(from: 3)
+    guard request.kind == .setup,
+          let fields = try JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+          Set(fields.keys) == ["sibling"], let sibling = fields["sibling"] as? NSNumber,
+          sibling.doubleValue == Double(sibling.int32Value), sibling.int32Value > 0 else {
+        throw LaneMessageError.malformedHeader
+    }
+    var measured = zeovpn_lane_isolation_report()
+    guard zeovpn_lane_probe_isolation(sibling.int32Value, &measured) == 0 else { throw LaneMessageError.ioFailure }
+    let result = IsolationObservation(uid: measured.uid, effectiveUID: measured.effective_uid,
+        gid: measured.gid, effectiveGID: measured.effective_gid, group: measured.group,
+        groupCount: measured.group_count, processLimit: measured.process_limit,
+        regainRootErrno: measured.regain_root_errno, forkErrno: measured.fork_errno,
+        siblingSignalErrno: measured.sibling_signal_errno)
+    try LaneMessage(kind: .progress, body: JSONEncoder().encode(result)).write(to: 3)
+}
+
 do {
     guard CommandLine.arguments.count >= 2,
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
     try validateRole(role, euid: geteuid())
+    if role == .isolationProbe { try runIsolationProbe(); exit(0) }
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
         try selfTest(); exit(0)

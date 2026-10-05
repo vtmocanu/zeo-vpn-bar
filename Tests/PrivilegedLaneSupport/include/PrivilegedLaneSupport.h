@@ -13,4 +13,17 @@ pid_t zeovpn_lane_spawn_tunnel(const char *path, int channel, int tunnel, int id
  * fd3, stdio is /dev/null and the environment is empty. No gateway library
  * or Swift code runs between fork and the drop. */
 pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel);
+
+struct zeovpn_lane_isolation_report {
+    uid_t uid, effective_uid;
+    gid_t gid, effective_gid, group;
+    int group_count;
+    unsigned long long process_limit;
+    int regain_root_errno;
+    int fork_errno;
+    int sibling_signal_errno;
+};
+/* Called only after exec under a reserved engine UID. Attempts are bounded;
+ * an unexpectedly permitted fork child exits immediately and is reaped. */
+int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_report *report);
 #endif
