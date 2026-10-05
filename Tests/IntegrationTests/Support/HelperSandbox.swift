@@ -71,8 +71,12 @@ final class HelperSandbox: @unchecked Sendable {
     private var currentCoordinator: LeaseCoordinator
     private var currentRouter: HelperRequestRouter
     private var down = false
+    private let engineEnvironment: EngineEnvironment
 
-    init(random: SentinelRandomSource = SentinelRandomSource()) throws {
+    init(
+        random: SentinelRandomSource = SentinelRandomSource(),
+        engineEnvironment: (@Sendable (String) throws -> EngineEnvironment)? = nil
+    ) throws {
         let temporary = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeo-integration-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(
@@ -87,7 +91,8 @@ final class HelperSandbox: @unchecked Sendable {
         free(resolved)
         root = base + "/store"
         self.random = random
-        currentCoordinator = Self.makeCoordinator(root: root, random: random)
+        self.engineEnvironment = try engineEnvironment?(base) ?? .unavailable
+        currentCoordinator = Self.makeCoordinator(root: root, random: random, environment: self.engineEnvironment)
         currentRouter = HelperServiceFactory.makeRouter(sharing: currentCoordinator)
     }
 
@@ -105,12 +110,15 @@ final class HelperSandbox: @unchecked Sendable {
         set { lock.withLock { down = newValue } }
     }
 
-    private static func makeCoordinator(root: String, random: CapabilityRandomSource) -> LeaseCoordinator {
+    private static func makeCoordinator(
+        root: String, random: CapabilityRandomSource, environment: EngineEnvironment
+    ) -> LeaseCoordinator {
         LeaseCoordinator(
             root: root,
             expectedOwnerUID: getuid(),
             random: random,
-            fileSystem: POSIXLeaseFileSystem()
+            fileSystem: POSIXLeaseFileSystem(),
+            engineEnvironment: environment
         )
     }
 
@@ -118,7 +126,7 @@ final class HelperSandbox: @unchecked Sendable {
     /// root, as the daemon builds them at launch. The new router has not
     /// negotiated with any client.
     func restart() {
-        let coordinator = Self.makeCoordinator(root: root, random: random)
+        let coordinator = Self.makeCoordinator(root: root, random: random, environment: engineEnvironment)
         let router = HelperServiceFactory.makeRouter(sharing: coordinator)
         lock.withLock {
             currentCoordinator = coordinator

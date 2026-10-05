@@ -26,6 +26,21 @@ let package = Package(
         .package(path: "Tests/OpenConnectRunnerTests/FakeGateway"),
     ],
     targets: [
+        .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport"),
+        .executableTarget(
+            name: "ZeoVPNPrivilegedLane",
+            dependencies: [
+                "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
+                "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
+                "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
+            ],
+            path: "Tests/PrivilegedLane"
+        ),
+        .executableTarget(
+            name: "ZeoVPNAccessibilityLane",
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "VPNRuntime", "ProfileStore", "CredentialStore"],
+            path: "Tests/AccessibilityLane"
+        ),
         .target(name: "VPNCore"),
         .target(
             name: "PrivilegedIPC",
@@ -187,6 +202,8 @@ let package = Package(
                 "HelperClient", "ZeoVPNHelperCore", "VPNRuntime", "ProfileStore", "CredentialStore",
                 "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore", "EngineRunnerProtocol",
                 "RunnerTrust", "OpenConnectEngine",
+                "ZeoVPNBarUI", "PrivilegedLaneSupport",
+                .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ]
         ),
     ]

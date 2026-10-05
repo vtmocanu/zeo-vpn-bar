@@ -157,6 +157,23 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-unsigned-app.sh
 
+  privileged:build:
+    desc: Build the debug root and desktop accessibility lane executables as the desktop user
+    cmds:
+      - Scripts/build-privileged-lane.sh
+
+  privileged:command:
+    desc: Print the absolute built-product sudo command (never executes sudo)
+    cmds:
+      - Scripts/print-privileged-lane-command.sh
+
+  privileged:self-test:
+    desc: Verify lane role guards and absence of crypto-stack symbols in the root executable
+    cmds:
+      - task: test:engine-driver
+      - task: privileged:build
+      - Scripts/check-privileged-lane.sh
+
   app:verifier-controls:
     desc: Test the bundle verifier's requirement controls (run app:build first)
     cmds:

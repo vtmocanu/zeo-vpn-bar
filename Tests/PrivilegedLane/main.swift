@@ -1,0 +1,169 @@
+import Darwin
+import Foundation
+
+#if DEBUG
+import RunnerTrust
+@testable import ZeoVPNHelperCore
+@testable import OpenConnectEngine
+
+enum LaneRole: String {
+    case rootCases = "--root-cases"
+    case live = "--live"
+    case authAgent = "--auth-agent"
+    case isolationProbe = "--isolation-probe"
+    case selfTest = "--self-test"
+
+    var requiresRoot: Bool { self == .rootCases || self == .live }
+}
+
+enum GuardFailure: String, Error {
+    case rootRequired, desktopRequired, invokingIdentity, executableUnsafe, buildProductMissing
+}
+
+struct InvokingIdentity {
+    let uid: UInt32
+    let gid: UInt32
+
+    static func validate(
+        uidText: String?, gidText: String?,
+        lookup: (UInt32, UInt32) -> Bool
+    ) throws -> InvokingIdentity {
+        guard let uidText, let gidText,
+              !uidText.isEmpty, !gidText.isEmpty,
+              uidText.utf8.allSatisfy({ (48...57).contains($0) }),
+              gidText.utf8.allSatisfy({ (48...57).contains($0) }),
+              let uid = UInt32(uidText), let gid = UInt32(gidText),
+              uid >= 500, !(34_000...34_127).contains(uid), gid != 0,
+              lookup(uid, gid) else { throw GuardFailure.invokingIdentity }
+        return InvokingIdentity(uid: uid, gid: gid)
+    }
+
+    static func accountMatches(uid: UInt32, gid: UInt32) -> Bool {
+        var account = passwd()
+        var accountResult: UnsafeMutablePointer<passwd>?
+        var group = Darwin.group()
+        var groupResult: UnsafeMutablePointer<Darwin.group>?
+        var accountBuffer = [CChar](repeating: 0, count: 65_536)
+        var groupBuffer = [CChar](repeating: 0, count: 65_536)
+        return accountBuffer.withUnsafeMutableBufferPointer { buffer in
+            guard getpwuid_r(uid, &account, buffer.baseAddress!, buffer.count, &accountResult) == 0,
+                  accountResult != nil, account.pw_uid == uid, account.pw_gid == gid else { return false }
+            return groupBuffer.withUnsafeMutableBufferPointer { groupStorage in
+                getgrgid_r(gid, &group, groupStorage.baseAddress!, groupStorage.count, &groupResult) == 0
+                    && groupResult != nil && group.gr_gid == gid
+            }
+        }
+    }
+}
+
+func validateRole(_ role: LaneRole, euid: UInt32) throws {
+    if role.requiresRoot {
+        guard euid == 0 else { throw GuardFailure.rootRequired }
+    } else {
+        guard euid != 0 else { throw GuardFailure.desktopRequired }
+    }
+}
+
+func validateExecutable(owner: UInt32, mode: mode_t, invokingUID: UInt32) throws {
+    guard owner == 0 || owner == invokingUID,
+          mode & S_IFMT == S_IFREG, mode & 0o022 == 0,
+          mode & 0o111 != 0 else { throw GuardFailure.executableUnsafe }
+}
+
+func executableIsSafe(for uid: UInt32) throws {
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.executableUnsafe }
+    var info = stat()
+    guard lstat(path, &info) == 0 else { throw GuardFailure.executableUnsafe }
+    try validateExecutable(owner: info.st_uid, mode: info.st_mode, invokingUID: uid)
+}
+
+struct LaneRecord: Encodable {
+    let caseID: String
+    let status: String
+    let reason: String
+}
+
+func report(_ caseID: String, _ status: String, _ reason: String) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    // Only fixed strings from this executable are passed into the report.
+    if let bytes = try? encoder.encode(LaneRecord(caseID: caseID, status: status, reason: reason)) {
+        FileHandle.standardOutput.write(bytes)
+        FileHandle.standardOutput.write(Data([10]))
+    }
+}
+
+func selfTest() throws {
+    func refuses(_ expected: GuardFailure, _ operation: () throws -> Void) throws {
+        do { try operation(); throw GuardFailure.buildProductMissing }
+        catch let failure as GuardFailure {
+            guard failure == expected else { throw failure }
+        }
+    }
+    try validateRole(.rootCases, euid: 0)
+    try validateRole(.authAgent, euid: 501)
+    for role in [LaneRole.rootCases, .live] {
+        try refuses(.rootRequired) { try validateRole(role, euid: 501) }
+    }
+    for role in [LaneRole.authAgent, .selfTest, .isolationProbe] {
+        try refuses(.desktopRequired) { try validateRole(role, euid: 0) }
+    }
+    let accepts: (UInt32, UInt32) -> Bool = { $0 == 501 && $1 == 20 }
+    _ = try InvokingIdentity.validate(uidText: "501", gidText: "20", lookup: accepts)
+    let pairs: [(String?, String?)] = [(nil, "20"), ("501", nil), ("", "20"), ("0", "20"),
+        ("-1", "20"), ("501", "0"), ("34000", "20"), ("501", "21"), ("501x", "20")]
+    for pair in pairs {
+        try refuses(.invokingIdentity) {
+            _ = try InvokingIdentity.validate(uidText: pair.0, gidText: pair.1, lookup: accepts)
+        }
+    }
+    try validateExecutable(owner: 501, mode: S_IFREG | 0o755, invokingUID: 501)
+    try validateExecutable(owner: 0, mode: S_IFREG | 0o555, invokingUID: 501)
+    let unsafeModes: [(UInt32, mode_t)] = [(502, S_IFREG | 0o755), (501, S_IFREG | 0o775),
+        (501, S_IFREG | 0o757), (501, S_IFLNK | 0o755), (501, S_IFREG | 0o644)]
+    for unsafe in unsafeModes {
+        try refuses(.executableUnsafe) {
+            try validateExecutable(owner: unsafe.0, mode: unsafe.1, invokingUID: 501)
+        }
+    }
+    // Actual executable linkage control, without invoking privileged seams.
+    withExtendedLifetime((EngineSupervisor(environment: .unavailable), AuthRunnerLauncher())) {}
+    report("self-test", "pass", "role-identity-ownership-controls")
+}
+
+do {
+    guard CommandLine.arguments.count >= 2,
+          let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
+        report("entry", "fail", "invalid-role"); exit(64)
+    }
+    try validateRole(role, euid: geteuid())
+    if role == .selfTest {
+        guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
+        try selfTest(); exit(0)
+    }
+    if role.requiresRoot {
+        let environment = ProcessInfo.processInfo.environment
+        let identity = try InvokingIdentity.validate(
+            uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
+        )
+        try executableIsSafe(for: identity.uid)
+        guard CommandLine.arguments.count == 3 else { throw GuardFailure.buildProductMissing }
+        let app = URL(fileURLWithPath: CommandLine.arguments[2])
+        let runner = app.appendingPathComponent("Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner")
+        guard app.pathExtension == "app", FileManager.default.isExecutableFile(atPath: runner.path) else {
+            throw GuardFailure.buildProductMissing
+        }
+    }
+    report("entry", "blocked", "case-implementation-pending")
+    report("macos-14", "blocked", "no-host")
+    exit(69)
+} catch let failure as GuardFailure {
+    report("entry", "fail", failure.rawValue); exit(77)
+} catch {
+    report("entry", "fail", "self-test-control-failed"); exit(70)
+}
+#else
+print("{\"caseID\":\"entry\",\"reason\":\"debug-build-required\",\"status\":\"fail\"}")
+exit(77)
+#endif
