@@ -27,7 +27,7 @@ Not runnable today: no build configuration defines `ZEOVPN_LIVE_XPC` for the pac
 
 ## Manual UX
 
-A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`). Row 5 needs a Release build; that is not blocked, just unscripted, so the recipe builds it directly. Row 2 shows only the "not included" helper state on any build without the live helper lane; its four named states need that lane, which is blocked, and automated tests substitute for them. Row 3 is automated-only because no shipped engine declares a credential slot, so no attempt ever reaches the Keychain. The credential half of row 4 is automated-only for a different reason: its own step normally succeeds outright, and a planted failure is auto-retried away at launch before it can be observed.
+A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`). Row 5 needs a Release build; the recipe builds it directly. Row 2 shows only the "not included" helper state without the live helper lane; its four named states need that blocked lane. Row 3 is automated-only because Connect is unavailable without the helper, even though OpenConnect declares credential slots. The credential half of row 4 is automated-only because a planted retryable failure can be cleared by launch-time cleanup before it is observed.
 
 | # | PRD bullet | Lane |
 |---|---|---|
@@ -59,7 +59,7 @@ Expected: the menu shows "Helper: not included in this build"; the main window's
 
 ### 3. Locked Keychain waits without prompting for replacement
 
-Not runnable in any current build: no shipped engine declares a credential slot (`AppComposition.swift:39`), so no attempt ever reaches the Keychain to exercise the wait state. Automated-only: "a locked Keychain waits with no secret fields; the unlock hint retries, a still-locked Keychain waits again, and no saved value is replaced" (`Tests/ZeoVPNBarUITests/Acceptance/CredentialJourneyAcceptanceTests`). Revisit once the first engine PRD lands.
+Not runnable through Connect in any current build: OpenConnect declares login-password and certificate-passphrase slots, but the app cannot start an attempt without the live helper. Automated coverage remains in `Tests/ZeoVPNBarUITests/Acceptance/CredentialJourneyAcceptanceTests`: a locked Keychain waits without secret fields, retries an unlock hint, keeps waiting if still locked, and never replaces a saved value merely because it is locked. Revisit in the live helper lane.
 
 ### 4. Failed cleanup remains visible and retryable after restart
 
@@ -101,4 +101,10 @@ for arch in arm64 x86_64; do
 done
 ```
 
-Expected: the menu shows "`<Name>` · OpenConnect engine not installed" (or OpenVPN) for every profile, with no "Connect `<Name>`" button; the profile detail view reads "The OpenConnect engine is not installed in this build, so this profile cannot connect."; `verify-app-bundle.sh` passes; and the slice loop prints nothing, since `SystemKeychainBackend` is present and `InProcessTransport` is absent from both architecture slices.
+Expected: OpenConnect profiles show their disconnected state with no Connect
+action; their details explain incomplete settings or the unavailable helper.
+OpenVPN profiles show the engine-not-installed state. `verify-app-bundle.sh`
+passes, and the slice loop prints nothing: `SystemKeychainBackend` is present
+and `InProcessTransport` absent from both architecture slices. The installed
+OpenConnect adapter does not turn a Development or Release build into a live
+helper lane.

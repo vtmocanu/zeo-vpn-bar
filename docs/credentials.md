@@ -4,15 +4,16 @@
 
 `CredentialStore` and `SystemKeychainBackend` implement macOS Keychain access and credential persistence: attempt-scoped replacement, update-in-place, a persistence-warning state distinct from authentication failure, and a locked-Keychain read that reports a waiting state, all against Data Protection Keychain items keyed by profile UUID and credential-slot ID. `CredentialStore` itself does not implement biometric protection, VPN engine authentication, or a live privileged-helper connection.
 
-The app builds the profile-editing UI and the remember-toggle UI, and constructs and loads `CredentialStore` at launch; profile deletion already purges a deleted profile's Keychain items. A waiting, locked-Keychain read resumes both from an explicit user retry and from a best-effort unlock notification the app treats only as a hint. The sections below define the required behavior; `CredentialStore` already implements most of it as a library, but no shipped engine declares a credential slot yet, so remember, read, and replacement never run against a real attempt today. Secrets must never be stored in profile JSON, `UserDefaults`, command-line arguments, environment variables, temporary files, journals, logs, test snapshots, or crash diagnostics.
+The OpenConnect adapter declares a login-password slot and, for a certificate profile, a certificate-passphrase slot. The app edits those profiles, imports encrypted identities and offers Remember at Connect. Current builds lack the live helper, so they cannot complete a real app connection. A locked-Keychain read waits for explicit retry or a best-effort unlock hint. Login passwords, passphrases, cookies and challenge answers never belong in profile JSON, `UserDefaults`, process arguments, environment, logs or journals. The encrypted PKCS#12 copies in the app store and temporary helper-owned identity file are the explicit persistent exceptions.
 
-## Planned remembering behavior
+## Remembering
 
-Each future secret field will have its own opt-in control:
+The Connect prompt provides an opt-in control for each required slot:
 
-- Remember password
-- Remember certificate or PKCS#12 passphrase
-- Remember private-key passphrase
+- Login password
+- Certificate or PKCS#12 passphrase
+
+Each prompted slot has its own **Remember** toggle.
 
 Remember must default to off, except that prompting to replace a saved credential pre-checks it for the slots being replaced. When it is disabled, the value may remain in memory only for the current connection attempt. One-time codes, interactive approval responses, browser state, and session cookies must never be remembered.
 
@@ -24,31 +25,46 @@ Remembered values must be separate generic-password items. Each item must be key
 - `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`
 - Device-local storage
 
-Automatic reconnection while the Mac is locked must wait for unlock rather than weakening credential protection or treating the locked Keychain as an authentication failure.
+A new attempt that needs an unread saved credential waits for unlock rather
+than weakening Keychain protection or treating the lock as an authentication
+failure. An active tunnel's in-session reconnect uses its existing cookie and
+identity; it does not read a new password from Keychain.
 
-## Planned reading and transport
+## Reading and transport
 
-The unprivileged menu bar application will own Keychain access. The privileged helper must not query or persist the user's Keychain items.
+The unprivileged app owns Keychain access. The helper does not query the user's Keychain.
 
-A future app may pass a short-lived secret to an authenticated helper in memory. The helper must supply it to a VPN engine through standard input or a protocol management channel, never through process arguments, environment variables, files, or logs.
+Login passwords and challenge answers go only to the unprivileged auth runner.
+The helper receives the tunnel cookie and, for a certificate profile, the
+encrypted PKCS#12 bytes and passphrase over the validated in-memory protocol.
+It supplies them to the verified tunnel runner through its socket and an
+inherited descriptor for the engine-owned 0400 identity file. Verified stop
+or startup recovery removes that encrypted file. Gateways may ask for further
+text, password or select fields; `_challenge` forms are always shown as a
+second factor and are never autofilled or remembered.
 
 Secret handling must minimize lifetime and copies, use mutable byte buffers where practical, and apply best-effort clearing. It must not claim guaranteed zeroization because Swift, UI controls, serialization, and framework internals may create copies outside application control.
 
-## Planned replacement behavior
+## Replacement
 
 A replacement candidate must be tied to profile UUID, credential-slot ID, and connection-attempt ID.
 
-After an authentication rejection, the future app may prompt for a replacement and offer **Replace saved credential**. Only a matching authentication-success event may replace the Keychain item. A stale event, network failure, helper error, or typing mistake must not overwrite the known value.
+After authentication rejection, the app can offer **Replace Saved Credential**. Only matching authentication success replaces the item; stale events, transport failures and helper errors do not overwrite it.
 
 Replacement must use `SecItemUpdate`; `SecItemAdd` may be used only when no matching item exists. Ordinary updates must not delete and re-add the item.
 
 If authentication succeeds but Keychain persistence fails, connection and persistence results must remain distinct. The app must report a visible save warning, retain the previous item, and offer retry.
 
-`CredentialStore` already implements this replacement flow, including the attempt-scoped commit, update-in-place persistence, and the persistence-warning outcome. The profile detail view offers Retry Save and Replace Saved Credential, but no shipped engine can produce the authentication events that drive them yet.
+The detail view offers Retry Save and Replace Saved Credential. Integration
+journeys verify the attempt-scoped commit and persistence-warning behavior;
+real connections still require the unavailable live helper lane.
 
-## Planned forgetting and deletion
+## Forgetting and deletion
 
-Turning Remember off or selecting **Forget saved credential** must request deletion of only that profile and slot item. The UI must not claim success when deletion fails.
+Leaving Remember off uses the submitted candidate only for that attempt and
+does not delete a previously saved value. **Forget** deletes only that profile
+and slot item; the UI reports a failed deletion as still saved and offers
+Retry Forget.
 
 Deleting a profile must first stop its active attempt and owned resources. The profile must remain as a cleanup tombstone until every saved credential and privileged resource has been removed. Cleanup must resume after restart when necessary.
 
@@ -57,3 +73,43 @@ Deleting a profile must first stop its active attempt and owned resources. The p
 ## Biometrics
 
 Remembering and biometric protection are separate choices. Biometric access control prevents unattended reconnect, so it is not part of the foundation. A later UX decision may add **Require Touch ID** as an explicit opt-in policy with that tradeoff clearly stated.
+
+## Client certificate import
+
+On macOS 15 or newer, edit an idle AnyConnect profile and choose
+**Import PKCS#12…**. Select the encrypted `.p12` outside the repository, enter
+its passphrase, import it and save the profile. The passphrase here validates
+the file; Connect requests it again and offers Remember. The app stores an
+encrypted copy under an opaque identity ID, without adding the identity to a
+Keychain. GlobalProtect profiles do not accept client certificates. Replacing
+or removing one requires no active attempt, lease or pending cleanup.
+
+Import distinguishes missing/nonregular/oversized files, unsupported
+protection, excessive visible iteration counts, no certificate/private-key
+identity and decode failure. A wrong passphrase and a damaged file share a
+Security-framework status and cannot be distinguished.
+Synthetic PBES2/AES-256 exports were refused by `SecPKCS12Import`; synthetic
+SHA1/3DES legacy exports imported and worked in the real runner. A real-file
+result remains on the user session list. The accepted residual for an EC key
+with explicit curve parameters is an import-time framework exception; obtain
+a named-curve export from the issuer before importing such a key.
+
+If the system refuses an otherwise valid modern export, prefer requesting a
+compatible encrypted export from its issuer. If you control the certificate
+and key, OpenSSL 3 can create the measured legacy form. Keep all input/output
+outside the repository, protect the output with a strong new passphrase, and
+answer the tool's prompts rather than putting passphrases in arguments or
+environment variables:
+
+```sh
+umask 077
+openssl pkcs12 -export -legacy -in certificate.pem -inkey encrypted-key.pem \
+  -certfile chain.pem -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
+  -macalg sha1 -out client-legacy.p12
+```
+
+Omit `-certfile chain.pem` only when no chain file is needed. This is a
+compatibility fallback with older protection algorithms. Keep the original
+encrypted export and record only whether the re-export imported; do not
+publish either file. The options and interactive passphrase behavior are
+documented in the [OpenSSL PKCS#12 reference](https://docs.openssl.org/3.3/man1/openssl-pkcs12/).

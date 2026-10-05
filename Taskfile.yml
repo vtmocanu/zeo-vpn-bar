@@ -167,8 +167,13 @@ tasks:
     cmds:
       - Scripts/print-privileged-lane-command.sh
 
+  privileged:accessibility:
+    desc: Print the desktop host/client commands for the user-assisted AX and visual lane
+    cmds:
+      - Scripts/print-accessibility-lane-command.sh
+
   privileged:self-test:
-    desc: Verify lane role guards and absence of crypto-stack symbols in the root executable
+    desc: Verify lane role guards and root/UI/crypto linkage separation
     cmds:
       - task: test:engine-driver
       - task: privileged:build

@@ -189,7 +189,8 @@ compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
 Only expiring host neighbour-cache entries on other non-loopback interfaces
 are excluded, with controls showing unrelated stable route changes still fail.
-The accessibility executable still provides guard and linkage controls.
+The separate accessibility executable mounts the production views and provides
+fixture-policy controls; its external AX and visual results remain user-assisted.
 The desktop gateway fixture
 now builds independently, refuses root and validates a real synthetic legacy
 identity through the importer. The shared local handoff checks type-specific
@@ -203,8 +204,8 @@ does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 - macOS 14: blocked, no host.
 - Current macOS local root cases 1-8: prepared, pending review and a user session.
 - Concurrent real gateways and real certificate import: pending a user session.
-- Hosted accessibility and combining-mark overdraw: pending implementation and
-  a user Accessibility grant.
+- Hosted accessibility and combining-mark overdraw: prepared, pending a user
+  Accessibility grant and visual review.
 - Signed helper and live daemon: blocked by the signed-lane prerequisites.
 
 Only sanitized named-case results belong here. Do not record real endpoints,
@@ -223,7 +224,9 @@ repository (use the real path, rather than a symlink such as `/tmp`):
 The command creates a new 0600 file and refuses to overwrite an existing file.
 Fill its two fixed slots locally: A is GlobalProtect gateway mode; B is
 AnyConnect with a client certificate. Provide endpoints, full server pins,
-usernames and the absolute certificate-file path only. Never put passwords,
+usernames and the absolute certificate-file path only. Choose a neutral config
+filename and directory name: the `--live` argument is visible in process
+arguments and sudo's log, even though its contents are not printed. Never put passwords,
 passphrases or second-factor answers in the config. The desktop loader refuses
 symlinks, hard links, other owners or modes, unknown fields and files over
 32 KiB. Keep the certificate outside the repository too.
@@ -241,8 +244,9 @@ runner. Credentials are held in the lane's in-memory credential backend;
 they are not remembered in Keychain. The current auth-start contract requires
 a nonempty login-password slot even for the certificate profile, so both
 profiles prompt for it. Certificate passphrases and gateway answers also use
-masked terminal prompts. For a select field, enter its numeric option index;
-labels are not echoed into the report. The two profiles must be connected
+masked terminal prompts. For a select field, sanitized, capped labels and
+their numeric indices appear only on the invoking terminal; enter the chosen
+index. Labels never enter the report. The two profiles must be connected
 simultaneously before the parent verifies both real kernel runners, reserved
 UIDs, installed host addresses and MTU. It then requests cooperative shutdown
 and requires runner reaping, empty UIDs and interface departure.
@@ -272,9 +276,103 @@ EXIT=0, with `pinMismatch` observed before HTTP login. Desktop runner pins
 come from the Development bundle at start; this does not establish build
 provenance or the signed path.
 
+## Accessibility and visual preparation
+
+`task privileged:accessibility` prints the desktop commands after the lane
+and Development app have been built. Grant Accessibility to the separate
+`ZeoVPNAccessibilityLane` client, then run the commands as the desktop user.
+Use one running Development app instance and open its main window. The client
+verifies its fixture host's executable path and user identity, waits up to
+30 seconds for the two fixture windows, and reads the production window's AX
+attributes externally. It checks strings, attributed strings and string
+collections on each descendant, including title, description, value, help
+and accessible-label references. It never prints the tree or attribute values.
+
+The host mounts the actual production gateway prompt, connection details and
+diagnostics views. Text/password/select labels and the selected option use
+hostile synthetic text; details use validated documentation addresses and a
+domain, and diagnostics include literal Markdown characters. Required sanitized
+values must be present and original hostile values absent. An unfiltered
+control in a separate window must expose its planted raw text through AX and
+fail the same safety policy. In-process self-tests check the fixture types,
+expected/absent values and rejection policy. The external AX result remains
+pending a user grant; compilation is not that result.
+
+The client separately reads the running Development app identified by its
+bundle and Development path. That reachability result does not establish a
+real gateway prompt in the app. The fixture model is never started and its
+prompt controls are disabled, so the fixture reads no real profiles or
+credentials and opens no helper connection.
+
+For overdraw, inspect the fixture's combining-mark row against the neighbouring
+rows above and below, scrolling as needed. The production diagnostics renderer
+receives six letters with 64 combining marks each. Record visible overlap as
+pass/fail plus OS version; this is a visual result, not an AX-layout assertion.
+Use only the neutral fixture for any screenshot, review it locally and do not
+commit it. Close both fixture windows when finished.
+
+## User session list
+
+The lead presents this list after the preparation commit's gates and review.
+Builds, self-tests, scans and the public-host pin control are unattended work;
+they do not require the user to supply root or private credentials.
+
+1. **Local root cases:** disconnect other VPN clients; run
+   `task privileged:command`, then execute its two printed commands in the
+   same terminal. Paste the generated named-case JSON and exit status only.
+   This includes interfaces/host routes, privilege drops/limits, survivor
+   sweep, degraded startup, fallback kill, natural route probe, synthetic
+   password/certificate/reconnect/wrong-passphrase, runner SIGKILL and helper
+   kill/restart. A preflight refusal is a finding to resolve with the lead,
+   not permission to bypass the check or unregister another helper.
+2. **Real certificate in the app:** on macOS 15 or newer, import the real
+   encrypted identity into an idle AnyConnect profile as described in
+   [Credentials](credentials.md#client-certificate-import), save, and record
+   pass/fail plus the fixed UI error category. If decoding refuses a valid
+   modern export, obtain or create the described legacy export and record
+   that import separately. Do not provide the file, passphrase or screenshot.
+3. **Concurrent real gateways:** create the private template, fill slots A/B
+   and the certificate path locally, and print the live command as above.
+   Execute its installation and live commands in the same terminal; enter
+   the masked passwords/passphrase and second factor. Paste only the generated
+   sanitized JSON and exit status. Actual endpoints, usernames and pins stay
+   in the private config. The opt-in public-pin case is already measured and
+   can be repeated without private credentials if desired.
+4. **AX and overdraw:** grant the separate desktop client Accessibility;
+   `task privileged:accessibility` prints the fixture and Development-app
+   commands. Open the Development main window, run the commands and record
+   hosted-AX and app-reachability results separately. Visually assess the
+   combining-mark row and record whether it overlaps its neighbours. Close
+   both fixture windows. Keep any neutral screenshot local.
+5. **Final hygiene:** after all lane processes exit, confirm no `run.*` or
+   `bin.*` directories remain. Recover interrupted runs only as documented
+   below, restore the terminal if needed and remove the intentional lock and
+   empty lane parent after verification is complete. Keep or securely remove
+   the private config and encrypted exports according to your own retention
+   policy; none belong in Git. The lead records sanitized evidence and runs
+   the final reviews, scans and `gate` before asking to merge or push.
+
+| Carry-in | Current disposition |
+|---|---|
+| Degraded sweep, corrupt journal/unverifiable store | Prepared; root result pending |
+| Natural kernel route-probe errno | Prepared; measured root result or explanation pending |
+| Dropped-UID identity descriptor, reconnect and wrong passphrase | Prepared; root result pending |
+| Survivor sweep, UID reuse and process-limit behavior | Prepared; root result pending |
+| Real utun/drop/path/fallback/staging checks | Prepared; root result pending |
+| Real certificate import, PBES2/EC residuals | Instructions ready; user result pending |
+| Hosted AX and combining-mark overdraw | Instrument ready; user grant/visual result pending |
+| Portal endpoint explanation | Documented; returned unlisted gateway is refused |
+| Partial PID-match record visibility | Follow-up: no existing helper-to-app wire channel |
+| Signed verifier/Keychain/launchd process-group lanes | Still blocked with PRD #1's signed/live daemon work |
+| macOS 14 root lane | Blocked: no macOS 14 host available |
+
+Prepared assertions and successful controls do not close a pending hardware
+result. Independent whole-milestone review/audit and G3 remain lead-owned.
+
 ## Cleanup and residuals
 
-SIGPIPE is ignored and reporting tolerates a closed output pipe. SIGINT,
+The root entry disables core dumps. SIGPIPE is ignored and every root report
+uses the EPIPE-tolerant raw writer. SIGINT,
 SIGTERM, SIGHUP and SIGQUIT request owned-resource cleanup. The cancellation
 sources are registered at the start of the root entry, before path validation,
 and restored only after final installed-directory cleanup. Cleanup still
@@ -285,6 +383,19 @@ closure so a failed journey cleanup can be retried by its outer owner.
 
 SIGKILL cannot run cleanup. After killing the lane, wait for runner EOF exit
 and confirm there is no lane invocation or production helper using the files.
+Also confirm the desktop auth agent has exited. If a killed agent left terminal
+echo or canonical input disabled, restore the terminal before using it again:
+
+```sh
+stty sane
+```
+
+An aborted live run can retain profile JSON containing endpoints/usernames
+and encrypted PKCS#12 copies under `run.*` until the recovery below removes
+them. Do not paste those files into a report. The terminal input array reserves
+its full bounded capacity before reading, so growth does not leave old
+allocations unwiped; framework and runtime-internal copies remain the recorded
+secret-lifetime residuals.
 Check both real and effective identities without printing process names:
 
 ```sh

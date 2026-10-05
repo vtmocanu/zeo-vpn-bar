@@ -131,6 +131,12 @@ func reportControls() throws {
           writeLaneReport(body, to: -1) == .failed else { throw LaneMessageError.ioFailure }
 }
 
+func disableLaneCoreDumps() throws {
+    var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+    guard setrlimit(RLIMIT_CORE, &limit) == 0, getrlimit(RLIMIT_CORE, &limit) == 0,
+          limit.rlim_cur == 0, limit.rlim_max == 0 else { throw LaneMessageError.ioFailure }
+}
+
 func selfTest() async throws {
     func control(_ name: String, _ operation: () async throws -> Void) async throws {
         do { try await operation() }
@@ -141,6 +147,8 @@ func selfTest() async throws {
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
     try await control("report-controls") { try reportControls() }
+    try await control("host-route-report-controls") { try hostRouteReportControls() }
+    try await control("core-limit-controls") { try disableLaneCoreDumps() }
     try await control("installed-products-controls") { try RootInstalledProducts.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }
@@ -311,6 +319,7 @@ do {
         report("entry", "fail", "invalid-role"); exit(64)
     }
     try validateRole(role, euid: geteuid())
+    if role.requiresRoot { try disableLaneCoreDumps() }
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
     if role == .liveTemplate {
         guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }

@@ -75,6 +75,42 @@ The current M8 pass/blocked status for every control above lives in the PRD's ["
 
 The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture lane does not prove daemon registration. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
 
+## OpenConnect local verification
+
+The in-process integration tests exercise the real auth and tunnel runners,
+runtime, client, codec and helper while injecting only privileged kernel and
+identity seams. `task test` includes those journeys and their sentinel
+controls. They do not replace a root run or the live daemon lane.
+
+The separate debug lanes are prepared and checked as the desktop user:
+
+```sh
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:build
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:self-test
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task app:build
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:command
+PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task privileged:accessibility
+```
+
+The command targets print instructions; they do not run sudo or grant privacy
+permission. The root command installs only the built lane products into a
+fresh root-owned directory and runs that copy, leaving no root-owned build
+directory. Disconnect other VPN clients before local cases 1-8 because the
+lane compares global route snapshots. The root lane refuses a registered
+production helper, unexpected reserved-UID processes or unsafe state paths.
+It tests interfaces, drops/limits, sweeps, recovery, identity descriptors and
+runner staging. Live configuration and secret prompts use a separate dropped
+desktop agent. The AX executable is always unprivileged and links neither
+the helper core nor its launch shim or gateway fixture.
+
+These targets are outside `gate`. Release lane executables refuse execution.
+Root, real-gateway, actual-certificate, Accessibility and visual results must
+be recorded separately from build/self-test evidence. See
+[Verification](docs/verification.md) for exact commands, cleanup, measured
+evidence, the user session list and residuals. Keep real hosts, usernames,
+pins, certificates and secrets outside the repository; record sanitized
+named-case results only.
+
 ## Security
 
 Do not open a public issue for a vulnerability. Follow [SECURITY.md](SECURITY.md) instead.

@@ -17,6 +17,22 @@ final class LiveTerminal {
         }
     }
     deinit { Darwin.close(descriptor) }
+    static func displayLabel(_ value: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in value.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: scalars.append("\u{FFFD}")
+            default: scalars.append(scalar)
+            }
+        }
+        return String(String(scalars).prefix(128))
+    }
+    func options(_ values: [GatewayAuthForm.Option]) throws {
+        for value in values {
+            let line = "  \(value.index): \(Self.displayLabel(value.label))\n"
+            guard writeLaneReport(Data(line.utf8), to: descriptor) == .written else { throw LiveTerminalFailure.io }
+        }
+    }
     private static func hideInput(_ descriptor: Int32) throws -> termios {
         var previous = termios()
         guard tcgetattr(descriptor, &previous) == 0 else { throw LiveTerminalFailure.unavailable }
@@ -39,6 +55,7 @@ final class LiveTerminal {
     }
     static func readSecret(descriptor: Int32, maximumBytes: Int, cancellation: LaneCancellation) throws -> SecretBytes {
         var bytes: [UInt8] = []
+        bytes.reserveCapacity(maximumBytes)
         defer { bytes.withUnsafeMutableBytes { if let base = $0.baseAddress { _ = memset_s(base, $0.count, 0, $0.count) } } }
         let deadline = ContinuousClock.now.advanced(by: .seconds(300))
         while ContinuousClock.now < deadline {
@@ -67,6 +84,8 @@ final class LiveTerminal {
     }
 
     static func selfTest() throws {
+        guard displayLabel("option\u{001B}[31m\n\u{202E}tail") == "option\u{FFFD}[31m\u{FFFD}\u{FFFD}tail",
+              displayLabel(String(repeating: "a", count: 129)).count == 128 else { throw LiveTerminalFailure.io }
         var master: Int32 = -1
         var slave: Int32 = -1
         guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LiveTerminalFailure.io }

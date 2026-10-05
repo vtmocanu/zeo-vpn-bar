@@ -114,6 +114,7 @@ func runLiveAgent() async throws {
                         measurements.observeForm(slot: slot, form: form)
                         var response = ChallengeResponse(promptID: form.promptID)
                         for (index, field) in form.fields.enumerated() {
+                            if case .select(let options) = field.kind { try terminal.options(options) }
                             let secret = try terminal.secret(prompt: "Profile \(slot) \(form.isSecondFactor ? "second factor" : "gateway form") field \(index + 1): ", maximumBytes: 1024, cancellation: cancellation)
                             switch field.kind {
                             case .text, .password: try response.setText(secret, for: field.name)

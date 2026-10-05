@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import PrivilegedLaneProtocol
 import PrivilegedIPC
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -152,7 +153,7 @@ func rootInterfaceCases() throws {
     while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
     guard try LaneRoutes.capture(interface: nil) == beforeCreation else { throw InterfaceCaseFailure.routeChanged }
-    try reportHostRoutes(routeRecord)
+    _ = try reportHostRoutes(routeRecord)
     report("utun-control-descriptors", "pass", "busy-and-final-descriptor-detach")
 }
 
@@ -183,10 +184,22 @@ private func hostRouteRecord(_ rows: Set<String>, testInterface: String) throws 
     return HostRouteRecord(observations: observations)
 }
 
-private func reportHostRoutes(_ record: HostRouteRecord) throws {
+private func reportHostRoutes(_ record: HostRouteRecord, to descriptor: Int32 = STDOUT_FILENO) throws -> LaneReportWriteResult {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    FileHandle.standardOutput.write(try encoder.encode(record))
-    FileHandle.standardOutput.write(Data([10]))
+    return writeLaneReport(try encoder.encode(record) + Data([10]), to: descriptor)
+}
+
+func hostRouteReportControls() throws {
+    var pair: [Int32] = [-1, -1]
+    guard pipe(&pair) == 0 else { throw LaneMessageError.ioFailure }
+    defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
+    let record = HostRouteRecord(observations: [])
+    guard try reportHostRoutes(record, to: pair[1]) == .written else { throw LaneMessageError.ioFailure }
+    var bytes = [UInt8](repeating: 0, count: 4096)
+    let count = Darwin.read(pair[0], &bytes, bytes.count)
+    guard count > 0, (try JSONSerialization.jsonObject(with: Data(bytes.prefix(count)))) is [String: Any] else { throw LaneMessageError.ioFailure }
+    Darwin.close(pair[0]); pair[0] = -1
+    guard try reportHostRoutes(record, to: pair[1]) == .closed else { throw LaneMessageError.ioFailure }
 }
 #endif

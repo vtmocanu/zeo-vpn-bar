@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-The app builds profile persistence, Keychain-backed credential storage, and profile-scoped runtime coordination at launch, but no OpenConnect or OpenVPN engine is installed: every profile reports an engine-not-installed state and cannot connect. The privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved.
+The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Current builds cannot connect because the live privileged helper is not enabled. OpenVPN has no engine yet. The privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved. The separate [verification lane](docs/verification.md) exercises the engine without claiming live daemon availability.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git

@@ -1,19 +1,47 @@
 # Configuration
 
-Profile persistence is implemented by `ProfileStore` as atomic, versioned JSON with a separate cleanup manifest. The app constructs `ProfileStore` and loads it at launch, storing profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. Full connection configuration, routes, and DNS policy are not implemented yet.
+Profile persistence uses atomic, versioned JSON and a separate cleanup manifest. The app loads profiles under `~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/ProfileStore/`. The editor supports OpenConnect settings and AnyConnect client-certificate import. Route and DNS policy application remains unavailable.
 
-The frozen foundation profile contract contains only:
+Each profile contains:
 
 - A stable, opaque UUID
 - A normalized display name
 - An `openConnect` or `openVPN` backend discriminator
 - One to sixteen ordered, normalized endpoint candidates
-- Null backend and network-policy extension points reserved for later PRDs
+- A versioned OpenConnect backend extension when configured; the network-policy extension remains null
 
 Each endpoint owns its host and port. DNS names use ASCII LDH syntax and normalize to lowercase without one trailing root dot. IPv6 literals normalize to their standard textual form. An IPv4 address is accepted only in its canonical dotted-decimal form (no leading zeros). A host name whose last label is all digits, or with any label starting with `0x`, is rejected: the system resolver reads numeric forms such as `2130706433`, `127.1` and `0x7f000001` as IPv4 addresses, and any `0x` label is refused to stay clear of hex forms, including names the resolver would not read as addresses. Schemes, paths, user information, embedded ports, zone identifiers, and bracketed IPv6 are rejected.
 
-Routes, DNS policy, certificates, authentication groups, engine directives, credential slots, and full-tunnel policy do not belong in the stable foundation profile. Later PRDs own those versioned payloads.
+## OpenConnect settings
 
-Credentials are not profile fields. Future engine adapters declare validated credential slots at runtime, and remembered values will be stored separately in macOS Keychain. See [Credential Storage](credentials.md).
+Choose AnyConnect compatible or GlobalProtect. GlobalProtect requires gateway
+or portal entry mode; client certificates and authentication groups are
+AnyConnect-only. A profile can hold an optional username, an optional
+AnyConnect authentication group, and one to four unique full `pin-sha256:`
+server public-key pins. Pins must contain the complete base64 SHA-256 digest;
+prefixes, truncated values and trust-on-first-use are refused. Obtain pins
+through a trusted channel. A public CA certificate does not override a wrong
+pin.
+
+Endpoints are ordered candidates. The engine tries the next candidate only
+after a transport failure before a certificate decision; pin rejection,
+authentication rejection and unsupported forms are terminal for that attempt.
+For portal mode, list every gateway the portal may return as an endpoint.
+A returned gateway whose host is absent is refused with `invalidAuthResult`.
+
+AnyConnect profiles can refer to an imported encrypted client identity by
+opaque ID. Certificate bytes and passphrases are not stored in profile JSON.
+Import and replacement require macOS 15 or newer; see
+[Credential storage](credentials.md). Changing or removing the selected
+certificate requires an idle profile with no outstanding lease or cleanup.
+
+Received gateway routes, DNS servers and domains are validated metadata.
+They appear under **Received, not applied** in connection details; this
+milestone does not install those routes or change DNS. The helper applies
+only host addresses (/32 IPv4 and /128 IPv6) and MTU. SAML/browser login,
+HIP/CSD, other OpenConnect protocols and arbitrary engine directives are
+unsupported. OpenVPN has no adapter yet.
+
+Credentials are not profile fields. The OpenConnect adapter declares login-password and, for a certificate profile, certificate-passphrase slots. The Connect prompt offers opt-in remembering in macOS Keychain. See [Credential Storage](credentials.md).
 
 Committed examples must use neutral hosts and routes and must never contain real credentials or private network details.
