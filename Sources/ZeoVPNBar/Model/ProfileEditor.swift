@@ -15,6 +15,10 @@ final class ProfileEditor {
     private(set) var importing = false
     private(set) var importedIdentities: Set<ClientIdentityID> = []
     @ObservationIgnored private var discarded = false
+    /// A throwing write may already have installed a catalog referencing
+    /// these IDs. The store's unsavedImports protects them until restart,
+    /// when the on-disk catalog and startup sweep decide their ownership.
+    @ObservationIgnored private var uncertainImports: Set<ClientIdentityID> = []
     @ObservationIgnored private let model: AppModel
 
     init(model: AppModel, mode: ProfileEditorMode) {
@@ -70,7 +74,7 @@ final class ProfileEditor {
                 importedIdentities.insert(identity)
                 draft.openConnect?.clientIdentityID = identity
                 if let previous, importedIdentities.remove(previous) != nil {
-                    await model.discardClientIdentity(previous)
+                    await discardImport(previous)
                 }
             } catch let error as ClientIdentityError {
                 if !discarded { formMessage = .clientIdentity(error) }
@@ -86,7 +90,7 @@ final class ProfileEditor {
         let previous = draft.openConnect?.clientIdentityID
         draft.openConnect?.clientIdentityID = nil
         if let previous, importedIdentities.remove(previous) != nil {
-            await model.discardClientIdentity(previous)
+            await discardImport(previous)
         }
     }
 
@@ -101,7 +105,12 @@ final class ProfileEditor {
     private func discardOwnedImports() async {
         let identities = importedIdentities
         importedIdentities.removeAll()
-        for identity in identities { await model.discardClientIdentity(identity) }
+        for identity in identities { await discardImport(identity) }
+    }
+
+    private func discardImport(_ identity: ClientIdentityID) async {
+        guard !uncertainImports.contains(identity) else { return }
+        await model.discardClientIdentity(identity)
     }
 
     func pickerFailed() { formMessage = .unexpected }
@@ -138,13 +147,14 @@ final class ProfileEditor {
             }
             let unused = importedIdentities
             importedIdentities.removeAll()
-            for identity in unused { await model.discardClientIdentity(identity) }
+            for identity in unused { await discardImport(identity) }
             return true
         case .invalid:
             if discarded { await discardOwnedImports() }
             fieldErrors = ProfileDraftValidator.validate(draft).errors
             return false
         case .failed(let message):
+            if case .profileStore = message { uncertainImports.formUnion(importedIdentities) }
             if discarded { await discardOwnedImports() }
             formMessage = message
             return false

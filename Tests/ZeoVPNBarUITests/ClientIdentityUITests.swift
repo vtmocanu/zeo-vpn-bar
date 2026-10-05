@@ -269,7 +269,7 @@ struct ClientIdentityUITests {
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path))
         adapter.gate.open()
         await starting.value
-        #expect(model.connectionStarts.isEmpty)
+        #expect(await model.coordinator.state(of: profile.id).attemptID != nil)
         await model.disconnect(profile.id)
     }
 
@@ -299,7 +299,7 @@ struct ClientIdentityUITests {
         model.profileReadiness[profile.id] = .ready
         #expect(model.connectControl(for: profile) == .unavailable(.profileSaveBusy))
         await model.connect(profile.id)
-        #expect(model.connectionStarts.isEmpty)
+        #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
         await editor.discard()
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(replacement).path))
         gate.open()
@@ -399,8 +399,89 @@ struct ClientIdentityUITests {
         #expect(try await model.profileStore.profile(id: profile.id) == profile)
         #expect(model.identitySaves.isEmpty)
         await editor.discard()
-        #expect(!FileManager.default.fileExists(atPath: paths.identityFile(new).path))
+        // The UI cannot tell a before-rename failure from an installed write.
+        #expect(FileManager.default.fileExists(atPath: paths.identityFile(new).path))
+        #expect(try await model.profileStore.removeUnreferencedClientIdentities().isEmpty)
         #expect(FileManager.default.fileExists(atPath: paths.identityFile(old).path))
+    }
+
+    @Test("dismissal during an after-rename failure preserves both copies until the startup catalog decides")
+    func indeterminateSaveDismissal() async throws {
+        let old = ClientIdentityID()
+        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectEditorTests.settings(identity: old)))
+        let paths = AccFixtures.temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.baseDirectory) }
+        try await AccFixtures.seed(paths, profiles: [profile])
+        let gate = M8IdentityGate()
+        defer { gate.open() }
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == .afterRename { gate.wait(); throw ProfileStoreError.ioFailure(code: 5) }
+        }))
+        let (_, model) = Self.observedModel(paths: paths, store: store)
+        await model.start()
+        try FileManager.default.createDirectory(at: paths.identitiesDirectory, withIntermediateDirectories: true)
+        try M8IdentityFixture.data.write(to: paths.identityFile(old))
+        let editor = ProfileEditor(model: model, mode: .edit(profile.id))
+        let new = try await Self.importFixture(editor, base: paths.baseDirectory)
+        let saving = Task { await editor.save() }
+        #expect(await eventually { gate.arrived })
+        await editor.discard()
+        gate.open()
+        #expect(await saving.value == false)
+        #expect(editor.formMessage == .profileStore(.ioFailure(code: 5)))
+        #expect(model.identityCleanupFailures.isEmpty)
+        #expect(try await store.profile(id: profile.id)?.clientIdentityID == old)
+        #expect(try await store.removeUnreferencedClientIdentities().isEmpty)
+        for identity in [old, new] { #expect(FileManager.default.fileExists(atPath: paths.identityFile(identity).path)) }
+        let restarted = ProfileStore(paths: paths)
+        try await restarted.load()
+        #expect(try await restarted.profile(id: profile.id)?.clientIdentityID == new)
+        #expect(try await restarted.removeUnreferencedClientIdentities() == [old])
+        #expect(FileManager.default.fileExists(atPath: paths.identityFile(new).path))
+    }
+
+    @Test("dismissal during a pre-write busy, idle or validation refusal discards unused imports", arguments: ["busy", "idle", "invalid"])
+    func refusedSaveDismissal(_ refusal: String) async throws {
+        let profile = try VPNProfile(displayName: "Profile A", backend: .openConnect,
+            endpoints: [VPNEndpoint(host: "vpn.example.com", port: 443)],
+            backendExtension: .openConnect(OpenConnectEditorTests.settings()))
+        let paths = AccFixtures.temporaryPaths()
+        defer { try? FileManager.default.removeItem(at: paths.baseDirectory) }
+        try await AccFixtures.seed(paths, profiles: [profile])
+        let gate = M8IdentityGate()
+        defer { gate.open() }
+        let store = ProfileStore(paths: paths, migrators: [], writer: AtomicFileWriter(failureHook: { phase in
+            if phase == .beforeRename { gate.wait() }
+        }))
+        let (_, model) = Self.observedModel(paths: paths, store: store)
+        await model.start()
+        let editor = ProfileEditor(model: model, mode: .edit(profile.id))
+        let new = try await Self.importFixture(editor, base: paths.baseDirectory)
+        if refusal == "busy" { model.identitySaves.insert(profile.id) }
+        if refusal == "idle" { model.connectionStarts[profile.id] = 1 }
+        if refusal == "invalid" {
+            editor.draft.backend = .openVPN
+            editor.draft.openConnect?.serverPins = ["pin-sha256:AAAA"]
+        }
+        let blocking = Task { try await store.upsert(profile) }
+        #expect(await eventually { gate.arrived })
+        let saving = Task { await editor.save() }
+        #expect(await eventually { editor.saving })
+        await editor.discard()
+        gate.open()
+        try await blocking.value
+        #expect(await saving.value == false)
+        if refusal == "busy" { #expect(editor.formMessage == .profileSaveBusy) }
+        if refusal == "idle" { #expect(editor.formMessage == .certificateNeedsIdle) }
+        // This programmatic backend mismatch reaches the second validation
+        // in save; the visible draft still validates as OpenVPN.
+        if refusal == "invalid" { #expect(editor.formMessage == nil) }
+        #expect(editor.importedIdentities.isEmpty)
+        #expect(model.identityCleanupFailures.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: paths.identityFile(new).path))
+        #expect(try await store.profile(id: profile.id) == profile)
     }
 
     @Test("certificate entry limits use UTF-8 bytes, and every identity error has accurate bounded user text")
