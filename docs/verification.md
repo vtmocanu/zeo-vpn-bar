@@ -55,6 +55,14 @@ Auth credential travel is measured at the TLS fixture request, not an auth
 socket recording. Tunnel event captures re-encode validated events; they do
 not claim to retain rejected raw frames.
 
+Plain-text base64/base64url scans include all three byte alignments, with
+planted controls for arbitrary prefix/suffix bytes. The tests retain a bounded
+three-minute per-test lifetime; fixture gateway holds allow that lifetime plus
+30 seconds for cleanup. Readiness waits remain 30 seconds. A measured TSan
+concurrent-profile run spent 29.2 and 26.0 seconds in its two sentinel audits,
+which exceeded the original 40-second gateway hold; that fixture timeout was
+corrected without changing the journey assertions.
+
 The wrong-pin case verifies the generated certificate against the fixture's
 in-memory CA. That CA is not installed into system trust. Rejection of a
 publicly trusted certificate remains a separate pending behavioral check.

@@ -7,7 +7,8 @@ import Darwin
 import ProfileStore
 @testable import ZeoVPNHelperCore
 
-@Suite("Integration: real OpenConnect app-to-helper engine", .serialized, .timeLimit(.minutes(1)))
+@Suite("Integration: real OpenConnect app-to-helper engine", .serialized,
+       .timeLimit(.minutes(EngineJourneyBudget.testMinutes)))
 struct OpenConnectEndToEndTests {
     static func connected(_ world: OpenConnectRuntimeStack, id: ProfileID? = nil) async throws -> AttemptID {
         let id = id ?? world.profileID
@@ -165,6 +166,12 @@ struct OpenConnectEndToEndTests {
 
     @Test("two profiles share one helper and stop without affecting each other")
     func concurrentProfiles() async throws {
+        let timingStart = ContinuousClock.now
+        func timing(_ phase: String) {
+            if ProcessInfo.processInfo.environment["ZEOVPN_AUDIT_TIMING"] == "1" {
+                print("concurrent journey \(phase): \(timingStart.duration(to: .now))")
+            }
+        }
         let first = try EngineGateway()
         let second = try EngineGateway(profile: .b)
         let world = try await OpenConnectRuntimeStack.make(gateway: first)
@@ -175,6 +182,7 @@ struct OpenConnectEndToEndTests {
         async let a = Self.connected(world)
         async let b = Self.connected(world, id: IntegrationFixtures.idB)
         let (attemptA, attemptB) = try await (a, b)
+        timing("both-connected")
         #expect(attemptA != attemptB)
         let detailsA = await world.coordinator.connectionDetails(profileID: world.profileID)
         let detailsB = await world.coordinator.connectionDetails(profileID: IntegrationFixtures.idB)
@@ -183,13 +191,17 @@ struct OpenConnectEndToEndTests {
         #expect(detailsB.metadata?.ipv4?.address.rawValue == "192.0.2.11")
         #expect(world.processes.activeCount == 2)
         try await world.auditSentinels()
+        timing("first-audit-complete")
         await world.coordinator.disconnect(profileID: world.profileID)
+        timing("first-disconnect-complete")
         #expect(await world.coordinator.state(of: IntegrationFixtures.idB) == .connected(attemptB))
         #expect(world.processes.activeCount == 1)
         try first.finish()
         try await Self.clean(world, id: IntegrationFixtures.idB)
+        timing("second-disconnect-complete")
         #expect(world.sandbox.health.activeLeaseCount == 0)
         try await world.auditSentinels()
+        timing("second-audit-complete")
         try second.finish()
     }
 

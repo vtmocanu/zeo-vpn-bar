@@ -4,6 +4,15 @@ import OpenConnectRunnerTestSupport
 import Testing
 import VPNCore
 
+/// TSan instruments the complete persistence scans while tunnels stay open.
+/// The gateway hold outlives the test's bounded lifetime and cleanup margin;
+/// finish() normally releases it immediately. Connection readiness remains
+/// independently bounded by the existing 30-second test helper.
+enum EngineJourneyBudget {
+    static let testMinutes = 3
+    static let gatewayHoldSeconds = testMinutes * 60 + 30
+}
+
 /// One TLS owner thread serves real auth, then a real CSTP tunnel. Gateway
 /// fixture assertions measure submitted credentials and the tunnel cookie.
 final class EngineGateway: @unchecked Sendable {
@@ -126,7 +135,7 @@ final class EngineGateway: @unchecked Sendable {
                 if code == 0 { code = login.withCString { fake_gateway_respond(self.pointer, $0) } }
                 if code == 0 { code = self.read(expected: [self.loginSecret]) }
                 if scenario == .holdPassword {
-                    if code == 0 && self.release.wait(timeout: .now() + 30) != .success { code = -ETIMEDOUT }
+                    if code == 0 && self.release.wait(timeout: .now() + .seconds(EngineJourneyBudget.gatewayHoldSeconds)) != .success { code = -ETIMEDOUT }
                 } else {
                     if code == 0 { code = success.withCString { fake_gateway_respond(self.pointer, $0) } }
                     if code == 0 { code = self.read(expected: [self.cookieSecret, "CONNECT /CSCOSSLC/tunnel"]) }
@@ -145,7 +154,7 @@ final class EngineGateway: @unchecked Sendable {
             """
             if scenario == .password && code == 0 { code = headers.withCString { fake_gateway_cstp_response(self.pointer, tunnelStatus, $0) } }
             if (scenario == .password || scenario == .globalProtectChallenge) && code == 0
-                && self.release.wait(timeout: .now() + 40) != .success { code = -ETIMEDOUT }
+                && self.release.wait(timeout: .now() + .seconds(EngineJourneyBudget.gatewayHoldSeconds)) != .success { code = -ETIMEDOUT }
             fake_gateway_close_connection(self.pointer)
             self.lock.withLock { self.result = code }
             self.done.signal()

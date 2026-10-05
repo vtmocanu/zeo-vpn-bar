@@ -6,6 +6,26 @@ import Testing
 
 @Suite("Integration: OpenConnect sentinel instrument controls")
 struct EngineSentinelTests {
+    @Test("plain-text captures detect embedded base64 secrets at every byte alignment",
+          arguments: [0, 1, 2])
+    func embeddedBase64AlignmentControl(prefixBytes: Int) {
+        for trailingBytes in 0...2 {
+            let marker = Data([0xFF, 0xFB, 0xEF]) + Data("sentinel-embedded-base64".utf8)
+                + Data(repeating: 0xD3, count: trailingBytes)
+            let prefix = Data([0x37, 0x91].prefix(prefixBytes))
+            let payload = prefix + marker + Data([0xD7, 0xA9])
+            for encoded in [payload.base64EncodedString(), Base64URLCodec.encode(Array(payload))] {
+                let channel = Data(("log encoded=" + encoded + " end").utf8)
+                #expect(channel.range(of: marker) == nil)
+                if prefixBytes != 0 {
+                    #expect(channel.range(of: Data(marker.base64EncodedString().utf8)) == nil)
+                    #expect(channel.range(of: Data(Base64URLCodec.encode(Array(marker)).utf8)) == nil)
+                }
+                #expect(SentinelScanner.carries(channel, marker))
+                #expect(!SentinelScanner.carries(channel, Data("unrelated-private-marker".utf8)))
+            }
+        }
+    }
     @Test("invalid reserved-owner requests fail before an ownership syscall",
           arguments: [(UInt32(0), UInt32(0)), (34_000, 34_001), (34_000, 0), (34_128, 34_128), (33_999, 33_999)])
     func ownerRequestControls(pair: (UInt32, UInt32)) throws {

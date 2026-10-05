@@ -47,11 +47,27 @@ enum SentinelScanner {
     static func carries(_ bytes: Data, _ marker: Data) -> Bool {
         guard !marker.isEmpty else { return false }
         if bytes.range(of: marker) != nil { return true }
-        let forms = [
+        var forms = [
             Base64URLCodec.encode(Array(marker)), marker.base64EncodedString(),
             marker.map { String(format: "%02x", $0) }.joined(),
             marker.map { String(format: "%02X", $0) }.joined(),
         ]
+        // Base64 groups three input bytes. In a longer encoded run, a
+        // one-/two-byte prefix changes the marker's alignment. Keep only
+        // characters whose six bits come entirely from the marker, dropping
+        // mixed edge characters so arbitrary prefix/suffix bytes cannot hide
+        // it. Short markers retain exact matching to avoid tiny needles.
+        if marker.count >= 6 {
+            for prefixBytes in 0...2 {
+                let padded = Data(repeating: 0, count: prefixBytes) + marker
+                let encoded = Array(Base64URLCodec.encode(Array(padded)).utf8)
+                let start = (prefixBytes * 8 + 5) / 6
+                let end = (prefixBytes + marker.count) * 8 / 6
+                let stable = String(decoding: encoded[start..<end], as: UTF8.self)
+                forms.append(stable)
+                forms.append(stable.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/"))
+            }
+        }
         if forms.contains(where: { bytes.range(of: Data($0.utf8)) != nil }) { return true }
         let dumped = String(decoding: bytes, as: UTF8.self).split(separator: "\n").compactMap { line -> UInt8? in
             let value = line.trimmingCharacters(in: .whitespaces)
