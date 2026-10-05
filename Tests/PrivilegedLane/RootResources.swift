@@ -55,6 +55,8 @@ final class RootResources: @unchecked Sendable {
 
     func engineReaped(pid: pid_t) { lock.withLock { _ = enginePIDs.remove(pid) } }
 
+    var interfaceNames: [String] { lock.withLock { interfaces.map { $0.name.rawValue } } }
+
     func record(_ interface: any TunnelInterface) {
         lock.withLock { precondition(!cleaned); interfaces.append(interface) }
     }

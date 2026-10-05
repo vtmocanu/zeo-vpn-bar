@@ -112,6 +112,17 @@ and startup with a corrupt journal or unverifiable store. Their actual root
 execution is pending. The parent relay has an unprivileged real-client/router
 control, with malformed helper data and terminal trailing-byte refusal controls.
 Compilation does not establish a root-case result.
+The synthetic parent now compiles password and certificate journeys using
+the desktop fixture and auth agent, the real helper router and production
+root environment. It checks the running tunnel's UID, executable path and
+code identity, then requires engine reaping and interface disappearance
+before registry cleanup. Setup parsing has valid and malformed controls;
+the actual root journeys and interruption entry remain unexecuted.
+The lane derives its architecture pins from the Development bundle's runner
+at startup, then uses the production verifier for staging and running code.
+It trusts that bundle as found; these comparisons do not establish bundle
+provenance or exercise the signed verification path. The lane reports this
+limit as `pins-from-development-bundle-at-start`.
 Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.

@@ -14,15 +14,20 @@ final class RootAgentRelay: @unchecked Sendable {
     private var connected = false
     private var terminal: AgentProgress?
     private var failed = false
+    private var ended = false
     init(descriptor: Int32, router: HelperRequestRouter) { self.descriptor = descriptor; self.router = router }
     var hasConnected: Bool { lock.withLock { connected } }
     var terminalProgress: AgentProgress? { lock.withLock { terminal } }
     var hasFailed: Bool { lock.withLock { failed } }
+    var hasEnded: Bool { lock.withLock { ended } }
 
     func start(lifetime: Duration = .seconds(180)) {
         let deadline = ContinuousClock.now.advanced(by: lifetime)
         Thread { [self] in
-            defer { end.signal() }
+            defer {
+                lock.withLock { ended = true }
+                end.signal()
+            }
             do {
                 while true {
                     let message = try LaneMessage.read(from: descriptor, deadline: deadline)

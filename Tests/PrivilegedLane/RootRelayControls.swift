@@ -46,7 +46,7 @@ func rootRelayControls() async throws {
                 guard relay.hasFailed else { throw LaneMessageError.ioFailure }
             } else {
                 try relay.finish()
-                guard relay.hasConnected, relay.terminalProgress == .disconnected else { throw LaneMessageError.ioFailure }
+                guard relay.hasConnected, relay.hasEnded, relay.terminalProgress == .disconnected else { throw LaneMessageError.ioFailure }
             }
         }
     }
