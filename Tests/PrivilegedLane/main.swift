@@ -96,9 +96,14 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
     }
 }
 
-func selfTest() throws {
+func selfTest() async throws {
     try LaneMessage.selfTest()
     try desktopFixtureControl()
+    try await relayControls()
+    try authAgentControls()
+    try RootPreflight.selfTest()
+    try LaneRoutes.selfTest()
+    try AuthAgentSetup.selfTest()
     var isolation = zeovpn_lane_isolation_report()
     guard zeovpn_lane_probe_isolation(getpid(), &isolation) == -1, errno == EINVAL else {
         throw LaneMessageError.ioFailure
@@ -111,6 +116,9 @@ func selfTest() throws {
     }
     try validateRole(.rootCases, euid: 0)
     try validateRole(.authAgent, euid: 501)
+    try refuses(.rootRequired) { try RootPreflight.check() }
+    try refuses(.rootRequired) { _ = try RootLaneLock() }
+    try refuses(.rootRequired) { try rootInterfaceCases() }
     for role in [LaneRole.rootCases, .live] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
@@ -137,7 +145,7 @@ func selfTest() throws {
     }
     // Actual executable linkage control, without invoking privileged seams.
     withExtendedLifetime((EngineSupervisor(environment: .unavailable), AuthRunnerLauncher())) {}
-    report("self-test", "pass", "role-identity-ownership-controls")
+    report("self-test", "pass", "framing-relay-child-preflight-controls")
 }
 
 /// Exercise the fixed-role native exec and malformed-frame refusal as the
@@ -205,6 +213,7 @@ func runIsolationProbe() throws {
     guard request.kind == .setup,
           let fields = try JSONSerialization.jsonObject(with: request.body) as? [String: Any],
           Set(fields.keys) == ["sibling"], let sibling = fields["sibling"] as? NSNumber,
+          CFGetTypeID(sibling) != CFBooleanGetTypeID(),
           sibling.doubleValue == Double(sibling.int32Value), sibling.int32Value > 0 else {
         throw LaneMessageError.malformedHeader
     }
@@ -225,9 +234,10 @@ do {
     }
     try validateRole(role, euid: geteuid())
     if role == .isolationProbe { try runIsolationProbe(); exit(0) }
+    if role == .authAgent { try await runAuthAgent(); exit(0) }
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
-        try selfTest(); exit(0)
+        try await selfTest(); exit(0)
     }
     if role.requiresRoot {
         let environment = ProcessInfo.processInfo.environment
@@ -248,7 +258,7 @@ do {
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); exit(77)
 } catch {
-    report("entry", "fail", "self-test-control-failed"); exit(70)
+    report("entry", "fail", "lane-operation-failed"); exit(70)
 }
 #else
 print("{\"caseID\":\"entry\",\"reason\":\"debug-build-required\",\"status\":\"fail\"}")

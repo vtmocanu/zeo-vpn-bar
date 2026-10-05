@@ -12,7 +12,8 @@
 #error "desktop.c requires the actual setgroups list"
 #endif
 
-pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel) {
+static pid_t spawn_desktop(const char *path, uid_t uid, gid_t gid, int channel,
+                          char *name, char *role) {
     int root = getuid() == 0 && geteuid() == 0;
     if (!path || path[0] != '/' || channel < 0 || uid < 500 || gid == 0
         || (uid >= 34000 && uid <= 34127)
@@ -26,7 +27,7 @@ pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, 
     if (getdtablesize() > bound) bound = getdtablesize();
     int source = fcntl(channel, F_DUPFD_CLOEXEC, 6);
     if (source < 0) return -1;
-    char *const arguments[] = {"ZeoVPNPrivilegedGatewayFixture", "--serve", 0};
+    char *const arguments[] = {name, role, 0};
     char *const environment[] = {0};
     sigset_t previous, all;
     sigfillset(&all);
@@ -65,4 +66,12 @@ pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, 
     if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid || setuid(0) == 0) _exit(206);
     execve(path, arguments, environment);
     _exit(207);
+}
+
+pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedGatewayFixture", "--serve");
+}
+
+pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--auth-agent");
 }

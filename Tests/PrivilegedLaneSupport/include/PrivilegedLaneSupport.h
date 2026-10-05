@@ -13,6 +13,8 @@ pid_t zeovpn_lane_spawn_tunnel(const char *path, int channel, int tunnel, int id
  * fd3, stdio is /dev/null and the environment is empty. No gateway library
  * or Swift code runs between fork and the drop. */
 pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel);
+/* Same drop and descriptor policy, fixed --auth-agent role only. */
+pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel);
 
 struct zeovpn_lane_isolation_report {
     uid_t uid, effective_uid;

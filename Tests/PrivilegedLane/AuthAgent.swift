@@ -1,0 +1,213 @@
+#if DEBUG
+import CredentialStore
+import CredentialStoreTestSupport
+import Darwin
+import Foundation
+import HelperClient
+import PrivilegedLaneProtocol
+import ProfileStore
+import RunnerTrust
+import VPNCore
+import VPNRuntime
+@testable import OpenConnectEngine
+
+/// One RPC reader on a serial queue; progress and requests share a frame-level
+/// writer lock. This transport never decodes or rewrites helper wire bytes.
+final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
+    private let descriptor: Int32
+    private let requests = DispatchQueue(label: "zeo.lane.agent.rpc")
+    private let writer = NSLock()
+    private var failed = false
+    init(descriptor: Int32) { self.descriptor = descriptor }
+
+    func send(_ request: Data) async throws -> Data {
+        // The client may hand us Data borrowing a wipeable SecretBytes buffer.
+        let snapshot = request.withUnsafeBytes { $0.isEmpty ? Data() : Data(bytes: $0.baseAddress!, count: $0.count) }
+        return try await withCheckedThrowingContinuation { continuation in
+            requests.async { [self] in
+                do {
+                    try write(LaneMessage(kind: .helperRequest, body: snapshot))
+                    let reply = try LaneMessage.read(from: descriptor)
+                    guard reply.kind == .helperReply else { throw LaneMessageError.unknownKind }
+                    continuation.resume(returning: reply.body)
+                } catch {
+                    writer.withLock {
+                        failed = true
+                        _ = shutdown(descriptor, SHUT_RDWR)
+                    }
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    func progress(_ progress: AgentProgress) throws {
+        try write(LaneMessage(kind: .progress, body: Data(progress.rawValue.utf8)))
+    }
+
+    private func write(_ message: LaneMessage) throws {
+        try writer.withLock {
+            guard !failed else { throw LaneMessageError.ioFailure }
+            do { try message.write(to: descriptor) }
+            catch {
+                failed = true
+                _ = shutdown(descriptor, SHUT_RDWR)
+                throw error
+            }
+        }
+    }
+}
+
+enum AgentProgress: String { case connected, disconnected, cancelled, failed }
+
+/// Synthetic setup only. Live credentials will use a separate interactive
+/// desktop path; no real password is accepted in this configuration.
+struct AuthAgentSetup: Codable {
+    let directory: String
+    let runner: String
+    let arm64Hash: String
+    let x86Hash: String
+    let host: String
+    let port: UInt16
+    let pin: String
+    let identityFile: String?
+
+    static func decode(_ bytes: Data) throws -> Self {
+        guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile"])
+        else { throw LaneMessageError.malformedHeader }
+        let setup = try JSONDecoder().decode(Self.self, from: bytes)
+        var info = stat()
+        guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
+              lstat(setup.directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+              setup.runner.hasPrefix("/"), !setup.runner.contains("\0"),
+              isFixtureHost(setup.host), setup.port != 0,
+              RunnerCodeDirectoryHash(hex: setup.arm64Hash) != nil,
+              RunnerCodeDirectoryHash(hex: setup.x86Hash) != nil,
+              ServerPin(rawValue: setup.pin) != nil,
+              setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12"
+        else { throw LaneMessageError.malformedHeader }
+        return setup
+    }
+
+    private static func isFixtureHost(_ host: String) -> Bool {
+        var address = in_addr()
+        return host.withCString { inet_pton(AF_INET, $0, &address) } == 1
+            && address.s_addr == UInt32(INADDR_LOOPBACK).bigEndian
+    }
+
+    static func selfTest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-agent-control-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: NSNumber(value: 0o700)])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var address = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &address, &text, socklen_t(text.count)) != nil else { throw LaneMessageError.ioFailure }
+        let valid = Self(directory: directory.path, runner: "/fixture/runner",
+            arm64Hash: String(repeating: "a", count: 40), x86Hash: String(repeating: "b", count: 40),
+            host: String(decoding: text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self),
+            port: 443, pin: ServerPin.prefix + Data(repeating: 0, count: 32).base64EncodedString(),
+            identityFile: nil)
+        let bytes = try JSONEncoder().encode(valid)
+        _ = try decode(bytes)
+        let fields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
+                             ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
+                             ("unexpected", true)] {
+            var invalid = fields
+            invalid[key] = value
+            do {
+                _ = try decode(JSONSerialization.data(withJSONObject: invalid))
+                throw LaneMessageError.ioFailure
+            } catch LaneMessageError.malformedHeader {}
+        }
+        guard chmod(directory.path, 0o755) == 0 else { throw LaneMessageError.ioFailure }
+        do { _ = try decode(bytes); throw LaneMessageError.ioFailure }
+        catch LaneMessageError.malformedHeader {}
+    }
+}
+
+final class LaneCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requested = false
+    var isRequested: Bool { lock.withLock { requested } }
+    func request() { lock.withLock { requested = true } }
+}
+
+func runAuthAgent() async throws {
+    guard CommandLine.arguments.count == 2 else { throw LaneMessageError.malformedHeader }
+    let cancellation = LaneCancellation()
+    signal(SIGTERM, SIG_IGN)
+    let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+    stop.setEventHandler { cancellation.request() }
+    stop.resume()
+    defer { stop.cancel() }
+    try LaneMessage.configureSocket(3, timeoutSeconds: 15)
+    let message = try LaneMessage.read(from: 3)
+    guard message.kind == .setup else { throw LaneMessageError.unknownKind }
+    let setup = try AuthAgentSetup.decode(message.body)
+    guard let arm = RunnerCodeDirectoryHash(hex: setup.arm64Hash),
+          let x86 = RunnerCodeDirectoryHash(hex: setup.x86Hash) else { throw LaneMessageError.malformedHeader }
+    RunnerIdentityRegistry.install(try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: [.arm64: arm, .x86_64: x86]))
+    let verifier = try RunnerVerifier.installed()
+    let runner = URL(fileURLWithPath: setup.runner)
+    try verifier.verifyStagedExecutable(at: runner)
+    let transport = LaneAgentTransport(descriptor: 3)
+    let client = try PrivilegedHelperClient(transport: transport)
+    try await client.negotiate()
+    let paths = ProfileStorePaths(baseDirectory: URL(fileURLWithPath: setup.directory).appendingPathComponent("app"))
+    let store = ProfileStore(paths: paths)
+    try await store.load()
+    var identity: ClientIdentityID?
+    if let file = setup.identityFile {
+        identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file),
+            passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
+    }
+    let id = ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!
+    let endpoint = try VPNEndpoint(host: setup.host, port: Int(setup.port))
+    guard let pin = ServerPin(rawValue: setup.pin) else { throw LaneMessageError.malformedHeader }
+    let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
+        username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
+    let profile = try VPNProfile(id: id, displayName: "Profile A", backend: .openConnect,
+        endpoints: [endpoint], backendExtension: .openConnect(settings))
+    try await store.upsert(profile)
+    let credentials = CredentialStore(backend: InMemoryCredentialBackend())
+    let adapter = OpenConnectAdapter(profileStore: store, paths: paths,
+        launcher: AuthRunnerLauncher(executable: runner, verifier: verifier))
+    for slot in adapter.credentialSlots(for: profile) {
+        let value = slot.id == OpenConnectAdapter.certificatePassphrase ? "fixture-passphrase" : "fixture-password"
+        try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(value.utf8)))
+    }
+    let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
+        engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]))
+    do {
+        if cancellation.isRequested { try transport.progress(.cancelled); return }
+        _ = try await runtime.connect(profileID: id)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+        var connected = false
+        while !cancellation.isRequested && ContinuousClock.now < deadline {
+            let state = await runtime.state(of: id)
+            if case .connected = state, !connected {
+                connected = true
+                try transport.progress(.connected)
+            }
+            if case .failed = state { throw LaneMessageError.ioFailure }
+            if case .cleanupPending = state { throw LaneMessageError.ioFailure }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard cancellation.isRequested else { throw LaneMessageError.ioFailure }
+        await runtime.disconnect(profileID: id)
+        switch await runtime.state(of: id) {
+        case .disconnected: try transport.progress(.disconnected)
+        case .failed(.userCancelled): try transport.progress(.cancelled)
+        default: throw LaneMessageError.ioFailure
+        }
+    } catch {
+        await runtime.disconnect(profileID: id)
+        try? transport.progress(.failed)
+        throw error
+    }
+}
+#endif

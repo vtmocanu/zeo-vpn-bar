@@ -75,8 +75,22 @@ the maintainer's actual certificate imports.
 
 ## Pending local lanes
 
-The root and accessibility executables currently provide guard and linkage
-controls; their case implementations are pending. The desktop gateway fixture
+The root executable now contains a desktop auth-agent role using the real
+runtime, adapter, importer, verified auth runner and helper client. Its local
+relay preserves helper request/reply bytes, serializes RPC reads and locks
+whole-frame writes shared with fixed progress events. Malformed replies close
+the channel; a later send is refused. Self-tests cover empty and maximum-size
+round trips, concurrent RPC/progress traffic, malformed-input child refusal,
+forced kill, reaping and repeated teardown after reaping. These controls do
+not establish an authenticated root journey or a clean runtime disconnect.
+
+Root preflight code refuses directory records, lookup errors, reserved-UID
+processes, a live helper, failed process inspection and fixture address overlap.
+Its parsing and policy controls run without root. The actual root lock,
+process inventory, interface/ioctl and route checks remain unexecuted; the
+root entry remains blocked until orchestration and cleanup are complete.
+The accessibility executable still provides guard and linkage controls.
+The desktop gateway fixture
 now builds independently, refuses root and validates a real synthetic legacy
 identity through the importer. The shared local handoff checks type-specific
 length caps before allocation and has memory and socket controls for malformed,
