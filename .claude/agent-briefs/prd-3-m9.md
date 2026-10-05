@@ -131,6 +131,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 ## Reports
 
+- **2026-10-05 G0, worker, read `a33d946` (measured):** loopback bind/listen and write/fsync/remove in all seven configured writable roots passed; temporary ref create/delete and commit-object creation passed. Explicit-path staging failed creating the worktree index lock inside the sandbox and passed with host permission. `task deps:openconnect` reused the pinned stack (exit 0); the nested auth-driver build with manifest sandbox disabled passed (exit 0); filtered `IntegrationTests` passed, 29 tests in 12 suites (exit 0). No suite remains running. Product code unchanged; root, live gateway and privacy-grant cases remain on the user session list.
+
 ## Amendments
 
 ### A1 — 2026-10-05: brief review (worker REVISE: 1 at `b46c541`; user ruling)
