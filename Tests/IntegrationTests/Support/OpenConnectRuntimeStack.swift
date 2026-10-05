@@ -10,6 +10,7 @@ import Testing
 import VPNCore
 import VPNRuntime
 @testable import OpenConnectEngine
+@testable import ZeoVPNBarUI
 @testable import ZeoVPNHelperCore
 
 struct LaneRunnerFixture: Sendable {
@@ -50,6 +51,19 @@ struct LaneRunnerFixture: Sendable {
     }
 }
 
+@MainActor
+final class LaneProfileSentinels {
+    struct Values {
+        let login: Data
+        let passphrase: Data
+        let cookie: Data
+        let answer: Data
+        let usesIdentity: Bool
+        var all: [Data] { [login, passphrase, cookie, answer] }
+    }
+    var profiles: [ProfileID: Values] = [:]
+}
+
 /// Real app-to-helper engine graph. Only root-only EngineEnvironment seams
 /// are injected; auth and tunnel parsing both execute in real child runners.
 struct OpenConnectRuntimeStack {
@@ -59,9 +73,24 @@ struct OpenConnectRuntimeStack {
     let profileStore: ProfileStore
     let coordinator: RuntimeCoordinator
     let profileID: ProfileID
+    let credentials: CredentialStore
+    let adapter: OpenConnectAdapter
+    let paths: ProfileStorePaths
+    let client: PrivilegedHelperClient
+    let model: AppModel
+    let arguments: ChildArgumentCapture
+    let events: EngineEventCapture
+    let tunnelFrames: TunnelFrameCapture
+    let identityFiles: LaneIdentityFileSystem
+    let sentinels: LaneProfileSentinels
 
+    @MainActor
     static func make(gateway: EngineGateway) async throws -> OpenConnectRuntimeStack {
         let interfaces = LaneInterfaces()
+        let arguments = ChildArgumentCapture()
+        let events = EngineEventCapture()
+        let tunnelFrames = TunnelFrameCapture()
+        let identityFiles = LaneIdentityFileSystem()
         // The closure constructs environment and records its shared process
         // seam once, before coordinator startup can request a range sweep.
         final class ProcessBox: @unchecked Sendable {
@@ -69,10 +98,10 @@ struct OpenConnectRuntimeStack {
             var fixture: LaneRunnerFixture?
         }
         let box = ProcessBox()
-        let sandbox = try HelperSandbox(engineEnvironment: { base in
+        let sandbox = try HelperSandbox(fileSystem: identityFiles, engineEnvironment: { base in
             let directory = URL(fileURLWithPath: base)
             let fixture = try LaneRunnerFixture(directory: directory)
-            let processes = LaneProcesses(verifier: fixture.verifier)
+            let processes = LaneProcesses(verifier: fixture.verifier, arguments: arguments)
             box.value = processes
             box.fixture = fixture
             let anchor = directory.appendingPathComponent("stage")
@@ -84,33 +113,175 @@ struct OpenConnectRuntimeStack {
                     owner: getuid(), group: getgid(), anchor: anchor.path,
                     verifier: { fixture.verifier }),
                 interfaces: interfaces, addresses: LaneAddressTable(), directory: LaneIdentityDirectory(),
-                processes: processes, channels: SocketTunnelChannels(), scheduler: ThreadEngineScheduler()
+                processes: processes, channels: CapturingTunnelChannels(capture: tunnelFrames), scheduler: ThreadEngineScheduler()
             )
         })
         let processes = try #require(box.value)
         let base = URL(fileURLWithPath: sandbox.base)
         let fixture = try #require(box.fixture)
-        let launcher = AuthRunnerLauncher(executable: fixture.executable, verifier: fixture.verifier)
+        let launcher = AuthRunnerLauncher(executable: fixture.executable, verifier: fixture.verifier,
+            didSpawn: { arguments.capture($0, role: "auth") })
         let paths = ProfileStorePaths(baseDirectory: base.appendingPathComponent("app"))
         let store = ProfileStore(paths: paths)
         try await store.load()
-        let profileID = IntegrationFixtures.idA
-        let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
-            username: VPNUsername(rawValue: "fixture-user"), serverPins: [gateway.pin], clientIdentityID: nil)
-        let profile = try VPNProfile(id: profileID, displayName: "Profile A", backend: .openConnect,
-            endpoints: [gateway.endpoint], backendExtension: .openConnect(settings))
-        try await store.upsert(profile)
         let credentials = CredentialStore(backend: InMemoryCredentialBackend())
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)
-        let slot = try #require(adapter.credentialSlots(for: profile).first)
-        try await credentials.save(profileID: profileID, descriptor: slot,
-                                   secret: SecretBytes(copying: Array(EngineGateway.password.utf8)))
         let client = try sandbox.client()
         try await client.negotiate()
-        let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials,
-            helper: client, engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]))
-        return OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
-                                       profileStore: store, coordinator: runtime, profileID: profileID)
+        let model = AppModel(dependencies: AppDependencies(
+            profileStore: store, credentialStore: credentials, helperLeaseService: client,
+            helperStatusSource: LaneHelperStatusSource(client: client),
+            adapters: EngineAdapterRegistry(adapters: [CapturingAdapter(wrapped: adapter, capture: events)]),
+            clock: ContinuousClock(), timeouts: .default, engineService: client))
+        let world = OpenConnectRuntimeStack(sandbox: sandbox, processes: processes, interfaces: interfaces,
+            profileStore: store, coordinator: model.coordinator, profileID: IntegrationFixtures.idA,
+            credentials: credentials, adapter: adapter, paths: paths, client: client, model: model,
+            arguments: arguments, events: events, tunnelFrames: tunnelFrames, identityFiles: identityFiles,
+            sentinels: LaneProfileSentinels())
+        try await world.addProfile(gateway: gateway, id: world.profileID)
+        await model.start()
+        return world
     }
 
+    @MainActor
+    func addProfile(
+        gateway: EngineGateway, id: ProfileID,
+        engineProtocol: OpenConnectProtocol = .anyConnect, identity: ClientIdentityID? = nil,
+        endpoints: [VPNEndpoint]? = nil, pins: [ServerPin]? = nil
+    ) async throws {
+        let settings = try OpenConnectSettings(engineProtocol: engineProtocol,
+            gpEntry: engineProtocol == .globalProtect ? .gateway : nil, authGroup: nil,
+            username: VPNUsername(rawValue: "fixture-user"), serverPins: pins ?? [gateway.pin], clientIdentityID: identity)
+        let profile = try VPNProfile(id: id, displayName: id == profileID ? "Profile A" : "Profile B", backend: .openConnect,
+            endpoints: endpoints ?? [gateway.endpoint], backendExtension: .openConnect(settings))
+        try await profileStore.upsert(profile)
+        sentinels.profiles[id] = .init(login: Data(gateway.loginSecret.utf8),
+            passphrase: Data(gateway.certificateSecret.utf8), cookie: Data(gateway.cookieSecret.utf8),
+            answer: Data(gateway.answerSecret.utf8), usesIdentity: identity != nil)
+        for slot in adapter.credentialSlots(for: profile) {
+            let secret = slot.id == OpenConnectAdapter.certificatePassphrase ? gateway.certificateSecret : gateway.loginSecret
+            try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(secret.utf8)))
+        }
+        await model.reloadLists()
+        await model.reloadReadiness()
+    }
+
+    @MainActor
+    func auditSentinels(encryptedCopies: [URL: Data] = [:]) throws {
+        let values = Array(sentinels.profiles.values)
+        let logins = values.map(\.login)
+        let passphrases = values.map(\.passphrase)
+        let cookies = values.map(\.cookie)
+        let answers = values.map(\.answer)
+        let identityMarkers = Array(Set(encryptedCopies.values))
+        let all = values.flatMap(\.all) + identityMarkers
+        let exchanges = sandbox.wire.exchanges
+        try #require(!exchanges.isEmpty)
+        var sawStart = false
+        for exchange in exchanges {
+            try SentinelScanner.check(exchange.request, absent: logins + answers, name: "helper request")
+            if exchange.operation == .engineStart {
+                sawStart = true
+                let document = try #require(try JSONSerialization.jsonObject(with: exchange.request) as? [String: Any])
+                let payload = try #require(document["payload"] as? [String: Any])
+                let id = try #require((payload["profileID"] as? String).flatMap(ProfileID.init(rawValue:)))
+                let expected = try #require(sentinels.profiles[id])
+                #expect(SentinelScanner.carries(exchange.request, expected.cookie))
+                for other in cookies where other != expected.cookie {
+                    #expect(!SentinelScanner.carries(exchange.request, other))
+                }
+                if expected.usesIdentity {
+                    #expect(SentinelScanner.carries(exchange.request, expected.passphrase))
+                    for marker in identityMarkers { #expect(SentinelScanner.carries(exchange.request, marker)) }
+                } else {
+                    try SentinelScanner.check(exchange.request, absent: passphrases + identityMarkers,
+                                              name: "helper start without certificate")
+                }
+            } else {
+                try SentinelScanner.check(exchange.request, absent: all, name: "non-start helper request")
+            }
+            if let response = exchange.response {
+                try SentinelScanner.check(response, absent: all, name: "helper response")
+            } else {
+                #expect(exchange.transportErrorCode != nil, "Absent helper response lacks a transport error")
+            }
+        }
+        if sawStart {
+            try #require(!tunnelFrames.commands.isEmpty && !tunnelFrames.events.isEmpty)
+            for frame in tunnelFrames.commands {
+                let value = try JSONSerialization.jsonObject(with: frame) as? [String: Any]
+                let isStart = value?["type"] as? String == "tunnelStart"
+                try SentinelScanner.check(frame, absent: isStart ? logins + answers + identityMarkers : all,
+                                          name: "tunnel command")
+                if isStart {
+                    #expect(cookies.filter { SentinelScanner.carries(frame, $0) }.count == 1)
+                    if !identityMarkers.isEmpty {
+                        #expect(passphrases.filter { SentinelScanner.carries(frame, $0) }.count == 1)
+                    }
+                }
+            }
+            for frame in tunnelFrames.events {
+                try SentinelScanner.check(frame, absent: all, name: "validated tunnel event")
+            }
+        } else {
+            #expect(tunnelFrames.commands.isEmpty && tunnelFrames.events.isEmpty)
+        }
+        let childRecords = arguments.records
+        try #require(!childRecords.isEmpty)
+        for child in childRecords {
+            #expect(child.error == nil, "Kernel argv/environment capture failed for \(child.role)")
+            let bytes = try #require(child.bytes)
+            try SentinelScanner.check(bytes, absent: all, name: "child argv/environment")
+            #expect(bytes.range(of: Data((child.role == "auth" ? "auth" : "tunnel").utf8)) != nil)
+        }
+        try #require(!events.events.isEmpty)
+        try SentinelScanner.check(SentinelScanner.text(events.events), absent: all, name: "runtime engine events")
+        try SentinelScanner.check(SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
+                                  absent: all, name: "app view-state mirrors")
+        let diagnosticEvents = events.events.compactMap { event -> [EngineDiagnosticLine]? in
+            if case .diagnosticsUpdated(let lines) = event.kind { return lines }
+            return nil
+        }
+        if !diagnosticEvents.isEmpty {
+            try SentinelScanner.check(SentinelScanner.text(diagnosticEvents), absent: all, name: "diagnostics")
+        }
+        let base = URL(fileURLWithPath: sandbox.base)
+        let enumerator = try #require(FileManager.default.enumerator(at: base,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey]))
+        var files = 0
+        var checkedEncrypted: Set<URL> = []
+        while let file = enumerator.nextObject() as? URL {
+            let kind = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            try #require(kind.isSymbolicLink != true, "Unexpected symlink in the owned persistence capture")
+            guard kind.isRegularFile == true else { continue }
+            let bytes = try Data(contentsOf: file)
+            files += 1
+            if let encrypted = encryptedCopies[file] {
+                checkedEncrypted.insert(file)
+                #expect(bytes == encrypted)
+                #expect(SentinelScanner.carries(bytes, encrypted))
+                try SentinelScanner.check(bytes, absent: values.flatMap(\.all), name: "encrypted identity file")
+            } else {
+                try SentinelScanner.check(bytes, absent: all, name: "persistent file")
+            }
+        }
+        #expect(files > 0)
+        #expect(checkedEncrypted == Set(encryptedCopies.keys))
+        #expect(processes.unknownPIDPolls.isEmpty)
+    }
+}
+
+/// OS service registration is a fixture assertion, explicitly separate from
+/// the real health call through the in-process client/router.
+struct LaneHelperStatusSource: HelperStatusSource {
+    let client: PrivilegedHelperClient
+    func observe() async -> HelperObservation {
+        guard let health = try? await client.health() else {
+            return HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted)
+        }
+        return HelperObservation(registration: .enabled,
+            probe: .healthy(mode: health.mode, activeLeaseCount: health.activeLeaseCount))
+    }
+    func register() async -> HelperRegistrationResult { .failed }
+    @MainActor func openSystemSettings() {}
 }

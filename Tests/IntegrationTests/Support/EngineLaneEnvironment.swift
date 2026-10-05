@@ -79,19 +79,27 @@ final class LaneProcesses: EngineProcessControl, @unchecked Sendable {
     }
     private let lock = NSLock()
     private var children: [Int32: Child] = [:]
+    private var completed: [Int32: ChildExit] = [:]
     private var launched: [Int32] = []
+    private var unknownPolls: [Int32] = []
     private let system = POSIXEngineProcesses()
     private let verifier: RunnerVerifier
+    private let arguments: ChildArgumentCapture
 
-    init(verifier: RunnerVerifier) { self.verifier = verifier }
+    init(verifier: RunnerVerifier, arguments: ChildArgumentCapture) {
+        self.verifier = verifier
+        self.arguments = arguments
+    }
     var launchedPIDs: [Int32] { lock.withLock { launched } }
     var activeCount: Int { lock.withLock { children.count } }
+    var unknownPIDPolls: [Int32] { lock.withLock { unknownPolls } }
 
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 {
         let pid = launch.executablePath.withCString {
             zeovpn_lane_spawn_tunnel($0, launch.socketDescriptor, launch.tunnelDescriptor, launch.identityDescriptor ?? -1)
         }
         guard pid > 0 else { throw POSIXError(.EIO) }
+        arguments.capture(pid, role: "tunnel")
         do {
             try verifier.verifyRunningProcess(pid)
             guard let inspected = system.inspect(pid) else { throw POSIXError(.ESRCH) }
@@ -109,16 +117,26 @@ final class LaneProcesses: EngineProcessControl, @unchecked Sendable {
     }
 
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
-        // The production fallback enumerates our tracked virtual identities.
-        // Real identity-wide kill(-1) is deliberately left to the root lane.
+        // Every W1 journey exercises only the production sweep fallback over
+        // tracked virtual identities. Real sweep children and kill(-1) stay
+        // in root case 3; a clean fallback must not quarantine the UID.
         throw POSIXError(.EPERM)
     }
 
     func pollExit(_ processID: Int32) -> ChildExit? {
-        guard lock.withLock({ children[processID] != nil }) else { return .signaled(0) }
-        let exit = system.pollExit(processID)
-        if exit != nil { _ = lock.withLock { children.removeValue(forKey: processID) } }
-        return exit
+        lock.withLock {
+            if let exit = completed[processID] { return exit }
+            guard children[processID] != nil else {
+                unknownPolls.append(processID)
+                return nil
+            }
+            let exit = system.pollExit(processID)
+            if let exit {
+                children.removeValue(forKey: processID)
+                completed[processID] = exit
+            }
+            return exit
+        }
     }
 
     func inspect(_ processID: Int32) -> InspectedProcess? {
@@ -131,7 +149,12 @@ final class LaneProcesses: EngineProcessControl, @unchecked Sendable {
         let ids = lock.withLock { children.filter { $0.value.uid == uid }.map(\.key) }
         return ids.filter { inspect($0) != nil }
     }
-    func killChild(_ processID: Int32) { if inspect(processID) != nil { system.killChild(processID) } }
+    func killChild(_ processID: Int32) {
+        // Only this class reaps these children, under this same lock. A
+        // tracked PID is therefore still an unreaped child and cannot reuse
+        // its PID before the signal; no process-list guess is involved.
+        lock.withLock { if children[processID] != nil { system.killChild(processID) } }
+    }
     func kill(_ processID: Int32) { killChild(processID) }
 
     /// Failure-path cleanup reaps only this instance's own children.
@@ -139,9 +162,16 @@ final class LaneProcesses: EngineProcessControl, @unchecked Sendable {
         let ids = lock.withLock { Array(children.keys) }
         for id in ids {
             killChild(id)
-            var status: Int32 = 0
-            while waitpid(id, &status, 0) < 0 && errno == EINTR {}
-            _ = lock.withLock { children.removeValue(forKey: id) }
+            lock.withLock {
+                guard children[id] != nil else { return }
+                var status: Int32 = 0
+                var result: Int32
+                repeat { result = waitpid(id, &status, 0) } while result < 0 && errno == EINTR
+                if result == id {
+                    completed[id] = POSIXEngineProcesses.decode(status)
+                    children.removeValue(forKey: id)
+                }
+            }
         }
     }
 }

@@ -16,22 +16,79 @@ final class EngineGateway: @unchecked Sendable {
     private var result: Int32?
     private var passwordObserved = false
     private var cookieObserved = false
+    private var answerObserved = false
+    private var certificateRequests = 0
+    private var started = false
+    private var finished = false
     var sawPassword: Bool { lock.withLock { passwordObserved } }
     var sawCookie: Bool { lock.withLock { cookieObserved } }
+    var sawAnswer: Bool { lock.withLock { answerObserved } }
+    var clientCertificateRequests: Int { lock.withLock { certificateRequests } }
 
     static let password = "sentinel-m9-login-6aa37"
     static let cookie = "sentinel-m9-cookie-081fe"
+    static let passphrase = "sentinel-m9-passphrase-204ca"
+    static let answer = "sentinel-m9-answer-42dea"
+    let loginSecret: String
+    let cookieSecret: String
+    let answerSecret: String
+    let certificateSecret: String
+    enum ProfileFixture { case a, b }
 
-    init() throws {
+    enum Scenario { case password, globalProtectChallenge, holdPassword, wrongPin }
+
+    init(rsa: Bool = false, refusalLease: Bool = false, profile: ProfileFixture = .a) throws {
+        loginSecret = profile == .a ? Self.password : "sentinel-m9-login-71b92"
+        cookieSecret = profile == .a ? Self.cookie : "sentinel-m9-cookie-992ac"
+        answerSecret = profile == .a ? Self.answer : "sentinel-m9-answer-339ac"
+        certificateSecret = profile == .a ? Self.passphrase : "sentinel-m9-passphrase-761b3"
         var error: Int32 = 0
-        pointer = try #require(fake_gateway_new(&error), "TLS fixture construction failed")
+        let created = refusalLease ? fake_gateway_new_with_refusal_lease(&error)
+            : (rsa ? fake_gateway_new_rsa(&error) : fake_gateway_new(&error))
+        pointer = try #require(created, "TLS fixture construction failed")
         endpoint = try VPNEndpoint(host: String(cString: fake_gateway_host(pointer)), port: Int(fake_gateway_port(pointer)))
         pin = try #require(ServerPin(rawValue: String(cString: fake_gateway_pin(pointer))))
         try #require(fake_gateway_ca_trusted(pointer) == 1)
     }
     deinit { fake_gateway_free(pointer) }
 
-    func start() {
+    func identity(at path: URL, legacy: Bool = true) throws {
+        let code = path.path.withCString { location in
+            certificateSecret.withCString { secret in
+                legacy ? fake_gateway_require_legacy_identity(pointer, location, secret)
+                    : fake_gateway_require_identity(pointer, location, secret)
+            }
+        }
+        try #require(code == 0, "Encrypted fixture export failed")
+    }
+    func refuseConnections() throws { try #require(fake_gateway_stop_listening(pointer) == 0) }
+    func monitor() throws { try #require(fake_gateway_monitor_start(pointer) == 0) }
+    func finishMonitor() throws -> UInt32 {
+        try #require(fake_gateway_monitor_stop(pointer) == 0)
+        return fake_gateway_connections(pointer)
+    }
+
+    private func read(expected: [String] = []) -> Int32 {
+        let code = fake_gateway_read_request(pointer)
+        guard code == 0 else { return code }
+        for marker in expected {
+            if marker.withCString({ fake_gateway_request_contains(pointer, $0) }) != 1 { return -EINVAL }
+        }
+        let password = loginSecret.withCString { fake_gateway_request_contains(pointer, $0) == 1 }
+        let cookie = cookieSecret.withCString { fake_gateway_request_contains(pointer, $0) == 1 }
+        let answer = answerSecret.withCString { fake_gateway_request_contains(pointer, $0) == 1 }
+        let certificate = fake_gateway_client_authenticated(pointer) == 1
+        lock.withLock {
+            passwordObserved = passwordObserved || password
+            cookieObserved = cookieObserved || cookie
+            answerObserved = answerObserved || answer
+            if certificate { certificateRequests += 1 }
+        }
+        return 0
+    }
+
+    func start(_ scenario: Scenario = .password, tunnelStatus: Int32 = 200, address: String = "192.0.2.10") {
+        lock.withLock { started = true }
         Thread {
             let login = """
             <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
@@ -42,26 +99,42 @@ final class EngineGateway: @unchecked Sendable {
             """
             let success = """
             <config-auth client="vpn" type="complete" aggregate-auth-version="2">
-            <session-token>\(Self.cookie)</session-token><auth id="success"/></config-auth>
+            <session-token>\(self.cookieSecret)</session-token><auth id="success"/></config-auth>
             """
-            var code = fake_gateway_read_request(self.pointer)
-            if code == 0 { code = login.withCString { fake_gateway_respond(self.pointer, $0) } }
-            if code == 0 { code = fake_gateway_read_request(self.pointer) }
-            if code == 0 {
-                let saw = Self.password.withCString { fake_gateway_request_contains(self.pointer, $0) == 1 }
-                self.lock.withLock { self.passwordObserved = saw }
-                if !saw { code = -EINVAL }
-            }
-            if code == 0 { code = success.withCString { fake_gateway_respond(self.pointer, $0) } }
-            if code == 0 { code = fake_gateway_read_request(self.pointer) }
-            if code == 0 {
-                let saw = Self.cookie.withCString { fake_gateway_request_contains(self.pointer, $0) == 1 }
-                self.lock.withLock { self.cookieObserved = saw }
-                if !saw || fake_gateway_request_contains(self.pointer, "CONNECT /CSCOSSLC/tunnel") != 1 { code = -EINVAL }
+            var code: Int32 = 0
+            if scenario == .wrongPin {
+                code = fake_gateway_read_request(self.pointer)
+                code = code < 0 && fake_gateway_request_bytes(self.pointer) == 0 && fake_gateway_stage(self.pointer) >= 3 ? 0 : -EINVAL
+            } else if scenario == .globalProtectChallenge {
+                let prelogin = "<prelogin-response><username-label>Username</username-label><password-label>Password</password-label></prelogin-response>"
+                let challenge = "<challenge><user>fixture-user</user><inputstr>opaque-challenge</inputstr><respmsg>Second factor \(self.loginSecret)</respmsg></challenge>"
+                let complete = "<jnlp><application-desc>" +
+                    ["", self.cookieSecret, "fixture-persistent", "vpn.example.com", "fixture-user", "", "fixture-config", "example.com", "", "", "", "", "tunnel", "", "4100", "", "", "", "", "", ""].map { "<argument>\($0)</argument>" }.joined() + "</application-desc></jnlp>"
+                let steps = [(["/ssl-vpn/prelogin.esp"], prelogin),
+                             (["passwd=\(self.loginSecret)"], challenge),
+                             (["passwd=\(self.answerSecret)", "inputStr=opaque-challenge"], complete),
+                             ([self.cookieSecret, "/ssl-vpn/getconfig.esp"], "<response><ip-address>\(address)</ip-address><netmask>255.255.255.0</netmask><mtu>1400</mtu><ssl-tunnel-url>/ssl-tunnel-connect.sslvpn</ssl-tunnel-url><dns><member>192.0.2.53</member></dns></response>"),
+                             ([self.cookieSecret, "/ssl-vpn/hipreportcheck.esp"], "<response><hip-report-needed>no</hip-report-needed></response>")]
+                for (expected, xml) in steps where code == 0 {
+                    code = self.read(expected: expected)
+                    if code == 0 { code = xml.withCString { fake_gateway_respond(self.pointer, $0) } }
+                }
+                if code == 0 { code = self.read(expected: ["GET /ssl-tunnel-connect.sslvpn?"]) }
+                if code == 0 { code = fake_gateway_gp_tunnel_response(self.pointer) }
+            } else {
+                code = self.read()
+                if code == 0 { code = login.withCString { fake_gateway_respond(self.pointer, $0) } }
+                if code == 0 { code = self.read(expected: [self.loginSecret]) }
+                if scenario == .holdPassword {
+                    if code == 0 && self.release.wait(timeout: .now() + 30) != .success { code = -ETIMEDOUT }
+                } else {
+                    if code == 0 { code = success.withCString { fake_gateway_respond(self.pointer, $0) } }
+                    if code == 0 { code = self.read(expected: [self.cookieSecret, "CONNECT /CSCOSSLC/tunnel"]) }
+                }
             }
             let headers = """
             X-CSTP-Version: 1\r
-            X-CSTP-Address: 192.0.2.10\r
+            X-CSTP-Address: \(address)\r
             X-CSTP-Netmask: 255.255.255.0\r
             X-CSTP-MTU: 1400\r
             X-CSTP-Keepalive: 60\r
@@ -70,8 +143,9 @@ final class EngineGateway: @unchecked Sendable {
             X-CSTP-Default-Domain: example.com\r
 
             """
-            if code == 0 { code = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) } }
-            if code == 0 && self.release.wait(timeout: .now() + 40) != .success { code = -ETIMEDOUT }
+            if scenario == .password && code == 0 { code = headers.withCString { fake_gateway_cstp_response(self.pointer, tunnelStatus, $0) } }
+            if (scenario == .password || scenario == .globalProtectChallenge) && code == 0
+                && self.release.wait(timeout: .now() + 40) != .success { code = -ETIMEDOUT }
             fake_gateway_close_connection(self.pointer)
             self.lock.withLock { self.result = code }
             self.done.signal()
@@ -79,8 +153,10 @@ final class EngineGateway: @unchecked Sendable {
     }
 
     func finish() throws {
+        guard lock.withLock({ started && !finished }) else { return }
         release.signal()
         try #require(done.wait(timeout: .now() + 15) == .success, "TLS owner thread did not finish")
+        lock.withLock { finished = true }
         #expect(lock.withLock { result } == 0)
     }
 }

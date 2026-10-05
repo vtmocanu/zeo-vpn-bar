@@ -289,7 +289,7 @@ int fake_gateway_ca_trusted(const fake_gateway *g)
 
 int fake_gateway_client_authenticated(const fake_gateway *g) { return g->client_authenticated; }
 
-int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase)
+static int require_identity(fake_gateway *g, const char *path, const char *passphrase, int legacy)
 {
     int result = 0, descriptor = -1;
     gnutls_x509_privkey_t key = NULL;
@@ -297,6 +297,9 @@ int fake_gateway_require_identity(fake_gateway *g, const char *path, const char 
     gnutls_pkcs12_t identity = NULL;
     gnutls_pkcs12_bag_t keys = NULL, certificates = NULL;
     gnutls_datum_t der = {0};
+    unsigned char key_id_data[32];
+    size_t key_id_size = sizeof(key_id_data);
+    gnutls_datum_t key_id = { .data = key_id_data, .size = 0 };
 #define ID_CHECK(call) do { result = (call); if (result < 0) goto done; } while (0)
     ID_CHECK(gnutls_x509_privkey_init(&key));
     ID_CHECK(gnutls_x509_privkey_generate(key, g->key_algorithm, g->key_bits, 0));
@@ -305,14 +308,26 @@ int fake_gateway_require_identity(fake_gateway *g, const char *path, const char 
     ID_CHECK(gnutls_x509_crt_sign2(cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
     ID_CHECK(gnutls_pkcs12_init(&identity));
     ID_CHECK(gnutls_pkcs12_bag_init(&keys));
-    ID_CHECK(gnutls_pkcs12_bag_set_privkey(keys, key, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    ID_CHECK(gnutls_pkcs12_bag_set_privkey(keys, key, passphrase,
+        legacy ? GNUTLS_PKCS_PKCS12_3DES : GNUTLS_PKCS_PBES2_AES_256));
+    if (legacy) {
+        ID_CHECK(gnutls_x509_crt_get_key_id(cert, 0, key_id_data, &key_id_size));
+        key_id.size = (unsigned int)key_id_size;
+        ID_CHECK(gnutls_pkcs12_bag_set_key_id(keys, 0, &key_id));
+    }
     ID_CHECK(gnutls_pkcs12_set_bag(identity, keys));
     ID_CHECK(gnutls_pkcs12_bag_init(&certificates));
     ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, cert));
     ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, g->ca));
-    ID_CHECK(gnutls_pkcs12_bag_encrypt(certificates, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    if (legacy) ID_CHECK(gnutls_pkcs12_bag_set_key_id(certificates, 0, &key_id));
+    ID_CHECK(gnutls_pkcs12_bag_encrypt(certificates, passphrase,
+        legacy ? GNUTLS_PKCS_PKCS12_3DES : GNUTLS_PKCS_PBES2_AES_256));
     ID_CHECK(gnutls_pkcs12_set_bag(identity, certificates));
-    ID_CHECK(gnutls_pkcs12_generate_mac(identity, passphrase));
+    if (legacy) {
+        ID_CHECK(gnutls_pkcs12_generate_mac2(identity, GNUTLS_MAC_SHA1, passphrase));
+    } else {
+        ID_CHECK(gnutls_pkcs12_generate_mac(identity, passphrase));
+    }
     ID_CHECK(gnutls_pkcs12_export2(identity, GNUTLS_X509_FMT_DER, &der));
     descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (descriptor < 0) { result = -errno; goto done; }
@@ -335,6 +350,16 @@ done:
     if (key) gnutls_x509_privkey_deinit(key);
     return result;
 #undef ID_CHECK
+}
+
+int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase)
+{
+    return require_identity(g, path, passphrase, 0);
+}
+
+int fake_gateway_require_legacy_identity(fake_gateway *g, const char *path, const char *passphrase)
+{
+    return require_identity(g, path, passphrase, 1);
 }
 
 static void *monitor_connections(void *opaque)

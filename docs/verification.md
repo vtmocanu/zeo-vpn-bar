@@ -2,23 +2,68 @@
 
 ## Unprivileged checks, 2026-10-05
 
-The first integration journey runs the real runtime, OpenConnect adapter,
+The integration journeys run the real runtime, OpenConnect adapter,
 verified auth child, client, wire codec, helper router, lease coordinator,
 supervisor, and real tunnel child against a local TLS fixture. It verifies
-password authentication, tunnel metadata, the recorded host-address/MTU
-application request, disconnect, child reaping, and descriptor closure.
+password and client-certificate authentication, a GlobalProtect second factor,
+concurrent profiles with distinct passwords/cookies, failover, terminal pin
+failure, session rejection, cancellation, connection invalidation, metadata,
+the recorded host-address/MTU application request, child reaping and descriptor
+closure. The actual app model consumes the runtime events and details.
 
 The test injects interface creation/address ioctls, the assigned-address
 table, account lookup, and desktop-user process launch/enumeration. Reserved
 UIDs are virtual in this test. Runner staging uses the real stager and
 verifier with a test-directory anchor. The tunnel uses a datagram socket
 pair. This does not prove root privilege drops or real interface creation.
+The certificate ownership seam maps the requested reserved file
+owner to the desktop user through an injected `changeOwner` operation; every
+other file-system primitive remains real. That mapping cannot prove access
+as the dropped UID. The W1 process seam refuses to spawn a sweeper, so these
+journeys exercise the production sweep fallback only. Real sweep children
+and identity-wide signals require root case 3.
 
 Both lane executable targets build in debug. The root executable's self-test
 checks role, invoking-identity, and executable ownership rules. A symbol scan
 requires no OpenConnect or crypto-stack symbols in that executable, with the
 real runner as a positive control. Both Release entry points refuse lane
 execution. The accessibility executable is separate and refuses root.
+
+## Sentinel channels
+
+Each configured profile has different login, passphrase, cookie and challenge
+markers. The certificate journey additionally uses its actual encrypted
+PKCS#12 bytes as a marker and proves they reach the helper start and the
+encrypted file. Only explicitly identified encrypted copies are exempt from
+the persistent-file absence scan.
+
+The checks capture helper requests before handling and client wiping, helper
+responses and transport errors, forwarded tunnel commands, validated tunnel
+events, the kernel argv/environment of each auth and tunnel child, runtime
+events, app view-state mirrors, diagnostics, and files in the owned app/helper
+sandbox. Serialized stdout/stderr capture covers the password, challenge and
+certificate journeys. A separate descriptor control proves both streams are
+observable; runner stdio remains `/dev/null`. The repository source ban is the
+separate unified-logging instrument.
+
+Every forbidden channel has a control planting each marker into a copy of the
+actual capture. Additional controls cover chunk boundaries under an unfamiliar
+JSON field name, byte-array view-state copies, and a borrowed wire buffer wiped
+after capture. Legitimate cookie/passphrase/identity travel must be observed,
+so a recorder retaining already-wiped bytes cannot produce a passing result.
+Auth credential travel is measured at the TLS fixture request, not an auth
+socket recording. Tunnel event captures re-encode validated events; they do
+not claim to retain rejected raw frames.
+
+The wrong-pin case verifies the generated certificate against the fixture's
+in-memory CA. That CA is not installed into system trust. Rejection of a
+publicly trusted certificate remains a separate pending behavioral check.
+
+The additive legacy PKCS#12 fixture uses 3DES bags, a SHA1 MAC and matching
+key/leaf `localKeyID` attributes. The real import validator and both TLS runner
+modes accept it. The original PBES2 fixture remains unchanged and still tests
+the recorded import refusal. These synthetic results do not establish whether
+the maintainer's actual certificate imports.
 
 ## Pending local lanes
 
