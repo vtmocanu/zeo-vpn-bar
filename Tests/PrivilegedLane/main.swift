@@ -115,6 +115,7 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("gateway-setup-controls") { try RootGatewayReady.selfTest() }
+    try await control("kernel-interface-controls") { try KernelInterfaceSnapshot.selfTest() }
     try await control("file-controls") { try fileControls() }
     try await control("survivor-controls") { try survivorControls() }
     var isolation = zeovpn_lane_isolation_report()

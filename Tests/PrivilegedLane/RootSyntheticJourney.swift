@@ -183,6 +183,8 @@ func rootSyntheticJourney(
         guard interfaceNames.count == 1, interfaceNames.allSatisfy({ if_nametoindex($0) != 0 }) else {
             throw RootJourneyFailure.connection
         }
+        try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
+            [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         let outcome = try agent.stop()
         guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
         try reader.finish()

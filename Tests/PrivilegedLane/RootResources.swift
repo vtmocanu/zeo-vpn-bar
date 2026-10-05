@@ -31,7 +31,9 @@ final class RootResources: @unchecked Sendable {
         }
         let system = POSIXEngineProcesses()
         let current = try system.processes(ownedBy: uid)
-        let owned = lock.withLock { Set(children.keys).union(enginePIDs) }
+        let recorded = lock.withLock { (Array(children.values), enginePIDs) }
+        var owned = recorded.1
+        for child in recorded.0 where try child.poll() == nil { owned.insert(child.pid) }
         guard current.allSatisfy({ owned.contains($0) }) else { throw RootResourceFailure.foreignReservedProcess }
         try lock.withLock {
             guard !cleaned && !cleaning else { throw RootResourceFailure.unownedIdentity }

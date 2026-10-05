@@ -116,7 +116,13 @@ The synthetic parent now compiles password and certificate journeys using
 the desktop fixture and auth agent, the real helper router and production
 root environment. It checks the running tunnel's UID, executable path and
 code identity, then requires engine reaping and interface disappearance
-before registry cleanup. Setup parsing has valid and malformed controls;
+before registry cleanup. While connected, it reads the interface's addresses,
+netmasks and MTU through `getifaddrs` and `SIOCGIFMTU`, requiring exactly the
+pushed IPv4 host address with a /32 mask and MTU 1400. The read-only kernel
+instrument runs against loopback in the self-test; planted controls reject
+an absent or extra address, a subnet mask and a different MTU. A shortened
+Darwin IPv4 netmask is zero-padded within its supplied length, with a control.
+Setup parsing has valid and malformed controls;
 the actual root journeys and interruption entry remain unexecuted.
 The lane derives its architecture pins from the Development bundle's runner
 at startup, then uses the production verifier for staging and running code.

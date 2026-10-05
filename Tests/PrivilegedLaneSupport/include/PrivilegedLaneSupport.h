@@ -29,4 +29,6 @@ struct zeovpn_lane_isolation_report {
 /* Called only after exec under a reserved engine UID. Attempts are bounded;
  * an unexpectedly permitted fork child exits immediately and is reaped. */
 int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_report *report);
+/* Read-only kernel interface query. Returns MTU or -1 and errno. */
+int zeovpn_lane_interface_mtu(const char *name);
 #endif
