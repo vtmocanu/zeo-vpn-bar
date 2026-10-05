@@ -6,7 +6,7 @@
 - **Roles:** worker = Codex peer `01a10a60` (thread in `../zeo-vpn-bar-p3-m9`) (design plan, code, tests, docs). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
 - **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
 - **User availability (2026-10-05):** "do as much possible without me … i will help u later". Everything that needs the user (root, real gateways, real secrets, macOS privacy grants) is batched into one **user session list** (below), prepared so the user only runs commands and answers prompts. Nothing else waits on the user.
-- **Status:** G0 and G1 complete; S1 final-approved; S2 delivered at `5eab93d` with N4 and N5 fixed at `1c9d3cf`, lead TSan rerun pending; S3 in progress.
+- **Status:** G0 and G1 complete; S1 and S2 final-approved (A5, A7); S3 checkpoints `903e2b3` and `0950d3a` approved (A8); S3 root cases in progress.
 
 ## What M9 must deliver
 
