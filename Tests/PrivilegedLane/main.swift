@@ -171,7 +171,7 @@ func selfTest() async throws {
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
     do {
-        try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"))
+        try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
     for role in [LaneRole.rootCases, .live] {
@@ -286,12 +286,15 @@ func runIsolationProbe() throws {
 }
 
 var installedProducts: RootInstalledProducts?
+var rootCancellation: RootCancellationScope?
 @MainActor func finishLane(_ status: Int32) -> Never {
+    var result = status
     if let installedProducts {
         do { try installedProducts.cleanUp() }
-        catch { report("installed-products", "fail", "root-owned-bin-cleanup-failed"); exit(70) }
+        catch { report("installed-products", "fail", "root-owned-bin-cleanup-failed"); result = 70 }
     }
-    exit(status)
+    rootCancellation?.close()
+    exit(result)
 }
 
 do {
@@ -308,19 +311,20 @@ do {
         try await selfTest(); exit(0)
     }
     if role.requiresRoot {
+        rootCancellation = try RootCancellationScope()
+        await rootCancellation?.start()
         installedProducts = try RootInstalledProducts()
         let environment = ProcessInfo.processInfo.environment
         let identity = try InvokingIdentity.validate(
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-        guard CommandLine.arguments.count == 3 else { throw GuardFailure.buildProductMissing }
-        let app = URL(fileURLWithPath: CommandLine.arguments[2])
-        guard app.pathExtension == "app", let runner = installedProducts?.runner else {
+        guard CommandLine.arguments.count == 2, let runner = installedProducts?.runner,
+              let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
         if role == .rootCases {
-            try await runRootCases(invoking: identity, runner: runner)
+            try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)
             report("macos-14", "blocked", "no-host")
             finishLane(0)
         }

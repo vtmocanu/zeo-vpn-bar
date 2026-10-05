@@ -12,7 +12,7 @@ runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 # printf %q preserves literal spaces/metacharacters. This only prints; it
 # does not execute sudo and never requests a password or edits sudoers.
 printf '%s\n' 'Disconnect other VPN clients before root cases 1-8; the lane compares global routing state.'
-printf '%s' 'lane_bin=$(sudo /usr/bin/mktemp -d /private/var/run/zeo-vpn-m9-bin.XXXXXX) && sudo /usr/bin/install -o root -g wheel -m 0555 '
+printf '%s' 'sudo /usr/bin/install -d -o root -g wheel -m 0755 "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9" && lane_bin=$(sudo /usr/bin/mktemp -d "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9/bin.XXXXXX") && sudo /usr/bin/chgrp wheel "$lane_bin" && sudo /usr/bin/install -o root -g wheel -m 0555 '
 printf '%q %q %q ' "$product" "$fixture" "$runner"
 printf '%s\n' '"$lane_bin/" && sudo /bin/chmod 0755 "$lane_bin"'
-printf 'sudo "$lane_bin/ZeoVPNPrivilegedLane" --root-cases %q\n' "$app"
+printf '%s\n' 'sudo "$lane_bin/ZeoVPNPrivilegedLane" --root-cases'

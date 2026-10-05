@@ -13,7 +13,7 @@ final class RootInstalledProducts {
     static let names = ["ZeoVPNPrivilegedLane", "ZeoVPNPrivilegedGatewayFixture", RunnerCodeIdentity.runnerIdentifier]
 
     static func validatePath(_ path: String) throws {
-        let prefix = "/private/var/run/zeo-vpn-m9-bin."
+        let prefix = RootLanePaths.binPrefix
         guard path.hasPrefix(prefix) else { throw GuardFailure.executableUnsafe }
         let suffix = path.dropFirst(prefix.count)
         guard (6...32).contains(suffix.utf8.count), suffix.utf8.allSatisfy({
@@ -61,9 +61,9 @@ final class RootInstalledProducts {
     }
 
     static func selfTest() throws {
-        try validatePath("/private/var/run/zeo-vpn-m9-bin.ABC123")
-        for invalid in ["/tmp/zeo-vpn-m9-bin.ABC123", "/private/var/run/zeo-vpn-m9-bin.ABC123/child",
-                        "/private/var/run/zeo-vpn-m9-bin...", "/private/var/run/zeo-vpn-m9-bin.ABC123\0"] {
+        try validatePath(RootLanePaths.binPrefix + "ABC123")
+        for invalid in ["/private/var/run/zeo-vpn-m9-bin.ABC123", RootLanePaths.binPrefix + "ABC123/child",
+                        RootLanePaths.binPrefix + "..", RootLanePaths.binPrefix + "ABC123\0"] {
             do { try validatePath(invalid); throw GuardFailure.buildProductMissing }
             catch GuardFailure.executableUnsafe {}
         }

@@ -6,26 +6,8 @@ import PrivilegedLaneSupport
 
 enum RootRunFailure: Error { case interrupted }
 
-func runRootCases(invoking: InvokingIdentity, runner: URL) async throws {
+func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) async throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
-    let cancellation = LaneCancellation()
-    let handledSignals = [SIGINT, SIGTERM, SIGHUP, SIGQUIT]
-    let previous = handledSignals.map { signal($0, zeovpn_lane_signal_noop) }
-    let sources = handledSignals.map { number in
-        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-        source.setEventHandler { cancellation.request() }
-        return source
-    }
-    defer {
-        sources.forEach { $0.cancel() }
-        for (number, handler) in zip(handledSignals, previous) { signal(number, handler) }
-    }
-    for source in sources {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            source.setRegistrationHandler { continuation.resume() }
-            source.resume()
-        }
-    }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
     try RootPreflight.check()

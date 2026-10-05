@@ -156,10 +156,14 @@ it is not predicted from the unprivileged baseline. Progress/order, setup
 mode and malformed-outcome controls run without root.
 The printed command first installs the lane, desktop fixture and Development
 runner root-owned, mode 0555, into a fresh root-owned 0755 directory under
-`/private/var/run/zeo-vpn-m9-bin.*`, then runs that lane copy. Root execution
+`/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9/bin.*`, then
+runs that lane copy. The lane parent is installed root:wheel 0755, and the
+temporary bin directory's group is explicitly changed to wheel before chmod
+0755; inherited BSD directory groups are not assumed. Root execution
 refuses other paths, writable components, symlinks, or different ownership and
-modes. The application argument identifies the build; the runner source is
-the installed copy. The directory is removed when the invocation ends.
+modes. The command takes the Development runner as an installation source;
+the harness uses the installed copy and accepts no unused application argument.
+The bin directory is removed when the invocation ends.
 The lane derives its architecture pins from that installed Development runner
 and uses the production verifier for staging and running code. Each installed
 copy is only as trustworthy as its source build. These comparisons do not
@@ -194,7 +198,9 @@ profile names, usernames, pins, secrets, or private screenshots.
 ## Cleanup and residuals
 
 SIGPIPE is ignored and reporting tolerates a closed output pipe. SIGINT,
-SIGTERM, SIGHUP and SIGQUIT request owned-resource cleanup. Cleanup still
+SIGTERM, SIGHUP and SIGQUIT request owned-resource cleanup. The cancellation
+sources are registered at the start of the root entry, before path validation,
+and restored only after final installed-directory cleanup. Cleanup still
 attempts route removal, host-address removal and interface close after a
 child, engine or sweep failure; incomplete teardown remains a failure and
 retains the files. The invocation keeps each journey's ledger and cleanup
@@ -213,13 +219,14 @@ range is empty and no lane invocation is active, remove only the abandoned
 lane directories (never the production helper's store):
 
 ```sh
-sudo rm -rf /private/var/run/zeo-vpn-m9.* /private/var/run/zeo-vpn-m9-bin.*
+sudo rm -rf "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9"/run.* "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9"/bin.*
 ```
 
-The root-owned 0600 advisory lock file
-`/private/var/run/io.github.vtmocanu.zeo-vpn-bar.m9.lock` intentionally persists;
-closing its descriptor releases the lock. It is the one intentional leftover
-after a successful run.
+The root-owned 0755 lane parent and its 0600 advisory `lane.lock` intentionally
+persist. Closing the lock descriptor releases it. No `run.*` or `bin.*`
+directories remain after a successful invocation. `/private/var/run` is not
+used: its measured group-writable mode on this host fails the unchanged strict
+parent check. A non-root self-test checks the real `/Library` ancestor chain.
 
 Descriptor-relative cleanup refuses device crossings, more than 4,096 entries
 or depth 64. A desktop-user process flooding the owned `desktop/` directory

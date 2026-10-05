@@ -46,11 +46,15 @@ enum RootPreflight {
               info.st_mode & 0o022 == 0, info.st_mode & 0o001 != 0 else { throw RootPreflightFailure.unsafeParent }
     }
 
-    static func verifyParent() throws {
-        for component in ["/", "/private", "/private/var", "/private/var/run"] {
+    static func verifyParent(includeLaneDirectory: Bool = true) throws {
+        let components = RootLanePaths.ancestors + (includeLaneDirectory ? [RootLanePaths.directory] : [])
+        for component in components {
             var info = stat()
             guard lstat(component, &info) == 0 else { throw RootPreflightFailure.unsafeParent }
             try validateParent(info)
+            if component == RootLanePaths.directory {
+                guard info.st_gid == 0, info.st_mode & 0o7777 == 0o755 else { throw RootPreflightFailure.unsafeParent }
+            }
         }
     }
 
@@ -127,6 +131,11 @@ enum RootPreflight {
     }
 
     static func selfTest() throws {
+        // Read the actual host chain; no root directory creation or mutation.
+        try verifyParent(includeLaneDirectory: false)
+        var existing = stat()
+        if lstat(RootLanePaths.directory, &existing) == 0 { try verifyParent() }
+        else { guard errno == ENOENT else { throw RootPreflightFailure.unsafeParent } }
         try requireUnregisteredHelper(status: 113, exitedNormally: true)
         do { try requireUnregisteredHelper(status: 0, exitedNormally: true); throw LaneChildError.waitFailed }
         catch RootPreflightFailure.helperRegistered {}
@@ -186,7 +195,7 @@ final class RootLaneLock {
     init() throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         try RootPreflight.verifyParent()
-        let fd = Darwin.open("/private/var/run/io.github.vtmocanu.zeo-vpn-bar.m9.lock",
+        let fd = Darwin.open(RootLanePaths.lock,
             O_RDWR | O_CREAT | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw RootPreflightFailure.laneBusy }
         var info = stat()

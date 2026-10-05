@@ -121,7 +121,7 @@ final class RootLaneFiles {
     init(identity: InvokingIdentity) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         try RootPreflight.verifyParent()
-        var template = Array("/private/var/run/zeo-vpn-m9.XXXXXX".utf8).map { CChar(bitPattern: $0) } + [0]
+        var template = Array(RootLanePaths.runTemplate.utf8).map { CChar(bitPattern: $0) } + [0]
         guard mkdtemp(&template) != nil else { throw LaneFileFailure.open }
         let created = String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         let fd = Darwin.open(created, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
