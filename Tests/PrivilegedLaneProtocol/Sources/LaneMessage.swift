@@ -1,6 +1,10 @@
 import Darwin
 import Foundation
-import PrivilegedIPC
+
+public enum LaneFramingContract {
+    // Root-side parity controls keep this aligned with the helper wire cap.
+    public static let maximumHelperFrameBytes = 65_536
+}
 
 public enum LaneMessageKind: UInt8, Sendable {
     case setup = 1
@@ -9,17 +13,17 @@ public enum LaneMessageKind: UInt8, Sendable {
     case progress = 4
     case stop = 5
 
-    package var maximumBytes: Int {
+    public var maximumBytes: Int {
         switch self {
         case .setup: 8_192
-        case .helperRequest, .helperReply: PrivilegedIPCWireContract.maximumFrameBytes
+        case .helperRequest, .helperReply: LaneFramingContract.maximumHelperFrameBytes
         case .progress: 256
         case .stop: 0
         }
     }
 }
 
-package enum LaneMessageError: Error, Equatable {
+public enum LaneMessageError: Error, Equatable {
     case malformedHeader, unknownKind, oversized, truncated, trailingBytes, ioFailure
 }
 
@@ -30,7 +34,7 @@ package enum LaneMessageError: Error, Equatable {
 public struct LaneMessage: Sendable {
     public let kind: LaneMessageKind
     public let body: Data
-    package static let headerBytes = 6
+    public static let headerBytes = 6
 
     public init(kind: LaneMessageKind, body: Data = Data()) throws {
         guard body.count <= kind.maximumBytes else { throw LaneMessageError.oversized }
@@ -38,7 +42,7 @@ public struct LaneMessage: Sendable {
         self.body = body
     }
 
-    package func encoded() -> Data {
+    public func encoded() -> Data {
         let length = UInt32(body.count)
         let header: [UInt8] = [1, kind.rawValue, UInt8(truncatingIfNeeded: length >> 24),
             UInt8(truncatingIfNeeded: length >> 16), UInt8(truncatingIfNeeded: length >> 8), UInt8(truncatingIfNeeded: length)]
@@ -53,7 +57,7 @@ public struct LaneMessage: Sendable {
         return (kind, Int(length))
     }
 
-    package static func decode(_ bytes: Data) throws -> LaneMessage {
+    public static func decode(_ bytes: Data) throws -> LaneMessage {
         guard bytes.count >= headerBytes else { throw LaneMessageError.truncated }
         let (kind, count) = try header(Data(bytes.prefix(headerBytes)))
         guard bytes.count >= headerBytes + count else { throw LaneMessageError.truncated }

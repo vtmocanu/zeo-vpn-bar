@@ -6,6 +6,22 @@ import Testing
 
 @Suite("Integration: OpenConnect sentinel instrument controls")
 struct EngineSentinelTests {
+    @Test("unsafe or incomplete console capture emits a fixed notice rather than raw bytes")
+    func replayRefusalControls() {
+        let marker = Data("sentinel-console-replay".utf8)
+        let safe = Data("ordinary-framework-result\n".utf8)
+        #expect(LaneConsoleCapture.replayPayload(safe, absent: [marker], complete: true) == safe)
+        for bytes in [safe, safe + marker, safe + Data(marker.base64EncodedString().utf8)] {
+            let withheld = LaneConsoleCapture.replayPayload(bytes, absent: [marker], complete: false)
+            #expect(!SentinelScanner.carries(withheld, marker))
+            #expect(withheld.range(of: safe) == nil)
+        }
+        for bytes in [safe + marker, safe + Data(marker.base64EncodedString().utf8)] {
+            let withheld = LaneConsoleCapture.replayPayload(bytes, absent: [marker], complete: true)
+            #expect(!SentinelScanner.carries(withheld, marker))
+            #expect(withheld.range(of: safe) == nil)
+        }
+    }
     @Test("plain-text captures detect embedded base64 secrets at every byte alignment",
           arguments: [0, 1, 2])
     func embeddedBase64AlignmentControl(prefixBytes: Int) {

@@ -4,8 +4,10 @@ import Testing
 
 /// A bounded capture of the in-process app/helper's stdout and stderr. Runner
 /// children still get /dev/null through their production/test launch actions.
-/// This is used only by the serialized engine-journey suite.
+/// Captures serialize through their own gate; other suites may still run.
+/// Bounded, clean output is replayed so their result lines remain observable.
 final class LaneConsoleCapture: @unchecked Sendable {
+    enum CaptureFailure: Error { case secretDetected }
     private actor Gate {
         private var active = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -97,6 +99,13 @@ final class LaneConsoleCapture: @unchecked Sendable {
 
     func addMarker(_ marker: Data) { finishLock.withLock { absent.append(marker) } }
 
+    static func replayPayload(_ bytes: Data, absent: [Data], complete: Bool) -> Data {
+        guard complete, absent.allSatisfy({ !SentinelScanner.carries(bytes, $0) }) else {
+            return Data("[lane console capture withheld: incomplete or unsafe]\n".utf8)
+        }
+        return bytes
+    }
+
     private static func replay(_ bytes: Data, to descriptor: Int32) {
         bytes.withUnsafeBytes { buffer in
             var offset = 0
@@ -135,10 +144,12 @@ final class LaneConsoleCapture: @unchecked Sendable {
             _ = dup2(savedError, STDERR_FILENO)
             Darwin.close(writeDescriptor); writeDescriptor = -1
             finished = true
+            var safeToReplay = false
             defer {
-                // The capture has always merged fd1/fd2. Replay that combined
-                // channel after scanning, including on failed journeys.
-                Self.replay(state.lock.withLock { state.bytes }, to: savedOutput)
+                // Replay combined fd1/fd2 only after a bounded, passing scan.
+                // Failed/incomplete capture never exposes its raw contents.
+                let output = Self.replayPayload(state.lock.withLock { state.bytes }, absent: absent, complete: safeToReplay)
+                Self.replay(output, to: savedOutput)
                 Darwin.close(savedOutput); Darwin.close(savedError)
             }
             guard done.wait(timeout: .now() + 5) == .success else { throw POSIXError(.ETIMEDOUT) }
@@ -147,6 +158,8 @@ final class LaneConsoleCapture: @unchecked Sendable {
                 return state.bytes
             }
             try SentinelScanner.check(bytes, absent: absent, name: channel)
+            guard absent.allSatisfy({ !SentinelScanner.carries(bytes, $0) }) else { throw CaptureFailure.secretDetected }
+            safeToReplay = true
         }
         return try state.lock.withLock {
             guard !state.overflow else { throw POSIXError(.EOVERFLOW) }

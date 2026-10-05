@@ -6,6 +6,7 @@ signal(SIGPIPE, SIG_IGN)
 
 #if DEBUG
 import RunnerTrust
+import PrivilegedIPC
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 @testable import ZeoVPNHelperCore
@@ -137,6 +138,17 @@ func disableLaneCoreDumps() throws {
           limit.rlim_cur == 0, limit.rlim_max == 0 else { throw LaneMessageError.ioFailure }
 }
 
+func framingCapControls() throws {
+    func agrees(_ cap: Int) -> Bool { cap == PrivilegedIPCWireContract.maximumFrameBytes }
+    guard agrees(LaneFramingContract.maximumHelperFrameBytes),
+          !agrees(LaneFramingContract.maximumHelperFrameBytes - 1),
+          !agrees(LaneFramingContract.maximumHelperFrameBytes + 1),
+          LaneMessageKind.helperRequest.maximumBytes == LaneFramingContract.maximumHelperFrameBytes,
+          LaneMessageKind.helperReply.maximumBytes == LaneFramingContract.maximumHelperFrameBytes else {
+        throw LaneMessageError.oversized
+    }
+}
+
 func selfTest() async throws {
     func control(_ name: String, _ operation: () async throws -> Void) async throws {
         do { try await operation() }
@@ -146,6 +158,7 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
+    try await control("framing-cap-controls") { try framingCapControls() }
     try await control("report-controls") { try reportControls() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }

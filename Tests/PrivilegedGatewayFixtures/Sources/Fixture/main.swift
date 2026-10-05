@@ -91,7 +91,9 @@ func serve(_ setup: GatewaySetup) throws {
     if setup.certificateMode == .helperCrash {
         guard fake_gateway_client_authenticated(gateway) == 1 else { throw FixtureFailure.gateway }
         try LaneMessage(kind: .progress, body: Data("cstp-connect-held".utf8)).write(to: 3)
-        // Do not return the CSTP response: tlsConnected and up must not occur.
+        // Do not return the CSTP response or close TLS early: that would mask
+        // the control-EOF property. AuthControl:151-179 cancels/shuts the owned
+        // socket; TunnelSession:53-68 checks cancellation before tlsConnected.
         try stop()
         return
     }

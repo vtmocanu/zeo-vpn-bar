@@ -31,7 +31,8 @@ enum LaneRoutes {
             let protected = protectedDestinations.contains(destination) || protectedDestinations.contains(unscoped)
             if otherInterface && neighbourFlags && literal && !protected {
                 if fields.count == 4 || expiringNeighbour {
-                    return [destination, String(fields[1]), "HOST-CACHE", String(fields[3])].joined(separator: " ")
+                    let semantic = String(flags.filter { "RBS".contains($0) }.sorted())
+                    return [destination, String(fields[1]), "HOST-CACHE" + semantic, String(fields[3])].joined(separator: " ")
                 }
             }
             return fields.joined(separator: " ")
@@ -121,6 +122,12 @@ enum LaneRoutes {
                     "198.51.100.77 192.0.2.1 UHLWI en0", "198.51.100.7 192.0.2.1 UHLWI utun256"] {
             guard rows(row, interface: name) != rows(row + "i", interface: name),
                   rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHLWI", with: "UHLWIi"), interface: name) else { throw InterfaceCaseFailure.routeDump }
+        }
+        for flag in ["R", "B", "S"] {
+            let row = "198.51.100.7 192.0.2.1 UHWI utun12"
+            guard rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHWI", with: "UHWI" + flag), interface: name) else {
+                throw InterfaceCaseFailure.routeDump
+            }
         }
     }
 }

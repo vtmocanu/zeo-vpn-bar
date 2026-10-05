@@ -33,7 +33,9 @@ The crypto-bearing desktop gateway fixture has its own nested package under
 stack, builds that fixture in `.build/privileged-gateway-fixture`, and stages
 its executable beside the root lane for fixed-role controls and installation.
 Plain root `build` and `build:release` do not require the stack. The framing
-library is shared through a test-only root product, without source symlinks.
+library is shared through an independent test package, without source symlinks
+or added root products. It depends on Darwin/Foundation only; root-side parity
+controls check its helper-frame cap against the production wire contract.
 
 ## Sentinel channels
 
@@ -57,8 +59,9 @@ copy of the actual capture. Those planted controls prove the scanner, not
 capture of a secret that was never emitted there. Password-journey logs check
 only the login and cookie markers; certificate and challenge journeys check
 the additional secrets they actually use. Captured bytes are scanned and then
-replayed to saved stdout, including on failure, so parallel test output is
-preserved. Additional controls cover chunk boundaries under an unfamiliar
+replayed to saved stdout only after bounded completion and a passing scan.
+An incomplete, overflowing or secret-bearing capture produces a fixed notice
+instead of raw replay. Additional controls cover chunk boundaries under an unfamiliar
 JSON field name, byte-array view-state copies, and a borrowed wire buffer wiped
 after capture. Legitimate cookie/passphrase/identity travel must be observed,
 so a recorder retaining already-wiped bytes cannot produce a passing result.
@@ -201,8 +204,9 @@ Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
 Only flags/expiry of host neighbour/cloned rows (L/W) on other non-loopback
-interfaces are normalized. Their destination, gateway and interface remain
-observable. Additions/removals and every change to the test interface,
+interfaces are normalized, except R/B/S flags remain observable. This hides
+other flag-only changes on foreign host-cache rows. Their destination, gateway
+and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
 The separate accessibility executable mounts the production views and provides
 fixture-policy controls; its external AX and visual results remain user-assisted.

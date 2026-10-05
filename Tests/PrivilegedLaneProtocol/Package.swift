@@ -1,0 +1,10 @@
+// swift-tools-version: 6.3
+import PackageDescription
+
+// Test framing only. No root-package dependency, privileged launch or crypto.
+let package = Package(
+    name: "PrivilegedLaneProtocol",
+    platforms: [.macOS(.v14)],
+    products: [.library(name: "PrivilegedLaneProtocol", targets: ["PrivilegedLaneProtocol"])],
+    targets: [.target(name: "PrivilegedLaneProtocol", path: "Sources")]
+)

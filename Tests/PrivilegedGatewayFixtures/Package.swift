@@ -8,11 +8,12 @@ let package = Package(
     dependencies: [
         .package(name: "ZeoVPNBar", path: "../.."),
         .package(path: "../OpenConnectRunnerTests/FakeGateway"),
+        .package(path: "../PrivilegedLaneProtocol"),
     ],
     targets: [.executableTarget(
         name: "ZeoVPNPrivilegedGatewayFixture",
         dependencies: [
-            .product(name: "PrivilegedLaneProtocol", package: "ZeoVPNBar"),
+            .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             .product(name: "VPNCore", package: "ZeoVPNBar"),
             .product(name: "ProfileStore", package: "ZeoVPNBar"),
             .product(name: "OpenConnectRunnerCore", package: "ZeoVPNBar"),

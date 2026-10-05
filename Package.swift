@@ -8,8 +8,6 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
-        // Test-lane framing consumed by the separate nested gateway fixture.
-        .library(name: "PrivilegedLaneProtocol", targets: ["PrivilegedLaneProtocol"]),
         .library(name: "VPNCore", targets: ["VPNCore"]),
         .library(name: "PrivilegedIPC", targets: ["PrivilegedIPC"]),
         .library(name: "PrivilegedIPCCodec", targets: ["PrivilegedIPCCodec"]),
@@ -26,13 +24,9 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "Tests/OpenConnectRunnerTests/FakeGateway"),
+        .package(path: "Tests/PrivilegedLaneProtocol"),
     ],
     targets: [
-        .target(
-            name: "PrivilegedLaneProtocol",
-            dependencies: ["VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec"],
-            path: "Tests/PrivilegedLaneProtocol"
-        ),
         .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport"),
         .executableTarget(
             name: "ZeoVPNPrivilegedLane",
@@ -40,7 +34,7 @@ let package = Package(
                 "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
-                "PrivilegedLaneProtocol",
+                .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
             path: "Tests/PrivilegedLane"
         ),
