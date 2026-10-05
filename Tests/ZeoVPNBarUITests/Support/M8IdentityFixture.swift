@@ -1,0 +1,52 @@
+import Foundation
+
+/// Synthetic RSA-2048 identity for import tests only, with legacy 3DES/RC2
+/// protection and SHA-1 MAC. This key is used nowhere outside the fixture.
+enum M8IdentityFixture {
+    static let passphrase = "sentinel-import-passphrase-c420"
+    static let data = Data(base64Encoded: [
+        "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",
+    ].joined())!
+}

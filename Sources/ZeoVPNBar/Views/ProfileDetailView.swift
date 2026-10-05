@@ -27,6 +27,11 @@ struct ProfileDetailView: View {
                         .foregroundStyle(.red)
                 }
                 AttemptSection(model: model, profileID: profile.id, state: state)
+                if let details = model.connectionDetails[profile.id], details.attemptID != nil {
+                    let display = ConnectionDetailsDisplay(details)
+                    ConnectionDetailsView(details: display)
+                    DiagnosticsView(lines: display.diagnostics)
+                }
                 LeaseCleanupSection(model: model, profileID: profile.id, state: state)
                 CredentialsSection(model: model, profileID: profile.id)
                 HStack {
@@ -88,6 +93,10 @@ struct AttemptSection: View {
         switch state {
         case .waitingForAuthentication(_, .credentials):
             CredentialPromptView(model: model, profileID: profileID)
+        case .waitingForAuthentication(let attemptID, .engineChallenge(let form)):
+            GatewayChallengeView(model: model, profileID: profileID, attemptID: attemptID,
+                                 form: GatewayChallengeDisplay(form))
+                .id(GatewayChallengeIdentity(profileID: profileID, attemptID: attemptID, promptID: form.promptID))
         case .waitingForCredentialAccess:
             // No secret fields here: a locked Keychain is not a rejection.
             VStack(alignment: .leading, spacing: 6) {
@@ -159,6 +168,15 @@ struct CredentialsSection: View {
                 }
             }
         }
+        ForEach(model.forgottenSlotsWithoutDescriptor(profileID), id: \.rawValue) { slot in
+            let key = CredentialKey(profileID: profileID, slotID: slot)
+            if let status = model.forgetFailures[key] {
+                HStack {
+                    Text(verbatim: "A previously saved credential could not be removed. " + UIText.keychain(status: status))
+                    Button("Retry Forget") { Task { await model.forget(profileID, slot) } }
+                }
+            }
+        }
     }
 }
 
@@ -204,7 +222,8 @@ struct SecretSlotEntryView: View {
                 Toggle("Remember", isOn: $remember)
             }
             Button("Submit") {
-                guard let secret = SecretEntry.take(&entry) else {
+                let limit = SecretEntry.maximumBytes(for: slot)
+                guard let secret = SecretEntry.take(&entry, maximumBytes: limit) else {
                     model.secretTooLong(profileID)
                     return
                 }

@@ -83,6 +83,12 @@ extension AppModel {
         return .unknown
     }
 
+    func forgottenSlotsWithoutDescriptor(_ profileID: ProfileID) -> [CredentialSlotID] {
+        let declared = Set((credentialSlots[profileID] ?? []).map(\.id))
+        return forgetFailures.keys.filter { $0.profileID == profileID && !declared.contains($0.slotID) }
+            .map(\.slotID).sorted { $0.rawValue < $1.rawValue }
+    }
+
     // MARK: Forget
 
     /// Deletes one saved credential. Gone is shown only when the store
@@ -165,7 +171,7 @@ extension AppModel {
         }
     }
 
-    /// Reports an entry refused by ``SecretEntry/take(_:)``.
+    /// Reports an entry refused by ``SecretEntry/take(_:maximumBytes:)``.
     func secretTooLong(_ profileID: ProfileID) {
         profileMessages[profileID] = .secretTooLong
     }
@@ -215,7 +221,8 @@ extension AppModel {
     func replaceableSlots(_ profileID: ProfileID) -> Set<CredentialSlotID> {
         guard case .failed(.authenticationRejected)? = runtimeStates[profileID] else { return [] }
         let saved = (credentialSlots[profileID] ?? []).filter {
-            credentialStates[CredentialKey(profileID: profileID, slotID: $0.id)] == .saved
+            let state = credentialStates[CredentialKey(profileID: profileID, slotID: $0.id)]
+            return state == .saved || state == .deletionPending
         }
         return Set(saved.map(\.id))
     }

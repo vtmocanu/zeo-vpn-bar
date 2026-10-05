@@ -65,7 +65,7 @@ struct HonestyAndHygieneTests {
 
         for profile in model.profiles {
             let installed = profile.backend == .openConnect
-            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.helperNotReady) : .notInstalled(profile.backend)))
+            #expect(model.connectControl(for: profile) == (installed ? .unavailable(.profileIncomplete) : .notInstalled(profile.backend)))
             #expect(model.credentialSlots[profile.id] == [])
             await model.connect(profile.id)
             #expect(model.promptedSlots(profile.id).isEmpty)

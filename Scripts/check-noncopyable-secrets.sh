@@ -99,6 +99,7 @@ secret_containers=(
     VPNRuntime:EngineLeaseHandle
     VPNCore:ChallengeAnswerCell
     ZeoVPNBarUI:SecretHandoff
+    ZeoVPNBarUI:ChallengeHandoff
     # PRD #3 M5: holds one engine's start request (cookie, passphrase,
     # PKCS#12) from the starting reply until client.p12 is written and
     # tunnelStart is sent, or teardown; stores only the request and a lock.
@@ -503,6 +504,16 @@ for entry in "${marked_containers[@]}"; do marked_names+=("${entry%%:*}"); done
 violations="$(stored_field_violations "$temp_dir/graphs" "$(json_list "${base_roots[@]}")" \
     "$(json_list "${container_names[@]}")" "$(json_list "${marked_names[@]}")")"
 [[ -z "$violations" ]] || fail "stored-field rule: $(tr '\n' ';' <<<"$violations")"
+
+# The actual response handoff must be classified, even through Optional.
+challenge_control_containers=()
+for name in "${container_names[@]}"; do
+    [[ "$name" == ChallengeHandoff ]] || challenge_control_containers+=("$name")
+done
+challenge_control="$(stored_field_violations "$temp_dir/graphs" "$(json_list "${base_roots[@]}")" \
+    "$(json_list "${challenge_control_containers[@]}")" "$(json_list "${marked_names[@]}")")"
+grep -Fx 'unlisted container: ChallengeHandoff' <<<"$challenge_control" >/dev/null \
+    || fail 'unlisted ChallengeHandoff control did not fire'
 
 # Prints each computed member that no longer exists in members.json $1; a
 # stale entry would exempt a new stored property of the same name.

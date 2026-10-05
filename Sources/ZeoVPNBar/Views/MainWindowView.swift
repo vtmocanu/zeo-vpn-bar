@@ -119,6 +119,15 @@ struct StatusBanners: View {
             Text(verbatim: message.text)
                 .foregroundStyle(.red)
         }
+        ForEach(model.identityCleanupFailures.keys.sorted { $0.rawValue < $1.rawValue }, id: \.self) { identity in
+            if let message = model.identityCleanupFailures[identity] {
+                HStack {
+                    Text(verbatim: "Client certificate copy cleanup failed (" + String(identity.rawValue.prefix(8)) + "). " + message.text)
+                        .foregroundStyle(.red)
+                    Button("Retry Certificate Cleanup") { Task { await model.discardClientIdentity(identity) } }
+                }
+            }
+        }
         if let notice = model.notice {
             HStack {
                 Text(verbatim: UIText.notice(notice))

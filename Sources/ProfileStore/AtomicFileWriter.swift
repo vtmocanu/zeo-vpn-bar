@@ -1,7 +1,8 @@
 import Foundation
 
-/// Writes a file so that a crash or fault at any point leaves the previous
-/// contents intact.
+/// Atomically replaces a file. A fault before rename leaves the previous
+/// primary intact; a fault afterward may leave the new primary installed
+/// even though the write throws.
 ///
 /// Sequence: write a fresh temp file in the same directory (0600, `O_EXCL`),
 /// fsync it, decode-verify the bytes actually on disk, `rename(2)` it over the
@@ -12,6 +13,7 @@ struct AtomicFileWriter: Sendable {
     enum Phase: Equatable, Sendable {
         case afterTempWrite
         case beforeRename
+        case afterRename
     }
 
     /// Test-only fault injection. Nil in production.
@@ -62,6 +64,7 @@ struct AtomicFileWriter: Sendable {
             }
             try failureHook?(.beforeRename)
             try POSIXFile.rename(from: temp, to: primary)
+            try failureHook?(.afterRename)
         } catch {
             POSIXFile.remove(temp)
             throw error

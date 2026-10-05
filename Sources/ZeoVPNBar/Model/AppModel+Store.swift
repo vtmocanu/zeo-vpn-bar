@@ -87,6 +87,8 @@ extension AppModel {
             profiles = []
             pendingDeletions = []
             profilesWithLeaseRecords = []
+            profileReadiness = [:]
+            connectionDetails = [:]
             return
         }
         do {
@@ -101,7 +103,10 @@ extension AppModel {
         }
         await reloadCleanupLists()
         await reloadCredentialSlots()
+        await reloadReadiness()
         await seedRuntimeStates()
+        connectionDetails = connectionDetails.filter { id, _ in profiles.contains { $0.id == id } }
+        await seedConnectionDetails()
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
@@ -150,20 +155,38 @@ extension AppModel {
     }
 
     /// Creates or updates a profile from a draft that already validated.
-    /// Create always mints a new identity; edit keeps the existing one.
+    /// Create mints a new profile ID; edit keeps the existing profile ID.
     func save(_ draft: ProfileDraft, mode: ProfileEditorMode) async -> ProfileSaveOutcome {
         if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
-        let validation = ProfileDraftValidator.validate(draft)
+        var markedProfile: ProfileID?
+        defer { if let id = markedProfile { identitySaves.remove(id) } }
+        var effectiveDraft = draft
+        if case .edit(let id) = mode {
+            do {
+                guard let existing = try await profileStore.profile(id: id) else {
+                    return .failed(.profileStore(.profileNotFound))
+                }
+                effectiveDraft.backend = existing.backend
+                if effectiveDraft.openConnect == nil, case .openConnect(let settings)? = existing.backendExtension {
+                    effectiveDraft.openConnect = OpenConnectDraft(settings)
+                }
+            } catch let error as ProfileStoreError {
+                return .failed(.profileStore(error))
+            } catch { return .failed(.unexpected) }
+        }
+        let validation = ProfileDraftValidator.validate(effectiveDraft)
         guard let endpoints = validation.endpoints, validation.isValid else { return .invalid }
         do {
             let profile: VPNProfile
+            var releasedIdentity: ClientIdentityID?
             switch mode {
             case .create:
                 profile = try VPNProfile(
                     id: ProfileID(),
                     displayName: draft.displayName,
                     backend: draft.backend,
-                    endpoints: endpoints
+                    endpoints: endpoints,
+                    backendExtension: validation.backendExtension
                 )
             case .edit(let id):
                 // Editing must never re-add a profile that is gone.
@@ -171,20 +194,94 @@ extension AppModel {
                     return .failed(.profileStore(.profileNotFound))
                 }
                 if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+                let oldIdentity = Self.clientIdentity(existing.backendExtension)
+                let newIdentity = Self.clientIdentity(validation.backendExtension)
+                // One idle rule also preserves the active prompt's declared
+                // slots when a first identity is added, not only file lifetime.
+                if oldIdentity != newIdentity {
+                    guard !identitySaves.contains(id) else { return .failed(.profileSaveBusy) }
+                    identitySaves.insert(id)
+                    markedProfile = id
+                    guard connectionStarts[id, default: 0] == 0 else { return .failed(.certificateNeedsIdle) }
+                    let state = await coordinator.state(of: id)
+                    guard state.attemptID == nil else { return .failed(.certificateNeedsIdle) }
+                    if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
+                    releasedIdentity = oldIdentity
+                }
                 profile = try VPNProfile(
                     id: existing.id,
                     displayName: draft.displayName,
                     backend: existing.backend,
-                    endpoints: endpoints
+                    endpoints: endpoints,
+                    backendExtension: validation.backendExtension
                 )
             }
+            readinessGeneration &+= 1
+            profileReadiness[profile.id] = nil
             try await profileStore.upsert(profile)
+            if let releasedIdentity {
+                await discardClientIdentity(releasedIdentity)
+                // A2 exception: retire this engine's passphrase after changing
+                // its identity; descriptors do not expose retired slots.
+                await forget(profile.id, OpenConnectEditorSlots.certificatePassphrase)
+            }
             await reloadLists()
             return .saved(profile.id)
         } catch let error as ProfileStoreError {
+            await reloadReadiness()
             return .failed(.profileStore(error))
+        } catch let error as ClientIdentityError {
+            await reloadReadiness()
+            return .failed(.clientIdentity(error))
         } catch {
+            await reloadReadiness()
             return .invalid
+        }
+    }
+
+    private static func clientIdentity(_ backendExtension: BackendExtension?) -> ClientIdentityID? {
+        switch backendExtension {
+        case .openConnect(let settings)?: settings.clientIdentityID
+        case nil: nil
+        }
+    }
+
+    /// Explicit removal releases unsavedImports; a sweep alone cannot do so.
+    func discardClientIdentity(_ identity: ClientIdentityID) async {
+        do {
+            try await profileStore.removeClientIdentity(identity)
+            identityCleanupFailures[identity] = nil
+        } catch ClientIdentityError.identityInUse {
+            // A saved profile now owns the copy; it is no longer an orphan.
+            identityCleanupFailures[identity] = nil
+        } catch let error as ClientIdentityError {
+            identityCleanupFailures[identity] = .clientIdentity(error)
+        } catch let error as ProfileStoreError {
+            identityCleanupFailures[identity] = .profileStore(error)
+        } catch {
+            identityCleanupFailures[identity] = .unexpected
+        }
+    }
+
+    /// A result belongs only to the query generation and profile it read.
+    func reloadReadiness() async {
+        readinessGeneration &+= 1
+        let generation = readinessGeneration
+        profileReadiness = [:]
+        for profile in profiles {
+            let result: ProfileReadinessDisplay
+            do {
+                switch try await coordinator.availability(profileID: profile.id) {
+                case .backendNotInstalled(let backend): result = .notInstalled(backend)
+                case .available:
+                    result = try await coordinator.readiness(profileID: profile.id) == .ready ? .ready : .incomplete
+                }
+            } catch { result = .unavailable }
+            guard readinessGeneration == generation, profiles.contains(profile) else { return }
+            profileReadiness[profile.id] = result
+            if profileMessages[profile.id] == .connectUnavailable(.checkingSettings) {
+                profileMessages[profile.id] = nil
+            }
         }
     }
 
