@@ -227,6 +227,12 @@ persist. Closing the lock descriptor releases it. No `run.*` or `bin.*`
 directories remain after a successful invocation. `/private/var/run` is not
 used: its measured group-writable mode on this host fails the unchanged strict
 parent check. A non-root self-test checks the real `/Library` ancestor chain.
+After M9 is finished and no lane invocation is active, remove the intentional
+parent and lock with this exact one-path command:
+
+```sh
+sudo rm -rf "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9"
+```
 
 Descriptor-relative cleanup refuses device crossings, more than 4,096 entries
 or depth 64. A desktop-user process flooding the owned `desktop/` directory
