@@ -108,6 +108,7 @@ func selfTest() async throws {
     try await control("framing-controls") { try LaneMessage.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }
+    try await control("root-relay-controls") { try await rootRelayControls() }
     try await control("agent-exec-controls") { try authAgentControls() }
     try await control("agent-ready-controls") { try readinessControls() }
     try await control("preflight-controls") { try RootPreflight.selfTest() }
@@ -129,6 +130,7 @@ func selfTest() async throws {
     try validateRole(.authAgent, euid: 501)
     try refuses(.rootRequired) { try RootPreflight.check() }
     try refuses(.rootRequired) { _ = try RootLaneLock() }
+    try refuses(.rootRequired) { _ = try RootResources() }
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
     for role in [LaneRole.rootCases, .live] {

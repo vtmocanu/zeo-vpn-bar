@@ -107,6 +107,11 @@ processes, a live helper, failed process inspection and fixture address overlap.
 Its parsing and policy controls run without root. The actual root lock,
 process inventory, interface/ioctl and route checks remain unexecuted; the
 root entry remains blocked until orchestration and cleanup are complete.
+Root case bodies now compile for isolation/limits, survivor sweep and UID reuse,
+and startup with a corrupt journal or unverifiable store. Their actual root
+execution is pending. The parent relay has an unprivileged real-client/router
+control, with malformed helper data and terminal trailing-byte refusal controls.
+Compilation does not establish a root-case result.
 Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
