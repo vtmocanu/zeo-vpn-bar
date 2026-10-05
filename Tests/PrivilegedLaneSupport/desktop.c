@@ -1,0 +1,68 @@
+#include "PrivilegedLaneSupport.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+#if defined(_DARWIN_C_SOURCE) || defined(_DARWIN_UNLIMITED_GETGROUPS)
+#error "desktop.c requires the actual setgroups list"
+#endif
+
+pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel) {
+    int root = getuid() == 0 && geteuid() == 0;
+    if (!path || path[0] != '/' || channel < 0 || uid < 500 || gid == 0
+        || (uid >= 34000 && uid <= 34127)
+        || (!root && (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid))) {
+        errno = EINVAL;
+        return -1;
+    }
+    int bound = 0;
+    size_t size = sizeof(bound);
+    if (sysctlbyname("kern.maxfilesperproc", &bound, &size, 0, 0) != 0 || bound <= 0) return -1;
+    if (getdtablesize() > bound) bound = getdtablesize();
+    int source = fcntl(channel, F_DUPFD_CLOEXEC, 6);
+    if (source < 0) return -1;
+    char *const arguments[] = {"ZeoVPNPrivilegedGatewayFixture", "--serve", 0};
+    char *const environment[] = {0};
+    sigset_t previous, all;
+    sigfillset(&all);
+    int signal_error = pthread_sigmask(SIG_SETMASK, &all, &previous);
+    if (signal_error) { close(source); errno = signal_error; return -1; }
+    pid_t child = fork();
+    if (child != 0) {
+        int saved = errno;
+        pthread_sigmask(SIG_SETMASK, &previous, 0);
+        close(source);
+        errno = saved;
+        return child;
+    }
+    struct sigaction action = { .sa_handler = SIG_DFL, .sa_flags = 0 };
+    sigemptyset(&action.sa_mask);
+    for (int number = 1; number < NSIG; ++number) {
+        if (number != SIGKILL && number != SIGSTOP && sigaction(number, &action, 0) != 0) _exit(200);
+    }
+    sigset_t empty;
+    sigemptyset(&empty);
+    if (sigprocmask(SIG_SETMASK, &empty, 0) != 0 || chdir("/") != 0) _exit(201);
+    if (dup2(source, 3) < 0) _exit(202);
+    int null_fd = open("/dev/null", O_RDWR);
+    if (null_fd < 0) _exit(203);
+    for (int descriptor = 0; descriptor < 3; ++descriptor) {
+        if (dup2(null_fd, descriptor) < 0) _exit(203);
+    }
+    for (int descriptor = 4; descriptor < bound; ++descriptor) close(descriptor);
+    struct rlimit no_core = { .rlim_cur = 0, .rlim_max = 0 };
+    if (setrlimit(RLIMIT_CORE, &no_core) != 0) _exit(204);
+    if (root) {
+        if (setgroups(1, &gid) != 0 || setgid(gid) != 0 || setuid(uid) != 0) _exit(205);
+        gid_t groups[2];
+        if (getgroups(2, groups) != 1 || groups[0] != gid) _exit(206);
+    }
+    if (getuid() != uid || geteuid() != uid || getgid() != gid || getegid() != gid || setuid(0) == 0) _exit(206);
+    execve(path, arguments, environment);
+    _exit(207);
+}

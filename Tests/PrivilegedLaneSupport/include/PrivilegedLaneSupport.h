@@ -7,4 +7,10 @@
  * Fixed tunnel mode, empty environment, /dev/null stdio, descriptors 3/4/5.
  * Returns -1 and errno on failure, otherwise the child PID. */
 pid_t zeovpn_lane_spawn_tunnel(const char *path, int channel, int tunnel, int identity);
+
+/* Fixed-role desktop gateway fixture. Root drops groups/GID/UID before exec;
+ * a desktop caller can launch only its own current identity. The channel is
+ * fd3, stdio is /dev/null and the environment is empty. No gateway library
+ * or Swift code runs between fork and the drop. */
+pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel);
 #endif

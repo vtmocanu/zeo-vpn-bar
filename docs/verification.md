@@ -76,7 +76,14 @@ the maintainer's actual certificate imports.
 ## Pending local lanes
 
 The root and accessibility executables currently provide guard and linkage
-controls; their case implementations are pending. The printed sudo command
+controls; their case implementations are pending. The desktop gateway fixture
+now builds independently, refuses root and validates a real synthetic legacy
+identity through the importer. The shared local handoff checks type-specific
+length caps before allocation and has memory and socket controls for malformed,
+oversized, unknown, truncated and trailing frames, plus a valid round trip.
+A native fixed-role launcher runs the fixture with an empty environment and
+`/dev/null` stdio. Its same-user exec/refusal path is measured without root;
+the actual root groups/GID/UID drop remains unexecuted. The printed sudo command
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 - macOS 14: blocked, no host.

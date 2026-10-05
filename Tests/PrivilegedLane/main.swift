@@ -3,6 +3,8 @@ import Foundation
 
 #if DEBUG
 import RunnerTrust
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
 @testable import ZeoVPNHelperCore
 @testable import OpenConnectEngine
 
@@ -95,6 +97,8 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
 }
 
 func selfTest() throws {
+    try LaneMessage.selfTest()
+    try desktopFixtureControl()
     func refuses(_ expected: GuardFailure, _ operation: () throws -> Void) throws {
         do { try operation(); throw GuardFailure.buildProductMissing }
         catch let failure as GuardFailure {
@@ -130,6 +134,51 @@ func selfTest() throws {
     // Actual executable linkage control, without invoking privileged seams.
     withExtendedLifetime((EngineSupervisor(environment: .unavailable), AuthRunnerLauncher())) {}
     report("self-test", "pass", "role-identity-ownership-controls")
+}
+
+/// Exercise the fixed-role native exec and malformed-frame refusal as the
+/// current desktop identity. This cannot prove the root privilege drop.
+func desktopFixtureControl() throws {
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw GuardFailure.buildProductMissing }
+    let ownPath = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    let sibling = URL(fileURLWithPath: ownPath).deletingLastPathComponent()
+        .appendingPathComponent("ZeoVPNPrivilegedGatewayFixture")
+    guard FileManager.default.isExecutableFile(atPath: sibling.path) else { throw GuardFailure.buildProductMissing }
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
+    defer { pair.forEach { Darwin.close($0) } }
+    try LaneMessage.configureSocket(pair[0])
+    try LaneMessage.configureSocket(pair[1])
+    let rejected = sibling.path.withCString { zeovpn_lane_spawn_desktop_fixture($0, 0, 0, pair[1]) }
+    guard rejected == -1, errno == EINVAL else { throw LaneMessageError.ioFailure }
+    let child = sibling.path.withCString { zeovpn_lane_spawn_desktop_fixture($0, getuid(), getgid(), pair[1]) }
+    guard child > 0 else { throw LaneMessageError.ioFailure }
+    var reaped = false
+    defer {
+        if !reaped {
+            _ = Darwin.kill(child, SIGKILL)
+            var status: Int32 = 0
+            while waitpid(child, &status, 0) < 0 && errno == EINTR {}
+        }
+    }
+    let invalid = Data([1, 255, 0, 0, 0, 0])
+    guard invalid.withUnsafeBytes({ Darwin.write(pair[0], $0.baseAddress, $0.count) }) == invalid.count else {
+        throw LaneMessageError.ioFailure
+    }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+    var status: Int32 = 0
+    while ContinuousClock.now < deadline {
+        let result = waitpid(child, &status, WNOHANG)
+        if result == child {
+            reaped = true
+            guard (status & 0x7F) == 0, ((status >> 8) & 0xFF) == 70 else { throw LaneMessageError.ioFailure }
+            return
+        }
+        guard result == 0 || errno == EINTR else { throw LaneMessageError.ioFailure }
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    throw LaneMessageError.ioFailure
 }
 
 do {

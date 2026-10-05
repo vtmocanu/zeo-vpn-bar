@@ -5,9 +5,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 lane="$root/.build/privileged-lane/debug/ZeoVPNPrivilegedLane"
 ax="$root/.build/accessibility-lane/debug/ZeoVPNAccessibilityLane"
 runner="$root/.build/engine-test-driver/debug/OpenConnectEngineTestDriver"
+fixture="$root/.build/privileged-lane/debug/ZeoVPNPrivilegedGatewayFixture"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 [[ "$(id -u)" != 0 ]] || fail 'Self-tests must run as the desktop user.'
-[[ -x "$lane" && -x "$ax" && -x "$runner" ]] || fail 'Build both lane executables and the engine driver first.'
+[[ -x "$lane" && -x "$ax" && -x "$runner" && -x "$fixture" ]] || fail 'Build the lane executables and engine driver first.'
 
 crypto_symbols() {
     # nm returns every symbol, including undefined ones. Capture first so an
@@ -29,6 +30,7 @@ fi
 crypto_symbols "$runner" || fail 'Control: the real runner did not expose crypto-stack symbols.'
 "$lane" --self-test
 "$ax" --self-test
+"$fixture" --self-test
 if output="$("$lane" --root-cases)"; then
     fail 'The non-root invocation was accepted.'
 else
