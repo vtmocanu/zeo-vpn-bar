@@ -132,3 +132,8 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 ## Reports
 
 ## Amendments
+
+### A1 — 2026-10-05: brief review (worker REVISE: 1 at `b46c541`; user ruling)
+
+- **Review rule (user):** the worker found the brief's lead slice verdicts contradicted `.claude/agent-team.md` ("the lead never reviews"). User ruling: the lead approves each slice and issues gate verdicts, as in M7 and M8; independent reviewer and auditor review of the whole milestone diff remains mandatory before G3. `agent-team.md` gains the steer-and-execute exception in the same commit.
+- **IntegrationTests FakeGateway dependency (agreed):** W1 likely needs `IntegrationTests` to depend on the FakeGateway test-support product; the worker proposes the exact `Package.swift` diff as an amendment at G1.

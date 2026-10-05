@@ -34,6 +34,8 @@ Mode 3 Step 2; this is a summary of it, never a second copy to maintain.
    what a per-unit review was not scoped to see.
 3. Resolve any blocking findings (route them back to coder via SendMessage).
 
+**Exception, steer-and-execute milestones** (a Codex buddy implements, the lead steers; user ruling 2026-10-05): the lead may review each slice and issue gate verdicts. Independent reviewer and auditor subagents still review the whole milestone diff before the merge gate, and the worker's own review never counts as independent.
+
 ## Context handoff (CRITICAL)
 
 Every teammate cold-starts with no memory of prior conversation or other
