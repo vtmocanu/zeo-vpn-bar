@@ -5,7 +5,7 @@
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; `.claude/agent-briefs/prd-3-m7.md` (A1-A10) records the runtime API M8 consumes. This brief is M8's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
 - **Roles:** worker = Codex peer `zeo-vpn-bar-5c` (`01a107ae`) (design plan, code, tests). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
 - **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
-- **Status:** G0 acknowledged and G1 approved at `e74e8ae` (A5); S1 in progress.
+- **Status:** S1-S4 complete at `e98d7a1` (A10); lead full gate, independent review and audit in progress; then G3.
 
 ## What M8 must deliver
 
@@ -136,3 +136,12 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - Measured (worker; lead re-read): the session reads the identity before the auth launch (`OpenConnectSession.swift:90-98`) and again after auth succeeds for the helper handoff (`:155-160`, by the `clientIdentityID` captured at session start); `RuntimeCoordinator` sweeps unreferenced identities on profile deletion and cleanup resume (`RuntimeCoordinator.swift:235, 298`). So an attempt does not own its identity bytes, and removing a released copy while the profile's attempt runs can delete a file that attempt still needs. G1's "active attempts own their already-read bytes" was wrong.
 - Decision: changing a profile's `clientIdentityID` (replace or remove) requires the profile to be idle. AppModel tracks per-profile connection starts from before the coordinator call, holds a short per-profile marker while an identity-changing save runs (Connect checks it independently of readiness reloads), and queries the coordinator's state before `upsert`; an active or starting attempt refuses the change with an explanation. The refused save keeps the imported copy and the draft for retry. Other edits keep the existing applies-on-next-connect behaviour. After an allowed save, the released copy is removed and A8's Forget and failed-Forget recovery apply.
 - No runtime, store, helper or wire change; no identity-reference lease. Invariant: production starts and saves go through the AppModel methods. Tests: refusal while waiting for credentials, during auth and while connected; a start in flight before its state is mirrored; idle replace and remove; copy retention on refusal; a rename during an attempt still allowed.
+
+### A10 — 2026-10-05: S2-S4 gates and G3 path (lead)
+
+- **S2** approved at `90ae337`; lead gates in a detached checkout: build, check:move-only-secrets, test (1,172 tests), test:tsan (1,172 tests, 0 ThreadSanitizer reports), all EXIT=0.
+- **S3** approved at `26973bc`; same gates: all EXIT=0 (1,185 tests; TSan 0 reports). Lead notes R1 (one named certificate-passphrase slot constant) addressed in S4; R2 kept: the idle rule also covers adding a first identity, so the active prompt's declared slots stay stable (documented at the guard); R3 wording only.
+- **S4** delivered at `e98d7a1`: settings section, portal endpoint hint (carry-in 2), ordered state and details stream with query seed (carry-in 3), engine-neutral details and diagnostics views, failure-text coverage. Worker: UI target 197 tests and filtered UI TSan, EXIT=0.
+- Carry-ins: 1, 2, 3, 5 closed; 4 re-carried to M9 or a follow-up (helper mismatch records have no wire channel). Hosted accessibility verification stays in M9 (A6). A7 EC abort and PBES2 interoperability stay M9 or follow-up.
+- The worker's planned post-S4 full suite and TSan round is replaced by the lead's full `task gate` in the detached checkout at `e98d7a1`, which runs both; no duplicate run.
+- Independent reviewer and auditor (lead-arranged Claude subagents) review `0fe3e47..e98d7a1`; the worker verifies their findings before G3.
