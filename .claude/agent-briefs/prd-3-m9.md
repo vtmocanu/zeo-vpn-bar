@@ -112,7 +112,7 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
   - **G1 plan:** answers to the design questions, the file list, the test and check list mapped to the PRD validation items and each carry-in, the order of slices (smallest end-to-end W1 slice first; the riskiest assumption checked earliest: whether the harness can link the helper core as an executable, and whether the real tunnel runner can run unprivileged against a stand-in descriptor), the user session list draft, and any proposed amendment. No code before APPROVE (probes in a scratch directory are fine).
   - **G2 each slice:** commit SHAs, scoped results with exit codes, whether a suite is running, what's next.
   - **G3 merge readiness:** every carry-in closed or re-carried; user-session results recorded (sanitized); residuals listed; lead-run full `task gate` EXIT=0 at a named SHA; independent review findings resolved.
-- Routine check-ins about every 15 minutes of active work (non-blocking `dispatch`, awaited at the next check-in): done (SHAs), next, blockers, questions.
+- Routine check-ins about every 20 minutes of active work via non-blocking `dispatch`, led by `M9: NN%` and `Unattended: NN%` estimates labelled inferred (weights in A6), followed by current slice, done SHAs, next, and blockers. No reply needed unless a decision is requested. (User request, A6.)
 - Every verdict names the SHA it reviewed. A verdict on an older SHA does not cover newer commits.
 - The worker's own review never counts as independent review; the lead reviews each slice's diff and arranges an independent reviewer and auditor before G3; the worker verifies their findings.
 - The worker never pushes, merges, edits the PRD or edits briefs other than appending a report line under "Reports". The lead does those.
@@ -123,7 +123,7 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - Take ideas from other projects, never code; never name them in anything tracked.
 - Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
 - Avoid em dashes in commit messages and user-facing docs. Commit messages end with the attribution line the worker's environment requires.
-- Label every claim measured or inferred; lead every report with the SHA it read.
+- Label every claim measured or inferred; lead every report with the SHA it read. Exception: routine progress check-ins lead with the two percentage estimates (A6); gate reports stay SHA-first.
 - Swift 6.0-compatible move-only idioms (M1 brief preamble): bind before `switch consume`, `with…Bytes<R>` cannot return `SecretBytes` (fill an outer builder), no multi-pattern case labels in a consuming switch, no `deinit` on `~Copyable` types.
 - The harness never weakens a product check to make a case pass; a lane failure is a finding, recorded and routed through an amendment.
 - A hostile fixture must reach the sink it targets: run a positive control that the unsanitized path fails the check.
@@ -171,3 +171,9 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 - **E2 (authorized):** `Tests/OpenConnectRunnerTests/FakeGateway/CSupport/**`, limited to an additive legacy export variant (`GNUTLS_PKCS_PKCS12_3DES` bag encryption, SHA-1 MAC); the PBES2 path and its callers stay unchanged. Measured (worker, scratch): the legacy GnuTLS export imports through the real `SecPKCS12Import` (memory only), status 0, one identity. W1 certificate journeys use it through the real import validator; one PBES2 case keeps the documented refusal pinned. The worker's alternative (re-export through the host `openssl`) is dropped: no third launch site, no passphrase to an external tool.
 - **S1 lead gates at `f22c6e4`** (fresh detached checkout): build, build:release, check:move-only-secrets, test and test:tsan EXIT=0 (1,198 tests, 0 ThreadSanitizer reports; the known issue is the pre-existing `ConcurrencyTests.swift:191`). `privileged:self-test` EXIT=201: **N3** `Scripts/build-privileged-lane.sh:11` fails with an unbound `swift_args[@]` under `/bin/bash` 3.2 `set -u` when `ZEOVPN_DISABLE_SWIFT_SANDBOX` is unset (the worker's runs always set it). S1 final approval waits for the fix and a lead rerun of `privileged:self-test`.
+
+### A6 — 2026-10-05: progress reporting (user request; lead + worker)
+
+- User, verbatim: "give me an prercetange estimate every 20m pls - ask buddy to do the same do u are kept up2date". Routine check-ins move from 15 to about 20 minutes and lead with `M9: NN%` and `Unattended: NN%`, labelled inferred; gate reports stay SHA-first.
+- Weights (inferred estimates, anchored on measured completed cases): S1 10, S2 20, S3 25, S4 15, user session 10, independent review and fixes 15, G3 5. `Unattended` covers S1-S4 plus review and fixes (85 points), normalised to 100.
+- S2 delivered at `5eab93d` (conditional approval pending lead gates); worker post-commit secret scan EXIT=0.
