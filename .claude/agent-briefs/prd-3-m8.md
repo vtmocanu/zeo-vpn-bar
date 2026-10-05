@@ -5,7 +5,7 @@
 - **Durable spec:** `prds/3-openconnect-engine.md` is authoritative. `.claude/agent-briefs/prd-3-m1.md` (A1 as revised by A2-A7) is the frozen contract; `.claude/agent-briefs/prd-3-m7.md` (A1-A10) records the runtime API M8 consumes. This brief is M8's spec layer: scope, carry-ins, design questions, check-in protocol, dated amendments.
 - **Roles:** worker = Codex peer `zeo-vpn-bar-5c` (`01a107ae`) (design plan, code, tests). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
 - **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
-- **Status:** S1-S4 complete at `e98d7a1` (A10); lead full gate, independent review and audit in progress; then G3.
+- **Status:** G3 ready to merge at `8bf1838` (A12); merge and push wait for the user.
 
 ## What M8 must deliver
 
@@ -154,3 +154,13 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 - **E3 (authorized):** `Sources/ProfileStore/AtomicFileWriter.swift`: add `Phase.afterRename` and `try failureHook?(.afterRename)` immediately after the primary rename in `writeAtomically` (not `installFile`); correct the type doc to: "Atomically replaces a file. A fault before rename leaves the previous primary intact; a fault afterward may leave the new primary installed even though the write throws." The hook is internal and nil in production. Nothing else in ProfileStore.
 - **R2:** `seedConnectionDetails` takes an optional per-call async query closure (default: the coordinator query; nothing stored); after the generation and profile guard it assigns directly, so removing the generation check fails a test in which a newer observer event lands during the suspended query.
 - **R3 (A2 exception, agreed):** the named certificate-passphrase slot constant may appear in shared code at exactly `SecretEntry.maximumBytes(for:)` and the shared save's old-passphrase Forget, and SecretEntry may use `ClientIdentityContract.maximumPassphraseBytes`; reason: the frozen `CredentialSlotDescriptor` has no per-slot byte limit. A generic descriptor limit is parked for the OpenVPN PRD. The A2 source checks extend to the credential views and SecretEntry with that exact allowlist and real checker controls.
+
+### A12 — 2026-10-05: G3 merge readiness (lead)
+
+- Fix commits on top of `e98d7a1`: `baa2ea2` (R1 retention after an indeterminate write, E3 seam, R5 tests), `1c2f09c` (A1 server-prompt label, R2 seed test, R3 exception and scan, R4, N6, N7, N8, N10), `8bf1838` (the reviewer's re-review item: clear only the stale checking message once readiness publishes).
+- Independent re-review at `1c2f09c`: every earlier should-fix closed (R1-R5, N7, N8, N10, A1), one new item, closed at `8bf1838` (lead read the 3-line change). Auditor at `e98d7a1`: APPROVE.
+- Lead full gate in a fresh detached checkout at `8bf1838`: `task gate` EXIT=0 (313 s; all 19 members ran; test and test:tsan 1,197 tests each, 0 ThreadSanitizer reports; the one known issue is the pre-existing `ConcurrencyTests.swift:190`); `task check:private-content` EXIT=0.
+- Carry-ins: 1, 2, 3, 5 closed; 4 re-carried (helper mismatch records need a wire channel: M9 or follow-up).
+- Residuals for the PRD at close: hosted accessibility verification moves to M9's local lane (A6), together with the auditor's combining-mark overdraw check; the A2 exception for the certificate-passphrase slot constant until VPNCore carries per-slot limits (OpenVPN PRD); ProfileStore memory-versus-disk divergence after a post-rename write failure (pre-existing, follow-up); imports retained until restart after any ProfileStoreError from save; the A7 PBES2 and EC import residuals (M9 or follow-up).
+- PRD updates owed at close: the "Configure an AnyConnect profile" journey (Remember at Connect, A5); the identity idle rule (A9); the failed-Forget replacement path (A8).
+- **G3: ready to merge.** Merge and push wait for the user.
