@@ -1,4 +1,5 @@
 import VPNCore
+import VPNRuntime
 
 /// The only gateway-text input accepted by shared renderers. Construction
 /// replaces invisible/breaking scalars and applies a finite character cap.
@@ -7,6 +8,63 @@ struct GatewayDisplayText: Equatable, Sendable {
 
     init(_ text: String, maximumCharacters: Int) {
         value = String(DisplayText.sanitize(text).prefix(max(0, maximumCharacters)))
+    }
+}
+
+struct ConnectionDisplayRow: Equatable, Sendable {
+    let id: String
+    let title: String
+    let values: [GatewayDisplayText]
+}
+
+struct ConnectionDetailsDisplay: Equatable, Sendable {
+    let interface: GatewayDisplayText?
+    let isReconnecting: Bool
+    let hostsApplied: Bool
+    let hostRows: [ConnectionDisplayRow]
+    let receivedRows: [ConnectionDisplayRow]
+    let overflow: Bool
+    let diagnostics: [GatewayDisplayText]
+
+    init(_ details: RuntimeConnectionDetails) {
+        interface = details.interfaceName.map { GatewayDisplayText($0.rawValue, maximumCharacters: 32) }
+        isReconnecting = details.isReconnecting
+        hostsApplied = details.interfaceName != nil
+        diagnostics = details.diagnostics.suffix(16).map {
+            GatewayDisplayText($0.rawValue, maximumCharacters: EngineDiagnosticLine.maximumBytes)
+        }
+        guard let metadata = details.metadata else {
+            hostRows = []
+            receivedRows = []
+            overflow = false
+            return
+        }
+        func row(_ id: String, _ title: String, _ values: [String]) -> ConnectionDisplayRow {
+            ConnectionDisplayRow(id: id, title: title,
+                values: values.map { GatewayDisplayText($0, maximumCharacters: 253) })
+        }
+        var hosts: [ConnectionDisplayRow] = []
+        var received: [ConnectionDisplayRow] = []
+        if let ipv4 = metadata.ipv4 {
+            hosts.append(row("ipv4", "IPv4 host address", [ipv4.address.rawValue + "/32"]))
+            received.append(row("ipv4-mask", "Pushed IPv4 netmask", [ipv4.netmask.rawValue]))
+        }
+        if let ipv6 = metadata.ipv6 {
+            hosts.append(row("ipv6", "IPv6 host address", [ipv6.address.rawValue + "/128"]))
+            received.append(row("ipv6-prefix", "Pushed IPv6 prefix length", [String(ipv6.prefixLength)]))
+        }
+        hosts.append(row("mtu", "MTU", [String(metadata.mtu)]))
+        received.append(row("gateway", "Gateway address", [metadata.gatewayAddress.rawValue]))
+        received.append(row("dns", "DNS servers", metadata.dnsServers.map(\.rawValue)))
+        received.append(row("default-domain", "Default domain", metadata.defaultDomain.map { [$0.rawValue] } ?? []))
+        received.append(row("split-domains", "Split DNS domains", metadata.splitDNSDomains.map(\.rawValue)))
+        received.append(row("ipv4-include", "IPv4 split include", metadata.ipv4SplitInclude.map(\.rawValue)))
+        received.append(row("ipv4-exclude", "IPv4 split exclude", metadata.ipv4SplitExclude.map(\.rawValue)))
+        received.append(row("ipv6-include", "IPv6 split include", metadata.ipv6SplitInclude.map(\.rawValue)))
+        received.append(row("ipv6-exclude", "IPv6 split exclude", metadata.ipv6SplitExclude.map(\.rawValue)))
+        hostRows = hosts
+        receivedRows = received
+        overflow = metadata.overflow
     }
 }
 

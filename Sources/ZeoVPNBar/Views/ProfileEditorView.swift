@@ -36,6 +36,10 @@ struct ProfileEditorView: View {
                 Button("Add Endpoint") { editor.addEndpoint() }
                 fieldError(.endpointCount)
             }
+            switch editor.draft.backend {
+            case .openConnect: OpenConnectSettingsSection(editor: editor)
+            case .openVPN: EmptyView()
+            }
             if editor.appliesOnNextConnect {
                 Text("A connection is in progress. Other changes apply the next time it connects; disconnect before changing the client certificate.")
                     .foregroundStyle(.secondary)

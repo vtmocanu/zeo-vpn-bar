@@ -102,7 +102,7 @@ struct GatewayRenderBoundaryTests {
             #expect(!source.contains(forbidden), "unexpected shared-view source channel: \(forbidden)")
         }
         let builder = try String(contentsOf: Self.sourceRoot.appendingPathComponent("Model/ConnectionDisplay.swift"), encoding: .utf8)
-        let typeSource = try #require(builder.components(separatedBy: "struct GatewayChallengeDisplay").first)
+        let typeSource = try #require(builder.components(separatedBy: "struct ConnectionDisplayRow").first)
         let initializers = try NSRegularExpression(pattern: #"\binit\s*\("#)
         #expect(initializers.numberOfMatches(in: typeSource, range: NSRange(typeSource.startIndex..., in: typeSource)) == 1)
         #expect(typeSource.contains("let value: String"))

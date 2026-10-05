@@ -27,6 +27,11 @@ struct ProfileDetailView: View {
                         .foregroundStyle(.red)
                 }
                 AttemptSection(model: model, profileID: profile.id, state: state)
+                if let details = model.connectionDetails[profile.id], details.attemptID != nil {
+                    let display = ConnectionDetailsDisplay(details)
+                    ConnectionDetailsView(details: display)
+                    DiagnosticsView(lines: display.diagnostics)
+                }
                 LeaseCleanupSection(model: model, profileID: profile.id, state: state)
                 CredentialsSection(model: model, profileID: profile.id)
                 HStack {

@@ -1,5 +1,9 @@
 import VPNCore
 
+enum OpenConnectEditorSlots {
+    static let certificatePassphrase = CredentialSlotID(rawValue: "certificate-passphrase")!
+}
+
 /// Raw, secret-free settings. Validation never rewrites an entry.
 struct OpenConnectDraft: Equatable, Sendable {
     var engineProtocol: OpenConnectProtocol = .anyConnect

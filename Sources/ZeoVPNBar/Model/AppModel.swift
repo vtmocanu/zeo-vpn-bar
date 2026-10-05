@@ -6,10 +6,10 @@ import ProfileStore
 import VPNCore
 import VPNRuntime
 
-/// One runtime state change, as the runtime observer reported it.
-struct RuntimeEvent: Sendable {
-    let profileID: ProfileID
-    let state: ProfileRuntimeState
+/// Both callbacks enqueue into this stream, preserving each runtime's order.
+enum RuntimeEvent: Sendable {
+    case state(ProfileID, ProfileRuntimeState)
+    case details(ProfileID, RuntimeConnectionDetails)
 }
 
 /// Whether the profile store could be loaded, and in which state.
@@ -79,6 +79,8 @@ final class AppModel {
 
     /// The latest state per profile, in runtime order.
     var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
+    var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
+    @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// The latest action error per profile.
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
@@ -123,7 +125,10 @@ final class AppModel {
             timeouts: dependencies.timeouts,
             // Runs inside a profile runtime: it only enqueues.
             observer: { profileID, state in
-                continuation.yield(RuntimeEvent(profileID: profileID, state: state))
+                continuation.yield(.state(profileID, state))
+            },
+            detailsObserver: { profileID, details in
+                continuation.yield(.details(profileID, details))
             }
         )
         drain = Task { [weak self] in
@@ -199,10 +204,21 @@ final class AppModel {
     // MARK: Runtime events
 
     private func receive(_ event: RuntimeEvent) async {
-        apply(event)
-        switch event.state {
+        let profileID: ProfileID
+        let state: ProfileRuntimeState
+        switch event {
+        case .details(let id, let details):
+            detailsGeneration[id, default: 0] &+= 1
+            connectionDetails[id] = details
+            return
+        case .state(let id, let value):
+            profileID = id
+            state = value
+        }
+        apply(profileID, state)
+        switch state {
         case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
-            await refreshCredentialStates(event.profileID)
+            await refreshCredentialStates(profileID)
             await reloadCleanupLists()
         case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials,
              .disconnecting:
@@ -210,12 +226,12 @@ final class AppModel {
         }
     }
 
-    private func apply(_ event: RuntimeEvent) {
-        runtimeStates[event.profileID] = event.state
-        let current = event.state.attemptID
-        memoryOnly = memoryOnly.filter { $0.profileID != event.profileID || $0.attemptID == current }
+    private func apply(_ profileID: ProfileID, _ state: ProfileRuntimeState) {
+        runtimeStates[profileID] = state
+        let current = state.attemptID
+        memoryOnly = memoryOnly.filter { $0.profileID != profileID || $0.attemptID == current }
         if current == nil {
-            rememberPresets[event.profileID] = nil
+            rememberPresets[profileID] = nil
         }
     }
 
@@ -226,6 +242,16 @@ final class AppModel {
             if runtimeStates[profile.id] == nil {
                 runtimeStates[profile.id] = state
             }
+        }
+    }
+
+    func seedConnectionDetails() async {
+        for profile in profiles where connectionDetails[profile.id] == nil {
+            let generation = detailsGeneration[profile.id, default: 0]
+            let details = await coordinator.connectionDetails(profileID: profile.id)
+            guard detailsGeneration[profile.id, default: 0] == generation,
+                  profiles.contains(profile) else { continue }
+            if connectionDetails[profile.id] == nil { connectionDetails[profile.id] = details }
         }
     }
 }

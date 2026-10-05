@@ -88,6 +88,7 @@ extension AppModel {
             pendingDeletions = []
             profilesWithLeaseRecords = []
             profileReadiness = [:]
+            connectionDetails = [:]
             return
         }
         do {
@@ -104,6 +105,8 @@ extension AppModel {
         await reloadCredentialSlots()
         await reloadReadiness()
         await seedRuntimeStates()
+        connectionDetails = connectionDetails.filter { id, _ in profiles.contains { $0.id == id } }
+        await seedConnectionDetails()
     }
 
     /// Reloads pending deletions and outstanding lease records. Nothing is
@@ -193,6 +196,8 @@ extension AppModel {
                 if let block = profileEditingBlock { return .failed(.profileEditingBlocked(block)) }
                 let oldIdentity = Self.clientIdentity(existing.backendExtension)
                 let newIdentity = Self.clientIdentity(validation.backendExtension)
+                // One idle rule also preserves the active prompt's declared
+                // slots when a first identity is added, not only file lifetime.
                 if oldIdentity != newIdentity {
                     guard !identitySaves.contains(id) else { return .failed(.profileSaveBusy) }
                     identitySaves.insert(id)
@@ -216,9 +221,7 @@ extension AppModel {
             try await profileStore.upsert(profile)
             if let releasedIdentity {
                 await discardClientIdentity(releasedIdentity)
-                if let slot = CredentialSlotID(rawValue: "certificate-passphrase") {
-                    await forget(profile.id, slot)
-                }
+                await forget(profile.id, OpenConnectEditorSlots.certificatePassphrase)
             }
             await reloadLists()
             return .saved(profile.id)

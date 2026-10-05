@@ -12,7 +12,7 @@ enum SecretEntry {
     static let maximumBytes = 4096
 
     static func maximumBytes(for slot: CredentialSlotDescriptor) -> Int {
-        slot.id.rawValue == "certificate-passphrase" ? ClientIdentityContract.maximumPassphraseBytes : maximumBytes
+        slot.id == OpenConnectEditorSlots.certificatePassphrase ? ClientIdentityContract.maximumPassphraseBytes : maximumBytes
     }
 
     /// Moves the typed text into a secret and empties the entry. An entry
