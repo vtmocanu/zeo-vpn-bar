@@ -173,6 +173,11 @@ tasks:
     cmds:
       - Scripts/print-accessibility-lane-command.sh
 
+  privileged:route-stability:
+    desc: Sample normalized routes for 60 seconds as desktop user, counts only
+    cmds:
+      - .build/privileged-lane/debug/ZeoVPNPrivilegedLane --route-stability-probe
+
   privileged:self-test:
     desc: Verify lane role guards and root/UI/crypto linkage separation
     cmds:

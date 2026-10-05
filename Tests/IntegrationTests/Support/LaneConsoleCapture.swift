@@ -34,17 +34,21 @@ final class LaneConsoleCapture: @unchecked Sendable {
     private var finished = false
     private var absent: [Data]
     private let channel: String
+    // Borrowed by call-site controls; caller retains it through finish.
+    private let replayDestination: Int32?
     private var ownsGate = true
     private let finishLock = NSLock()
 
-    static func begin(absent: [Data], name: String) async throws -> LaneConsoleCapture {
+    static func begin(absent: [Data], name: String, replayDestination: Int32? = nil) async throws -> LaneConsoleCapture {
         await gate.acquire()
-        do { return try LaneConsoleCapture(absent: absent, name: name) }
+        do { return try LaneConsoleCapture(absent: absent, name: name, replayDestination: replayDestination) }
         catch { await gate.release(); throw error }
     }
 
-    private init(absent: [Data], name: String) throws {
+    private init(absent: [Data], name: String, replayDestination: Int32?) throws {
         self.absent = absent; channel = name
+        self.replayDestination = replayDestination
+        if let replayDestination, fcntl(replayDestination, F_GETFD) < 0 { throw POSIXError(.EBADF) }
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { throw POSIXError(.EIO) }
         guard fcntl(pipeFDs[0], F_SETFD, FD_CLOEXEC) == 0,
@@ -149,7 +153,7 @@ final class LaneConsoleCapture: @unchecked Sendable {
                 // Replay combined fd1/fd2 only after a bounded, passing scan.
                 // Failed/incomplete capture never exposes its raw contents.
                 let output = Self.replayPayload(state.lock.withLock { state.bytes }, absent: absent, complete: safeToReplay)
-                Self.replay(output, to: savedOutput)
+                Self.replay(output, to: replayDestination ?? savedOutput)
                 Darwin.close(savedOutput); Darwin.close(savedError)
             }
             guard done.wait(timeout: .now() + 5) == .success else { throw POSIXError(.ETIMEDOUT) }
@@ -157,8 +161,8 @@ final class LaneConsoleCapture: @unchecked Sendable {
                 guard !state.overflow else { throw POSIXError(.EOVERFLOW) }
                 return state.bytes
             }
-            try SentinelScanner.check(bytes, absent: absent, name: channel)
             guard absent.allSatisfy({ !SentinelScanner.carries(bytes, $0) }) else { throw CaptureFailure.secretDetected }
+            try SentinelScanner.check(bytes, absent: absent, name: channel)
             safeToReplay = true
         }
         return try state.lock.withLock {

@@ -6,6 +6,24 @@ import Testing
 
 @Suite("Integration: OpenConnect sentinel instrument controls")
 struct EngineSentinelTests {
+    @Test("real console finish with a planted forbidden marker writes only the withheld notice")
+    func realFinishRefusalControl() async throws {
+        var output: [Int32] = [-1, -1]
+        guard pipe(&output) == 0 else { throw POSIXError(.EIO) }
+        defer { output.forEach { if $0 >= 0 { Darwin.close($0) } } }
+        let marker = Data("sentinel-real-finish-refusal".utf8)
+        let capture = try await LaneConsoleCapture.begin(absent: [marker], name: "real finish refusal", replayDestination: output[1])
+        marker.withUnsafeBytes { #expect(Darwin.write(STDOUT_FILENO, $0.baseAddress, $0.count) == $0.count) }
+        do { _ = try await capture.finish(); Issue.record("Forbidden capture was accepted") }
+        catch LaneConsoleCapture.CaptureFailure.secretDetected {}
+        Darwin.close(output[1]); output[1] = -1
+        var bytes = [UInt8](repeating: 0, count: 1024)
+        let count = Darwin.read(output[0], &bytes, bytes.count)
+        try #require(count > 0)
+        let observed = Data(bytes.prefix(count))
+        #expect(observed == Data("[lane console capture withheld: incomplete or unsafe]\n".utf8))
+        #expect(!SentinelScanner.carries(observed, marker))
+    }
     @Test("unsafe or incomplete console capture emits a fixed notice rather than raw bytes")
     func replayRefusalControls() {
         let marker = Data("sentinel-console-replay".utf8)

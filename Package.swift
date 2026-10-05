@@ -205,6 +205,7 @@ let package = Package(
                 "CredentialStoreTestSupport", "PrivilegedIPC", "PrivilegedIPCCodec", "VPNCore", "EngineRunnerProtocol",
                 "RunnerTrust", "OpenConnectEngine",
                 "ZeoVPNBarUI", "PrivilegedLaneSupport",
+                .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
                 .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
             ]
         ),

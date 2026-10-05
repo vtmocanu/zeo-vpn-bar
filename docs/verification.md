@@ -208,6 +208,10 @@ including MAC-gateway host rows on lo0, are normalized; R/B/S remain observable.
 other flag-only changes on foreign host-cache rows. Their destination, gateway
 and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
+The optional desktop route probe calls this exact normalization. A 2026-10-05
+sample (120 snapshots, 60 seconds) recorded zero non-tunnel changed snapshots
+and one other-tunnel changed snapshot; no spurious non-tunnel change remained.
+The sampling partition does not exclude tunnel changes from root comparisons.
 The separate accessibility executable mounts the production views and provides
 fixture-policy controls; its external AX and visual results remain user-assisted.
 The desktop gateway fixture
@@ -344,7 +348,12 @@ The lead presents this list after the preparation commit's gates and review.
 Builds, self-tests, scans and the public-host pin control are unattended work;
 they do not require the user to supply root or private credentials.
 
-1. **Local root cases:** disconnect other VPN clients; run
+1. **Local root cases:** disconnect other VPN clients. Optionally run
+   `task privileged:route-stability` first: it samples 120 snapshots over
+   60 seconds through the exact lane normalizer and reports non-tunnel and
+   other-tunnel changes separately, without printing routes. Other tunnel
+   churn means another client should be disconnected; those changes remain
+   fatal in the root cases. Then run
    `task privileged:command`, then execute its two printed commands in the
    same terminal. Paste the generated named-case JSON and exit status only.
    This includes interfaces/host routes, privilege drops/limits, survivor

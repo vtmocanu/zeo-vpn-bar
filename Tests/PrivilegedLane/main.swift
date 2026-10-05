@@ -23,6 +23,7 @@ enum LaneRole: String {
     case liveTemplate = "--live-template"
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
+    case routeStability = "--route-stability-probe"
 
     var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver }
 }
@@ -141,8 +142,6 @@ func disableLaneCoreDumps() throws {
 func framingCapControls() throws {
     func agrees(_ cap: Int) -> Bool { cap == PrivilegedIPCWireContract.maximumFrameBytes }
     guard agrees(LaneFramingContract.maximumHelperFrameBytes),
-          !agrees(LaneFramingContract.maximumHelperFrameBytes - 1),
-          !agrees(LaneFramingContract.maximumHelperFrameBytes + 1),
           LaneMessageKind.helperRequest.maximumBytes == LaneFramingContract.maximumHelperFrameBytes,
           LaneMessageKind.helperReply.maximumBytes == LaneFramingContract.maximumHelperFrameBytes else {
         throw LaneMessageError.oversized
@@ -332,6 +331,10 @@ do {
         report("entry", "fail", "invalid-role"); exit(64)
     }
     try validateRole(role, euid: geteuid())
+    if role == .routeStability {
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        try routeStabilityProbe(); exit(0)
+    }
     if role.requiresRoot { try disableLaneCoreDumps() }
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
     if role == .liveTemplate {

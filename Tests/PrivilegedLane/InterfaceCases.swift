@@ -29,7 +29,7 @@ enum LaneRoutes {
                     (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
                 }
             }
-            let expiringNeighbour = fields.count == 5 && UInt32(fields[4]) != nil,
+            let expiringNeighbour = fields.count == 5,
                 otherInterface = String(fields[3]) != interface && (fields[3] != "lo0" || macGateway),
                 neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
                 literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
@@ -141,6 +141,10 @@ enum LaneRoutes {
         guard rows(loopback, interface: name) != rows(loopback.replacingOccurrences(of: "aa:bb:cc:dd:ee:ff", with: "aa:bb:cc:dd:ee:01"), interface: name),
               rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWI lo0", interface: name)
                 != rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWIi lo0", interface: name) else { throw InterfaceCaseFailure.routeDump }
+        guard rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en0 !", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en0 20", interface: name),
+              rows("198.51.100.7 link#1 UHLWI lo0", interface: name)
+                != rows("198.51.100.7 link#1 UHLWIi lo0 30", interface: name) else { throw InterfaceCaseFailure.routeDump }
     }
 }
 
