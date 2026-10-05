@@ -6,7 +6,7 @@
 - **Roles:** worker = Codex peer `01a10a60` (thread in `../zeo-vpn-bar-p3-m9`) (design plan, code, tests, docs). Steerer and reviewer = the lead Claude session `zeo-vpn-bar-5c` (verdicts, lead-run `task` gates, independent review arrangement, merge, PRD updates).
 - **Decision authority (user, standing since M7 A3):** the lead and the worker decide design, plan and amendment questions jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
 - **User availability (2026-10-05):** "do as much possible without me … i will help u later". Everything that needs the user (root, real gateways, real secrets, macOS privacy grants) is batched into one **user session list** (below), prepared so the user only runs commands and answers prompts. Nothing else waits on the user.
-- **Status:** G0 pending.
+- **Status:** G0 and G1 complete; S1 final-approved; S2 delivered at `5eab93d` with N4 and N5 fixed at `1c9d3cf`, lead TSan rerun pending; S3 in progress.
 
 ## What M9 must deliver
 
@@ -171,7 +171,7 @@ Every command lives in `Taskfile.yml`; name targets, never command lines. Run on
 
 ### A5 — 2026-10-05: legacy PKCS#12 fixture and S1 gates (lead + worker)
 
-- **E2 (authorized):** `Tests/OpenConnectRunnerTests/FakeGateway/CSupport/**`, limited to an additive legacy export variant (`GNUTLS_PKCS_PKCS12_3DES` bag encryption, SHA-1 MAC); the PBES2 path and its callers stay unchanged. Measured (worker, scratch): the legacy GnuTLS export imports through the real `SecPKCS12Import` (memory only), status 0, one identity. W1 certificate journeys use it through the real import validator; one PBES2 case keeps the documented refusal pinned. The worker's alternative (re-export through the host `openssl`) is dropped: no third launch site, no passphrase to an external tool.
+- **E2 (authorized):** `Tests/OpenConnectRunnerTests/FakeGateway/CSupport/**`, limited to an additive legacy export variant (`GNUTLS_PKCS_PKCS12_3DES` bag encryption, SHA-1 MAC); the PBES2 path and its callers stay unchanged. Measured (worker): the initial scratch export returned status 0 and one item, but real validation reported `noIdentity` until S2 added matching key and leaf `localKeyID` attributes (legacy path only); after that the real import and both TLS runner modes passed. W1 certificate journeys use it through the real import validator; one PBES2 case keeps the documented refusal pinned. The worker's alternative (re-export through the host `openssl`) is dropped: no third launch site, no passphrase to an external tool.
 - **S1 lead gates at `f22c6e4`** (fresh detached checkout): build, build:release, check:move-only-secrets, test and test:tsan EXIT=0 (1,198 tests, 0 ThreadSanitizer reports; the known issue is the pre-existing `ConcurrencyTests.swift:191`). `privileged:self-test` EXIT=201: **N3** `Scripts/build-privileged-lane.sh:11` fails with an unbound `swift_args[@]` under `/bin/bash` 3.2 `set -u` when `ZEOVPN_DISABLE_SWIFT_SANDBOX` is unset (the worker's runs always set it). S1 final approval waits for the fix and a lead rerun of `privileged:self-test`.
 
 ### A6 — 2026-10-05: progress reporting (user request; lead + worker)
