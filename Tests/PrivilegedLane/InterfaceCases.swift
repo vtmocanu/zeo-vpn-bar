@@ -23,8 +23,14 @@ enum LaneRoutes {
             guard fields.count >= 4, fields[0] != "Destination" else { return nil }
             let destination = String(fields[0])
             let flags = fields[2]
+            let gatewayParts = fields[1].split(separator: ":", omittingEmptySubsequences: false)
+            let macGateway = gatewayParts.count == 6 && gatewayParts.allSatisfy { part in
+                (1...2).contains(part.count) && part.utf8.allSatisfy {
+                    (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+                }
+            }
             let expiringNeighbour = fields.count == 5 && UInt32(fields[4]) != nil,
-                otherInterface = fields[3] != "lo0" && String(fields[3]) != interface,
+                otherInterface = String(fields[3]) != interface && (fields[3] != "lo0" || macGateway),
                 neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
                 literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
             let unscoped = destination.components(separatedBy: "%")[0]
@@ -113,6 +119,7 @@ enum LaneRoutes {
         for (before, after) in [
             ("2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWI en0", "2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWIi en0"),
             ("198.51.100.7 192.0.2.1 UHWI utun12", "198.51.100.7 192.0.2.1 UHWIi utun12 30"),
+            ("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI lo0", "198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIi lo0 30"),
         ] {
             guard rows(before, interface: name) == rows(after, interface: name),
                   rows(before, interface: name) != rows(after.replacingOccurrences(of: "198.51.100.7", with: "198.51.100.8").replacingOccurrences(of: "2001:db8::7", with: "2001:db8::8"), interface: name),
@@ -124,11 +131,16 @@ enum LaneRoutes {
                   rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHLWI", with: "UHLWIi"), interface: name) else { throw InterfaceCaseFailure.routeDump }
         }
         for flag in ["R", "B", "S"] {
-            let row = "198.51.100.7 192.0.2.1 UHWI utun12"
-            guard rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHWI", with: "UHWI" + flag), interface: name) else {
-                throw InterfaceCaseFailure.routeDump
+            for row in ["198.51.100.7 192.0.2.1 UHWI utun12", "198.51.100.7 aa:bb:cc:dd:ee:ff UHWI lo0"] {
+                guard rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHWI", with: "UHWI" + flag), interface: name) else {
+                    throw InterfaceCaseFailure.routeDump
+                }
             }
         }
+        let loopback = "198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI lo0"
+        guard rows(loopback, interface: name) != rows(loopback.replacingOccurrences(of: "aa:bb:cc:dd:ee:ff", with: "aa:bb:cc:dd:ee:01"), interface: name),
+              rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWI lo0", interface: name)
+                != rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWIi lo0", interface: name) else { throw InterfaceCaseFailure.routeDump }
     }
 }
 

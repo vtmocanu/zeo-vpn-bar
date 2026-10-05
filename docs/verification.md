@@ -203,8 +203,8 @@ reports `pins-from-root-staged-development-build`.
 Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
-Only flags/expiry of host neighbour/cloned rows (L/W) on other non-loopback
-interfaces are normalized, except R/B/S flags remain observable. This hides
+Only flags/expiry of host neighbour/cloned rows (L/W) on other interfaces,
+including MAC-gateway host rows on lo0, are normalized; R/B/S remain observable. This hides
 other flag-only changes on foreign host-cache rows. Their destination, gateway
 and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
