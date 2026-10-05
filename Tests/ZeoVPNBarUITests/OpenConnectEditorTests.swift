@@ -172,6 +172,9 @@ struct OpenConnectEditorTests {
         #expect(harness.model.connectControl(for: profile) == .connect)
         harness.model.profileReadiness[profile.id] = nil
         #expect(harness.model.connectControl(for: profile) == .unavailable(.checkingSettings))
+        await harness.model.connect(profile.id)
+        #expect(harness.model.profileMessages[profile.id] == .connectUnavailable(.checkingSettings))
+        #expect(await harness.model.coordinator.state(of: profile.id).attemptID == nil)
         harness.model.profileReadiness[profile.id] = .unavailable
         #expect(harness.model.connectControl(for: profile) == .unavailable(.settingsUnavailable))
         harness.model.profileReadiness[profile.id] = .incomplete
@@ -232,9 +235,12 @@ struct OpenConnectEditorTests {
         #expect(await eventually { adapter.waiting >= 2 })
         #expect(model.profileReadiness[profile.id] == nil)
         #expect(model.connectControl(for: profile) == .unavailable(.checkingSettings))
+        await model.connect(profile.id)
+        #expect(model.profileMessages[profile.id] == .connectUnavailable(.checkingSettings))
         adapter.release(2)
         await newer.value
         #expect(model.profileReadiness[profile.id] == .ready)
+        #expect(await model.coordinator.state(of: profile.id).attemptID == nil)
     }
 }
 

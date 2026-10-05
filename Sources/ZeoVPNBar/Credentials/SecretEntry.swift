@@ -12,6 +12,8 @@ enum SecretEntry {
     static let maximumBytes = 4096
 
     static func maximumBytes(for slot: CredentialSlotDescriptor) -> Int {
+        // A2 exception: frozen descriptors have no per-slot byte limit.
+        // Keep the certificate's store contract until generic limits exist.
         slot.id == OpenConnectEditorSlots.certificatePassphrase ? ClientIdentityContract.maximumPassphraseBytes : maximumBytes
     }
 

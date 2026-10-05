@@ -38,7 +38,7 @@ enum UIMessage: Equatable, Sendable {
         case .profileStore(let error): return UIText.profileStore(error)
         case .credentialStore(let error): return UIText.credentialStore(error)
         case .clientIdentity(let error): return UIText.clientIdentity(error)
-        case .certificateNeedsIdle: return "Disconnect this profile before saving a changed client certificate. The current attempt still needs its original copy."
+        case .certificateNeedsIdle: return "The client certificate can change only while this profile is disconnected."
         case .profileSaveBusy: return "A client certificate change is already being saved for this profile."
         case .helperRegistrationFailed: return "The helper could not be registered. Check its status in System Settings."
         case .helperRemovalBlocked(let profiles):

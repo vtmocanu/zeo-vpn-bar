@@ -14,6 +14,29 @@ struct MetadataRenderContractTests {
         try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
     }
 
+    private static let compositionSites = [
+        "GatewayDisplayText($0.rawValue, maximumCharacters: 32)",
+        "GatewayDisplayText($0.rawValue, maximumCharacters: EngineDiagnosticLine.maximumBytes)",
+        "GatewayDisplayText($0, maximumCharacters: 253)",
+    ]
+    private static func compositionViolations(_ source: String) -> [String] {
+        compositionSites.filter { !source.contains($0) }
+    }
+
+    private static func sinkViolations(_ source: String, values: [String]) -> [String] {
+        var violations: [String] = []
+        for value in values {
+            let sink = "Text(verbatim: \(value))"
+            if source.components(separatedBy: sink).count != 3 { violations.append(sink) }
+            let accessible = ".accessibilityLabel(\(sink))"
+            if !source.contains(accessible) { violations.append(accessible) }
+        }
+        for forbidden in ["OpenConnect", "NSPasteboard", "windowTitle", ".help(", "RuntimeConnectionDetails"] {
+            if source.contains(forbidden) { violations.append(forbidden) }
+        }
+        return violations
+    }
+
     @Test("typed diagnostic/domain tokens reject invisible scalars upstream; the display composition still sanitizes every token")
     func typedComposition() throws {
         for value in ["line\u{202E}tail", "line\n", "line\u{200B}tail"] {
@@ -23,15 +46,10 @@ struct MetadataRenderContractTests {
         #expect(EngineDiagnosticLine(rawValue: "**literal**") != nil)
         #expect(DNSDomain(rawValue: "domain.example.com") != nil)
         let builder = try Self.source("Model/ConnectionDisplay.swift")
-        let sites = [
-            "GatewayDisplayText($0.rawValue, maximumCharacters: 32)",
-            "GatewayDisplayText($0.rawValue, maximumCharacters: EngineDiagnosticLine.maximumBytes)",
-            "GatewayDisplayText($0, maximumCharacters: 253)",
-        ]
-        for site in sites {
-            #expect(builder.contains(site))
+        #expect(Self.compositionViolations(builder).isEmpty)
+        for site in Self.compositionSites {
             let planted = builder.replacingOccurrences(of: site, with: "UnvalidatedText(raw)")
-            #expect(!planted.contains(site))
+            #expect(Self.compositionViolations(planted) == [site])
         }
     }
 
@@ -43,16 +61,12 @@ struct MetadataRenderContractTests {
         ]
         for (file, values) in files {
             let source = try Self.source(file)
+            #expect(Self.sinkViolations(source, values: values).isEmpty)
             for value in values {
                 let sink = "Text(verbatim: \(value))"
-                #expect(source.components(separatedBy: sink).count == 3)
                 let accessible = ".accessibilityLabel(\(sink))"
-                #expect(source.contains(accessible))
                 let planted = source.replacingOccurrences(of: accessible, with: ".accessibilityLabel(Text(\(value)))")
-                #expect(!planted.contains(accessible))
-            }
-            for forbidden in ["OpenConnect", "NSPasteboard", "windowTitle", ".help(", "RuntimeConnectionDetails"] {
-                #expect(!source.contains(forbidden))
+                #expect(Self.sinkViolations(planted, values: values).contains(accessible))
             }
         }
         let details = try Self.source("Views/ConnectionDetailsView.swift")
@@ -79,5 +93,7 @@ struct MetadataRenderContractTests {
             #expect(source.contains("error(\(field))"))
         }
         #expect(source.contains("try Save again"))
+        #expect(source.contains("Configure and save this profile before connecting."))
+        #expect(!source.contains("Configure them to enable Connect."))
     }
 }

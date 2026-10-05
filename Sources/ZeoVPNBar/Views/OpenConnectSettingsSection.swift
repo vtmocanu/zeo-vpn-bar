@@ -10,7 +10,7 @@ struct OpenConnectSettingsSection: View {
     var body: some View {
         Section("OpenConnect settings") {
             if editor.draft.openConnect == nil {
-                Text("Connection settings are incomplete. Configure them to enable Connect.")
+                Text("Connection settings are incomplete. Configure and save this profile before connecting.")
                 Button("Configure OpenConnect") { editor.configureOpenConnect() }
             } else {
                 Picker("Protocol", selection: binding(\.engineProtocol)) {

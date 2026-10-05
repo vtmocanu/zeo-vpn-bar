@@ -49,6 +49,16 @@ struct GatewayRenderBoundaryTests {
     }
 
     private static let scopedIdentity = ".id(GatewayChallengeIdentity(profileID: profileID, attemptID: attemptID, promptID: form.promptID))"
+    private static func identityViolations(_ source: String) -> [String] {
+        source.contains(scopedIdentity) ? [] : ["prompt identity"]
+    }
+    private static let localBinding = "Binding(get: { entries[name, default: \"\"] }, set: { entries[name] = $0 })"
+    private static func bindingViolations(_ source: String) -> [String] {
+        source.contains(localBinding) ? [] : ["view-local binding"]
+    }
+    private static func sinkViolations(_ source: String, sink: String, count: Int) -> [String] {
+        source.components(separatedBy: sink).count - 1 == count ? [] : [sink]
+    }
 
     @Test("prompt numbers reused by another profile or attempt have distinct view identities; the detail renderer uses that key")
     func promptIdentity() throws {
@@ -64,9 +74,9 @@ struct GatewayRenderBoundaryTests {
             GatewayChallengeIdentity(profileID: a, attemptID: first, promptID: ChallengePromptID(rawValue: 2)!),
         ]).count == 4)
         let source = try String(contentsOf: Self.sourceRoot.appendingPathComponent("Views/ProfileDetailView.swift"), encoding: .utf8)
-        #expect(source.contains(Self.scopedIdentity))
+        #expect(Self.identityViolations(source).isEmpty)
         let planted = source.replacingOccurrences(of: Self.scopedIdentity, with: ".id(form.promptID)")
-        #expect(!planted.contains(Self.scopedIdentity))
+        #expect(Self.identityViolations(planted) == ["prompt identity"])
     }
 
     @Test("shared prompt source accepts typed descriptors and uses verbatim text and accessible labels, without gateway help or copy sinks")
@@ -77,24 +87,25 @@ struct GatewayRenderBoundaryTests {
         for (sink, count) in sinks {
             let expression = try NSRegularExpression(pattern: NSRegularExpression.escapedPattern(for: sink))
             let matches = expression.matches(in: source, range: NSRange(source.startIndex..., in: source))
-            #expect(matches.count == count, "verbatim sink occurrences: \(sink)")
+            #expect(Self.sinkViolations(source, sink: sink, count: count).isEmpty)
             // Removing any one instance must fire, even if siblings remain.
             for match in matches {
                 let range = try #require(Range(match.range, in: source))
                 var planted = source
                 planted.replaceSubrange(range, with: sink.replacingOccurrences(of: "verbatim: ", with: ""))
-                #expect(expression.numberOfMatches(in: planted, range: NSRange(planted.startIndex..., in: planted)) == count - 1)
+                #expect(Self.sinkViolations(planted, sink: sink, count: count) == [sink])
             }
         }
         #expect(source.contains("let form: GatewayChallengeDisplay"))
         #expect(source.contains("@State private var entries: [GatewayAuthFieldName: String]"))
-        let localBinding = "Binding(get: { entries[name, default: \"\"] }, set: { entries[name] = $0 })"
-        #expect(source.contains(localBinding))
+        #expect(Self.bindingViolations(source).isEmpty)
         #expect(source.components(separatedBy: "text: binding(for: field.name)").count == 3)
         #expect(source.contains("ChallengeEntry.take(form: form, entries: &entries"))
         #expect(source.contains(".onDisappear { clearEntries() }"))
-        let plantedBinding = source.replacingOccurrences(of: localBinding, with: "Binding(get: { model.secret }, set: { model.secret = $0 })")
-        #expect(!plantedBinding.contains(localBinding))
+        let plantedBinding = source.replacingOccurrences(of: Self.localBinding, with: "Binding(get: { model.secret }, set: { model.secret = $0 })")
+        #expect(Self.bindingViolations(plantedBinding) == ["view-local binding"])
+        #expect(source.contains("Label(\"Requested by the VPN server\", systemImage: \"network\")"))
+        #expect(source.contains(".font(.subheadline.weight(.semibold))"))
         #expect(source.contains(".accessibilityLabel(Text(verbatim: text.value))"))
         #expect(source.contains(".accessibilityLabel(Text(verbatim: field.displayLabel.value))"))
         #expect(source.contains(".accessibilityLabel(Text(verbatim: option.displayLabel.value))"))

@@ -221,6 +221,8 @@ extension AppModel {
             try await profileStore.upsert(profile)
             if let releasedIdentity {
                 await discardClientIdentity(releasedIdentity)
+                // A2 exception: retire this engine's passphrase after changing
+                // its identity; descriptors do not expose retired slots.
                 await forget(profile.id, OpenConnectEditorSlots.certificatePassphrase)
             }
             await reloadLists()

@@ -245,13 +245,16 @@ final class AppModel {
         }
     }
 
-    func seedConnectionDetails() async {
+    /// The optional query is a per-call test seam, never model state.
+    func seedConnectionDetails(query: ((ProfileID) async -> RuntimeConnectionDetails)? = nil) async {
         for profile in profiles where connectionDetails[profile.id] == nil {
             let generation = detailsGeneration[profile.id, default: 0]
-            let details = await coordinator.connectionDetails(profileID: profile.id)
+            let details: RuntimeConnectionDetails
+            if let query { details = await query(profile.id) }
+            else { details = await coordinator.connectionDetails(profileID: profile.id) }
             guard detailsGeneration[profile.id, default: 0] == generation,
                   profiles.contains(profile) else { continue }
-            if connectionDetails[profile.id] == nil { connectionDetails[profile.id] = details }
+            connectionDetails[profile.id] = details
         }
     }
 }

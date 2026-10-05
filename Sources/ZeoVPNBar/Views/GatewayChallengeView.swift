@@ -22,6 +22,8 @@ struct GatewayChallengeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Label("Requested by the VPN server", systemImage: "network")
+                .font(.subheadline.weight(.semibold))
             Text(form.isSecondFactor ? "Second factor" : "Sign in")
                 .font(.headline)
             if let text = form.message { gatewayText(text) }

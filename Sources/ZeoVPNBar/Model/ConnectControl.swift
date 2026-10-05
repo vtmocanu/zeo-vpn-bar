@@ -78,9 +78,12 @@ extension AppModel {
 
     /// Starts an attempt when the control offers Connect.
     func connect(_ profileID: ProfileID) async {
-        guard let profile = profiles.first(where: { $0.id == profileID }),
-              connectControl(for: profile) == .connect
-        else {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        let control = connectControl(for: profile)
+        guard control == .connect else {
+            if case .unavailable(.checkingSettings) = control {
+                profileMessages[profileID] = .connectUnavailable(.checkingSettings)
+            }
             return
         }
         await startAttempt(profileID, promptingFor: [])
@@ -92,6 +95,8 @@ extension AppModel {
     }
 
     func startAttempt(_ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>) async {
+        // Defence in depth for future callers; the current public Connect
+        // path rejects this marker before entering startAttempt.
         guard !identitySaves.contains(profileID) else {
             profileMessages[profileID] = .connectUnavailable(.profileSaveBusy)
             return

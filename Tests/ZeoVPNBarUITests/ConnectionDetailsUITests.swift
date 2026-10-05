@@ -94,6 +94,35 @@ struct ConnectionDetailsUITests {
         await h.model.disconnect(profile.id)
     }
 
+    @Test("a suspended seed query cannot overwrite a newer observer event")
+    func suspendedSeed() async throws {
+        let profile = try UIFixtures.profile("Profile A")
+        let h = try await M8UIHarness.make(profiles: [profile])
+        defer { try? FileManager.default.removeItem(at: h.rig.paths.baseDirectory) }
+        await h.model.connect(profile.id)
+        let id = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
+        #expect(await eventually { h.engine.session(id) != nil })
+        let session = try #require(h.engine.session(id))
+        let old = await h.model.coordinator.connectionDetails(profileID: profile.id)
+        let gate = M8DetailsQueryGate()
+        h.model.connectionDetails[profile.id] = nil
+        let seeding = Task { await h.model.seedConnectionDetails(query: { _ in
+            await gate.wait()
+            return old
+        }) }
+        #expect(await eventually { gate.arrived })
+        session.emit(.authenticated)
+        session.emit(.tunnelUp(interfaceName: TunnelInterfaceName(rawValue: "utun256")!))
+        session.emit(.metadataReceived(try Self.metadata()))
+        #expect(await eventually { h.model.connectionDetails[profile.id]?.metadata != nil })
+        let newer = h.model.connectionDetails[profile.id]
+        gate.open()
+        await seeding.value
+        #expect(h.model.connectionDetails[profile.id] == newer)
+        #expect(h.model.connectionDetails[profile.id]?.interfaceName?.rawValue == "utun256")
+        await h.model.disconnect(profile.id)
+    }
+
     @Test("display covers every metadata channel with applied host prefixes and received masks, routes and DNS")
     func metadataDisplay() async throws {
         let profile = try UIFixtures.profile("Profile A")
@@ -136,4 +165,12 @@ struct ConnectionDetailsUITests {
         // Construction/layout is a smoke check, not an accessibility claim.
         await h.model.disconnect(profile.id)
     }
+}
+
+@MainActor
+private final class M8DetailsQueryGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    var arrived: Bool { continuation != nil }
+    func wait() async { await withCheckedContinuation { continuation = $0 } }
+    func open() { continuation?.resume(); continuation = nil }
 }
