@@ -26,7 +26,7 @@ func installDevelopmentRunnerIdentity(at runner: URL) throws -> RunnerCodeIdenti
     let identity = try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: hashes)
     RunnerIdentityRegistry.install(identity)
     try RunnerVerifier.installed().verifyStagedExecutable(at: runner)
-    report("runner-identity", "explained", "pins-from-development-bundle-at-start")
+    report("runner-identity", "explained", "pins-from-root-staged-development-build")
     return identity
 }
 #endif

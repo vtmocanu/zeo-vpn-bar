@@ -6,7 +6,12 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 enum RootPreflightFailure: Error {
-    case identityRecord, reservedProcess, liveHelper, processInspection, addressOverlap, unsafeParent, laneBusy
+    case identityRecord, reservedProcess, liveHelper, helperRegistered, helperJobLookup, processInspection, addressOverlap, unsafeParent, laneBusy
+}
+
+struct OwnedReservedProcess {
+    let uid: UInt32
+    let identity: EngineProcessIdentity
 }
 
 /// All checks precede construction of a coordinator, whose production startup
@@ -14,12 +19,25 @@ enum RootPreflightFailure: Error {
 enum RootPreflight {
     static func reservedRange(
         lookup: (UInt32) -> IdentityRecordLookup,
-        processes: (UInt32) throws -> [Int32]
+        processes: (UInt32) throws -> [Int32],
+        owned: [OwnedReservedProcess] = [],
+        inspect: (Int32) -> InspectedProcess? = POSIXEngineProcesses().inspect
     ) throws {
+        func matches(_ process: OwnedReservedProcess) -> Bool {
+            guard let current = inspect(process.identity.processID) else { return false }
+            return current.identity == process.identity && current.realUID == process.uid && current.effectiveUID == process.uid
+        }
+        guard owned.allSatisfy({ EngineIdentityRange.all.contains(Int($0.uid)) && matches($0) }) else {
+            throw RootPreflightFailure.reservedProcess
+        }
         for number in EngineIdentityRange.all {
             let uid = UInt32(number)
             guard lookup(uid) == .noRecord else { throw RootPreflightFailure.identityRecord }
-            guard try processes(uid).isEmpty else { throw RootPreflightFailure.reservedProcess }
+            for pid in try processes(uid) {
+                guard owned.contains(where: { $0.uid == uid && $0.identity.processID == pid && matches($0) }) else {
+                    throw RootPreflightFailure.reservedProcess
+                }
+            }
         }
     }
 
@@ -64,12 +82,42 @@ enum RootPreflight {
         }
     }
 
-    static func check() throws {
+    static func requireUnregisteredHelper(status: Int32, exitedNormally: Bool) throws {
+        guard exitedNormally else { throw RootPreflightFailure.helperJobLookup }
+        if status == 0 { throw RootPreflightFailure.helperRegistered }
+        // launchctl print's measured service-not-found status on this host.
+        // Every other failure refuses, including permission/IPC errors.
+        guard status == 113 else { throw RootPreflightFailure.helperJobLookup }
+    }
+
+    static func noRegisteredHelper() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print", "system/" + PeerCodeSigningRequirements.helperIdentifier]
+        process.environment = [:]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        // Foundation owns waitpid for Process; signal only through Process.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while process.isRunning && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        if process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+            throw RootPreflightFailure.helperJobLookup
+        }
+        process.waitUntilExit()
+        try requireUnregisteredHelper(status: process.terminationStatus, exitedNormally: process.terminationReason == .exit)
+    }
+
+    static func check(ownedSurvivors: [OwnedReservedProcess] = []) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         try verifyParent()
+        try noRegisteredHelper()
         let directory = POSIXEngineIdentityDirectory()
         let processes = POSIXEngineProcesses()
-        try reservedRange(lookup: directory.lookup, processes: processes.processes(ownedBy:))
+        try reservedRange(lookup: directory.lookup, processes: processes.processes(ownedBy:), owned: ownedSurvivors)
         try noLiveHelper()
         guard let addresses = POSIXInterfaceAddressTable().assignedAddresses(excluding: nil),
               !addresses.contains(IPAddressLiteral(rawValue: "192.0.2.10")!),
@@ -79,6 +127,26 @@ enum RootPreflight {
     }
 
     static func selfTest() throws {
+        try requireUnregisteredHelper(status: 113, exitedNormally: true)
+        do { try requireUnregisteredHelper(status: 0, exitedNormally: true); throw LaneChildError.waitFailed }
+        catch RootPreflightFailure.helperRegistered {}
+        for (status, normal) in [(Int32(13), true), (113, false)] {
+            do { try requireUnregisteredHelper(status: status, exitedNormally: normal); throw LaneChildError.waitFailed }
+            catch RootPreflightFailure.helperJobLookup {}
+        }
+        let uid = UInt32(EngineIdentityRange.first)
+        let identity = EngineProcessIdentity(processID: 123, startSeconds: 1, startMicroseconds: 2)
+        let owned = OwnedReservedProcess(uid: uid, identity: identity)
+        let inspected = InspectedProcess(effectiveUID: uid, realUID: uid, identity: identity, executablePath: "/fixture/probe")
+        try reservedRange(lookup: { _ in .noRecord }, processes: { $0 == uid ? [123] : [] }, owned: [owned], inspect: { $0 == 123 ? inspected : nil })
+        do {
+            try reservedRange(lookup: { _ in .noRecord }, processes: { $0 == uid ? [123, 124] : [] }, owned: [owned], inspect: { _ in inspected })
+            throw LaneChildError.waitFailed
+        } catch RootPreflightFailure.reservedProcess {}
+        do {
+            try reservedRange(lookup: { _ in .noRecord }, processes: { _ in [] }, owned: [owned], inspect: { _ in nil })
+            throw LaneChildError.waitFailed
+        } catch RootPreflightFailure.reservedProcess {}
         try reservedRange(lookup: { _ in .noRecord }, processes: { _ in [] })
         for lookup in [IdentityRecordLookup.recordExists, .lookupFailed] {
             do {

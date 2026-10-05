@@ -110,6 +110,11 @@ root entry is now prepared for local cases 1-8, with the invocation lock,
 interrupt handling and owned-resource cleanup. A non-root invocation refuses
 before installing handlers or touching root state. The live entry remains
 blocked pending its separate preparation.
+Preflight also refuses a registered production helper launchd job, including
+one that is currently stopped. Every new coordinator may run the production
+full-range startup sweep, so preflight is refreshed immediately before each
+construction. The degraded case permits only its ledger-owned survivor's exact
+PID, UID and start time; any other reserved process still refuses.
 Root case bodies now compile for isolation/limits, survivor sweep and UID reuse,
 and startup with a corrupt journal or unverifiable store. Their actual root
 execution is pending. The parent relay has an unprivileged real-client/router
@@ -149,11 +154,17 @@ start handoff, then requires no client-certificate success or cookie at the
 fixture and complete teardown. The actual helper exit reason is reported;
 it is not predicted from the unprivileged baseline. Progress/order, setup
 mode and malformed-outcome controls run without root.
-The lane derives its architecture pins from the Development bundle's runner
-at startup, then uses the production verifier for staging and running code.
-It trusts that bundle as found; these comparisons do not establish bundle
-provenance or exercise the signed verification path. The lane reports this
-limit as `pins-from-development-bundle-at-start`.
+The printed command first installs the lane, desktop fixture and Development
+runner root-owned, mode 0555, into a fresh root-owned 0755 directory under
+`/private/var/run/zeo-vpn-m9-bin.*`, then runs that lane copy. Root execution
+refuses other paths, writable components, symlinks, or different ownership and
+modes. The application argument identifies the build; the runner source is
+the installed copy. The directory is removed when the invocation ends.
+The lane derives its architecture pins from that installed Development runner
+and uses the production verifier for staging and running code. Each installed
+copy is only as trustworthy as its source build. These comparisons do not
+establish build provenance or exercise the signed verification path. The lane
+reports `pins-from-root-staged-development-build`.
 Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
@@ -179,3 +190,42 @@ does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 Only sanitized named-case results belong here. Do not record real endpoints,
 profile names, usernames, pins, secrets, or private screenshots.
+
+## Cleanup and residuals
+
+SIGPIPE is ignored and reporting tolerates a closed output pipe. SIGINT,
+SIGTERM, SIGHUP and SIGQUIT request owned-resource cleanup. Cleanup still
+attempts route removal, host-address removal and interface close after a
+child, engine or sweep failure; incomplete teardown remains a failure and
+retains the files. The invocation keeps each journey's ledger and cleanup
+closure so a failed journey cleanup can be retried by its outer owner.
+
+SIGKILL cannot run cleanup. After killing the lane, wait for runner EOF exit
+and confirm there is no lane invocation or production helper using the files.
+Check both real and effective identities without printing process names:
+
+```sh
+ps -axo uid=,ruid=,pid= | awk '($1 >= 34000 && $1 <= 34127) || ($2 >= 34000 && $2 <= 34127)'
+```
+
+If a process remains, investigate its ownership before proceeding. Once the
+range is empty and no lane invocation is active, remove only the abandoned
+lane directories (never the production helper's store):
+
+```sh
+sudo rm -rf /private/var/run/zeo-vpn-m9.* /private/var/run/zeo-vpn-m9-bin.*
+```
+
+The root-owned 0600 advisory lock file
+`/private/var/run/io.github.vtmocanu.zeo-vpn-bar.m9.lock` intentionally persists;
+closing its descriptor releases the lock. It is the one intentional leftover
+after a successful run.
+
+Descriptor-relative cleanup refuses device crossings, more than 4,096 entries
+or depth 64. A desktop-user process flooding the owned `desktop/` directory
+can therefore make cleanup fail closed and require the manual recovery above.
+The relay accepts helper requests from the probe-copy auth agent without the
+production peer code-signing check; framing/router validation and runner pins
+still apply. This lane does not prove peer authentication or the signed path.
+Routing-socket reply correlation assumes the kernel stamps `rtm_pid`; removing
+the owned interface purges its route, and whole-table restoration is checked.

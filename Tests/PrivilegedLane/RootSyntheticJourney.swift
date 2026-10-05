@@ -73,7 +73,7 @@ struct RootGatewayReady: Decodable {
 /// The caller holds the invocation lock. Each journey has a separate store
 /// and ownership ledger, so cleanup cannot reach another journey's resources.
 func rootSyntheticJourney(
-    certificate: Bool, invoking: InvokingIdentity, source: String,
+    certificate: Bool, invoking: InvokingIdentity, source: String, owner: RootResources,
     fixture: String, runner: URL, identity: RunnerCodeIdentity, killTunnel: Bool = false,
     certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil
 ) throws {
@@ -141,6 +141,10 @@ func rootSyntheticJourney(
         })
     }
 
+    // The invocation retains this ledger, files, relay and coordinator even
+    // when this journey's first cleanup attempt fails.
+    owner.retainJourneyCleanup(cleanup)
+
     do {
         try files.copyProbe(from: source, invokingUID: invoking.uid)
         let (gateway, gatewayFD) = try spawn(agent: false)
@@ -154,6 +158,7 @@ func rootSyntheticJourney(
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
         let environment = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
         runtime = environment
+        try RootPreflight.check()
         let helper = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
             random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: environment.environment)
         coordinator = helper

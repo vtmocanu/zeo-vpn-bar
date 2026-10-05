@@ -1,6 +1,9 @@
 import Darwin
 import Foundation
 
+// Reporting to a closed pipe must not bypass owned-resource cleanup.
+signal(SIGPIPE, SIG_IGN)
+
 #if DEBUG
 import RunnerTrust
 import PrivilegedLaneProtocol
@@ -92,9 +95,36 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
     encoder.outputFormatting = [.sortedKeys]
     // Only fixed identifiers or closed enum values are passed into the report.
     if let bytes = try? encoder.encode(LaneRecord(caseID: caseID, status: status, reason: reason)) {
-        FileHandle.standardOutput.write(bytes)
-        FileHandle.standardOutput.write(Data([10]))
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
     }
+}
+
+enum LaneReportWriteResult { case written, closed, failed }
+func writeLaneReport(_ bytes: Data, to descriptor: Int32) -> LaneReportWriteResult {
+    bytes.withUnsafeBytes { body in
+        var offset = 0
+        while offset < body.count {
+            let count = Darwin.write(descriptor, body.baseAddress!.advanced(by: offset), body.count - offset)
+            if count < 0 && errno == EINTR { continue }
+            if count < 0 && errno == EPIPE { return .closed }
+            guard count > 0 else { return .failed }
+            offset += count
+        }
+        return .written
+    }
+}
+
+func reportControls() throws {
+    var descriptors: [Int32] = [-1, -1]
+    guard pipe(&descriptors) == 0 else { throw LaneMessageError.ioFailure }
+    defer { descriptors.forEach { if $0 >= 0 { Darwin.close($0) } } }
+    let body = Data("fixed-report-control\n".utf8)
+    guard writeLaneReport(body, to: descriptors[1]) == .written else { throw LaneMessageError.ioFailure }
+    var received = [UInt8](repeating: 0, count: body.count)
+    guard Darwin.read(descriptors[0], &received, received.count) == body.count, Data(received) == body else { throw LaneMessageError.ioFailure }
+    Darwin.close(descriptors[0]); descriptors[0] = -1
+    guard writeLaneReport(body, to: descriptors[1]) == .closed,
+          writeLaneReport(body, to: -1) == .failed else { throw LaneMessageError.ioFailure }
 }
 
 func selfTest() async throws {
@@ -106,6 +136,8 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
+    try await control("report-controls") { try reportControls() }
+    try await control("installed-products-controls") { try RootInstalledProducts.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }
     try await control("root-relay-controls") { try await rootRelayControls() }
@@ -253,6 +285,15 @@ func runIsolationProbe() throws {
     try LaneMessage(kind: .progress, body: JSONEncoder().encode(result)).write(to: 3)
 }
 
+var installedProducts: RootInstalledProducts?
+@MainActor func finishLane(_ status: Int32) -> Never {
+    if let installedProducts {
+        do { try installedProducts.cleanUp() }
+        catch { report("installed-products", "fail", "root-owned-bin-cleanup-failed"); exit(70) }
+    }
+    exit(status)
+}
+
 do {
     guard CommandLine.arguments.count >= 2,
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
@@ -267,6 +308,7 @@ do {
         try await selfTest(); exit(0)
     }
     if role.requiresRoot {
+        installedProducts = try RootInstalledProducts()
         let environment = ProcessInfo.processInfo.environment
         let identity = try InvokingIdentity.validate(
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
@@ -274,25 +316,24 @@ do {
         try executableIsSafe(for: identity.uid)
         guard CommandLine.arguments.count == 3 else { throw GuardFailure.buildProductMissing }
         let app = URL(fileURLWithPath: CommandLine.arguments[2])
-        let runner = app.appendingPathComponent("Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner")
-        guard app.pathExtension == "app", FileManager.default.isExecutableFile(atPath: runner.path) else {
+        guard app.pathExtension == "app", let runner = installedProducts?.runner else {
             throw GuardFailure.buildProductMissing
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner)
             report("macos-14", "blocked", "no-host")
-            exit(0)
+            finishLane(0)
         }
     }
     report("entry", "blocked", "case-implementation-pending")
     report("macos-14", "blocked", "no-host")
-    exit(69)
+    finishLane(69)
 } catch RootRunFailure.interrupted {
-    report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); exit(130)
+    report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)
 } catch let failure as GuardFailure {
-    report("entry", "fail", failure.rawValue); exit(77)
+    report("entry", "fail", failure.rawValue); finishLane(77)
 } catch {
-    report("entry", "fail", "lane-operation-failed"); exit(70)
+    report("entry", "fail", "lane-operation-failed"); finishLane(70)
 }
 #else
 print("{\"caseID\":\"entry\",\"reason\":\"debug-build-required\",\"status\":\"fail\"}")

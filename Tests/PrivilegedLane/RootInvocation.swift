@@ -9,17 +9,16 @@ enum RootRunFailure: Error { case interrupted }
 func runRootCases(invoking: InvokingIdentity, runner: URL) async throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     let cancellation = LaneCancellation()
-    let oldInterrupt = signal(SIGINT, zeovpn_lane_signal_noop)
-    let oldTermination = signal(SIGTERM, zeovpn_lane_signal_noop)
-    let sources = [SIGINT, SIGTERM].map { number in
+    let handledSignals = [SIGINT, SIGTERM, SIGHUP, SIGQUIT]
+    let previous = handledSignals.map { signal($0, zeovpn_lane_signal_noop) }
+    let sources = handledSignals.map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         source.setEventHandler { cancellation.request() }
         return source
     }
     defer {
         sources.forEach { $0.cancel() }
-        signal(SIGINT, oldInterrupt)
-        signal(SIGTERM, oldTermination)
+        for (number, handler) in zip(handledSignals, previous) { signal(number, handler) }
     }
     for source in sources {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -73,19 +72,19 @@ func runRootCases(invoking: InvokingIdentity, runner: URL) async throws {
         }
         try run("natural-route-probe") { try rootRouteCase(resources: resources, fixture: fixture, invoking: invoking) }
         try run("synthetic-password") {
-            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, fixture: fixture,
+            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation)
         }
         try run("engine-certificate-reconnect") {
-            try rootSyntheticJourney(certificate: true, invoking: invoking, source: source, fixture: fixture,
+            try rootSyntheticJourney(certificate: true, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, certificateMode: .reconnect, cancellation: cancellation)
         }
         try run("engine-certificate-wrong-passphrase") {
-            try rootSyntheticJourney(certificate: true, invoking: invoking, source: source, fixture: fixture,
+            try rootSyntheticJourney(certificate: true, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, certificateMode: .wrongPassphrase, cancellation: cancellation)
         }
         try run("runner-sigkill-detach") {
-            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, fixture: fixture,
+            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, killTunnel: true, cancellation: cancellation)
         }
         try cleanup()

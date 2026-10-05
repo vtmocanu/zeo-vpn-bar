@@ -153,7 +153,8 @@ func rootDegradedSweepCase(
     unverifiable: Bool, files: RootLaneFiles, resources: RootResources, source: String, invokingUID: UInt32
 ) throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
-    // Full-range mutation belongs only to this case, after a fresh inventory.
+    // Every coordinator can run a startup range sweep. This case permits only
+    // its ledger-owned survivor in the immediately preceding inventory.
     try RootPreflight.check()
     let uid = UInt32(EngineIdentityRange.first)
     let (survivor, descriptor) = try startOwnedProbe(uid: uid, survivor: true, files: files,
@@ -172,6 +173,7 @@ func rootDegradedSweepCase(
     try untouched.write(to: marker)
     let reaper = RootProbeReaper(child: survivor)
     let processes = RootSweepProcesses()
+    try RootPreflight.check(ownedSurvivors: [try resources.preflightSurvivor(survivor, uid: uid)])
     let coordinator = LeaseCoordinator(root: root, expectedOwnerUID: 0, random: SystemCapabilityRandomSource(),
         fileSystem: POSIXLeaseFileSystem(), engineEnvironment: sweepEnvironment(processes))
     try reaper.finish()
