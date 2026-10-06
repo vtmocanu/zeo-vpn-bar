@@ -5,7 +5,7 @@ import Foundation
 func axFailureProbeControls() throws {
     for length in [1, 48] {
         let name = "AX" + String(repeating: "Z", count: length)
-        guard AXReadFailure.attributeLabel(name) == name else { throw AXObservationFailure.identity }
+        guard AXReadFailure.attributeLabel(name) == "nonstandard" else { throw AXObservationFailure.identity }
     }
     for name in ["AX", "AX" + String(repeating: "Z", count: 49), "BXName", "AYName", "axName", "AXName0", "AXName\n", "AXName-Value", "AX\u{00E9}"] {
         guard AXReadFailure.attributeLabel(name) == "nonstandard" else { throw AXObservationFailure.identity }
@@ -44,8 +44,9 @@ func axFailureProbeControls() throws {
         guard failed.initial.attribute == "kAXTitleAttribute", failed.sites.entries == probe.entries else { throw AXObservationFailure.identity }
     }
     var expanded = AXFailureSites(); expanded.measured = true
-    for letter in "ABCDEFGHI" {
-        expanded.add(try AXReadFailure(operation: .attributeValue, code: .failure, attribute: "AXProbe" + String(letter), depth: 0))
+    for attribute in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXHelpAttribute,
+                      kAXRoleAttribute, kAXSubroleAttribute, kAXRoleDescriptionAttribute, kAXDocumentAttribute, kAXURLAttribute] {
+        expanded.add(try AXReadFailure(operation: .attributeValue, code: .failure, attribute: attribute, depth: 0))
     }
     guard expanded.entries.count == 8, expanded.overflow, expanded.label.contains("sites-overflow-yes") else { throw AXObservationFailure.identity }
     var merged = AXFailureSites(); merged.merge(probe); merged.merge(expanded); merged.merge(probe)

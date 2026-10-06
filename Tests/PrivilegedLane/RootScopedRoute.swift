@@ -48,11 +48,11 @@ final class RootScopedRoute {
 
     func install() throws {
         guard !needsRemoval, if_nametoindex(interface) == index else { throw ScopedRouteFailure.identity }
-        // A timed-out reply can follow a completed ADD; keep cleanup armed.
+        // A short write has an uncertain outcome; keep cleanup armed on EIO.
         needsRemoval = true
-        if zeovpn_lane_documentation_route(interface, 1, 1) != 0 {
+        if zeovpn_lane_documentation_route(interface, 1) != 0 {
             let code = errno
-            if code != ETIMEDOUT && code != EIO { needsRemoval = false }
+            if code != EIO { needsRemoval = false }
             report("scoped-route-install", "fail", Self.errnoName(code))
             throw ScopedRouteFailure.operation
         }
@@ -61,7 +61,7 @@ final class RootScopedRoute {
     func remove() throws {
         guard needsRemoval else { return }
         guard if_nametoindex(interface) == index else { throw ScopedRouteFailure.identity }
-        if zeovpn_lane_documentation_route(interface, 0, 2) != 0 {
+        if zeovpn_lane_documentation_route(interface, 0) != 0 {
             let code = errno
             if code != ESRCH { report("scoped-route-remove", "fail", Self.errnoName(code)) }
             guard code == ESRCH,
@@ -94,7 +94,7 @@ final class RootScopedRoute {
                         baseline.union(["198.51.100/24 link#42 UIS utun256"])] {
             guard !validDelta(before: baseline, after: invalid, interface: "utun256") else { throw ScopedRouteFailure.changed }
         }
-        guard zeovpn_lane_documentation_route("utun256", 1, 1) == -1, errno == EPERM else { throw ScopedRouteFailure.operation }
+        guard zeovpn_lane_documentation_route("utun256", 1) == -1, errno == EPERM else { throw ScopedRouteFailure.operation }
     }
 }
 #endif

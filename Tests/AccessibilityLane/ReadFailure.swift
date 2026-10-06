@@ -4,8 +4,8 @@ import Foundation
 
 enum AXReadOperation: String { case setTimeout = "set-timeout", attributeNames = "attribute-names", attributeValue = "attribute-value" }
 
-/// No element or attribute value is retained. Additional names must satisfy
-/// the authorized bounded Apple-style identifier rule.
+/// No element or attribute value is retained. Only fixed read-attribute labels
+/// are emitted; every other advertised name is nonstandard.
 struct AXReadFailure: Error {
     let operation: AXReadOperation
     let code: String
@@ -13,24 +13,38 @@ struct AXReadFailure: Error {
     let depth: Int
 
     static let attributeLabels: [String: String] = [
-        kAXRoleAttribute: "kAXRoleAttribute", kAXSubroleAttribute: "kAXSubroleAttribute",
-        kAXRoleDescriptionAttribute: "kAXRoleDescriptionAttribute", kAXTitleAttribute: "kAXTitleAttribute",
-        kAXDescriptionAttribute: "kAXDescriptionAttribute", kAXHelpAttribute: "kAXHelpAttribute",
-        kAXValueAttribute: "kAXValueAttribute", kAXValueDescriptionAttribute: "kAXValueDescriptionAttribute",
-        kAXParentAttribute: "kAXParentAttribute", kAXChildrenAttribute: "kAXChildrenAttribute",
-        kAXSelectedChildrenAttribute: "kAXSelectedChildrenAttribute", kAXVisibleChildrenAttribute: "kAXVisibleChildrenAttribute",
-        kAXWindowAttribute: "kAXWindowAttribute", kAXTopLevelUIElementAttribute: "kAXTopLevelUIElementAttribute",
-        kAXTitleUIElementAttribute: "kAXTitleUIElementAttribute", kAXLinkedUIElementsAttribute: "kAXLinkedUIElementsAttribute",
-        kAXEnabledAttribute: "kAXEnabledAttribute", kAXFocusedAttribute: "kAXFocusedAttribute",
-        kAXPositionAttribute: "kAXPositionAttribute", kAXSizeAttribute: "kAXSizeAttribute",
-        kAXMinValueAttribute: "kAXMinValueAttribute", kAXMaxValueAttribute: "kAXMaxValueAttribute",
-        kAXValueIncrementAttribute: "kAXValueIncrementAttribute", kAXContentsAttribute: "kAXContentsAttribute",
-        kAXOrientationAttribute: "kAXOrientationAttribute", kAXSelectedTextAttribute: "kAXSelectedTextAttribute",
-        kAXSelectedTextRangeAttribute: "kAXSelectedTextRangeAttribute", kAXNumberOfCharactersAttribute: "kAXNumberOfCharactersAttribute",
-        kAXInsertionPointLineNumberAttribute: "kAXInsertionPointLineNumberAttribute", kAXVisibleCharacterRangeAttribute: "kAXVisibleCharacterRangeAttribute",
-        kAXMainAttribute: "kAXMainAttribute", kAXMinimizedAttribute: "kAXMinimizedAttribute",
-        kAXURLAttribute: "kAXURLAttribute", kAXDocumentAttribute: "kAXDocumentAttribute",
-        kAXWindowsAttribute: "kAXWindowsAttribute", kAXFocusedUIElementAttribute: "kAXFocusedUIElementAttribute",
+        kAXRoleAttribute: "kAXRoleAttribute",
+        kAXSubroleAttribute: "kAXSubroleAttribute",
+        kAXRoleDescriptionAttribute: "kAXRoleDescriptionAttribute",
+        kAXHelpAttribute: "kAXHelpAttribute",
+        kAXTitleAttribute: "kAXTitleAttribute",
+        kAXValueAttribute: "kAXValueAttribute",
+        kAXValueDescriptionAttribute: "kAXValueDescriptionAttribute",
+        kAXMinValueAttribute: "kAXMinValueAttribute",
+        kAXMaxValueAttribute: "kAXMaxValueAttribute",
+        kAXValueIncrementAttribute: "kAXValueIncrementAttribute",
+        kAXAllowedValuesAttribute: "kAXAllowedValuesAttribute",
+        kAXPlaceholderValueAttribute: "kAXPlaceholderValueAttribute",
+        kAXOrientationAttribute: "kAXOrientationAttribute",
+        kAXDescriptionAttribute: "kAXDescriptionAttribute",
+        kAXSelectedTextAttribute: "kAXSelectedTextAttribute",
+        kAXMenuItemCmdCharAttribute: "kAXMenuItemCmdCharAttribute",
+        kAXMenuItemMarkCharAttribute: "kAXMenuItemMarkCharAttribute",
+        kAXFilenameAttribute: "kAXFilenameAttribute",
+        kAXDocumentAttribute: "kAXDocumentAttribute",
+        kAXColumnTitleAttribute: "kAXColumnTitleAttribute",
+        kAXURLAttribute: "kAXURLAttribute",
+        kAXLabelValueAttribute: "kAXLabelValueAttribute",
+        kAXUnitDescriptionAttribute: "kAXUnitDescriptionAttribute",
+        kAXMarkerTypeDescriptionAttribute: "kAXMarkerTypeDescriptionAttribute",
+        kAXHorizontalUnitDescriptionAttribute: "kAXHorizontalUnitDescriptionAttribute",
+        kAXVerticalUnitDescriptionAttribute: "kAXVerticalUnitDescriptionAttribute",
+        kAXTextAttribute: "kAXTextAttribute",
+        kAXVisibleTextAttribute: "kAXVisibleTextAttribute",
+        kAXIdentifierAttribute: "kAXIdentifierAttribute",
+        kAXChildrenAttribute: "kAXChildrenAttribute",
+        kAXTitleUIElementAttribute: "kAXTitleUIElementAttribute",
+        kAXWindowsAttribute: "kAXWindowsAttribute",
     ]
 
     static func errorName(_ code: AXError) -> String {
@@ -56,11 +70,7 @@ struct AXReadFailure: Error {
     }
 
     static func attributeLabel(_ name: String) -> String {
-        if let known = attributeLabels[name] { return known }
-        let bytes = Array(name.utf8)
-        guard (3...50).contains(bytes.count), bytes[0] == 65, bytes[1] == 88,
-              bytes.dropFirst(2).allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return "nonstandard" }
-        return name
+        attributeLabels[name] ?? "nonstandard"
     }
 
     init(operation: AXReadOperation, code: AXError, attribute: String? = nil, depth: Int) throws {
@@ -137,10 +147,14 @@ func axReadFailureControls() throws {
             }
         }
     }
-    guard AXReadFailure.attributeLabels.count == 36 else { throw AXObservationFailure.identity }
+    guard Set(AXReadFailure.attributeLabels.keys) == AXDocumentedAttributes.text
+        .union(AXDocumentedAttributes.traversal).union([kAXWindowsAttribute]) else { throw AXObservationFailure.identity }
     for attribute in AXReadFailure.attributeLabels.keys {
         let failure = try AXReadFailure(operation: .attributeValue, code: .failure, attribute: attribute, depth: 64)
-        guard failure.attribute == "k" + attribute + "Attribute", failure.depth == 64 else { throw AXObservationFailure.identity }
+        // SDK line 1188 spells this value AXColumnTitles (plural), while
+        // the constant is kAXColumnTitleAttribute (singular).
+        let expected = attribute == kAXColumnTitleAttribute ? "kAXColumnTitleAttribute" : "k" + attribute + "Attribute"
+        guard failure.attribute == expected, failure.depth == 64 else { throw AXObservationFailure.identity }
     }
     let hidden = try AXReadFailure(operation: .attributeValue, code: .failure, attribute: "sentinel-private-attribute", depth: 0)
     guard hidden.attribute == "nonstandard", !hidden.label.contains("sentinel"),

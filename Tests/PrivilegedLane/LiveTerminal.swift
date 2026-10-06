@@ -84,7 +84,7 @@ final class LiveTerminal {
         }
         return try restoring(body) {
             if previous != group, setForeground(descriptor, previous) != 0 {
-                lastFailure = "foreground-restore"
+                lastFailure = lastFailure == "termios-restore" ? "foreground-restore:termios-restore" : "foreground-restore"
                 throw LiveTerminalFailure.foregroundRestore
             }
         }
@@ -281,7 +281,8 @@ final class LiveTerminal {
                 } catch let error as LiveTerminalFailure { caught = error }
                 let expected: LiveTerminalFailure? = failForeground ? .foregroundRestore : failAttributes ? .termiosRestore
                     : path == 1 ? .cancelled : path == 2 ? .io : nil
-                let expectedDetail: String? = failForeground ? "foreground-restore" : failAttributes ? "termios-restore"
+                let expectedDetail: String? = failForeground && failAttributes ? "foreground-restore:termios-restore"
+                    : failForeground ? "foreground-restore" : failAttributes ? "termios-restore"
                     : path == 2 ? "read-errno-other:pgrp-errno-other" : nil
                 var finalMask = sigset_t()
                 guard pthread_sigmask(SIG_BLOCK, nil, &finalMask) == 0,

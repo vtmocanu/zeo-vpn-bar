@@ -80,7 +80,7 @@ func rootRelayControls() async throws {
     }
     // Use the entry point's real reporter, including pre-runtime failures,
     // runtime causes, one/two live reports and hostile post-terminal frames.
-    for mode in 0...5 {
+    for mode in 0...6 {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
         defer { pair.forEach { Darwin.close($0) } }
@@ -92,6 +92,7 @@ func rootRelayControls() async throws {
             LiveSlotReport(slot: slot, connected: false, cookieLength: nil,
                 cookieGrammar: false, forms: [], failure: mode == 3 ? "connect-timeout" : "runtime-failed")
         }
+        if mode == 6 { try transport.agentFailure(LiveTerminalFailure.io) }
         do {
             if mode == 0 { throw LiveTerminalFailure.io }
             try completeLiveJourney(reports: reports, succeeded: false, cause: cause, transport: transport)
@@ -108,7 +109,8 @@ func rootRelayControls() async throws {
         if mode >= 4 {
             do { try relay.finish(expectedAgentFailure: true); throw LaneChildError.waitFailed }
             catch LaneMessageError.ioFailure {}
-            guard relay.stateLabel.contains("at-progress-LaneMessageError.trailingBytes") else { throw LaneMessageError.ioFailure }
+            let expected = mode == 6 ? "unknownKind" : "trailingBytes"
+            guard relay.stateLabel.contains("at-progress-LaneMessageError." + expected) else { throw LaneMessageError.ioFailure }
         } else {
             try relay.finish(expectedAgentFailure: true)
             let label = mode == 0 ? "LiveTerminalFailure.io" : "LiveJourneyFailure.incomplete"

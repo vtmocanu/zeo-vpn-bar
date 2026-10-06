@@ -92,6 +92,10 @@ enum LaneRoutes {
             return linkLocal(gateway.bytes) && gateway.scope == testInterface && gateway.prefix == nil
         }
         guard netif == testInterface, flags == "UmCI", destination.bytes.dropFirst(2).allSatisfy({ $0 == 0 }) else { return false }
+        if !matchingLink(fields[1]) {
+            guard let gateway = parsed(fields[1]), linkLocal(gateway.bytes),
+                  gateway.scope == testInterface, gateway.prefix == nil else { return false }
+        }
         if destination.bytes[0] != 0xff { return false }
         switch destination.bytes[1] {
         case 0: return destination.scope == nil && destination.prefix == "8"
@@ -140,6 +144,7 @@ enum LaneRoutes {
         let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
         let siteLocal = ipv6Text([0xfe, 0xc0] + Array(repeating: 0, count: 14))
         let otherLinkLocalNetwork = ipv6Text([0xfe, 0xa0] + Array(repeating: 0, count: 14))
+        let documentationGateway = ipv6Text([0x20, 0x01, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [1])
         let baseline: Set<String> = ["default 192.0.2.1 UGScg en0"]
         let hosts: Set<String> = ["192.0.2.10 192.0.2.10 UH utun256", "2001:db8::10 link#9 UHL lo0"]
         let attach: Set<String> = [
@@ -147,6 +152,7 @@ enum LaneRoutes {
             "\(net)%utun256/64 link#9 UCI utun256",
             "ff00::/8 \(local)%utun256 UmCI utun256", "ff01::%utun256/32 \(local)%utun256 UmCI utun256",
             "ff02::%utun256/32 \(local)%utun256 UmCI utun256",
+            "ff02::%utun256/32 link#9 UmCI utun256",
         ]
         guard validAddressDelta(before: baseline, after: baseline.union(hosts).union(attach), testInterface: test, expectedIndex: 9),
               !validAddressDelta(before: baseline, after: baseline.union(attach), testInterface: test, expectedIndex: 9),
@@ -154,6 +160,11 @@ enum LaneRoutes {
               validRemoval(before: baseline, after: baseline, testInterface: test, expectedIndex: 9),
               !validRemoval(before: baseline, after: baseline.union(hosts), testInterface: test, expectedIndex: 9)
         else { throw InterfaceCaseFailure.routeDump }
+        // Keep the two new gateway controls independent of older row classes.
+        for gateway in [documentationGateway, "link#10"] {
+            guard !kernelIPv6Attach("ff02::%utun256/32 \(gateway) UmCI utun256", testInterface: test, expectedIndex: 9)
+            else { throw InterfaceCaseFailure.routeDump }
+        }
         for foreign in [
             "\(local)%utun256 link#10 UHLI lo0",
             "\(local)%utun256 2001:db8::1 UHLI lo0",

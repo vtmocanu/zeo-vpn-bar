@@ -100,7 +100,10 @@ final class RootAgentRelay: @unchecked Sendable {
                         stage = "progress"
                         if message.body.starts(with: Data(LaneAgentFailure.prefix.utf8)) {
                             let label = try LaneAgentFailure.decode(message.body)
-                            lock.withLock { agentFailure = label }
+                            try lock.withLock {
+                                guard terminal == nil, agentFailure == nil else { throw LaneMessageError.unknownKind }
+                                agentFailure = label
+                            }
                             continue
                         }
                         if message.body.starts(with: Data(LaneFailureCause.prefix.utf8)) {

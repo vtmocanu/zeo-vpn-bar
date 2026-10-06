@@ -26,7 +26,7 @@ enum AXDocumentedAttributes {
         kAXFilenameAttribute,                // 1035: filename declaration.
         kAXDocumentAttribute,                // 1040: document declaration.
         kAXColumnTitleAttribute,             // 1186-1188: column-title declaration.
-        kAXURLAttribute,                     // 1192-1199: CFURL; collect only any string/attributed-string representation returned.
+        kAXURLAttribute,                     // 1200: CFURL; collect only any string/attributed-string representation returned.
         kAXLabelValueAttribute,              // 1202: accessible-label declaration.
         kAXUnitDescriptionAttribute,         // 1250: ruler unit-description declaration.
         kAXMarkerTypeDescriptionAttribute,   // 1252: ruler marker-description declaration.

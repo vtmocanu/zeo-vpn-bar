@@ -17,9 +17,9 @@ static size_t aligned(size_t size) { return (size + sizeof(uint32_t) - 1) & ~(si
 
 /* The target is frozen, not supplied by argv or a peer. The caller owns the
  * still-open utun and refuses an existing exact target before installing. */
-int zeovpn_lane_documentation_route(const char *name, int add, int sequence) {
+int zeovpn_lane_documentation_route(const char *name, int add) {
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
-    if (!name || strncmp(name, "utun", 4) || (add != 0 && add != 1) || sequence <= 0) { errno = EINVAL; return -1; }
+    if (!name || strncmp(name, "utun", 4) || (add != 0 && add != 1)) { errno = EINVAL; return -1; }
     unsigned unit = 0;
     const char *digits = name + 4;
     if (!*digits) { errno = EINVAL; return -1; }
@@ -39,8 +39,6 @@ int zeovpn_lane_documentation_route(const char *name, int add, int sequence) {
     header.rtm_index = (unsigned short)index;
     header.rtm_flags = RTF_UP | RTF_HOST | RTF_STATIC | RTF_IFSCOPE;
     header.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_IFP;
-    header.rtm_pid = getpid();
-    header.rtm_seq = sequence;
     size_t offset = sizeof(header);
     memcpy(packet + offset, &destination, sizeof(destination)); offset += aligned(sizeof(destination));
     memcpy(packet + offset, &link, sizeof(link)); offset += aligned(sizeof(link));

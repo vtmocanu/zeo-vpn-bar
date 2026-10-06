@@ -34,8 +34,8 @@ int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_repo
 /* Read-only kernel interface query. Returns MTU or -1 and errno. */
 int zeovpn_lane_interface_mtu(const char *name);
 /* Root-only, one fixed documentation IPv4 host route on utun256...383.
- * add is 1 for ADD or 0 for DELETE; bounded correlated kernel reply. */
-int zeovpn_lane_documentation_route(const char *name, int add, int sequence);
+ * add is 1 for ADD or 0 for DELETE; routing write result is authoritative. */
+int zeovpn_lane_documentation_route(const char *name, int add);
 void zeovpn_lane_signal_noop(int number);
 /* 1 when readable, 0 on timeout, -1 with errno. Works for terminal devices. */
 int zeovpn_lane_wait_readable(int descriptor, int milliseconds);
