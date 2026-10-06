@@ -44,7 +44,26 @@ final class RootRuntimeProcesses: EngineProcessControl, @unchecked Sendable {
             launches.append(Launch(pid: pid, uid: launch.uid, path: launch.executablePath, identityFile: identityFile))
         }
         try resources.recordEngine(pid: pid, uid: launch.uid)
+        observeAfterExec(pid: pid, uid: launch.uid, path: launch.executablePath)
         return pid
+    }
+
+    /// A runner that fails early (a wrong passphrase) can exit before the
+    /// production code inspects it, so sample it here until it shows the
+    /// dropped identity and staged path, or has exited.
+    private func observeAfterExec(pid: Int32, uid: UInt32, path: String) {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while ContinuousClock.now < deadline {
+            if let inspected = system.inspect(pid), inspected.realUID == uid, inspected.effectiveUID == uid,
+               inspected.executablePath == path {
+                lock.withLock { observations[pid] = inspected }
+                return
+            }
+            switch RootPreflight.presence(pid) {
+            case .gone, .zombie: return
+            case .present, .unknown: usleep(200)
+            }
+        }
     }
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
         let pid = try system.launchSweeper(uid: uid, gid: gid)
