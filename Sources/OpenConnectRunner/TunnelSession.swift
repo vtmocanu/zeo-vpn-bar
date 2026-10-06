@@ -150,7 +150,7 @@ enum TunnelSession {
         case Int32(COPENCONNECT_IP_CHANGED.rawValue): context.failure = .ipChangedOnReconnect
         case Int32(COPENCONNECT_SESSION_REJECTED.rawValue):
             if context.failure == nil { context.failure = .sessionRejected }
-        case Int32(COPENCONNECT_RECONNECTING.rawValue):
+        case Int32(COPENCONNECT_RECONNECTING.rawValue), Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue):
             if context.applied != nil {
                 do { try context.beginReconnect() } catch { context.control.abortProtocol() }
             }

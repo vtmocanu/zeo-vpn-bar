@@ -63,6 +63,7 @@ import Testing
     #expect(copenconnect_classify_format("SAML %s authentication is required via %s\n") == Int32(COPENCONNECT_SAML_REQUIRED.rawValue))
     #expect(copenconnect_classify_format("Reconnect gave different IPv6 address (%s != %s)\n") == Int32(COPENCONNECT_IP_CHANGED.rawValue))
     #expect(copenconnect_classify_format("Cookie is no longer valid, ending session\n") == Int32(COPENCONNECT_SESSION_REJECTED.rawValue))
+    #expect(copenconnect_classify_format("SSL negotiation with %s\n") == Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
     #expect(copenconnect_classify_format("%s\n") == 0)
     #expect(copenconnect_classify_format("unrecognized secret %s") == 0)
 }

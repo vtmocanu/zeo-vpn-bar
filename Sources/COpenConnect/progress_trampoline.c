@@ -67,6 +67,9 @@ int copenconnect_classify_format(const char *format)
         !strcmp(format, "No SSO handler\n")) return COPENCONNECT_SAML_REQUIRED;
     if (!strcmp(format, "Attempting to connect to server %s%s%s:%s\n") ||
         !strcmp(format, "sleep %ds, remaining timeout %ds\n")) return COPENCONNECT_RECONNECTING;
+    /* Printed before every TLS handshake. A reconnect to the cached peer
+     * address prints neither message above unless an attempt fails. */
+    if (!strcmp(format, "SSL negotiation with %s\n")) return COPENCONNECT_TLS_NEGOTIATION;
     if (!strcmp(format, "Reconnect gave different Legacy IP address (%s != %s)\n") ||
         !strcmp(format, "Reconnect gave different Legacy IP netmask (%s != %s)\n") ||
         !strcmp(format, "Reconnect gave different IPv6 address (%s != %s)\n") ||

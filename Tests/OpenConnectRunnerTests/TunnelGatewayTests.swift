@@ -48,7 +48,7 @@ private final class TunnelGateway: @unchecked Sendable {
         }.start()
     }
 
-    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
+    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, holdResponse: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
             if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
@@ -66,7 +66,7 @@ private final class TunnelGateway: @unchecked Sendable {
             if rotateKey {
                 if result < 0 && fake_gateway_request_bytes(self.pointer) == 0 { result = 0 }
                 else { result = -EINVAL }
-            } else if result == 0 && !holdHandshake && !refuseReconnect {
+            } else if result == 0 && !holdHandshake && !holdResponse && !refuseReconnect {
                 result = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) }
             }
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
@@ -666,6 +666,26 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
     try runner.finish()
     #expect(started.duration(to: .now) < .seconds(2))
     try gateway.finish()
+}
+
+/// A reconnect to the cached peer address prints no connect message, so the
+/// TLS negotiation message is what reports it while the gateway holds the
+/// CSTP response.
+@Test func aReconnectHeldAfterTheRequestIsReportedBeforeTheResponse() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(holdResponse: true)
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    try gateway.waitForReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
 }
 
 @Test func realGlobalProtectTunnelUsesTheSameExternalDescriptorAndMetadataContract() throws {
