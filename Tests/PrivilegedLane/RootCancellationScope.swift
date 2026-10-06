@@ -12,7 +12,7 @@ enum LaneSignalHandlers {
     static func restore(_ numbers: [Int32], _ previous: [sig_t?]) {
         for (number, handler) in zip(numbers, previous) { signal(number, handler) }
     }
-    /// Runs unprivileged: the root scope starts from the default disposition.
+    /// Runs unprivileged from SIG_DFL, the null disposition that crashed the root scope.
     static func selfTest() throws {
         let numbers = [SIGUSR1, SIGUSR2]
         for number in numbers { signal(number, SIG_DFL) }
