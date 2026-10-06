@@ -144,19 +144,7 @@ enum TunnelSession {
 
     private static let progressClass: copenconnect_progress_class_vfn = { opaque, code in
         guard let context = context(opaque), !context.control.isCancelled else { return }
-        context.control.recordTrace("tunnel.progress.class=\(code)")
-        switch code {
-        case Int32(COPENCONNECT_CONNECT_FAILED.rawValue), Int32(COPENCONNECT_TLS_FAILED.rawValue): context.transportFailure = true
-        case Int32(COPENCONNECT_IP_CHANGED.rawValue): context.failure = .ipChangedOnReconnect
-        case Int32(COPENCONNECT_SESSION_REJECTED.rawValue):
-            if context.failure == nil { context.failure = .sessionRejected }
-        case Int32(COPENCONNECT_RECONNECTING.rawValue):
-            if context.applied != nil {
-                do { try context.beginReconnect() } catch { context.control.abortProtocol() }
-            }
-        default: break
-        }
-        context.control.diagnostic(code)
+        context.progress(code)
     }
 }
 
@@ -186,6 +174,30 @@ final class TunnelLibraryContext {
     }
 
     func fail(_ code: TunnelExitCode) { failure = code; control.interrupt() }
+
+    func progress(_ code: Int32) {
+        control.recordTrace("tunnel.progress.class=\(code)")
+        switch code {
+        case Int32(COPENCONNECT_CONNECT_FAILED.rawValue), Int32(COPENCONNECT_TLS_FAILED.rawValue): transportFailure = true
+        case Int32(COPENCONNECT_IP_CHANGED.rawValue): failure = .ipChangedOnReconnect
+        case Int32(COPENCONNECT_SESSION_REJECTED.rawValue):
+            if failure == nil { failure = .sessionRejected }
+        case Int32(COPENCONNECT_RECONNECTING.rawValue): reconnectStarted()
+        case Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue):
+            // After up, AnyConnect opens a new HTTPS session only to reconnect.
+            // GlobalProtect also opens one for its periodic HIP check, which
+            // is not a reconnect, so a stalled first-try GlobalProtect
+            // reconnect still shows as connected.
+            if engineProtocol == .anyConnect { reconnectStarted() }
+        default: break
+        }
+        control.diagnostic(code)
+    }
+
+    private func reconnectStarted() {
+        guard applied != nil else { return }
+        do { try beginReconnect() } catch { control.abortProtocol() }
+    }
 
     func metadata() throws -> EngineNetworkMetadata {
         guard let vpn else { throw RunnerProtocolError.invalidBody }

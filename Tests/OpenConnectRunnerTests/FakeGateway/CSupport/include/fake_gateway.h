@@ -19,6 +19,9 @@ void fake_gateway_close_connection(fake_gateway *gateway);
 int fake_gateway_ca_trusted(const fake_gateway *gateway);
 /* Generates an encrypted PKCS#12 fixture and enables required client TLS. */
 int fake_gateway_require_identity(fake_gateway *gateway, const char *path, const char *passphrase);
+/* Legacy 3DES bags / SHA1 MAC. Use RSA fixtures for macOS import controls.
+ * Kept separate so existing PBES2 runner fixtures retain their exact export. */
+int fake_gateway_require_legacy_identity(fake_gateway *gateway, const char *path, const char *passphrase);
 int fake_gateway_client_authenticated(const fake_gateway *gateway);
 /* A monitor accepts and immediately closes TCP connections, without TLS.
  * Used only on a gateway with no scripted worker. Stop joins the monitor. */

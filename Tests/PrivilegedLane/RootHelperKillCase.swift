@@ -1,0 +1,217 @@
+#if DEBUG
+import Darwin
+import Foundation
+import PrivilegedIPC
+import PrivilegedIPCCodec
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
+import RunnerTrust
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+enum HelperKillFailure: String, Error { case snapshot, survived, retainedFile, recovery }
+
+func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
+                        owner: RootResources, cancellation: LaneCancellation) throws {
+    try RootPreflight.check()
+    let identity = try RunnerVerifier.installed()
+    guard let pins = RunnerIdentityRegistry.installed,
+          let arm64 = pins.codeDirectoryHashes[.arm64], let x86 = pins.codeDirectoryHashes[.x86_64] else {
+        throw RootJourneyFailure.runnerIdentity
+    }
+    let resources = try RootResources()
+    let files = try RootLaneFiles(identity: invoking)
+    let fixturePath = URL(fileURLWithPath: source).deletingLastPathComponent().appendingPathComponent("ZeoVPNPrivilegedGatewayFixture").path
+    var driver: LaneChild?
+    var connection: RootDriverConnection?
+    var relay: RootAgentRelay?
+    var snapshot: RootDriverSnapshot?
+    var recovery: LeaseCoordinator?
+    var recoveryRuntime: RootRuntimeEnvironment?
+
+    func spawn(_ role: Int) throws -> (LaneChild, Int32) {
+        let executable = role == 0 ? fixturePath : source
+        let check = try LaneFiles.openExecutable(executable, invokingUID: invoking.uid)
+        Darwin.close(check)
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
+        var transferred = false
+        defer { Darwin.close(pair[1]); if !transferred { Darwin.close(pair[0]) } }
+        try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 30) }
+        let pid = executable.withCString { path in
+            switch role {
+            case 0: zeovpn_lane_spawn_desktop_fixture(path, invoking.uid, invoking.gid, pair[1])
+            case 1: zeovpn_lane_spawn_desktop_auth_agent(path, invoking.uid, invoking.gid, pair[1])
+            default: zeovpn_lane_spawn_root_helper(path, pair[1])
+            }
+        }
+        guard pid > 0 else { throw LaneMessageError.ioFailure }
+        let child = LaneChild(pid: pid)
+        do { try resources.record(child, uid: nil) }
+        catch { _ = try? child.killAndReap(); throw error }
+        resources.record(descriptor: pair[0]); transferred = true
+        return (child, pair[0])
+    }
+    func orphanGone(_ value: RootDriverSnapshot) throws -> Bool {
+        let current = POSIXEngineProcesses().inspect(value.p)
+        let identitiesEmpty = try POSIXEngineProcesses().processes(ownedBy: value.u).isEmpty
+        return current?.identity != value.identity
+            && identitiesEmpty
+            && if_nametoindex(value.interface) == 0
+    }
+    func reportDepartureFailure(_ value: RootDriverSnapshot) {
+        if POSIXEngineProcesses().inspect(value.p)?.identity == value.identity {
+            report("helper-kill-and-restart", "fail", "orphaned-runner-survived")
+        } else if (try? POSIXEngineProcesses().processes(ownedBy: value.u).isEmpty) != true {
+            report("helper-kill-and-restart", "fail", "owned-uid-not-empty")
+        } else {
+            report("helper-kill-and-restart", "fail", "orphaned-interface-remained")
+        }
+    }
+    func knownEnginesGone() -> Bool {
+        if let snapshot { return (try? orphanGone(snapshot)) == true }
+        var info = stat()
+        // EngineSupervisor.reserve:460 requires reserveEngine's persisted
+        // intent (LeaseCoordinator:644-655) before run reaches launchTunnel:385.
+        // PID/start identity is added later at EngineSupervisor:406; the
+        // persisted UID/unit intent already makes the engine visible here.
+        if lstat(files.storePath + "/journal.json", &info) != 0 { return errno == ENOENT }
+        guard let journal = try? readOwnedLaneJournal(files.path) else { return false }
+        return journal.leases.compactMap(\.engine).allSatisfy {
+            (try? POSIXEngineProcesses().processes(ownedBy: $0.engineUID).isEmpty) == true
+                && if_nametoindex("utun\($0.interfaceUnit)") == 0
+        }
+    }
+    func cleanup() throws {
+        if let driver, try driver.poll() == nil { _ = try driver.stop() }
+        if let value = snapshot, !(try orphanGone(value)) {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+            while !(try orphanGone(value)) && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            if !(try orphanGone(value)) {
+                reportDepartureFailure(value)
+                let processes = POSIXEngineProcesses()
+                guard let current = processes.inspect(value.p), current.identity == value.identity,
+                      current.realUID == value.u, current.effectiveUID == value.u,
+                      try Set(processes.processes(ownedBy: value.u)) == [value.p] else {
+                    throw RootResourceFailure.foreignReservedProcess
+                }
+                var environment = EngineEnvironment.unavailable
+                environment.directory = POSIXEngineIdentityDirectory(); environment.processes = processes
+                guard EngineSupervisor(environment: environment).sweep(uid: value.u, gid: value.u) else { throw RootResourceFailure.sweepFailed }
+            }
+        }
+        if let value = snapshot, (try? orphanGone(value)) == true { resources.engineReaped(pid: value.p) }
+        relay?.invalidate(); connection?.invalidate()
+        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: {
+            knownEnginesGone() && !(recovery?.engineSupervisor.hasActiveEngines ?? false)
+                && (recoveryRuntime?.processes.isClean ?? true)
+        }, sweep: { uid in
+            var environment = EngineEnvironment.unavailable
+            environment.directory = POSIXEngineIdentityDirectory(); environment.processes = POSIXEngineProcesses()
+            return EngineSupervisor(environment: environment).sweep(uid: uid, gid: uid)
+        })
+    }
+    owner.retainJourneyCleanup(cleanup)
+    do {
+        let (gateway, gatewayFD) = try spawn(0)
+        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject:
+            ["directory": files.desktopPath, "clientCertificate": true,
+             "certificateMode": SyntheticCertificateMode.helperCrash.rawValue])).write(to: gatewayFD)
+        let readyFrame = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
+        guard readyFrame.kind == .setup else { throw LaneMessageError.unknownKind }
+        let ready = try RootGatewayReady.decode(readyFrame.body, directory: files.desktopPath, certificate: true)
+        let (helper, helperFD) = try spawn(2)
+        driver = helper
+        try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid))).write(to: helperFD)
+        try waitForFixedProgress(descriptor: helperFD, code: "driver-ready", lifetime: .seconds(30))
+        let remote = RootDriverConnection(descriptor: helperFD)
+        connection = remote
+        let (agent, agentFD) = try spawn(1)
+        try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15))
+        let reader = RootAgentRelay(descriptor: agentFD, driver: remote)
+        relay = reader; reader.start()
+        let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
+            arm64Hash: arm64.hex, x86Hash: x86.hex,
+            host: ready.host, port: ready.port, pin: ready.pin, identityFile: ready.identityFile)
+        try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
+        let heldDeadline = ContinuousClock.now.advanced(by: .seconds(120))
+        var held = false
+        while ContinuousClock.now < heldDeadline {
+            if cancellation.isRequested { throw RootRunFailure.interrupted }
+            guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
+                  try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
+            var input = pollfd(fd: gatewayFD, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&input, 1, 100)
+            if ready < 0 && errno == EINTR { continue }
+            guard ready >= 0 else { throw LaneMessageError.ioFailure }
+            if ready > 0 {
+                try waitForFixedProgress(descriptor: gatewayFD, code: "cstp-connect-held", lifetime: .seconds(30))
+                held = true; break
+            }
+        }
+        guard held else { throw HelperKillFailure.snapshot }
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
+              try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
+        let value = try remote.snapshot()
+        try resources.adoptDriverEngine(helper, snapshot: value)
+        snapshot = value
+        try identity.verifyRunningProcess(value.p)
+        guard if_nametoindex(value.interface) != 0 else { throw HelperKillFailure.snapshot }
+        let before = try readOwnedLaneJournal(files.path)
+        guard let lease = before.leases.first(where: { $0.leaseID.rawValue == value.l }),
+              lease.engine?.process == value.identity, lease.engine?.engineUID == value.u else { throw HelperKillFailure.retainedFile }
+        let certificatePath = files.storePath + "/leases/" + value.l + "/client.p12"
+        var retained = stat()
+        func requireRetainedFile() throws {
+            guard lstat(certificatePath, &retained) == 0, retained.st_mode & S_IFMT == S_IFREG,
+                  retained.st_mode & 0o7777 == 0o400, retained.st_uid == value.u, retained.st_gid == value.u else { throw HelperKillFailure.retainedFile }
+        }
+        try requireRetainedFile()
+        let killedAt = ContinuousClock.now
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        guard try helper.killForCrashCase() == LaneChildOutcome(forced: false, exitStatus: nil, signal: SIGKILL) else { throw HelperKillFailure.snapshot }
+        let eofDeadline = killedAt.advanced(by: .seconds(15))
+        while !(try orphanGone(value)) && ContinuousClock.now < eofDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        guard try orphanGone(value) else {
+            reportDepartureFailure(value)
+            throw HelperKillFailure.survived
+        }
+        resources.engineReaped(pid: value.p)
+        let crashed = try readOwnedLaneJournal(files.path)
+        guard crashed.leases.first(where: { $0.leaseID.rawValue == value.l })?.engine?.process == value.identity else { throw HelperKillFailure.retainedFile }
+        try requireRetainedFile()
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery")
+        let runtime = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
+        recoveryRuntime = runtime
+        try RootPreflight.check()
+        let restarted = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
+            random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)
+        recovery = restarted
+        let after = try readOwnedLaneJournal(files.path)
+        guard after.leases.allSatisfy({ $0.engine == nil }), !after.quarantinedIdentities.contains(value.u),
+              lstat(certificatePath, &retained) != 0, errno == ENOENT,
+              runtime.processes.isClean, !restarted.engineSupervisor.hasActiveEngines,
+              try orphanGone(value) else { throw HelperKillFailure.recovery }
+        let removal = restarted.handle(operation: .leaseRecover,
+            payload: PayloadEncoders.leaseRecoverRequestPayload(LeaseRecoverRequest(profileID: lease.profileID, operationID: lease.createOperationID)),
+            requestID: RequestID(), negotiatedVersion: 2)
+        guard case .success = removal, try readOwnedLaneJournal(files.path).leases.isEmpty else { throw HelperKillFailure.recovery }
+        try LaneMessage(kind: .stop).write(to: gatewayFD)
+        guard shutdown(gatewayFD, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
+        let endDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while try gateway.poll() == nil && ContinuousClock.now < endDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        guard try gateway.poll()?.exitStatus == 0 else { throw LaneChildError.waitFailed }
+        try cleanup()
+        if cancellation.isRequested { throw RootRunFailure.interrupted }
+        report("helper-kill-and-restart", "pass", "pre-up-cstp-eof-departure-and-production-startup-identity-journal-uid-recovery")
+    } catch {
+        let failure = error
+        do { try cleanup() }
+        catch { report("helper-crash-cleanup", "fail", "owned-resource-cleanup-incomplete"); throw error }
+        throw failure
+    }
+}
+#endif

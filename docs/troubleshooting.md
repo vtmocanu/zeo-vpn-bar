@@ -44,4 +44,21 @@ The embedded helper binary exits immediately unless it was built with `ZEOVPN_LI
 
 ## VPN connections
 
-No VPN engine is installed. Every profile shows an engine-not-installed state and Connect is never offered, so connection failures cannot yet be diagnosed through the application.
+OpenConnect profiles can be configured, but current builds have no live helper
+and Connect is unavailable. OpenVPN reports that its engine is not installed.
+An incomplete OpenConnect profile needs its marked settings saved first.
+
+In the verification lane, terminal failures distinguish a wrong pin, rejected
+authentication, unreachable gateway, unusable gateway route, unsupported SAML
+or HIP/CSD, invalid auth result, rejected session and engine exit. Do not retry
+a pin failure by removing the pin check. Portal profiles must list every
+returned gateway host as an endpoint. If cleanup is still pending, use Retry
+Cleanup and wait before changing the certificate or starting another attempt.
+
+Connection details separate the applied host addresses/MTU from received
+routes, DNS and domains. **Received, not applied** does not establish that VPN
+destinations are routed or names resolve through the tunnel. Diagnostics are
+bounded to the current attempt and clear when it ends; they contain fixed
+engine messages, not gateway credentials or raw response bodies. The
+[verification guide](verification.md) records measured results and pending
+root, real-gateway and accessibility checks.

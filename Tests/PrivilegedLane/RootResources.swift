@@ -1,0 +1,186 @@
+#if DEBUG
+import Darwin
+import Foundation
+@testable import ZeoVPNHelperCore
+
+enum RootResourceFailure: String, Error {
+    case unownedIdentity, foreignReservedProcess, engineRemains, sweepFailed, interfaceRemains, forcedChild, childReapFailed, cleanupInProgress
+}
+
+/// One root invocation's ownership ledger. Only explicitly claimed identities
+/// may be swept on interruption. The degraded-start case separately authorizes
+/// the production range sweep after the full preflight.
+final class RootResources: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identities: Set<UInt32> = []
+    private var children: [pid_t: LaneChild] = [:]
+    private var enginePIDs: Set<pid_t> = []
+    private var interfaces: [any TunnelInterface] = []
+    private var routes: [RootScopedRoute] = []
+    private var descriptors: Set<Int32> = []
+    private var journeyCleanups: [() throws -> Void] = []
+    private var cleaned = false
+    private var cleaning = false
+
+    init() throws {
+        guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+    }
+
+    func claim(_ uid: UInt32) throws {
+        guard lock.withLock({ !cleaned && !cleaning }) else { throw RootResourceFailure.unownedIdentity }
+        guard EngineIdentityRange.all.contains(Int(uid)), POSIXEngineIdentityDirectory().lookup(uid) == .noRecord else {
+            throw RootResourceFailure.unownedIdentity
+        }
+        let system = POSIXEngineProcesses()
+        let current = try system.processes(ownedBy: uid)
+        let recorded = lock.withLock { (Array(children.values), enginePIDs) }
+        var owned = recorded.1
+        for child in recorded.0 where try child.poll() == nil { owned.insert(child.pid) }
+        guard current.allSatisfy({ owned.contains($0) }) else { throw RootResourceFailure.foreignReservedProcess }
+        try lock.withLock {
+            guard !cleaned && !cleaning else { throw RootResourceFailure.unownedIdentity }
+            _ = identities.insert(uid)
+        }
+    }
+
+    func record(_ child: LaneChild, uid: UInt32?) throws {
+        try lock.withLock {
+            guard !cleaned, uid == nil || identities.contains(uid!) else { throw RootResourceFailure.unownedIdentity }
+            children[child.pid] = child
+        }
+    }
+
+    func recordEngine(pid: pid_t, uid: UInt32) throws {
+        try lock.withLock {
+            guard !cleaned, pid > 0, identities.contains(uid) else { throw RootResourceFailure.unownedIdentity }
+            enginePIDs.insert(pid)
+        }
+    }
+
+    func engineReaped(pid: pid_t) { lock.withLock { _ = enginePIDs.remove(pid) } }
+
+    /// Adopt only the attested engine of this still-owned helper child. The
+    /// parent observes this engine's departure; it does not own waitpid.
+    func adoptDriverEngine(_ driver: LaneChild, snapshot: RootDriverSnapshot) throws {
+        guard lock.withLock({ children[driver.pid] === driver && !cleaned && !cleaning }),
+              try driver.poll() == nil, POSIXEngineIdentityDirectory().lookup(snapshot.u) == .noRecord,
+              let process = POSIXEngineProcesses().inspect(snapshot.p), process.identity == snapshot.identity,
+              process.realUID == snapshot.u, process.effectiveUID == snapshot.u,
+              try Set(POSIXEngineProcesses().processes(ownedBy: snapshot.u)) == [snapshot.p] else {
+            throw RootResourceFailure.foreignReservedProcess
+        }
+        lock.withLock { identities.insert(snapshot.u); enginePIDs.insert(snapshot.p) }
+    }
+
+    func preflightSurvivor(_ child: LaneChild, uid: UInt32) throws -> OwnedReservedProcess {
+        guard lock.withLock({ children[child.pid] === child && identities.contains(uid) }),
+              try child.poll() == nil, let inspected = POSIXEngineProcesses().inspect(child.pid),
+              inspected.realUID == uid, inspected.effectiveUID == uid else { throw RootResourceFailure.unownedIdentity }
+        return OwnedReservedProcess(uid: uid, identity: inspected.identity)
+    }
+
+    var interfaceNames: [String] { lock.withLock { interfaces.map { $0.name.rawValue } } }
+
+    func record(_ interface: any TunnelInterface) {
+        lock.withLock { precondition(!cleaned); interfaces.append(interface) }
+    }
+
+    func record(_ route: RootScopedRoute) {
+        lock.withLock { precondition(!cleaned); routes.append(route) }
+    }
+
+    func record(descriptor: Int32) {
+        lock.withLock { precondition(!cleaned && descriptor >= 0); descriptors.insert(descriptor) }
+    }
+
+    func release(descriptor: Int32) {
+        lock.withLock {
+            if descriptors.remove(descriptor) != nil { Darwin.close(descriptor) }
+        }
+    }
+
+    func retainJourneyCleanup(_ cleanup: @escaping () throws -> Void) {
+        lock.withLock { precondition(!cleaned && !cleaning); journeyCleanups.append(cleanup) }
+    }
+
+    /// The parent keeps the RPC reader alive during cooperative agent stop.
+    /// Engine children belong to the supervisor and are never waitpid'd here;
+    /// its bounded teardown verifier must finish before identities/files go.
+    func cleanUp(
+        files: RootLaneFiles,
+        stopEngines: () -> Void,
+        enginesGone: () -> Bool,
+        sweep: (UInt32) -> Bool
+    ) throws {
+        let needed = try lock.withLock {
+            if cleaned { return false }
+            guard !cleaning else { throw RootResourceFailure.cleanupInProgress }
+            cleaning = true
+            return true
+        }
+        if !needed { return }
+        defer { lock.withLock { cleaning = false } }
+        var firstFailure: Error?
+        func attempt(_ operation: () throws -> Void) {
+            do { try operation() }
+            catch { if firstFailure == nil { firstFailure = error } }
+        }
+        let journeys = lock.withLock { journeyCleanups }
+        for cleanup in journeys { attempt(cleanup) }
+        stopEngines()
+        let ownedChildren = lock.withLock { Array(children.values) }
+        var forced = false
+        var childFailed = false
+        for child in ownedChildren {
+            do {
+                let outcome = try child.stop(grace: .seconds(20))
+                forced = forced || outcome.forced
+            } catch { childFailed = true }
+        }
+        if childFailed { firstFailure = firstFailure ?? RootResourceFailure.childReapFailed }
+        let engineDeadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while !enginesGone() && ContinuousClock.now < engineDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        let engineExitVerified = enginesGone()
+        if !engineExitVerified { firstFailure = firstFailure ?? RootResourceFailure.engineRemains }
+        let ownedIdentities = lock.withLock { identities.sorted() }
+        for uid in ownedIdentities where !childFailed && engineExitVerified {
+            attempt {
+            let recorded = lock.withLock { (Array(children.values), enginePIDs) }
+            var owned = recorded.1
+            for child in recorded.0 where try child.poll() == nil { owned.insert(child.pid) }
+            guard try POSIXEngineProcesses().processes(ownedBy: uid).allSatisfy({ owned.contains($0) }) else {
+                throw RootResourceFailure.foreignReservedProcess
+            }
+            guard sweep(uid), try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty else { throw RootResourceFailure.sweepFailed }
+            }
+        }
+        let opened = lock.withLock { interfaces }
+        let ownedRoutes = lock.withLock { routes }
+        for route in ownedRoutes { attempt { try route.remove() } }
+        for interface in opened { interface.removeHostAddresses(); interface.close() }
+        let interfaceDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while opened.contains(where: { if_nametoindex($0.name.rawValue) != 0 }) && ContinuousClock.now < interfaceDeadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if !opened.allSatisfy({ if_nametoindex($0.name.rawValue) == 0 }) {
+            firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains
+        }
+        for route in ownedRoutes { attempt { try route.verifyRestored() } }
+        lock.withLock {
+            descriptors.forEach { Darwin.close($0) }
+            descriptors.removeAll()
+        }
+        // Retain files and delegated ledgers when process/route teardown is
+        // incomplete, so the outer owner can retry. Always close interfaces.
+        if firstFailure == nil {
+            attempt { try files.cleanUp() }
+            if firstFailure == nil { lock.withLock { cleaned = true; journeyCleanups.removeAll() } }
+        }
+        if forced {
+            report("cleanup", "fail", "owned-child-forced-kill")
+            firstFailure = firstFailure ?? RootResourceFailure.forcedChild
+        }
+        if let firstFailure { throw firstFailure }
+    }
+}
+#endif

@@ -1,0 +1,489 @@
+#if DEBUG
+import Darwin
+import Foundation
+import PrivilegedLaneProtocol
+import PrivilegedIPC
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+enum InterfaceCaseFailure: String, Error { case noUnit, busyAccepted, disappearedEarly, remained, routeDump, routeChanged, mask }
+
+/// Whole-table snapshots preserve destination, gateway and interface changes.
+/// Only flags/expiry of other host-cache entries are normalized. Additions,
+/// removals and protected routes are never hidden.
+enum LaneRoutes {
+    private static let fixtureDestinations: Set<String> = ["192.0.2.10", "192.0.2.10/32", "2001:db8::10", "2001:db8::10/128"]
+    private static let protectedDestinations = fixtureDestinations.union([
+        "198.51.100.77", "198.51.100.77/32", "default", "0.0.0.0", "0.0.0.0/0", "::", "::/0",
+    ])
+
+    static func rows(_ dump: String, interface: String?) -> Set<String> {
+        Set(dump.split(separator: "\n").compactMap { line in
+            let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard fields.count >= 4, fields[0] != "Destination" else { return nil }
+            let destination = String(fields[0])
+            let flags = fields[2]
+            let gatewayParts = fields[1].split(separator: ":", omittingEmptySubsequences: false)
+            let macGateway = gatewayParts.count == 6 && gatewayParts.allSatisfy { part in
+                (1...2).contains(part.count) && part.utf8.allSatisfy {
+                    (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+                }
+            }
+            let expiringNeighbour = fields.count == 5,
+                otherInterface = String(fields[3]) != interface && (fields[3] != "lo0" || macGateway),
+                neighbourFlags = flags.contains("H") && (flags.contains("W") || flags.contains("L")),
+                literal = IPAddressLiteral(rawValue: destination.components(separatedBy: "%")[0]) != nil
+            let unscoped = destination.components(separatedBy: "%")[0]
+            let protected = protectedDestinations.contains(destination) || protectedDestinations.contains(unscoped)
+            if otherInterface && neighbourFlags && literal && !protected {
+                if fields.count == 4 || expiringNeighbour {
+                    // R (reject) on a link-layer neighbour entry off any tunnel tracks
+                    // ARP/NDP resolution and clears on its own (measured as root).
+                    let neighbour = flags.contains("L") && !fields[3].hasPrefix("utun")
+                    let semantic = String(flags.filter { (neighbour ? "BS" : "RBS").contains($0) }.sorted())
+                    return [destination, String(fields[1]), "HOST-CACHE" + semantic, String(fields[3])].joined(separator: " ")
+                }
+            }
+            return fields.joined(separator: " ")
+        })
+    }
+
+    static func hostOnly(_ rows: Set<String>) -> Bool {
+        guard !rows.isEmpty else { return false }
+        return rows.allSatisfy { row in
+            let fields = row.split(separator: " ")
+            guard fields.count >= 4, fields[2].contains("H") else { return false }
+            return fixtureDestinations.contains(String(fields[0]))
+        }
+    }
+
+    /// Rows the kernel adds when IPv6 first attaches to the test interface: its
+    /// link-local network and address and its multicast routes.
+    static func kernelIPv6Attach(_ row: String, testInterface: String, expectedIndex: UInt32) -> Bool {
+        let fields = row.split(separator: " ").map(String.init)
+        guard fields.count == 4 else { return false }
+        func parsed(_ text: String) -> (bytes: [UInt8], scope: String?, prefix: String?)? {
+            let prefix = text.split(separator: "/", omittingEmptySubsequences: false)
+            guard (1...2).contains(prefix.count), prefix.count == 1 || !prefix[1].isEmpty else { return nil }
+            let scope = prefix[0].split(separator: "%", omittingEmptySubsequences: false)
+            guard (1...2).contains(scope.count), scope.count == 1 || !scope[1].isEmpty else { return nil }
+            var address = in6_addr()
+            guard inet_pton(AF_INET6, String(scope[0]), &address) == 1 else { return nil }
+            return (withUnsafeBytes(of: address) { Array($0) }, scope.count == 2 ? String(scope[1]) : nil,
+                    prefix.count == 2 ? String(prefix[1]) : nil)
+        }
+        func linkLocal(_ bytes: [UInt8]) -> Bool { bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80 }
+        func matchingLink(_ gateway: String) -> Bool {
+            guard gateway.hasPrefix("link#") else { return false }
+            let digits = gateway.dropFirst(5)
+            return !digits.isEmpty && digits.utf8.allSatisfy { (48...57).contains($0) }
+                && expectedIndex != 0 && UInt32(digits) == expectedIndex
+        }
+        guard let destination = parsed(fields[0]) else { return false }
+        let flags = fields[2], netif = fields[3]
+        if linkLocal(destination.bytes), destination.scope == testInterface {
+            if destination.prefix == nil { return netif == "lo0" && flags == "UHLI" && matchingLink(fields[1]) }
+            guard destination.bytes == [0xfe, 0x80] + Array(repeating: 0, count: 14),
+                  destination.prefix == "64", netif == testInterface, flags == "UcI" || flags == "UCI" else { return false }
+            if fields[1].hasPrefix("link#") {
+                return matchingLink(fields[1])
+            }
+            guard let gateway = parsed(fields[1]) else { return false }
+            return linkLocal(gateway.bytes) && gateway.scope == testInterface && gateway.prefix == nil
+        }
+        guard netif == testInterface, flags == "UmCI", destination.bytes.dropFirst(2).allSatisfy({ $0 == 0 }) else { return false }
+        if !matchingLink(fields[1]) {
+            guard let gateway = parsed(fields[1]), linkLocal(gateway.bytes),
+                  gateway.scope == testInterface, gateway.prefix == nil else { return false }
+        }
+        if destination.bytes[0] != 0xff { return false }
+        switch destination.bytes[1] {
+        case 0: return destination.scope == nil && destination.prefix == "8"
+        case 1, 2: return destination.scope == testInterface && destination.prefix == "32"
+        default: return false
+        }
+    }
+
+    static func ipv6Text(_ bytes: [UInt8]) -> String {
+        var address = in6_addr()
+        withUnsafeMutableBytes(of: &address) { $0.copyBytes(from: bytes.prefix(16)) }
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else { return "" }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    static func validAddressDelta(before: Set<String>, after: Set<String>, testInterface: String, expectedIndex: UInt32) -> Bool {
+        let added = after.subtracting(before)
+        return before.isSubset(of: after) && hostOnly(added.filter { !kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) })
+    }
+
+    /// After host-address removal only the interface's own IPv6 attachment may remain.
+    static func validRemoval(before: Set<String>, after: Set<String>, testInterface: String, expectedIndex: UInt32) -> Bool {
+        before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }
+    }
+
+    static func rejectFlagControls() throws {
+        let name = "utun256"
+        guard rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5 20", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en5", interface: name),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5", interface: name)
+                != rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIS en5", interface: name),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5", interface: name)
+                != rows("198.51.100.8 aa:bb:cc:dd:ee:ff UHLWI en5", interface: name),
+              rows("default 192.0.2.1 UGScR en5", interface: name) != rows("default 192.0.2.1 UGSc en5", interface: name),
+              rows("198.51.100.7 link#14 UHLWIR utun12", interface: name) != rows("198.51.100.7 link#14 UHLWI utun12", interface: name),
+              rows("198.51.100.7 192.0.2.1 UHWIR en5", interface: name) != rows("198.51.100.7 192.0.2.1 UHWI en5", interface: name)
+        else { throw InterfaceCaseFailure.routeDump }
+    }
+
+    static func attachControls() throws {
+        let test = "utun256"
+        // Link-local fixtures are built from bytes: the scope prefix itself is
+        // the subject here, not a deployment address.
+        let net = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14))
+        let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
+        let siteLocal = ipv6Text([0xfe, 0xc0] + Array(repeating: 0, count: 14))
+        let otherLinkLocalNetwork = ipv6Text([0xfe, 0xa0] + Array(repeating: 0, count: 14))
+        let documentationGateway = ipv6Text([0x20, 0x01, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [1])
+        let baseline: Set<String> = ["default 192.0.2.1 UGScg en0"]
+        let hosts: Set<String> = ["192.0.2.10 192.0.2.10 UH utun256", "2001:db8::10 link#9 UHL lo0"]
+        let attach: Set<String> = [
+            "\(net)%utun256/64 \(local)%utun256 UcI utun256", "\(local)%utun256 link#9 UHLI lo0",
+            "\(net)%utun256/64 link#9 UCI utun256",
+            "ff00::/8 \(local)%utun256 UmCI utun256", "ff01::%utun256/32 \(local)%utun256 UmCI utun256",
+            "ff02::%utun256/32 \(local)%utun256 UmCI utun256",
+            "ff02::%utun256/32 link#9 UmCI utun256",
+        ]
+        guard validAddressDelta(before: baseline, after: baseline.union(hosts).union(attach), testInterface: test, expectedIndex: 9),
+              !validAddressDelta(before: baseline, after: baseline.union(attach), testInterface: test, expectedIndex: 9),
+              validRemoval(before: baseline, after: baseline.union(attach), testInterface: test, expectedIndex: 9),
+              validRemoval(before: baseline, after: baseline, testInterface: test, expectedIndex: 9),
+              !validRemoval(before: baseline, after: baseline.union(hosts), testInterface: test, expectedIndex: 9)
+        else { throw InterfaceCaseFailure.routeDump }
+        // Keep the two new gateway controls independent of older row classes.
+        for gateway in [documentationGateway, "link#10"] {
+            guard !kernelIPv6Attach("ff02::%utun256/32 \(gateway) UmCI utun256", testInterface: test, expectedIndex: 9)
+            else { throw InterfaceCaseFailure.routeDump }
+        }
+        for foreign in [
+            "\(local)%utun256 link#10 UHLI lo0",
+            "\(local)%utun256 2001:db8::1 UHLI lo0",
+            "\(local)%utun256 \(local)%utun256 UHLI lo0",
+            "not-an-address%utun256/64 link#9 UCI utun256",
+            "\(siteLocal)%utun256/64 link#9 UCI utun256",
+            "\(otherLinkLocalNetwork)%utun256/64 link#9 UCI utun256",
+            "\(net)%utun256/48 \(local)%utun256 UcI utun256",
+            "\(net)%utun256/128 link#9 UCI utun256",
+            "\(net)%utun256/64 \(local)%utun256 UGcI utun256",
+            "\(net)%utun256/64 2001:db8::1%utun256 UcI utun256",
+            "\(net)%utun256/64 \(local)%utun256 UcI lo0",
+            "\(net)%utun256/64 \(local)%utun12 UcI utun256",
+            "\(net)%utun12/64 \(local)%utun256 UcI utun256",
+            "\(local)%utun256/128 link#9 UHLI lo0",
+            "\(net)%utun256/64 link#10 UCI utun256",
+            "\(net)%utun256/64 link#bad UCI utun256",
+            "\(local)%utun256/64 link#9 UCI utun256",
+            "\(local)%utun256 link#9 UHLI utun256",
+            "\(local)%utun256 link#9 UGHLI lo0",
+            "ff00::/16 link#9 UmCI utun256",
+            "ff00::%utun256/8 link#9 UmCI utun256",
+            "ff01::%utun256/64 link#9 UmCI utun256",
+            "ff02::%utun256/64 link#9 UmCI utun256",
+            "ff03::%utun256/32 link#9 UmCI utun256",
+            "ff02::1%utun256/32 link#9 UmCI utun256",
+            "ff02::%utun256/32 link#9 UGmCI utun256",
+            "ff02::%utun12/32 link#9 UmCI utun256",
+            "ff02::%utun256/32 link#9 UmCI lo0",
+            "\(net)%utun12/64 \(local)%utun12 UcI utun12", "\(local)%utun12 link#9 UHLI lo0",
+            "ff00::/8 \(local)%utun12 UmCI utun12", "ff00::/8 \(local)%utun256 UmC utun256",
+            "\(net)%utun256/64 \(local)%utun256 UcI en0", "2001:db8::/64 \(local)%utun256 UcI utun256",
+            "ff02::%en0/32 link#4 UmCI en0", "\(local)%en0 link#4 UHLI lo0",
+        ] {
+            guard !kernelIPv6Attach(foreign, testInterface: test, expectedIndex: 9),
+                  !validAddressDelta(before: baseline, after: baseline.union(hosts).union([foreign]), testInterface: test, expectedIndex: 9),
+                  !validRemoval(before: baseline, after: baseline.union([foreign]), testInterface: test, expectedIndex: 9)
+            else { throw InterfaceCaseFailure.routeDump }
+        }
+    }
+
+    struct RowClass: Encodable, Hashable, Comparable {
+        let family: String
+        let destination: String
+        let gateway: String
+        let flags: String
+        let interface: String
+        static func < (a: Self, b: Self) -> Bool {
+            (a.family, a.destination, a.gateway, a.flags, a.interface) < (b.family, b.destination, b.gateway, b.flags, b.interface)
+        }
+    }
+
+    struct ClassCount: Encodable {
+        let row: RowClass
+        let count: Int
+    }
+
+    struct DeltaRecord: Encodable {
+        let caseID = "route-delta"
+        let site: String
+        let added: [ClassCount]
+        let removed: [ClassCount]
+    }
+
+    /// Fixed categories only: no address, MAC, interface name or expiry.
+    static func classify(_ row: String, testInterface: String?) -> RowClass {
+        let fields = row.split(separator: " ").map(String.init)
+        let destination = fields.first ?? ""
+        let gateway = fields.count > 1 ? fields[1] : ""
+        let flags = fields.count > 2 ? fields[2] : ""
+        let interface = fields.count > 3 ? fields[3] : ""
+        let unscoped = destination.components(separatedBy: "%")[0]
+        let family = unscoped.contains(":") ? "ipv6" : unscoped == "default" ? "default" : "ipv4"
+        let prefix = destination.split(separator: "/").dropFirst().first.flatMap { Int($0) }
+        let destinationKind = unscoped == "default" ? "default"
+            : fixtureDestinations.contains(destination) ? "fixture"
+            : protectedDestinations.contains(unscoped) ? "protected"
+            : (family == "ipv4" && prefix == 32) || (family == "ipv6" && prefix == 128) ? "host"
+            : prefix != nil ? "network"
+            : IPAddressLiteral(rawValue: unscoped) != nil ? "host"
+            : "abbreviated-network"
+        let gatewayKind = gateway.hasPrefix("link#") ? "link"
+            : gateway.split(separator: ":").count == 6 && !gateway.contains(".") ? "mac"
+            : IPAddressLiteral(rawValue: gateway.components(separatedBy: "%")[0]) != nil ? "address"
+            : "other"
+        let flagClass = flags.hasPrefix("HOST-CACHE") ? "HOST-CACHE" + flags.dropFirst(10).filter { $0.isLetter }
+            : String(flags.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(16))
+        let interfaceKind = testInterface != nil && interface == testInterface ? "test"
+            : interface == "lo0" ? "loopback"
+            : interface.hasPrefix("utun") ? "other-tunnel"
+            : "other"
+        return RowClass(family: family, destination: destinationKind, gateway: gatewayKind, flags: flagClass, interface: interfaceKind)
+    }
+
+    static func deltaRecord(site: String, before: Set<String>, after: Set<String>, testInterface: String?) -> DeltaRecord {
+        func counts(_ rows: Set<String>) -> [ClassCount] {
+            var tally: [RowClass: Int] = [:]
+            for row in rows { tally[classify(row, testInterface: testInterface), default: 0] += 1 }
+            return tally.keys.sorted().map { ClassCount(row: $0, count: tally[$0]!) }
+        }
+        return DeltaRecord(site: site, added: counts(after.subtracting(before)), removed: counts(before.subtracting(after)))
+    }
+
+    /// Reports a sanitized summary of the differing rows before a route check fails.
+    static func reportDelta(site: String, before: Set<String>, after: Set<String>, testInterface: String?) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let record = deltaRecord(site: site, before: before, after: after, testInterface: testInterface)
+        if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+    }
+
+    static func deltaControls() throws {
+        let before: Set<String> = ["default 192.0.2.1 UGScg en0", "203.0.113 203.0.113.1 UCS lo0"]
+        let after = before.subtracting(["203.0.113 203.0.113.1 UCS lo0"]).union([
+            "198.51.100.9 192.0.2.1 UGHW3I en0 7", "2001:db8::/64 link#9 UC utun300", "192.0.2.10 192.0.2.10 UH utun256",
+        ])
+        let record = deltaRecord(site: "control", before: before, after: after, testInterface: "utun256")
+        let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        guard record.added.count == 3, record.removed.count == 1,
+              record.removed[0].row == RowClass(family: "ipv4", destination: "abbreviated-network", gateway: "address", flags: "UCS", interface: "loopback"),
+              record.added.contains(where: { $0.row.destination == "fixture" && $0.row.interface == "test" }),
+              record.added.contains(where: { $0.row.family == "ipv6" && $0.row.interface == "other-tunnel" && $0.row.destination == "network" }),
+              !["192.0.2", "198.51.100", "203.0.113", "2001:db8", "en0", "utun", "link#"].contains(where: { encoded.contains($0) })
+        else { throw InterfaceCaseFailure.routeDump }
+    }
+
+    static func capture(interface: String?) throws -> Set<String> {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
+        process.arguments = ["-rn"]
+        process.environment = [:]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+        }
+        var bytes = Data()
+        while true {
+            let chunk = try output.fileHandleForReading.read(upToCount: 65_536) ?? Data()
+            if chunk.isEmpty { break }
+            guard bytes.count + chunk.count <= 4 * 1_024 * 1_024 else {
+                process.terminate()
+                process.waitUntilExit()
+                throw InterfaceCaseFailure.routeDump
+            }
+            bytes.append(chunk)
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let dump = String(data: bytes, encoding: .utf8) else { throw InterfaceCaseFailure.routeDump }
+        let headers = dump.split(separator: "\n").map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
+            .filter { $0.first == "Destination" }
+        guard !headers.isEmpty, headers.allSatisfy({ Array($0.prefix(4)) == ["Destination", "Gateway", "Flags", "Netif"] }) else {
+            throw InterfaceCaseFailure.routeDump
+        }
+        return rows(dump, interface: interface)
+    }
+
+    static func selfTest() throws {
+        let name = "utun256"
+        let hosts = "192.0.2.10 192.0.2.10 UH utun256\n2001:db8::10 link#9 UHL lo0 0"
+        let parsed = rows(hosts, interface: name)
+        let baseline = rows("default 192.0.2.1 UG en0", interface: name)
+        guard parsed.count == 2, hostOnly(parsed), !hostOnly([]),
+              !hostOnly(rows("192.0.2/24 link#9 U utun256", interface: name)),
+              !hostOnly(rows("2001:db8::/64 link#9 U en0", interface: name)),
+              !hostOnly(rows("192.0.2.10 link#9 U utun256", interface: name)),
+              !hostOnly(rows(hosts + "\ndefault 192.0.2.1 UG en0", interface: name)),
+              !hostOnly(rows(hosts + "\n198.51.100.7 link#1 UH lo0", interface: name)),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWi en0", interface: name),
+              !rows("198.51.100/24 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("198.51.100.77 aa:bb:cc:dd:ee:ff UHLW en0 20", interface: name).isEmpty,
+              !rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLW utun256 20", interface: name).isEmpty
+              && validAddressDelta(before: baseline, after: baseline.union(parsed), testInterface: name, expectedIndex: 9)
+              && !validAddressDelta(before: baseline, after: parsed, testInterface: name, expectedIndex: 9)
+              && !validAddressDelta(before: baseline, after: parsed.union(rows("default 198.51.100.1 UG en0", interface: name)), testInterface: name, expectedIndex: 9)
+        else { throw InterfaceCaseFailure.routeDump }
+        for (before, after) in [
+            ("2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWI en0", "2001:db8::7%en0 aa:bb:cc:dd:ee:ff UHLWIi en0"),
+            ("198.51.100.7 192.0.2.1 UHWI utun12", "198.51.100.7 192.0.2.1 UHWIi utun12 30"),
+            ("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI lo0", "198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIi lo0 30"),
+        ] {
+            guard rows(before, interface: name) == rows(after, interface: name),
+                  rows(before, interface: name) != rows(after.replacingOccurrences(of: "198.51.100.7", with: "198.51.100.8").replacingOccurrences(of: "2001:db8::7", with: "2001:db8::8"), interface: name),
+                  !validAddressDelta(before: baseline, after: baseline.union(rows(after, interface: name)), testInterface: name, expectedIndex: 9) else { throw InterfaceCaseFailure.routeDump }
+        }
+        for row in ["default 192.0.2.1 UHLWI en0", "192.0.2.10 192.0.2.1 UHLWI en0",
+                    "198.51.100.77 192.0.2.1 UHLWI en0", "198.51.100.7 192.0.2.1 UHLWI utun256"] {
+            guard rows(row, interface: name) != rows(row + "i", interface: name),
+                  rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHLWI", with: "UHLWIi"), interface: name) else { throw InterfaceCaseFailure.routeDump }
+        }
+        for flag in ["R", "B", "S"] {
+            for row in ["198.51.100.7 192.0.2.1 UHWI utun12", "198.51.100.7 aa:bb:cc:dd:ee:ff UHWI lo0"] {
+                guard rows(row, interface: name) != rows(row.replacingOccurrences(of: "UHWI", with: "UHWI" + flag), interface: name) else {
+                    throw InterfaceCaseFailure.routeDump
+                }
+            }
+        }
+        let loopback = "198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI lo0"
+        guard rows(loopback, interface: name) != rows(loopback.replacingOccurrences(of: "aa:bb:cc:dd:ee:ff", with: "aa:bb:cc:dd:ee:01"), interface: name),
+              rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWI lo0", interface: name)
+                != rows("192.0.2.10 aa:bb:cc:dd:ee:ff UHLWIi lo0", interface: name) else { throw InterfaceCaseFailure.routeDump }
+        guard rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en0 !", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en0 20", interface: name),
+              rows("198.51.100.7 link#1 UHLWI lo0", interface: name)
+                != rows("198.51.100.7 link#1 UHLWIi lo0 30", interface: name) else { throw InterfaceCaseFailure.routeDump }
+    }
+}
+
+/// Direct production utun/ioctl checks. The runner-held and SIGKILL lifetime
+/// checks remain separate; closing our descriptors alone cannot prove them.
+func rootInterfaceCases() throws {
+    guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+    let beforeCreation = try LaneRoutes.capture(interface: nil)
+    let provider = POSIXTunnelInterfaces()
+    var selected: (Int, any TunnelInterface)?
+    for unit in 256...383 {
+        do { selected = (unit, try provider.openInterface(unit: unit)); break }
+        catch TunnelInterfaceError.unitBusy { continue }
+    }
+    guard let (unit, interface) = selected else { throw InterfaceCaseFailure.noUnit }
+    defer { interface.removeHostAddresses(); interface.close() }
+    let name = interface.name.rawValue
+    let expectedIndex = if_nametoindex(name)
+    guard expectedIndex != 0 else { throw InterfaceCaseFailure.disappearedEarly }
+    do {
+        let unexpected = try provider.openInterface(unit: unit)
+        unexpected.close()
+        throw InterfaceCaseFailure.busyAccepted
+    } catch TunnelInterfaceError.unitBusy {}
+    let duplicate = try interface.duplicateDescriptor()
+    var ownsDuplicate = true
+    defer { if ownsDuplicate { Darwin.close(duplicate) } }
+    let before = try LaneRoutes.capture(interface: name)
+    try interface.applyHostAddresses(ipv4: IPAddressLiteral(rawValue: "192.0.2.10"),
+        ipv6: IPAddressLiteral(rawValue: "2001:db8::10"), mtu: 1400)
+    let afterInstallation = try LaneRoutes.capture(interface: name)
+    let installed = afterInstallation.subtracting(before)
+    guard LaneRoutes.validAddressDelta(before: before, after: afterInstallation, testInterface: name, expectedIndex: expectedIndex),
+          installed.contains(where: { $0.hasPrefix("192.0.2.10 ") || $0.hasPrefix("192.0.2.10/32 ") }),
+          installed.contains(where: { $0.hasPrefix("2001:db8::10 ") || $0.hasPrefix("2001:db8::10/128 ") }) else {
+        LaneRoutes.reportDelta(site: "host-address-install", before: before, after: afterInstallation, testInterface: name)
+        throw InterfaceCaseFailure.routeChanged
+    }
+    interface.removeHostAddresses()
+    let afterRemoval = try LaneRoutes.capture(interface: name)
+    guard LaneRoutes.validRemoval(before: before, after: afterRemoval, testInterface: name, expectedIndex: expectedIndex) else {
+        LaneRoutes.reportDelta(site: "host-address-removal", before: before, after: afterRemoval, testInterface: name)
+        throw InterfaceCaseFailure.routeChanged
+    }
+    let routeRecord = try hostRouteRecord(installed, testInterface: name, expectedIndex: expectedIndex)
+    let attachRows = installed.filter { LaneRoutes.kernelIPv6Attach($0, testInterface: name, expectedIndex: expectedIndex) }.count
+    interface.close()
+    guard if_nametoindex(name) != 0 else { throw InterfaceCaseFailure.disappearedEarly }
+    Darwin.close(duplicate)
+    ownsDuplicate = false
+    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
+    let afterClose = try LaneRoutes.capture(interface: nil)
+    guard afterClose == beforeCreation else {
+        LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
+        throw InterfaceCaseFailure.routeChanged
+    }
+    _ = try reportHostRoutes(routeRecord)
+    report("ipv6-attach-routes", attachRows > 0 ? "observed" : "absent", "kernel-ipv6-attachment-classes-removed-with-interface")
+    report("utun-control-descriptors", "pass", "busy-and-final-descriptor-detach")
+}
+
+private struct HostRouteObservation: Encodable {
+    let family: String
+    let interfaceKind: String
+    let interfaceIndex: UInt32
+}
+
+private struct HostRouteRecord: Encodable {
+    let caseID = "host-address-routes"
+    let status = "pass"
+    let reason = "only-host-routes-and-kernel-ipv6-attachment-classes-added-and-removed"
+    let observations: [HostRouteObservation]
+}
+
+private func hostRouteRecord(_ rows: Set<String>, testInterface: String, expectedIndex: UInt32) throws -> HostRouteRecord {
+    let observations = try rows.filter { !LaneRoutes.kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }.map { row in
+        let fields = row.split(separator: " ")
+        guard fields.count >= 4 else { throw InterfaceCaseFailure.routeDump }
+        let interface = String(fields[3])
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw InterfaceCaseFailure.routeChanged }
+        return HostRouteObservation(family: fields[0].hasPrefix("192.0.2.10") ? "ipv4" : "ipv6",
+            interfaceKind: interface == testInterface ? "test-interface" : interface == "lo0" ? "loopback" : "other-interface",
+            interfaceIndex: index)
+    }.sorted { ($0.family, $0.interfaceIndex) < ($1.family, $1.interfaceIndex) }
+    return HostRouteRecord(observations: observations)
+}
+
+private func reportHostRoutes(_ record: HostRouteRecord, to descriptor: Int32 = STDOUT_FILENO) throws -> LaneReportWriteResult {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return writeLaneReport(try encoder.encode(record) + Data([10]), to: descriptor)
+}
+
+func hostRouteReportControls() throws {
+    var pair: [Int32] = [-1, -1]
+    guard pipe(&pair) == 0 else { throw LaneMessageError.ioFailure }
+    defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
+    let record = HostRouteRecord(observations: [])
+    guard try reportHostRoutes(record, to: pair[1]) == .written else { throw LaneMessageError.ioFailure }
+    var bytes = [UInt8](repeating: 0, count: 4096)
+    let count = Darwin.read(pair[0], &bytes, bytes.count)
+    guard count > 0, (try JSONSerialization.jsonObject(with: Data(bytes.prefix(count)))) is [String: Any] else { throw LaneMessageError.ioFailure }
+    Darwin.close(pair[0]); pair[0] = -1
+    guard try reportHostRoutes(record, to: pair[1]) == .closed else { throw LaneMessageError.ioFailure }
+}
+#endif

@@ -157,6 +157,34 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-unsigned-app.sh
 
+  privileged:build:
+    desc: Build the debug root and desktop accessibility lane executables as the desktop user
+    cmds:
+      - task: deps:openconnect
+      - Scripts/build-privileged-lane.sh
+
+  privileged:command:
+    desc: Print the absolute built-product sudo command (never executes sudo)
+    cmds:
+      - Scripts/print-privileged-lane-command.sh
+
+  privileged:accessibility:
+    desc: Print the desktop host/client commands for the user-assisted AX and visual lane
+    cmds:
+      - Scripts/print-accessibility-lane-command.sh
+
+  privileged:route-stability:
+    desc: Sample normalized routes for 60 seconds as desktop user, counts only
+    cmds:
+      - .build/privileged-lane/debug/ZeoVPNPrivilegedLane --route-stability-probe
+
+  privileged:self-test:
+    desc: Verify lane role guards and root/UI/crypto linkage separation
+    cmds:
+      - task: test:engine-driver
+      - task: privileged:build
+      - Scripts/check-privileged-lane.sh
+
   app:verifier-controls:
     desc: Test the bundle verifier's requirement controls (run app:build first)
     cmds:

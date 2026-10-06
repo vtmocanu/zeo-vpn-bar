@@ -48,7 +48,7 @@ private final class TunnelGateway: @unchecked Sendable {
         }.start()
     }
 
-    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
+    func startReconnect(headers: String = defaultHeaders, rotateKey: Bool = false, holdHandshake: Bool = false, holdResponse: Bool = false, refuseReconnect: Bool = false, expectedCookie: String = "fixture-cookie") {
         Thread {
             var result = fake_gateway_read_request(self.pointer)
             if result == 0 && fake_gateway_request_contains(self.pointer, expectedCookie) != 1 { result = -EINVAL }
@@ -66,7 +66,7 @@ private final class TunnelGateway: @unchecked Sendable {
             if rotateKey {
                 if result < 0 && fake_gateway_request_bytes(self.pointer) == 0 { result = 0 }
                 else { result = -EINVAL }
-            } else if result == 0 && !holdHandshake && !refuseReconnect {
+            } else if result == 0 && !holdHandshake && !holdResponse && !refuseReconnect {
                 result = headers.withCString { fake_gateway_cstp_response(self.pointer, 200, $0) }
             }
             if self.release.wait(timeout: .now() + 30) != .success { result = -ETIMEDOUT }
@@ -625,6 +625,37 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
     #expect(control.protocolViolated)
 }
 
+/// GlobalProtect opens HTTPS sessions for periodic HIP checks, so only an
+/// AnyConnect tunnel treats a new TLS negotiation as a reconnect start.
+@Test(arguments: [OpenConnectProtocol.anyConnect, .globalProtect])
+func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnectProtocol) throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: engineProtocol, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    context.applied = try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.10")!, netmask: IPAddressLiteral(rawValue: "255.255.255.0")!),
+        ipv6: nil, mtu: 1400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
+        ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: false
+    )
+    context.progress(Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
+    #expect(context.reconnecting == (engineProtocol == .anyConnect))
+    if engineProtocol == .anyConnect { #expect(try tunnelEvent(runner) == .reconnecting) }
+    // The classified connect message still starts a reconnect for both.
+    context.reconnecting = false
+    context.progress(Int32(COPENCONNECT_RECONNECTING.rawValue))
+    #expect(context.reconnecting)
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    #expect(!control.protocolViolated)
+}
+
 @Test func reconnectSenderExpiresCyclesAtTheSixHundredSecondBoundary() throws {
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
@@ -666,6 +697,26 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
     try runner.finish()
     #expect(started.duration(to: .now) < .seconds(2))
     try gateway.finish()
+}
+
+/// A reconnect to the cached peer address prints no connect message, so the
+/// TLS negotiation message is what reports it while the gateway holds the
+/// CSTP response.
+@Test func aReconnectHeldAfterTheRequestIsReportedBeforeTheResponse() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.startReconnect(holdResponse: true)
+    runner.start(); try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    gateway.triggerReconnect()
+    try gateway.waitForReconnect()
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
 }
 
 @Test func realGlobalProtectTunnelUsesTheSameExternalDescriptorAndMetadataContract() throws {

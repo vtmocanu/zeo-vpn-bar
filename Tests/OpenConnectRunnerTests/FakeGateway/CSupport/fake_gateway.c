@@ -289,7 +289,7 @@ int fake_gateway_ca_trusted(const fake_gateway *g)
 
 int fake_gateway_client_authenticated(const fake_gateway *g) { return g->client_authenticated; }
 
-int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase)
+static int require_identity(fake_gateway *g, const char *path, const char *passphrase, int legacy)
 {
     int result = 0, descriptor = -1;
     gnutls_x509_privkey_t key = NULL;
@@ -297,6 +297,9 @@ int fake_gateway_require_identity(fake_gateway *g, const char *path, const char 
     gnutls_pkcs12_t identity = NULL;
     gnutls_pkcs12_bag_t keys = NULL, certificates = NULL;
     gnutls_datum_t der = {0};
+    unsigned char key_id_data[32];
+    size_t key_id_size = sizeof(key_id_data);
+    gnutls_datum_t key_id = { .data = key_id_data, .size = 0 };
 #define ID_CHECK(call) do { result = (call); if (result < 0) goto done; } while (0)
     ID_CHECK(gnutls_x509_privkey_init(&key));
     ID_CHECK(gnutls_x509_privkey_generate(key, g->key_algorithm, g->key_bits, 0));
@@ -305,14 +308,26 @@ int fake_gateway_require_identity(fake_gateway *g, const char *path, const char 
     ID_CHECK(gnutls_x509_crt_sign2(cert, g->ca, g->ca_key, GNUTLS_DIG_SHA256, 0));
     ID_CHECK(gnutls_pkcs12_init(&identity));
     ID_CHECK(gnutls_pkcs12_bag_init(&keys));
-    ID_CHECK(gnutls_pkcs12_bag_set_privkey(keys, key, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    ID_CHECK(gnutls_pkcs12_bag_set_privkey(keys, key, passphrase,
+        legacy ? GNUTLS_PKCS_PKCS12_3DES : GNUTLS_PKCS_PBES2_AES_256));
+    if (legacy) {
+        ID_CHECK(gnutls_x509_crt_get_key_id(cert, 0, key_id_data, &key_id_size));
+        key_id.size = (unsigned int)key_id_size;
+        ID_CHECK(gnutls_pkcs12_bag_set_key_id(keys, 0, &key_id));
+    }
     ID_CHECK(gnutls_pkcs12_set_bag(identity, keys));
     ID_CHECK(gnutls_pkcs12_bag_init(&certificates));
     ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, cert));
     ID_CHECK(gnutls_pkcs12_bag_set_crt(certificates, g->ca));
-    ID_CHECK(gnutls_pkcs12_bag_encrypt(certificates, passphrase, GNUTLS_PKCS_PBES2_AES_256));
+    if (legacy) ID_CHECK(gnutls_pkcs12_bag_set_key_id(certificates, 0, &key_id));
+    ID_CHECK(gnutls_pkcs12_bag_encrypt(certificates, passphrase,
+        legacy ? GNUTLS_PKCS_PKCS12_3DES : GNUTLS_PKCS_PBES2_AES_256));
     ID_CHECK(gnutls_pkcs12_set_bag(identity, certificates));
-    ID_CHECK(gnutls_pkcs12_generate_mac(identity, passphrase));
+    if (legacy) {
+        ID_CHECK(gnutls_pkcs12_generate_mac2(identity, GNUTLS_MAC_SHA1, passphrase));
+    } else {
+        ID_CHECK(gnutls_pkcs12_generate_mac(identity, passphrase));
+    }
     ID_CHECK(gnutls_pkcs12_export2(identity, GNUTLS_X509_FMT_DER, &der));
     descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (descriptor < 0) { result = -errno; goto done; }
@@ -335,6 +350,16 @@ done:
     if (key) gnutls_x509_privkey_deinit(key);
     return result;
 #undef ID_CHECK
+}
+
+int fake_gateway_require_identity(fake_gateway *g, const char *path, const char *passphrase)
+{
+    return require_identity(g, path, passphrase, 0);
+}
+
+int fake_gateway_require_legacy_identity(fake_gateway *g, const char *path, const char *passphrase)
+{
+    return require_identity(g, path, passphrase, 1);
 }
 
 static void *monitor_connections(void *opaque)
@@ -401,9 +426,21 @@ int fake_gateway_cstp_response(fake_gateway *g, int status, const char *headers)
     char first[128];
     int size = snprintf(first, sizeof(first), "HTTP/1.1 %d Fixture\r\n", status);
     if (size < 0 || (size_t)size >= sizeof(first)) return -EINVAL;
-    int result = send_bytes(g, first, (size_t)size);
-    if (!result) result = send_bytes(g, headers, strlen(headers));
-    if (!result) result = send_bytes(g, "\r\n", 2);
+    size_t header_size = strlen(headers);
+    if (header_size > SIZE_MAX - (size_t)size - 2) return -EMSGSIZE;
+    size_t total = (size_t)size + header_size + 2;
+    /* OpenConnect 9.21 cstp.c:361-382 returns immediately on HTTP 401;
+     * gnutls.c:2561 closes without close_notify. Keep the complete response
+     * in one TLS record so there is no later send racing that valid close.
+     * Source: https://www.infradead.org/openconnect/download/openconnect-9.21.tar.gz */
+    if (total > gnutls_record_get_max_size(g->session)) return -EMSGSIZE;
+    char *response = malloc(total);
+    if (!response) return -ENOMEM;
+    memcpy(response, first, (size_t)size);
+    memcpy(response + size, headers, header_size);
+    memcpy(response + size + header_size, "\r\n", 2);
+    int result = send_bytes(g, response, total);
+    free(response);
     return result;
 }
 

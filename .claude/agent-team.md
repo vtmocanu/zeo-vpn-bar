@@ -34,6 +34,8 @@ Mode 3 Step 2; this is a summary of it, never a second copy to maintain.
    what a per-unit review was not scoped to see.
 3. Resolve any blocking findings (route them back to coder via SendMessage).
 
+**Exception, steer-and-execute milestones** (a Codex buddy implements, the lead steers; user ruling 2026-10-05): the lead may review each slice and issue gate verdicts. Independent reviewer and auditor subagents still review the whole milestone diff before the merge gate, and the worker's own review never counts as independent.
+
 ## Context handoff (CRITICAL)
 
 Every teammate cold-starts with no memory of prior conversation or other
@@ -314,6 +316,7 @@ forever.
 Every command lives in `Taskfile.yml`; name targets here, never command lines. Run the gate on macOS OUTSIDE `devbox run`/`devbox shell` (devbox points `DEVELOPER_DIR`/`SDKROOT` at a Nix SDK, which breaks `xcodebuild` and `swift`; `gate` refuses to run under it): `devbox install`, then `PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task <target>`. `task` exits 201 when a target fails. CI: `.github/workflows/test.yml`, 8 jobs that together run every `gate` target; push and pull-request runs are skipped while the repository is private (a manual dispatch runs them, billing permitting), so while private the local `task gate` IS the CI evidence.
 
 - whole gate: `task gate` (serial, fail-fast: stops at the first failing member; measured 938 s at `554f659`; longer on a loaded host)
+- lead gates run in a fresh detached checkout created at the named SHA, never a reused one: a reused `.build` hid a fresh-`swift build` failure for six checkpoints (PRD #3 M9 A18)
 - format: none (gap)
 - lint: none (gap)
 - typecheck: `task build`

@@ -1,0 +1,46 @@
+#ifndef ZEO_VPN_PRIVILEGED_LANE_SUPPORT_H
+#define ZEO_VPN_PRIVILEGED_LANE_SUPPORT_H
+#include <sys/types.h>
+
+/* Desktop-user test seam only. No identity change and no privilege grant.
+ * The caller verifies the executable using RunnerTrust before sending secrets.
+ * Fixed tunnel mode, empty environment, /dev/null stdio, descriptors 3/4/5.
+ * Returns -1 and errno on failure, otherwise the child PID. */
+pid_t zeovpn_lane_spawn_tunnel(const char *path, int channel, int tunnel, int identity);
+
+/* Fixed-role desktop gateway fixture. Root drops groups/GID/UID before exec;
+ * a desktop caller can launch only its own current identity. The channel is
+ * fd3, stdio is /dev/null and the environment is empty. No gateway library
+ * or Swift code runs between fork and the drop. */
+pid_t zeovpn_lane_spawn_desktop_fixture(const char *path, uid_t uid, gid_t gid, int channel);
+/* Same drop and descriptor policy, fixed --auth-agent role only. */
+pid_t zeovpn_lane_spawn_desktop_auth_agent(const char *path, uid_t uid, gid_t gid, int channel);
+/* Same drop and descriptor policy, fixed desktop --route-probe role only. */
+pid_t zeovpn_lane_spawn_desktop_route_probe(const char *path, uid_t uid, gid_t gid, int channel);
+
+struct zeovpn_lane_isolation_report {
+    uid_t uid, effective_uid;
+    gid_t gid, effective_gid, group;
+    int group_count;
+    unsigned long long process_limit;
+    unsigned long long core_limit, file_size_limit;
+    int regain_root_errno;
+    int fork_errno;
+    int sibling_signal_errno;
+};
+/* Called only after exec under a reserved engine UID. Attempts are bounded;
+ * an unexpectedly permitted fork child exits immediately and is reaped. */
+int zeovpn_lane_probe_isolation(pid_t sibling, struct zeovpn_lane_isolation_report *report);
+/* Read-only kernel interface query. Returns MTU or -1 and errno. */
+int zeovpn_lane_interface_mtu(const char *name);
+/* Root-only, one fixed documentation IPv4 host route on utun256...383.
+ * add is 1 for ADD or 0 for DELETE; routing write result is authoritative. */
+int zeovpn_lane_documentation_route(const char *name, int add);
+void zeovpn_lane_signal_noop(int number);
+/* 1 when readable, 0 on timeout, -1 with errno. Works for terminal devices. */
+int zeovpn_lane_wait_readable(int descriptor, int milliseconds);
+/* Fixed root helper role, same AS-safe exec/descriptor policy; refuses desktop callers. */
+pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel);
+int zeovpn_lane_root_parent(int descriptor);
+pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);
+#endif

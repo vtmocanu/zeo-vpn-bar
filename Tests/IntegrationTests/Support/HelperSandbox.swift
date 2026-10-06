@@ -39,6 +39,7 @@ final class WireLog: @unchecked Sendable {
         let operation: PrivilegedIPCOperation?
         let request: Data
         let response: Data?
+        let transportErrorCode: Int?
     }
 
     private let lock = NSLock()
@@ -46,13 +47,28 @@ final class WireLog: @unchecked Sendable {
 
     var exchanges: [Exchange] { lock.withLock { entries } }
 
-    func record(_ request: Data, _ response: Data?) {
+    /// Engine frames can borrow SecretBytes through Data(bytesNoCopy:).
+    /// Data's ordinary value copy then cannot protect against that owner's
+    /// explicit wipe. Copy the bytes into an independent allocation.
+    static func snapshot(_ bytes: Data) -> Data {
+        bytes.withUnsafeBytes { buffer in
+            guard !buffer.isEmpty else { return Data() }
+            return Data(bytes: buffer.baseAddress!, count: buffer.count)
+        }
+    }
+
+    func record(_ request: Data, _ response: Data?, error: NSError? = nil) {
         var operation: PrivilegedIPCOperation?
         if case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request),
            case .known(let known) = frame.operation {
             operation = known
         }
-        lock.withLock { entries.append(Exchange(operation: operation, request: request, response: response)) }
+        let ownRequest = Self.snapshot(request)
+        let ownResponse = response.map(Self.snapshot)
+        lock.withLock {
+            entries.append(Exchange(operation: operation, request: ownRequest, response: ownResponse,
+                                    transportErrorCode: error?.code))
+        }
     }
 }
 
@@ -71,8 +87,14 @@ final class HelperSandbox: @unchecked Sendable {
     private var currentCoordinator: LeaseCoordinator
     private var currentRouter: HelperRequestRouter
     private var down = false
+    private let engineEnvironment: EngineEnvironment
+    private let fileSystem: any LeaseFileSystem
 
-    init(random: SentinelRandomSource = SentinelRandomSource()) throws {
+    init(
+        random: SentinelRandomSource = SentinelRandomSource(),
+        fileSystem: any LeaseFileSystem = POSIXLeaseFileSystem(),
+        engineEnvironment: (@Sendable (String) throws -> EngineEnvironment)? = nil
+    ) throws {
         let temporary = FileManager.default.temporaryDirectory
             .appendingPathComponent("zeo-integration-\(UUID().uuidString.lowercased())")
         try FileManager.default.createDirectory(
@@ -87,7 +109,10 @@ final class HelperSandbox: @unchecked Sendable {
         free(resolved)
         root = base + "/store"
         self.random = random
-        currentCoordinator = Self.makeCoordinator(root: root, random: random)
+        self.fileSystem = fileSystem
+        self.engineEnvironment = try engineEnvironment?(base) ?? .unavailable
+        currentCoordinator = Self.makeCoordinator(root: root, random: random,
+            environment: self.engineEnvironment, fileSystem: fileSystem)
         currentRouter = HelperServiceFactory.makeRouter(sharing: currentCoordinator)
     }
 
@@ -105,12 +130,15 @@ final class HelperSandbox: @unchecked Sendable {
         set { lock.withLock { down = newValue } }
     }
 
-    private static func makeCoordinator(root: String, random: CapabilityRandomSource) -> LeaseCoordinator {
+    private static func makeCoordinator(
+        root: String, random: CapabilityRandomSource, environment: EngineEnvironment, fileSystem: any LeaseFileSystem
+    ) -> LeaseCoordinator {
         LeaseCoordinator(
             root: root,
             expectedOwnerUID: getuid(),
             random: random,
-            fileSystem: POSIXLeaseFileSystem()
+            fileSystem: fileSystem,
+            engineEnvironment: environment
         )
     }
 
@@ -118,7 +146,8 @@ final class HelperSandbox: @unchecked Sendable {
     /// root, as the daemon builds them at launch. The new router has not
     /// negotiated with any client.
     func restart() {
-        let coordinator = Self.makeCoordinator(root: root, random: random)
+        let coordinator = Self.makeCoordinator(root: root, random: random,
+            environment: engineEnvironment, fileSystem: fileSystem)
         let router = HelperServiceFactory.makeRouter(sharing: coordinator)
         lock.withLock {
             currentCoordinator = coordinator
@@ -132,10 +161,13 @@ final class HelperSandbox: @unchecked Sendable {
         try PrivilegedHelperClient(
             transport: InProcessTransport { [self] request in
                 if isTransportDown {
-                    return (nil, NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED)))
+                    let error = NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED))
+                    wire.record(request, nil, error: error)
+                    return (nil, error)
                 }
+                let snapshot = WireLog.snapshot(request)
                 let (response, error) = router.handle(request)
-                wire.record(request, response)
+                wire.record(snapshot, response, error: error)
                 return (response, error)
             },
             supportedProtocolVersions: supportedProtocolVersions
