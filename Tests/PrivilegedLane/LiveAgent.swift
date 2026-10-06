@@ -39,6 +39,29 @@ struct LiveAgentSetup: Codable {
 /// Lets the entry point report a fixed failure label before the agent exits.
 nonisolated(unsafe) var liveAgentTransport: LaneAgentTransport?
 
+/// Preserve the first observed runtime cause across disconnect and reporting.
+/// The label is fixed; the cause is encoded only through LaneFailureCause.
+struct LiveJourneyFailure: Error, LaneReportableFailure {
+    let cause: RuntimeFailureCause?
+    var laneLabel: String { "LiveJourneyFailure.incomplete" }
+}
+
+/// The entry point owns the sole terminal failure marker. No lane frames follow it.
+func reportLiveAgentFailure(_ error: any Error, transport: LaneAgentTransport) throws {
+    if let cause = (error as? LiveJourneyFailure)?.cause { try transport.failureCause(cause) }
+    try transport.agentFailure(error)
+    try transport.progress(.failed)
+}
+
+/// Reports precede completion on both paths; an incomplete journey throws so
+/// the entry point can report its diagnostics before the terminal marker.
+func completeLiveJourney(reports: [LiveSlotReport], succeeded: Bool, cause: RuntimeFailureCause?,
+                         transport: LaneAgentTransport) throws {
+    for report in reports { try transport.liveReport(report) }
+    guard succeeded else { throw LiveJourneyFailure(cause: cause) }
+    try transport.progress(.disconnected)
+}
+
 /// A fixed label for why the live agent stopped, sent to root before exit.
 enum LaneAgentFailure {
     static let prefix = "agent-failure:"
@@ -132,6 +155,7 @@ func runLiveAgent() async throws {
     var prompted: Set<String> = []
     var connected: Set<String> = []
     var failures: [String: String] = [:]
+    var failureCause: RuntimeFailureCause?
     do {
         for slot in slots { _ = try await runtime.connect(profileID: ids[slot]!) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(300))
@@ -162,7 +186,9 @@ func runLiveAgent() async throws {
                         }
                         try await runtime.submitChallengeResponse(profileID: id, attemptID: attempt, promptID: form.promptID, response: response)
                     }
-                case .failed: failures[slot] = "runtime-failed"
+                case .failed(let cause):
+                    failures[slot] = "runtime-failed"
+                    if failureCause == nil { failureCause = cause }
                 case .cleanupPending: failures[slot] = "cleanup-pending"
                 default: break
                 }
@@ -179,15 +205,13 @@ func runLiveAgent() async throws {
             while !cancellation.isRequested && ContinuousClock.now < hold { try await Task.sleep(for: .milliseconds(25)) }
         }
         for slot in slots { await runtime.disconnect(profileID: ids[slot]!) }
-        for slot in slots {
-            let report = measurements.report(slot: slot, id: ids[slot]!, connected: connected.contains(slot), failure: failures[slot])
-            try transport.liveReport(report)
+        let reports = slots.map { slot in
+            measurements.report(slot: slot, id: ids[slot]!, connected: connected.contains(slot), failure: failures[slot])
         }
-        if connected.count == slots.count && failures.isEmpty { try transport.progress(.disconnected) }
-        else { try transport.progress(.failed); throw LaneMessageError.ioFailure }
+        try completeLiveJourney(reports: reports, succeeded: connected.count == slots.count && failures.isEmpty,
+            cause: failureCause, transport: transport)
     } catch {
         for id in ids.values { await runtime.disconnect(profileID: id) }
-        try? transport.progress(.failed)
         throw error
     }
 }

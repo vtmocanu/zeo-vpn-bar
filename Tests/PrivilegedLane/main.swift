@@ -429,7 +429,7 @@ do {
     if role == .liveAgent {
         do { try await runLiveAgent() }
         catch {
-            try? liveAgentTransport?.agentFailure(error)
+            if let transport = liveAgentTransport { try? reportLiveAgentFailure(error, transport: transport) }
             throw error
         }
         exit(0)
