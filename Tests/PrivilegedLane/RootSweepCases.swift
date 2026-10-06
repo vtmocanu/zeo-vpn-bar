@@ -13,10 +13,12 @@ final class RootSweepProcesses: EngineProcessControl, @unchecked Sendable {
     private let system = POSIXEngineProcesses()
     private let lock = NSLock()
     private var swept: Set<UInt32> = []
+    private var listed: Set<UInt32> = []
     private var signalled: [Int32] = []
     private let refuseSweeper: Bool
     init(refuseSweeper: Bool = false) { self.refuseSweeper = refuseSweeper }
     var sweptIdentities: Set<UInt32> { lock.withLock { swept } }
+    var listedIdentities: Set<UInt32> { lock.withLock { listed } }
     var fallbackSignals: [Int32] { lock.withLock { signalled } }
     func launchTunnel(_ launch: TunnelLaunch) throws -> Int32 { try system.launchTunnel(launch) }
     func launchSweeper(uid: UInt32, gid: UInt32) throws -> Int32 {
@@ -26,7 +28,10 @@ final class RootSweepProcesses: EngineProcessControl, @unchecked Sendable {
     }
     func pollExit(_ pid: Int32) -> ChildExit? { system.pollExit(pid) }
     func inspect(_ pid: Int32) -> InspectedProcess? { system.inspect(pid) }
-    func processes(ownedBy uid: UInt32) throws -> [Int32] { try system.processes(ownedBy: uid) }
+    func processes(ownedBy uid: UInt32) throws -> [Int32] {
+        lock.withLock { _ = listed.insert(uid) }
+        return try system.processes(ownedBy: uid)
+    }
     func killChild(_ pid: Int32) { system.killChild(pid) }
     func kill(_ pid: Int32) { lock.withLock { signalled.append(pid) }; system.kill(pid) }
 }
@@ -177,13 +182,24 @@ func rootDegradedSweepCase(
     let coordinator = LeaseCoordinator(root: root, expectedOwnerUID: 0, random: SystemCapabilityRandomSource(),
         fileSystem: POSIXLeaseFileSystem(), engineEnvironment: sweepEnvironment(processes))
     try reaper.finish()
-    guard coordinator.currentHealth().mode == .quiescing,
-          coordinator.currentHealth().activeLeaseCount == (unverifiable ? 0 : 1),
-          processes.sweptIdentities == Set(EngineIdentityRange.all.map(UInt32.init)),
-          try survivor.poll()?.signal == SIGKILL,
-          try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty else { throw RootSweepFailure.startup }
+    // The startup sweep lists every reserved identity and launches a sweeper
+    // only where processes remain (EngineSupervisor.sweepReservedRange);
+    // preflight proved the rest of the range empty.
+    let caseID = unverifiable ? "degraded-unverifiable-store" : "degraded-corrupt-journal"
+    let health = coordinator.currentHealth()
+    for (holds, condition) in [
+        (health.mode == .quiescing, "mode-not-quiescing"),
+        (health.activeLeaseCount == (unverifiable ? 0 : 1), "unexpected-lease-count"),
+        (processes.listedIdentities == Set(EngineIdentityRange.all.map(UInt32.init)), "range-not-fully-listed"),
+        (processes.sweptIdentities == [uid], "sweeper-not-only-survivor-identity"),
+        (try survivor.poll()?.signal == SIGKILL, "survivor-not-killed"),
+        (try POSIXEngineProcesses().processes(ownedBy: uid).isEmpty, "survivor-identity-not-empty"),
+    ] where !holds {
+        report(caseID, "fail", condition)
+        throw RootSweepFailure.startup
+    }
     guard try Data(contentsOf: journal) == corrupt, try Data(contentsOf: marker) == untouched else { throw RootSweepFailure.journalChanged }
     resources.release(descriptor: descriptor)
-    report(unverifiable ? "degraded-unverifiable-store" : "degraded-corrupt-journal", "pass", "full-range-sweep-with-record-files-unchanged")
+    report(caseID, "pass", "full-range-listed-survivor-swept-record-files-unchanged")
 }
 #endif
