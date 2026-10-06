@@ -189,16 +189,28 @@ func rootSyntheticJourney(
             try reader.finish()
             let exitDeadline = ContinuousClock.now.advanced(by: .seconds(5))
             while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
-            guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil),
-                  environment.processes.launched.count == 1, let launch = environment.processes.launched.first,
-                  let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid, file.mode == 0o400,
-                  (1...30_720).contains(file.size), environment.channels.startCount == 1,
-                  let process = environment.processes.kernelObservation(launch.pid),
-                  process.realUID == launch.uid, process.effectiveUID == launch.uid, process.executablePath == launch.path,
-                  !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
-                  try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
-                  resources.interfaceNames.count == 1, resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }),
-                  helper.currentHealth().activeLeaseCount == 0 else { throw RootJourneyFailure.engineTeardown }
+            func teardown(_ holds: Bool, _ condition: String) throws {
+                if !holds { throw journeyFailure("wrong-passphrase-" + condition, reader, as: .engineTeardown) }
+            }
+            try teardown(try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil), "agent-exit")
+            try teardown(environment.processes.launched.count == 1, "launch-count")
+            guard let launch = environment.processes.launched.first else { throw journeyFailure("wrong-passphrase-no-launch", reader, as: .engineTeardown) }
+            guard let file = launch.identityFile else { throw journeyFailure("wrong-passphrase-no-identity-file", reader, as: .engineTeardown) }
+            try teardown(file.uid == launch.uid && file.gid == launch.uid, "identity-file-owner")
+            try teardown(file.mode == 0o400, "identity-file-mode")
+            try teardown((1...30_720).contains(file.size), "identity-file-size")
+            try teardown(environment.channels.startCount == 1, "channel-start-count")
+            guard let process = environment.processes.kernelObservation(launch.pid) else {
+                throw journeyFailure("wrong-passphrase-no-kernel-observation", reader, as: .engineTeardown)
+            }
+            try teardown(process.realUID == launch.uid && process.effectiveUID == launch.uid, "runner-uid")
+            try teardown(process.executablePath == launch.path, "runner-path")
+            try teardown(!helper.engineSupervisor.hasActiveEngines, "engines-active")
+            try teardown(environment.processes.isClean, "processes-not-clean")
+            try teardown(try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty, "uid-not-empty")
+            try teardown(resources.interfaceNames.count == 1, "interface-count")
+            try teardown(resources.interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }), "interface-remains")
+            try teardown(helper.currentHealth().activeLeaseCount == 0, "lease-remains")
             try waitForFixedProgress(descriptor: gatewayFD, code: "certificate-rejected-at-fixture", lifetime: .seconds(30))
             try stopFixture()
             try cleanup()
