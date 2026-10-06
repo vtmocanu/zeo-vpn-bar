@@ -625,6 +625,37 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
     #expect(control.protocolViolated)
 }
 
+/// GlobalProtect opens HTTPS sessions for periodic HIP checks, so only an
+/// AnyConnect tunnel treats a new TLS negotiation as a reconnect start.
+@Test(arguments: [OpenConnectProtocol.anyConnect, .globalProtect])
+func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnectProtocol) throws {
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    let control = try AuthControl(descriptor: runner.runner)
+    let command = try TunnelStartCommand(
+        engineProtocol: engineProtocol, connectURL: EngineConnectURL(rawValue: "https://vpn.example.com/")!,
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!,
+        serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+        cookie: tunnelCookie(), certificatePassphrase: nil
+    )
+    let context = try TunnelLibraryContext(command, control: control, tunnelDescriptor: runner.tunnel)
+    context.applied = try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.10")!, netmask: IPAddressLiteral(rawValue: "255.255.255.0")!),
+        ipv6: nil, mtu: 1400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
+        ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: false
+    )
+    context.progress(Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
+    #expect(context.reconnecting == (engineProtocol == .anyConnect))
+    if engineProtocol == .anyConnect { #expect(try tunnelEvent(runner) == .reconnecting) }
+    // The classified connect message still starts a reconnect for both.
+    context.reconnecting = false
+    context.progress(Int32(COPENCONNECT_RECONNECTING.rawValue))
+    #expect(context.reconnecting)
+    #expect(try tunnelEvent(runner) == .reconnecting)
+    #expect(!control.protocolViolated)
+}
+
 @Test func reconnectSenderExpiresCyclesAtTheSixHundredSecondBoundary() throws {
     let runner = try TunnelRunnerFixture()
     defer { withExtendedLifetime(runner) {} }
