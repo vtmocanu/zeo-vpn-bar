@@ -37,6 +37,8 @@ int zeovpn_lane_interface_mtu(const char *name);
  * add is 1 for ADD or 0 for DELETE; bounded correlated kernel reply. */
 int zeovpn_lane_documentation_route(const char *name, int add, int sequence);
 void zeovpn_lane_signal_noop(int number);
+/* 1 when readable, 0 on timeout, -1 with errno. Works for terminal devices. */
+int zeovpn_lane_wait_readable(int descriptor, int milliseconds);
 /* Fixed root helper role, same AS-safe exec/descriptor policy; refuses desktop callers. */
 pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel);
 int zeovpn_lane_root_parent(int descriptor);

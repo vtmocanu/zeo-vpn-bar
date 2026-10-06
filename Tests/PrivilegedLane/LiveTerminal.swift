@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import PrivilegedLaneSupport
 import VPNCore
 
 enum LiveTerminalFailure: Error { case unavailable, cancelled, empty, oversized, io }
@@ -93,17 +94,15 @@ final class LiveTerminal {
         let deadline = ContinuousClock.now.advanced(by: .seconds(300))
         while ContinuousClock.now < deadline {
             if cancellation.isRequested { throw LiveTerminalFailure.cancelled }
-            var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let code = poll(&ready, 1, 100)
+            let code = zeovpn_lane_wait_readable(descriptor, 100)
             if code < 0 && errno == EINTR { continue }
-            guard code >= 0 else { throw failure("poll-" + RootScopedRoute.errnoName(errno), descriptor) }
+            guard code >= 0 else { throw failure("select-" + RootScopedRoute.errnoName(errno), descriptor) }
             if code == 0 { continue }
             var byte: UInt8 = 0
             let count = Darwin.read(descriptor, &byte, 1)
             if count < 0 && errno == EINTR { continue }
             guard count == 1 else {
-                let detail = count < 0 ? "read-" + RootScopedRoute.errnoName(errno) : "read-zero-revents-\(ready.revents)"
-                throw failure(detail, descriptor)
+                throw failure(count < 0 ? "read-" + RootScopedRoute.errnoName(errno) : "read-zero", descriptor)
             }
             if byte == 10 || byte == 13 {
                 guard !bytes.isEmpty else { throw LiveTerminalFailure.empty }
@@ -134,9 +133,18 @@ final class LiveTerminal {
               displayLabel("A" + String(repeating: "\u{0301}", count: 64) + "B") == "A" + String(repeating: "\u{0301}", count: 4) + "B",
               displayLabel("A" + String(repeating: "\u{20DD}", count: 64)).unicodeScalars.count == 5,
               displayLabel(String(repeating: "a\u{0301}", count: 128)).unicodeScalars.count == 128 else { throw LiveTerminalFailure.io }
+        // A device descriptor: poll(2) reports POLLNVAL on macOS, which broke
+        // /dev/tty reads (measured as root); the select-based wait does not.
+        let device = Darwin.open("/dev/null", O_RDONLY | O_CLOEXEC)
+        guard device >= 0 else { throw LiveTerminalFailure.io }
+        defer { Darwin.close(device) }
+        var probe = pollfd(fd: device, events: Int16(POLLIN), revents: 0)
+        guard poll(&probe, 1, 0) == 1, probe.revents & Int16(POLLNVAL) != 0,
+              zeovpn_lane_wait_readable(device, 100) == 1 else { throw LiveTerminalFailure.io }
         var master: Int32 = -1
         var slave: Int32 = -1
         guard openpty(&master, &slave, nil, nil, nil) == 0 else { throw LiveTerminalFailure.io }
+        guard zeovpn_lane_wait_readable(slave, 50) == 0 else { throw LiveTerminalFailure.io }
         defer { Darwin.close(master); Darwin.close(slave) }
         var previous = try hideInput(slave)
         var hidden = termios()
