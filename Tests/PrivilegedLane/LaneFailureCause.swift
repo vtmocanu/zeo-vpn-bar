@@ -1,0 +1,69 @@
+#if DEBUG
+import Foundation
+import PrivilegedLaneProtocol
+import VPNRuntime
+
+/// The runtime's failure cause as a fixed case name. Payloads (exit statuses,
+/// keychain statuses, nested helper failures) are dropped.
+enum LaneFailureCause {
+    static let prefix = "failure-cause:"
+
+    static func name(_ cause: RuntimeFailureCause) -> String {
+        switch cause {
+        case .userCancelled: "userCancelled"
+        case .authenticationRejected: "authenticationRejected"
+        case .helperDenied(.helper): "helperDenied-helper"
+        case .helperDenied(.leaseIntentNotRecorded): "helperDenied-leaseIntentNotRecorded"
+        case .timedOut(.connecting): "timedOut-connecting"
+        case .timedOut(.disconnecting): "timedOut-disconnecting"
+        case .processExited: "processExited"
+        case .cleanupFailed: "cleanupFailed"
+        case .credentialStoreFailure: "credentialStoreFailure"
+        case .pinMismatch: "pinMismatch"
+        case .samlRequired: "samlRequired"
+        case .unsupportedForm: "unsupportedForm"
+        case .gatewayUnreachable: "gatewayUnreachable"
+        case .gatewayRouteUnusable: "gatewayRouteUnusable"
+        case .runnerUntrusted: "runnerUntrusted"
+        case .interfaceUnavailable: "interfaceUnavailable"
+        case .identityUnavailable: "identityUnavailable"
+        case .identityFileFailed: "identityFileFailed"
+        case .launchFailed: "launchFailed"
+        case .engineCrashed: "engineCrashed"
+        case .engineExited: "engineExited"
+        case .helperStopped: "helperStopped"
+        case .invalidMetadata: "invalidMetadata"
+        case .ipChangedOnReconnect: "ipChangedOnReconnect"
+        case .sessionRejected: "sessionRejected"
+        case .invalidAuthResult: "invalidAuthResult"
+        }
+    }
+
+    static let names: Set<String> = [
+        "userCancelled", "authenticationRejected", "helperDenied-helper", "helperDenied-leaseIntentNotRecorded",
+        "timedOut-connecting", "timedOut-disconnecting", "processExited", "cleanupFailed", "credentialStoreFailure",
+        "pinMismatch", "samlRequired", "unsupportedForm", "gatewayUnreachable", "gatewayRouteUnusable",
+        "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
+        "engineCrashed", "engineExited", "helperStopped", "invalidMetadata", "ipChangedOnReconnect",
+        "sessionRejected", "invalidAuthResult",
+    ]
+
+    static func body(_ cause: RuntimeFailureCause) -> Data { Data((prefix + name(cause)).utf8) }
+
+    static func decode(_ body: Data) throws -> String {
+        let text = String(decoding: body, as: UTF8.self)
+        guard text.hasPrefix(prefix), names.contains(String(text.dropFirst(prefix.count))) else {
+            throw LaneMessageError.unknownKind
+        }
+        return String(text.dropFirst(prefix.count))
+    }
+
+    static func selfTest() throws {
+        guard try decode(body(.processExited(status: 77))) == "processExited",
+              try decode(body(.timedOut(.connecting))) == "timedOut-connecting" else { throw LaneMessageError.unknownKind }
+        for invalid in ["failure-cause:/private/value", "failure-cause:", "cause:pinMismatch"] {
+            do { _ = try decode(Data(invalid.utf8)); throw LaneMessageError.ioFailure } catch LaneMessageError.unknownKind {}
+        }
+    }
+}
+#endif

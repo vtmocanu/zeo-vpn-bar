@@ -23,6 +23,7 @@ final class RootAgentRelay: @unchecked Sendable {
     private var reconnecting = false
     private var reconnected = false
     private var certificateReason: EngineExitReason?
+    private var failureCause: String?
     private var liveReports: [String: LiveSlotReport] = [:]
     init(descriptor: Int32, router: HelperRequestRouter, live: Bool = false,
          observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
@@ -47,6 +48,16 @@ final class RootAgentRelay: @unchecked Sendable {
     var isReconnecting: Bool { lock.withLock { reconnecting } }
     var hasReconnected: Bool { lock.withLock { reconnected } }
     var certificateExitReason: EngineExitReason? { lock.withLock { certificateReason } }
+    /// A fixed case name from `LaneFailureCause`, set when the agent's attempt failed.
+    var runtimeFailureCause: String? { lock.withLock { failureCause } }
+    /// Fixed identifiers summarising the relay for a failure report.
+    var stateLabel: String {
+        lock.withLock {
+            [connected ? "connected" : "not-connected", reconnecting ? "reconnecting" : nil, reconnected ? "reconnected" : nil,
+             "terminal-" + (terminal?.rawValue ?? "none"), protocolFailed ? "protocol-failed" : nil,
+             "cause-" + (failureCause ?? "none")].compactMap { $0 }.joined(separator: ",")
+        }
+    }
     var reports: [LiveSlotReport] { lock.withLock { liveReports.values.sorted { $0.slot < $1.slot } } }
 
     func start(lifetime: Duration = .seconds(180)) {
@@ -74,6 +85,14 @@ final class RootAgentRelay: @unchecked Sendable {
                             liveReports[report.slot] = report
                         }
                     case .progress:
+                        if message.body.starts(with: Data(LaneFailureCause.prefix.utf8)) {
+                            let cause = try LaneFailureCause.decode(message.body)
+                            try lock.withLock {
+                                guard terminal == nil, failureCause == nil else { throw LaneMessageError.unknownKind }
+                                failureCause = cause
+                            }
+                            continue
+                        }
                         if message.body.starts(with: Data("certificate-outcome:".utf8)) {
                             let outcome = try LaneCertificateOutcome.decode(message.body)
                             try lock.withLock {

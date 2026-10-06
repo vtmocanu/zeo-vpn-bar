@@ -46,6 +46,10 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
         try write(LaneMessage(kind: .progress, body: Data(progress.rawValue.utf8)))
     }
 
+    func failureCause(_ cause: RuntimeFailureCause) throws {
+        try write(LaneMessage(kind: .progress, body: LaneFailureCause.body(cause)))
+    }
+
     func certificateOutcome(_ reason: EngineExitReason) throws {
         try write(LaneMessage(kind: .progress, body: LaneCertificateOutcome(reason: reason).body))
     }
@@ -237,7 +241,7 @@ func runAuthAgent() async throws {
                 connected = true
                 try transport.progress(.connected)
             }
-            if case .failed = state { throw LaneMessageError.ioFailure }
+            if case .failed(let cause) = state { try? transport.failureCause(cause); throw LaneMessageError.ioFailure }
             if case .cleanupPending = state { throw LaneMessageError.ioFailure }
             try await Task.sleep(for: .milliseconds(25))
         }

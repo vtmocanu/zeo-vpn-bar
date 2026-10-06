@@ -162,7 +162,7 @@ func rootSyntheticJourney(
         let helper = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
             random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: environment.environment)
         coordinator = helper
-        guard helper.currentHealth().mode == .active else { throw RootJourneyFailure.connection }
+        guard helper.currentHealth().mode == .active else { throw journeyFailure("helper-not-active", nil) }
         let (agent, agentFD) = try spawn(agent: true)
         do { try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15)) }
         catch { _ = try agent.killAndReap(); throw error }
@@ -184,7 +184,7 @@ func rootSyntheticJourney(
                 Thread.sleep(forTimeInterval: 0.025)
             }
             guard reader.terminalProgress == .certificateRejected, let reason = reader.certificateExitReason else {
-                throw RootJourneyFailure.connection
+                throw journeyFailure("wrong-passphrase-terminal", reader)
             }
             try reader.finish()
             let exitDeadline = ContinuousClock.now.advanced(by: .seconds(5))
@@ -211,10 +211,11 @@ func rootSyntheticJourney(
         }
         while !reader.hasConnected && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < deadline {
             guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
-            guard try agent.poll() == nil, try gateway.poll() == nil else { throw RootJourneyFailure.childExit }
+            guard try agent.poll() == nil else { throw journeyFailure("agent-exited-before-connect", reader, as: .childExit) }
+            guard try gateway.poll() == nil else { throw journeyFailure("gateway-exited-before-connect", reader, as: .childExit) }
             Thread.sleep(forTimeInterval: 0.025)
         }
-        guard reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil else { throw RootJourneyFailure.connection }
+        guard reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil else { throw journeyFailure("initial-connect", reader) }
         try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-established", lifetime: .seconds(15))
         let launches = environment.processes.launched
         guard launches.count == 1, let launch = launches.first,
@@ -225,7 +226,7 @@ func rootSyntheticJourney(
         try verifyRootStagedGeneration(launch.path, root: files.path)
         let interfaceNames = resources.interfaceNames
         guard interfaceNames.count == 1, interfaceNames.allSatisfy({ if_nametoindex($0) != 0 }) else {
-            throw RootJourneyFailure.connection
+            throw journeyFailure("tunnel-interface", reader)
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
             [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
@@ -243,7 +244,7 @@ func rootSyntheticJourney(
                 guard cancellation?.isRequested != true else { throw RootRunFailure.interrupted }
                 Thread.sleep(forTimeInterval: 0.025)
             }
-            guard reader.isReconnecting, !reader.hasFailed, reader.terminalProgress == nil else { throw RootJourneyFailure.connection }
+            guard reader.isReconnecting, !reader.hasFailed, reader.terminalProgress == nil else { throw journeyFailure("reconnect-start", reader) }
             try LaneMessage(kind: .progress, body: Data("finish-reconnect".utf8)).write(to: gatewayFD)
             try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-reconnected", lifetime: .seconds(30))
             let metadataDeadline = ContinuousClock.now.advanced(by: .seconds(30))
@@ -301,5 +302,10 @@ func rootSyntheticJourney(
         relay?.invalidate()
         throw failure
     }
+}
+/// Names the failing journey step and the relay's fixed state before throwing.
+func journeyFailure(_ step: String, _ reader: RootAgentRelay?, as failure: RootJourneyFailure = .connection) -> RootJourneyFailure {
+    report("journey-step", "fail", step + (reader.map { ":" + $0.stateLabel } ?? ""))
+    return failure
 }
 #endif
