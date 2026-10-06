@@ -35,8 +35,9 @@ struct AXFailedReadAttempt: Error { let initial: AXReadFailure; let sites: AXFai
 extension AXSnapshot {
     /// The strict read remains authoritative. A diagnostic probe after failure
     /// can collect other sites but can never supply an acceptable snapshot.
-    static func measuredRead(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations()) throws -> Self {
-        do { return try read(root, operations: operations) }
+    static func measuredRead(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations(),
+                             skips: AXGrowAreaSkips? = nil) throws -> Self {
+        do { return try read(root, operations: operations, skips: skips) }
         catch let initial as AXReadFailure {
             var sites = probeFailureSites(root, operations: operations)
             sites.add(initial)

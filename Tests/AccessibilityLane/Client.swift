@@ -15,13 +15,14 @@ struct AXSnapshot {
     let strings: [String]
     let elements: Int
     static func attribute(_ element: AXUIElement, _ name: String, depth: Int = 0,
-                          operations: AXReadOperations = AXReadOperations()) throws -> CFTypeRef? {
+                          operations: AXReadOperations = AXReadOperations(), skips: AXGrowAreaSkips? = nil) throws -> CFTypeRef? {
         var value: CFTypeRef?
         let code = operations.value(element, name as CFString, &value)
+        if let skips, try skips.tolerate(operation: .attributeValue, code: code, attribute: name, depth: depth) { return nil }
         guard try AXReadFailure.check(code, operation: .attributeValue, attribute: name, depth: depth) else { return nil }
         return value
     }
-    static func read(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations()) throws -> Self {
+    static func read(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations(), skips: AXGrowAreaSkips? = nil) throws -> Self {
         var strings: [String] = []
         var byteCount = 0
         var seen: [AXUIElement] = []
@@ -49,7 +50,7 @@ struct AXSnapshot {
             // every AX attribute on the window and its child descendants.
             // Parent/application links are not followed into other windows.
             for name in names {
-                if let value = try attribute(element, name, depth: depth, operations: operations) { try text(value) }
+                if let value = try attribute(element, name, depth: depth, operations: operations, skips: skips) { try text(value) }
             }
             if let children = try attribute(element, kAXChildrenAttribute, depth: depth, operations: operations) as? [AXUIElement] {
                 for child in children { try visit(child, depth: depth + 1) }
@@ -79,6 +80,8 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
         axReport("accessibility", "blocked", "grant-accessibility-to-the-launching-terminal-and-rerun")
         throw AXObservationFailure.untrusted
     }
+    let skips = AXGrowAreaSkips()
+    defer { skips.report() }
     let (productionWindow, controlWindow) = try withAXStage(.windows) { () throws -> (AXUIElement, AXUIElement) in
         try requireFixtureProcess(hostPID)
         let host = AXUIElementCreateApplication(hostPID)
@@ -92,10 +95,10 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     }
     func awaitText(_ root: AXUIElement, production: Bool) throws -> AXSnapshot {
         if production {
-            return try awaitAXProductionText(read: { try AXSnapshot.measuredRead(root) }, strings: { $0.strings }, elements: { $0.elements })
+            return try awaitAXProductionText(read: { try AXSnapshot.measuredRead(root, skips: skips) }, strings: { $0.strings }, elements: { $0.elements })
         }
         return try awaitAXObservation(timeoutFailure: .missingExpectedText) {
-            let snapshot = try AXSnapshot.read(root)
+            let snapshot = try AXSnapshot.read(root, skips: skips)
             if !AXFixtures.rawValues.allSatisfy({ raw in snapshot.strings.contains(where: { $0.contains(raw) }) }) {
                 throw AXObservationFailure.missingExpectedText
             }
