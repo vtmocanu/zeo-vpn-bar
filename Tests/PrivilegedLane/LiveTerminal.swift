@@ -56,7 +56,29 @@ final class LiveTerminal {
         guard tcsetattr(descriptor, TCSAFLUSH, &hidden) == 0 else { throw LiveTerminalFailure.unavailable }
         return previous
     }
+    /// The agent is launched outside the terminal's foreground process group,
+    /// where reads fail with EIO (measured as root). Take the foreground for
+    /// one prompt with SIGTTOU blocked, then hand it back.
+    private func withForeground<T: ~Copyable>(_ body: () throws -> T) throws -> T {
+        var block = sigset_t(), saved = sigset_t()
+        sigemptyset(&block); sigaddset(&block, SIGTTOU)
+        guard pthread_sigmask(SIG_BLOCK, &block, &saved) == 0 else { throw LiveTerminalFailure.unavailable }
+        defer { pthread_sigmask(SIG_SETMASK, &saved, nil) }
+        let previous = tcgetpgrp(descriptor)
+        guard previous > 0 else { throw Self.failure("foreground-read", descriptor) }
+        let group = getpgrp()
+        if previous != group {
+            guard tcsetpgrp(descriptor, group) == 0 else { throw Self.failure("foreground-" + RootScopedRoute.errnoName(errno), descriptor) }
+        }
+        defer { if previous != group { _ = tcsetpgrp(descriptor, previous) } }
+        return try body()
+    }
+
     func secret(prompt: String, maximumBytes: Int, cancellation: LaneCancellation) throws -> SecretBytes {
+        try withForeground { try maskedSecret(prompt: prompt, maximumBytes: maximumBytes, cancellation: cancellation) }
+    }
+
+    private func maskedSecret(prompt: String, maximumBytes: Int, cancellation: LaneCancellation) throws -> SecretBytes {
         let previous = try Self.hideInput(descriptor)
         var restored = previous
         defer { _ = tcsetattr(descriptor, TCSAFLUSH, &restored) }
