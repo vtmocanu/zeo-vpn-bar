@@ -12,10 +12,19 @@ struct EngineSentinelTests {
         guard pipe(&output) == 0 else { throw POSIXError(.EIO) }
         defer { output.forEach { if $0 >= 0 { Darwin.close($0) } } }
         let marker = Data("sentinel-real-finish-refusal".utf8)
-        let capture = try await LaneConsoleCapture.begin(absent: [marker], name: "real finish refusal", replayDestination: output[1])
+        // begin holds the shared capture gate through descriptor restoration
+        // in finish, serializing this planted marker with every capture user.
+        // Other suites' console lines can interleave; unsafe captures withhold
+        // those logs too. Assertions/results do not depend on console text.
+        let capture = try await LaneConsoleCapture.begin(absent: [marker], name: .realFinishRefusal, replayDestination: output[1])
+        let foreignLine = Data("unrelated-suite-console-line\n".utf8)
+        foreignLine.withUnsafeBytes { #expect(Darwin.write(STDERR_FILENO, $0.baseAddress, $0.count) == $0.count) }
         marker.withUnsafeBytes { #expect(Darwin.write(STDOUT_FILENO, $0.baseAddress, $0.count) == $0.count) }
         do { _ = try await capture.finish(); Issue.record("Forbidden capture was accepted") }
-        catch LaneConsoleCapture.CaptureFailure.secretDetected {}
+        catch let error as LaneConsoleCapture.CaptureFailure {
+            #expect(error.description == "Secret in real finish refusal")
+            #expect(!SentinelScanner.carries(Data(error.description.utf8), marker))
+        }
         Darwin.close(output[1]); output[1] = -1
         var bytes = [UInt8](repeating: 0, count: 1024)
         let count = Darwin.read(output[0], &bytes, bytes.count)
@@ -83,7 +92,7 @@ struct EngineSentinelTests {
     }
     @Test("the log instrument sees planted stdout and stderr bytes on their real descriptors")
     func logDescriptorControls() async throws {
-        let capture = try await LaneConsoleCapture.begin(absent: [], name: "descriptor positive controls")
+        let capture = try await LaneConsoleCapture.begin(absent: [], name: .descriptorControls)
         let stdout = Data("sentinel-stdout-control".utf8)
         let stderr = Data("sentinel-stderr-control".utf8)
         stdout.withUnsafeBytes { #expect(Darwin.write(STDOUT_FILENO, $0.baseAddress, $0.count) == $0.count) }

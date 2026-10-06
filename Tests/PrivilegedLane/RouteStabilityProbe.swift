@@ -40,6 +40,8 @@ func routeStabilityProbe() throws {
     wait(until: start.advanced(by: .seconds(60)))
     let record = RouteStabilityRecord(snapshots: 120, nonTunnelChangedSnapshots: nonTunnelChanges,
                                       otherTunnelChangedSnapshots: tunnelChanges)
-    _ = writeLaneReport(try JSONEncoder().encode(record) + Data([10]), to: STDOUT_FILENO)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    _ = writeLaneReport(try encoder.encode(record) + Data([10]), to: STDOUT_FILENO)
 }
 #endif

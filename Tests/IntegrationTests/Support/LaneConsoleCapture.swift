@@ -7,7 +7,21 @@ import Testing
 /// Captures serialize through their own gate; other suites may still run.
 /// Bounded, clean output is replayed so their result lines remain observable.
 final class LaneConsoleCapture: @unchecked Sendable {
-    enum CaptureFailure: Error { case secretDetected }
+    enum Channel: String {
+        case realFinishRefusal = "real finish refusal"
+        case descriptorControls = "descriptor positive controls"
+        case password = "password app/helper logs"
+        case challenge = "challenge app/helper logs"
+        case certificate = "certificate app/helper logs"
+    }
+    enum CaptureFailure: Error, CustomStringConvertible {
+        case secretDetected(Channel)
+        var description: String {
+            switch self {
+            case .secretDetected(let channel): "Secret in \(channel.rawValue)"
+            }
+        }
+    }
     private actor Gate {
         private var active = false
         private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -33,19 +47,19 @@ final class LaneConsoleCapture: @unchecked Sendable {
     private var writeDescriptor: Int32
     private var finished = false
     private var absent: [Data]
-    private let channel: String
+    private let channel: Channel
     // Borrowed by call-site controls; caller retains it through finish.
     private let replayDestination: Int32?
     private var ownsGate = true
     private let finishLock = NSLock()
 
-    static func begin(absent: [Data], name: String, replayDestination: Int32? = nil) async throws -> LaneConsoleCapture {
+    static func begin(absent: [Data], name: Channel, replayDestination: Int32? = nil) async throws -> LaneConsoleCapture {
         await gate.acquire()
         do { return try LaneConsoleCapture(absent: absent, name: name, replayDestination: replayDestination) }
         catch { await gate.release(); throw error }
     }
 
-    private init(absent: [Data], name: String, replayDestination: Int32?) throws {
+    private init(absent: [Data], name: Channel, replayDestination: Int32?) throws {
         self.absent = absent; channel = name
         self.replayDestination = replayDestination
         if let replayDestination, fcntl(replayDestination, F_GETFD) < 0 { throw POSIXError(.EBADF) }
@@ -161,8 +175,8 @@ final class LaneConsoleCapture: @unchecked Sendable {
                 guard !state.overflow else { throw POSIXError(.EOVERFLOW) }
                 return state.bytes
             }
-            guard absent.allSatisfy({ !SentinelScanner.carries(bytes, $0) }) else { throw CaptureFailure.secretDetected }
-            try SentinelScanner.check(bytes, absent: absent, name: channel)
+            guard absent.allSatisfy({ !SentinelScanner.carries(bytes, $0) }) else { throw CaptureFailure.secretDetected(channel) }
+            try SentinelScanner.check(bytes, absent: absent, name: channel.rawValue)
             safeToReplay = true
         }
         return try state.lock.withLock {

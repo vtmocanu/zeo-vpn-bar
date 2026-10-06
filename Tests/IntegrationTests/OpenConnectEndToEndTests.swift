@@ -28,7 +28,7 @@ struct OpenConnectEndToEndTests {
     func passwordJourney() async throws {
         let gateway = try EngineGateway()
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8)], name: "password app/helper logs")
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8)], name: .password)
         logs.writeAnchor()
         defer {
             world.processes.cleanUp()
@@ -84,7 +84,7 @@ struct OpenConnectEndToEndTests {
     func globalProtectChallenge() async throws {
         let gateway = try EngineGateway()
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.answer.utf8), Data(EngineGateway.cookie.utf8)], name: "challenge app/helper logs")
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.answer.utf8), Data(EngineGateway.cookie.utf8)], name: .challenge)
         logs.writeAnchor()
         defer { world.processes.cleanUp() }
         try await world.addProfile(gateway: gateway, id: world.profileID, engineProtocol: .globalProtect)
@@ -118,7 +118,7 @@ struct OpenConnectEndToEndTests {
     func clientCertificate() async throws {
         let gateway = try EngineGateway(rsa: true)
         let world = try await OpenConnectRuntimeStack.make(gateway: gateway)
-        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.passphrase.utf8), Data(EngineGateway.cookie.utf8)], name: "certificate app/helper logs")
+        let logs = try await LaneConsoleCapture.begin(absent: [Data(EngineGateway.password.utf8), Data(EngineGateway.passphrase.utf8), Data(EngineGateway.cookie.utf8)], name: .certificate)
         logs.writeAnchor()
         defer { world.processes.cleanUp() }
         let source = URL(fileURLWithPath: world.sandbox.base).appendingPathComponent("source.p12")
