@@ -73,16 +73,20 @@ enum LaneRoutes {
                     prefix.count == 2 ? String(prefix[1]) : nil)
         }
         func linkLocal(_ bytes: [UInt8]) -> Bool { bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80 }
+        func matchingLink(_ gateway: String) -> Bool {
+            guard gateway.hasPrefix("link#") else { return false }
+            let digits = gateway.dropFirst(5)
+            return !digits.isEmpty && digits.utf8.allSatisfy { (48...57).contains($0) }
+                && expectedIndex != 0 && UInt32(digits) == expectedIndex
+        }
         guard let destination = parsed(fields[0]) else { return false }
         let flags = fields[2], netif = fields[3]
         if linkLocal(destination.bytes), destination.scope == testInterface {
-            if destination.prefix == nil { return netif == "lo0" && flags == "UHLI" }
+            if destination.prefix == nil { return netif == "lo0" && flags == "UHLI" && matchingLink(fields[1]) }
             guard destination.bytes == [0xfe, 0x80] + Array(repeating: 0, count: 14),
                   destination.prefix == "64", netif == testInterface, flags == "UcI" || flags == "UCI" else { return false }
             if fields[1].hasPrefix("link#") {
-                let digits = fields[1].dropFirst(5)
-                return !digits.isEmpty && digits.utf8.allSatisfy { (48...57).contains($0) }
-                    && expectedIndex != 0 && UInt32(digits) == expectedIndex
+                return matchingLink(fields[1])
             }
             guard let gateway = parsed(fields[1]) else { return false }
             return linkLocal(gateway.bytes) && gateway.scope == testInterface && gateway.prefix == nil
@@ -94,15 +98,6 @@ enum LaneRoutes {
         case 1, 2: return destination.scope == testInterface && destination.prefix == "32"
         default: return false
         }
-    }
-
-    /// IPv6 link-local (first ten bits 1111111010) or multicast (first byte 0xff),
-    /// read from the parsed bytes.
-    static func linkLocalOrMulticastIPv6(_ text: String) -> Bool {
-        var address = in6_addr()
-        guard inet_pton(AF_INET6, text, &address) == 1 else { return false }
-        let bytes = withUnsafeBytes(of: address) { Array($0.prefix(2)) }
-        return bytes[0] == 0xff || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
     }
 
     static func ipv6Text(_ bytes: [UInt8]) -> String {
@@ -143,9 +138,6 @@ enum LaneRoutes {
         // the subject here, not a deployment address.
         let net = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14))
         let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
-        guard linkLocalOrMulticastIPv6(net), linkLocalOrMulticastIPv6(local), linkLocalOrMulticastIPv6("ff02::"),
-              !linkLocalOrMulticastIPv6("2001:db8::1"), !linkLocalOrMulticastIPv6(ipv6Text([0xfe, 0xc0] + Array(repeating: 0, count: 14))),
-              !linkLocalOrMulticastIPv6("not-an-address") else { throw InterfaceCaseFailure.routeDump }
         let baseline: Set<String> = ["default 192.0.2.1 UGScg en0"]
         let hosts: Set<String> = ["192.0.2.10 192.0.2.10 UH utun256", "2001:db8::10 link#9 UHL lo0"]
         let attach: Set<String> = [
@@ -161,6 +153,12 @@ enum LaneRoutes {
               !validRemoval(before: baseline, after: baseline.union(hosts), testInterface: test, expectedIndex: 9)
         else { throw InterfaceCaseFailure.routeDump }
         for foreign in [
+            "\(local)%utun256 link#10 UHLI lo0",
+            "\(local)%utun256 2001:db8::1 UHLI lo0",
+            "\(local)%utun256 \(local)%utun256 UHLI lo0",
+            "not-an-address%utun256/64 link#9 UCI utun256",
+            "fec0::%utun256/64 link#9 UCI utun256",
+            "fea0::%utun256/64 link#9 UCI utun256",
             "\(net)%utun256/48 \(local)%utun256 UcI utun256",
             "\(net)%utun256/128 link#9 UCI utun256",
             "\(net)%utun256/64 \(local)%utun256 UGcI utun256",
