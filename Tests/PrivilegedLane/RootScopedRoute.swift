@@ -26,6 +26,17 @@ final class RootScopedRoute {
         return destination == "198.51.100.77" || destination == "198.51.100.77/32"
     }
 
+    /// A fixed name from a closed list; any other value is reported as "other".
+    static func errnoName(_ code: Int32) -> String {
+        let names: [Int32: String] = [
+            EPERM: "EPERM", ESRCH: "ESRCH", EIO: "EIO", ENOENT: "ENOENT", EEXIST: "EEXIST", EINVAL: "EINVAL",
+            ENOBUFS: "ENOBUFS", EAFNOSUPPORT: "EAFNOSUPPORT", EADDRNOTAVAIL: "EADDRNOTAVAIL",
+            ENETUNREACH: "ENETUNREACH", EHOSTUNREACH: "EHOSTUNREACH", ENXIO: "ENXIO", ENODEV: "ENODEV",
+            ETIMEDOUT: "ETIMEDOUT", EOPNOTSUPP: "EOPNOTSUPP", EACCES: "EACCES",
+        ]
+        return "errno-" + (names[code] ?? "other")
+    }
+
     static func validDelta(before: Set<String>, after: Set<String>, interface: String) -> Bool {
         let added = after.subtracting(before)
         return before.isSubset(of: after) && added.count == 1 && added.allSatisfy { row in
@@ -42,6 +53,7 @@ final class RootScopedRoute {
         if zeovpn_lane_documentation_route(interface, 1, 1) != 0 {
             let code = errno
             if code != ETIMEDOUT && code != EIO { needsRemoval = false }
+            report("scoped-route-install", "fail", Self.errnoName(code))
             throw ScopedRouteFailure.operation
         }
     }
@@ -50,7 +62,9 @@ final class RootScopedRoute {
         guard needsRemoval else { return }
         guard if_nametoindex(interface) == index else { throw ScopedRouteFailure.identity }
         if zeovpn_lane_documentation_route(interface, 0, 2) != 0 {
-            guard errno == ESRCH,
+            let code = errno
+            if code != ESRCH { report("scoped-route-remove", "fail", Self.errnoName(code)) }
+            guard code == ESRCH,
                   try !LaneRoutes.capture(interface: interface).contains(where: {
                       let fields = $0.split(separator: " ")
                       return Self.isTarget($0) && fields.count >= 4 && String(fields[3]) == interface
@@ -69,6 +83,7 @@ final class RootScopedRoute {
     }
 
     static func selfTest() throws {
+        guard errnoName(EEXIST) == "errno-EEXIST", errnoName(9_999) == "errno-other" else { throw ScopedRouteFailure.changed }
         let baseline: Set<String> = ["default link#1 UG en0"]
         let valid = baseline.union(["198.51.100.77 link#42 UHIS utun256"])
         guard validDelta(before: baseline, after: valid, interface: "utun256") else { throw ScopedRouteFailure.changed }
