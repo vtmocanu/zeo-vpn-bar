@@ -138,6 +138,8 @@ enum LaneRoutes {
         // the subject here, not a deployment address.
         let net = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14))
         let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
+        let siteLocal = ipv6Text([0xfe, 0xc0] + Array(repeating: 0, count: 14))
+        let otherLinkLocalNetwork = ipv6Text([0xfe, 0xa0] + Array(repeating: 0, count: 14))
         let baseline: Set<String> = ["default 192.0.2.1 UGScg en0"]
         let hosts: Set<String> = ["192.0.2.10 192.0.2.10 UH utun256", "2001:db8::10 link#9 UHL lo0"]
         let attach: Set<String> = [
@@ -157,8 +159,8 @@ enum LaneRoutes {
             "\(local)%utun256 2001:db8::1 UHLI lo0",
             "\(local)%utun256 \(local)%utun256 UHLI lo0",
             "not-an-address%utun256/64 link#9 UCI utun256",
-            "fec0::%utun256/64 link#9 UCI utun256",
-            "fea0::%utun256/64 link#9 UCI utun256",
+            "\(siteLocal)%utun256/64 link#9 UCI utun256",
+            "\(otherLinkLocalNetwork)%utun256/64 link#9 UCI utun256",
             "\(net)%utun256/48 \(local)%utun256 UcI utun256",
             "\(net)%utun256/128 link#9 UCI utun256",
             "\(net)%utun256/64 \(local)%utun256 UGcI utun256",
