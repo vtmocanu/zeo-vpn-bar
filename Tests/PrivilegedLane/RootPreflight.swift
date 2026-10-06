@@ -79,7 +79,13 @@ enum RootPreflight {
                 if uninspectableIsHarmless(pid) { continue }
                 throw RootPreflightFailure.processInspection
             }
-            guard let path = inspected.executablePath else { throw RootPreflightFailure.processInspection }
+            guard let path = inspected.executablePath else {
+                // An executable replaced or deleted while running (an app update)
+                // has no path; its exec-time name still identifies it.
+                guard let name = executableName(pid) else { throw RootPreflightFailure.processInspection }
+                if nameCouldBeHelper(name) { throw RootPreflightFailure.liveHelper }
+                continue
+            }
             if URL(fileURLWithPath: path).lastPathComponent == PeerCodeSigningRequirements.helperIdentifier {
                 throw RootPreflightFailure.liveHelper
             }
@@ -94,6 +100,22 @@ enum RootPreflight {
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.stride else { return false }
         return Int32(info.kp_proc.p_stat) == SZOMB
+    }
+
+    /// The kernel's copy of the name the process was executed with, truncated
+    /// to `pbi_name`'s capacity.
+    static func executableName(_ pid: pid_t) -> String? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return withUnsafeBytes(of: info.pbi_name) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+
+    /// Fails closed: an empty name, or any truncation of the helper's name, counts.
+    static func nameCouldBeHelper(_ name: String) -> Bool {
+        name.isEmpty || PeerCodeSigningRequirements.helperIdentifier.hasPrefix(name)
     }
 
     static func uninspectableIsHarmless(_ pid: pid_t) -> Bool {
@@ -169,6 +191,12 @@ enum RootPreflight {
         if lstat(RootLanePaths.directory, &existing) == 0 { try verifyParent() }
         else { guard errno == ENOENT else { throw RootPreflightFailure.unsafeParent } }
         try zombieControls()
+        let helper = PeerCodeSigningRequirements.helperIdentifier
+        guard nameCouldBeHelper(""), nameCouldBeHelper(helper), nameCouldBeHelper(String(helper.prefix(31))),
+              !nameCouldBeHelper("codex"), !nameCouldBeHelper(helper + "x"),
+              let own = executableName(getpid()), !own.isEmpty, "ZeoVPNPrivilegedLane".hasPrefix(own) else {
+            throw RootPreflightFailure.processInspection
+        }
         try requireUnregisteredHelper(status: 113, exitedNormally: true)
         do { try requireUnregisteredHelper(status: 0, exitedNormally: true); throw LaneChildError.waitFailed }
         catch RootPreflightFailure.helperRegistered {}
