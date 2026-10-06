@@ -4,7 +4,8 @@ import Foundation
 
 enum AXReadOperation: String { case setTimeout = "set-timeout", attributeNames = "attribute-names", attributeValue = "attribute-value" }
 
-/// No element, attribute value or unrecognized attribute name is retained.
+/// No element or attribute value is retained. Additional names must satisfy
+/// the authorized bounded Apple-style identifier rule.
 struct AXReadFailure: Error {
     let operation: AXReadOperation
     let code: String
@@ -54,10 +55,18 @@ struct AXReadFailure: Error {
         }
     }
 
+    static func attributeLabel(_ name: String) -> String {
+        if let known = attributeLabels[name] { return known }
+        let bytes = Array(name.utf8)
+        guard (3...50).contains(bytes.count), bytes[0] == 65, bytes[1] == 88,
+              bytes.dropFirst(2).allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return "nonstandard" }
+        return name
+    }
+
     init(operation: AXReadOperation, code: AXError, attribute: String? = nil, depth: Int) throws {
         guard (0...64).contains(depth) else { throw AXObservationFailure.limit }
         self.operation = operation; self.code = Self.errorName(code); self.depth = depth
-        self.attribute = attribute.map { Self.attributeLabels[$0] ?? "nonstandard" } ?? "none"
+        self.attribute = attribute.map(Self.attributeLabel) ?? "none"
     }
 
     /// Return false only for the same two absent-value results accepted before
@@ -78,11 +87,16 @@ struct AXReadHistory {
     private(set) var sameReportedSite = true
     private(set) var last: AXReadFailure?
     private var firstLabel: String?
+    private(set) var sites = AXFailureSites()
     mutating func record(_ failure: AXReadFailure) throws {
         guard count < 4096 else { throw AXObservationFailure.limit }
         if let firstLabel { sameReportedSite = sameReportedSite && firstLabel == failure.label }
         else { firstLabel = failure.label }
         last = failure; count += 1
+    }
+    mutating func record(_ attempt: AXFailedReadAttempt) throws {
+        try record(attempt.initial)
+        sites.merge(attempt.sites)
     }
 }
 
@@ -90,12 +104,15 @@ struct AXUnobservedProductionRead: Error {
     let lastFailure: AXReadFailure
     let failedReads: Int
     let sameReportedSite: Bool
+    var sites = AXFailureSites()
     var label: String {
         "read-failures-" + String(failedReads) + ":same-reported-site-" + (sameReportedSite ? "yes" : "no") + ":" + lastFailure.label
+            + sites.label
     }
 }
 
 func axReadFailureControls() throws {
+    try axFailureProbeControls()
     try axReadCallSiteControls()
     let codes: [(AXError, String)] = [(.success, "success"), (.failure, "failure"), (.illegalArgument, "illegalArgument"),
         (.invalidUIElement, "invalidUIElement"), (.invalidUIElementObserver, "invalidUIElementObserver"),

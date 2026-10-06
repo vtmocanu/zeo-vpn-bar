@@ -92,7 +92,7 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     }
     func awaitText(_ root: AXUIElement, production: Bool) throws -> AXSnapshot {
         if production {
-            return try awaitAXProductionText(read: { try AXSnapshot.read(root) }, strings: { $0.strings }, elements: { $0.elements })
+            return try awaitAXProductionText(read: { try AXSnapshot.measuredRead(root) }, strings: { $0.strings }, elements: { $0.elements })
         }
         return try awaitAXObservation(timeoutFailure: .missingExpectedText) {
             let snapshot = try AXSnapshot.read(root)

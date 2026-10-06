@@ -77,6 +77,10 @@ func awaitAXProductionText<T>(timeout: Duration = .seconds(30),
         return try awaitAXObservation(timeout: timeout, timeoutFailure: .missingExpectedText, now: now, pause: pause) {
             let snapshot: T
             do { snapshot = try read() }
+            catch let attempt as AXFailedReadAttempt {
+                try readHistory.record(attempt)
+                throw AXObservationFailure.unavailable
+            }
             catch let failure as AXReadFailure {
                 try readHistory.record(failure)
                 throw AXObservationFailure.unavailable
@@ -93,7 +97,7 @@ func awaitAXProductionText<T>(timeout: Duration = .seconds(30),
         if let lastMissing { throw lastMissing }
         if let lastReadFailure = readHistory.last {
             throw AXUnobservedProductionRead(lastFailure: lastReadFailure, failedReads: readHistory.count,
-                sameReportedSite: readHistory.sameReportedSite)
+                sameReportedSite: readHistory.sameReportedSite, sites: readHistory.sites)
         }
         throw AXObservationFailure.missingExpectedText
     }
