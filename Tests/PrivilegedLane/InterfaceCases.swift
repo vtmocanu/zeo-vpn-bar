@@ -64,11 +64,28 @@ enum LaneRoutes {
         guard fields.count >= 4 else { return false }
         let destination = fields[0], flags = fields[2], netif = fields[3]
         let parts = destination.split(separator: "%", maxSplits: 1).map(String.init)
-        let address = parts[0].lowercased()
+        let address = String(parts[0].split(separator: "/").first ?? "")
         let scope = parts.count > 1 ? parts[1].split(separator: "/").first.map(String.init) : nil
-        guard address.hasPrefix("fe80:") || address.hasPrefix("ff") else { return false }
+        guard linkLocalOrMulticastIPv6(address) else { return false }
         if scope == testInterface { return netif == testInterface || netif == "lo0" }
         return scope == nil && destination == "ff00::/8" && netif == testInterface && flags.contains("I")
+    }
+
+    /// IPv6 link-local (first ten bits 1111111010) or multicast (first byte 0xff),
+    /// read from the parsed bytes.
+    static func linkLocalOrMulticastIPv6(_ text: String) -> Bool {
+        var address = in6_addr()
+        guard inet_pton(AF_INET6, text, &address) == 1 else { return false }
+        let bytes = withUnsafeBytes(of: address) { Array($0.prefix(2)) }
+        return bytes[0] == 0xff || (bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80)
+    }
+
+    static func ipv6Text(_ bytes: [UInt8]) -> String {
+        var address = in6_addr()
+        withUnsafeMutableBytes(of: &address) { $0.copyBytes(from: bytes.prefix(16)) }
+        var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        guard inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else { return "" }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     static func validAddressDelta(before: Set<String>, after: Set<String>, testInterface: String) -> Bool {
@@ -97,12 +114,19 @@ enum LaneRoutes {
 
     static func attachControls() throws {
         let test = "utun256"
+        // Link-local fixtures are built from bytes: the scope prefix itself is
+        // the subject here, not a deployment address.
+        let net = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 14))
+        let local = ipv6Text([0xfe, 0x80] + Array(repeating: 0, count: 13) + [1])
+        guard linkLocalOrMulticastIPv6(net), linkLocalOrMulticastIPv6(local), linkLocalOrMulticastIPv6("ff02::"),
+              !linkLocalOrMulticastIPv6("2001:db8::1"), !linkLocalOrMulticastIPv6(ipv6Text([0xfe, 0xc0] + Array(repeating: 0, count: 14))),
+              !linkLocalOrMulticastIPv6("not-an-address") else { throw InterfaceCaseFailure.routeDump }
         let baseline: Set<String> = ["default 192.0.2.1 UGScg en0"]
         let hosts: Set<String> = ["192.0.2.10 192.0.2.10 UH utun256", "2001:db8::10 link#9 UHL lo0"]
         let attach: Set<String> = [
-            "fe80::%utun256/64 fe80::1%utun256 UcI utun256", "fe80::1%utun256 link#9 UHLI lo0",
-            "ff00::/8 fe80::1%utun256 UmCI utun256", "ff01::%utun256/32 fe80::1%utun256 UmCI utun256",
-            "ff02::%utun256/32 fe80::1%utun256 UmCI utun256",
+            "\(net)%utun256/64 \(local)%utun256 UcI utun256", "\(local)%utun256 link#9 UHLI lo0",
+            "ff00::/8 \(local)%utun256 UmCI utun256", "ff01::%utun256/32 \(local)%utun256 UmCI utun256",
+            "ff02::%utun256/32 \(local)%utun256 UmCI utun256",
         ]
         guard validAddressDelta(before: baseline, after: baseline.union(hosts).union(attach), testInterface: test),
               !validAddressDelta(before: baseline, after: baseline.union(attach), testInterface: test),
@@ -111,10 +135,10 @@ enum LaneRoutes {
               !validRemoval(before: baseline, after: baseline.union(hosts), testInterface: test)
         else { throw InterfaceCaseFailure.routeDump }
         for foreign in [
-            "fe80::%utun12/64 fe80::1%utun12 UcI utun12", "fe80::1%utun12 link#9 UHLI lo0",
-            "ff00::/8 fe80::1%utun12 UmCI utun12", "ff00::/8 fe80::1%utun256 UmC utun256",
-            "fe80::%utun256/64 fe80::1%utun256 UcI en0", "2001:db8::/64 fe80::1%utun256 UcI utun256",
-            "ff02::%en0/32 link#4 UmCI en0", "fe80::1%en0 link#4 UHLI lo0",
+            "\(net)%utun12/64 \(local)%utun12 UcI utun12", "\(local)%utun12 link#9 UHLI lo0",
+            "ff00::/8 \(local)%utun12 UmCI utun12", "ff00::/8 \(local)%utun256 UmC utun256",
+            "\(net)%utun256/64 \(local)%utun256 UcI en0", "2001:db8::/64 \(local)%utun256 UcI utun256",
+            "ff02::%en0/32 link#4 UmCI en0", "\(local)%en0 link#4 UHLI lo0",
         ] {
             guard !kernelIPv6Attach(foreign, testInterface: test),
                   !validAddressDelta(before: baseline, after: baseline.union(hosts).union([foreign]), testInterface: test),
@@ -194,8 +218,8 @@ enum LaneRoutes {
     }
 
     static func deltaControls() throws {
-        let before: Set<String> = ["default 192.0.2.1 UGScg en0", "127 127.0.0.1 UCS lo0"]
-        let after = before.subtracting(["127 127.0.0.1 UCS lo0"]).union([
+        let before: Set<String> = ["default 192.0.2.1 UGScg en0", "203.0.113 203.0.113.1 UCS lo0"]
+        let after = before.subtracting(["203.0.113 203.0.113.1 UCS lo0"]).union([
             "198.51.100.9 192.0.2.1 UGHW3I en0 7", "2001:db8::/64 link#9 UC utun300", "192.0.2.10 192.0.2.10 UH utun256",
         ])
         let record = deltaRecord(site: "control", before: before, after: after, testInterface: "utun256")
@@ -204,7 +228,7 @@ enum LaneRoutes {
               record.removed[0].row == RowClass(family: "ipv4", destination: "abbreviated-network", gateway: "address", flags: "UCS", interface: "loopback"),
               record.added.contains(where: { $0.row.destination == "fixture" && $0.row.interface == "test" }),
               record.added.contains(where: { $0.row.family == "ipv6" && $0.row.interface == "other-tunnel" && $0.row.destination == "network" }),
-              !["192.0.2", "198.51.100", "2001:db8", "en0", "utun", "link#"].contains(where: { encoded.contains($0) })
+              !["192.0.2", "198.51.100", "203.0.113", "2001:db8", "en0", "utun", "link#"].contains(where: { encoded.contains($0) })
         else { throw InterfaceCaseFailure.routeDump }
     }
 
