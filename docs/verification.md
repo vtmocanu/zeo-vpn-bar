@@ -118,9 +118,9 @@ bounded progress frame.
 
 Root preflight code refuses directory records, lookup errors, reserved-UID
 processes, a live helper, failed process inspection and fixture address overlap.
-Its parsing and policy controls run without root. The actual root lock,
-process inventory, interface/ioctl and route checks remain unexecuted. The
-root entry is now prepared for local cases 1-8, with the invocation lock,
+Its parsing and policy controls run without root. The root lock, process
+inventory, interface/ioctl and route checks ran as root on macOS 26.7 with the
+local cases below. The root entry covers local cases 1-8, with the invocation lock,
 interrupt handling and owned-resource cleanup. A non-root invocation refuses
 before installing handlers or touching root state. The live entry remains
 prepared separately for the two configured real gateways; its root execution
@@ -221,11 +221,12 @@ length caps before allocation and has memory and socket controls for malformed,
 oversized, unknown, truncated and trailing frames, plus a valid round trip.
 A native fixed-role launcher runs the fixture with an empty environment and
 `/dev/null` stdio. Its same-user exec/refusal path is measured without root;
-the actual root groups/GID/UID drop remains unexecuted. The printed sudo command
+the root groups/GID/UID drop passed as root on macOS 26.7. The printed sudo command
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 - macOS 14: blocked, no host.
-- Current macOS local root cases 1-8: prepared, pending review and a user session.
+- Current macOS local root cases 1-8: passed as root on macOS 26.7 (one full
+  run, exit 0), with the explained and measured results in the table below.
 - Concurrent real gateways and real certificate import: pending a user session.
 - Hosted accessibility and combining-mark overdraw: prepared, pending a user
   Accessibility grant and visual review.
@@ -393,11 +394,11 @@ they do not require the user to supply root or private credentials.
 
 | Carry-in | Current disposition |
 |---|---|
-| Degraded sweep, corrupt journal/unverifiable store | Prepared; root result pending |
-| Natural kernel route-probe errno | Prepared; measured root result or explanation pending |
-| Dropped-UID identity descriptor, reconnect and wrong passphrase | Prepared; root result pending |
-| Survivor sweep, UID reuse and process-limit behavior | Prepared; root result pending |
-| Real utun/drop/path/fallback/staging checks | Prepared; root result pending |
+| Degraded sweep, corrupt journal/unverifiable store | Passed as root on macOS 26.7 |
+| Natural kernel route-probe errno | Explained as root: the kernel refuses a scoped route on an address-less utun, and a route left after address removal still lets the probe's UDP connect succeed |
+| Dropped-UID identity descriptor, reconnect and wrong passphrase | Passed as root; a wrong passphrase ends with exit reason `sessionRejected` |
+| Survivor sweep, UID reuse and process-limit behavior | Passed as root |
+| Real utun/drop/path/fallback/staging checks | Passed as root; IPv6 host addresses also add interface-scoped link-local and multicast routes, removed with the interface |
 | Real certificate import, PBES2/EC residuals | Instructions ready; user result pending |
 | Hosted AX and combining-mark overdraw | Instrument ready; user grant/visual result pending |
 | Portal endpoint explanation | Documented; returned unlisted gateway is refused |
