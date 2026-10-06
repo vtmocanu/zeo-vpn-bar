@@ -29,7 +29,7 @@ enum LaneRole: String {
 }
 
 enum GuardFailure: String, Error {
-    case rootRequired, desktopRequired, invokingIdentity, executableUnsafe, buildProductMissing
+    case rootRequired, desktopRequired, invokingIdentity, executableUnsafe, buildProductMissing, signalHandlers
 }
 
 struct InvokingIdentity {
@@ -161,6 +161,7 @@ func selfTest() async throws {
     try await control("report-controls") { try reportControls() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }
+    try await control("signal-handler-controls") { try LaneSignalHandlers.selfTest() }
     try await control("installed-products-controls") { try RootInstalledProducts.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }

@@ -38,12 +38,12 @@ func runLiveAgent() async throws {
     guard getuid() != 0, geteuid() != 0 else { throw GuardFailure.desktopRequired }
     let cancellation = LaneCancellation()
     let handled = [SIGINT, SIGTERM, SIGHUP, SIGQUIT]
-    let previous = handled.map { signal($0, zeovpn_lane_signal_noop) }
+    let previous = LaneSignalHandlers.install(handled)
     let sources = handled.map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         source.setEventHandler { cancellation.request() }; return source
     }
-    defer { sources.forEach { $0.cancel() }; for (number, handler) in zip(handled, previous) { signal(number, handler) } }
+    defer { sources.forEach { $0.cancel() }; LaneSignalHandlers.restore(handled, previous) }
     for source in sources {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             source.setRegistrationHandler { continuation.resume() }; source.resume()
