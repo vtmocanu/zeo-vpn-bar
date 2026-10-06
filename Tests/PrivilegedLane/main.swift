@@ -105,19 +105,73 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
     }
 }
 
-/// A fixed identifier for an unexpected error: its type, plus its case only
-/// when that case carries no associated value.
+/// A lane error whose label is a fixed `Type.case` with no payload.
+protocol LaneReportableFailure: Error { var laneLabel: String { get } }
+extension LaneReportableFailure where Self: RawRepresentable, Self.RawValue == String {
+    var laneLabel: String { "\(Self.self).\(rawValue)" }
+}
+extension GuardFailure: LaneReportableFailure {}
+extension RootJourneyFailure: LaneReportableFailure {}
+extension RootResourceFailure: LaneReportableFailure {}
+extension RootProbeFailure: LaneReportableFailure {}
+extension LaneFileFailure: LaneReportableFailure {}
+extension RootSweepFailure: LaneReportableFailure {}
+extension AgentReadinessFailure: LaneReportableFailure {}
+extension KernelInterfaceFailure: LaneReportableFailure {}
+extension LiveConfigurationFailure: LaneReportableFailure {}
+extension LiveTerminalFailure: LaneReportableFailure {}
+extension RootPreflightFailure: LaneReportableFailure {}
+extension ScopedRouteFailure: LaneReportableFailure {}
+extension LaneChildError: LaneReportableFailure {}
+extension PublicPinFailure: LaneReportableFailure {}
+extension InterfaceCaseFailure: LaneReportableFailure {}
+extension RootRunFailure: LaneReportableFailure {}
+extension HelperKillFailure: LaneReportableFailure {}
+
+/// An explicit allowlist: lane failures by their fixed case, known external
+/// errors mapped case by case with payloads dropped or reduced to a closed
+/// name, and a literal fallback. No reflection or error description is used.
 func laneFailureLabel(_ error: any Error) -> String {
-    let name = String(describing: type(of: error))
-    let mirror = Mirror(reflecting: error)
-    guard mirror.displayStyle == .enum, mirror.children.isEmpty else { return name }
-    return name + "." + String(describing: error)
+    if let known = error as? any LaneReportableFailure { return known.laneLabel }
+    switch error {
+    case let failure as LaneMessageError:
+        switch failure {
+        case .malformedHeader: return "LaneMessageError.malformedHeader"
+        case .unknownKind: return "LaneMessageError.unknownKind"
+        case .oversized: return "LaneMessageError.oversized"
+        case .truncated: return "LaneMessageError.truncated"
+        case .trailingBytes: return "LaneMessageError.trailingBytes"
+        case .ioFailure: return "LaneMessageError.ioFailure"
+        }
+    case let failure as TunnelInterfaceError:
+        switch failure {
+        case .unitBusy: return "TunnelInterfaceError.unitBusy"
+        case .unexpectedName: return "TunnelInterfaceError.unexpectedName"
+        case .failed(let code): return "TunnelInterfaceError.failed-" + RootScopedRoute.errnoName(code)
+        }
+    case is DecodingError: return "DecodingError"
+    case is EncodingError: return "EncodingError"
+    case is CocoaError: return "CocoaError"
+    case is POSIXError: return "POSIXError"
+    default: return "unexpected-error"
+    }
 }
 
 func failureLabelControls() throws {
-    enum CarriesValue: Error { case value(String) }
-    guard laneFailureLabel(RootPreflightFailure.processInspection) == "RootPreflightFailure.processInspection",
-          laneFailureLabel(CarriesValue.value("sentinel")) == "CarriesValue" else { throw LaneMessageError.ioFailure }
+    struct Hidden: Error, CustomStringConvertible, CustomReflectable {
+        let secret = "sentinel-secret"
+        var description: String { secret }
+        var customMirror: Mirror { Mirror(self, children: [], displayStyle: .enum) }
+    }
+    enum CarriesValue: Error, CustomStringConvertible { case value(String); var description: String { "sentinel-description" } }
+    let labels = [
+        laneFailureLabel(RootPreflightFailure.processInspection), laneFailureLabel(GuardFailure.rootRequired),
+        laneFailureLabel(LaneMessageError.truncated), laneFailureLabel(TunnelInterfaceError.failed(errno: EEXIST)),
+        laneFailureLabel(CarriesValue.value("sentinel-payload")), laneFailureLabel(Hidden()),
+    ]
+    guard labels == ["RootPreflightFailure.processInspection", "GuardFailure.rootRequired", "LaneMessageError.truncated",
+                     "TunnelInterfaceError.failed-errno-EEXIST", "unexpected-error", "unexpected-error"],
+          !labels.contains(where: { $0.contains("sentinel") }) else { throw LaneMessageError.ioFailure }
 }
 
 enum LaneReportWriteResult { case written, closed, failed }

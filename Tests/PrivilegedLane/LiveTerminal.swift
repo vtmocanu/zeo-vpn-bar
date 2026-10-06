@@ -4,7 +4,7 @@ import Foundation
 import PrivilegedLaneSupport
 import VPNCore
 
-enum LiveTerminalFailure: Error { case unavailable, cancelled, empty, oversized, io }
+enum LiveTerminalFailure: String, Error { case unavailable, cancelled, empty, oversized, io }
 
 /// Inputs never become Strings or enter argv/environment/config files.
 final class LiveTerminal {

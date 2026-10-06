@@ -6,7 +6,7 @@ import PrivilegedIPC
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-enum InterfaceCaseFailure: Error { case noUnit, busyAccepted, disappearedEarly, remained, routeDump, routeChanged, mask }
+enum InterfaceCaseFailure: String, Error { case noUnit, busyAccepted, disappearedEarly, remained, routeDump, routeChanged, mask }
 
 /// Whole-table snapshots preserve destination, gateway and interface changes.
 /// Only flags/expiry of other host-cache entries are normalized. Additions,

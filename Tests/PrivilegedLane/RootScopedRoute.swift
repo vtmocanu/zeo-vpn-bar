@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedLaneSupport
 
-enum ScopedRouteFailure: Error { case existing, changed, operation, identity }
+enum ScopedRouteFailure: String, Error { case existing, changed, operation, identity }
 
 /// One frozen documentation host route on a still-owned utun. No default,
 /// subnet or unrelated interface route is accepted as this case's delta.

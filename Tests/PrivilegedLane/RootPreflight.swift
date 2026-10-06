@@ -5,7 +5,7 @@ import PrivilegedIPC
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-enum RootPreflightFailure: Error {
+enum RootPreflightFailure: String, Error {
     case identityRecord, reservedProcess, liveHelper, helperRegistered, helperJobLookup, processInspection, addressOverlap, unsafeParent, laneBusy
 }
 

@@ -9,7 +9,7 @@ import RunnerTrust
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-enum HelperKillFailure: Error { case snapshot, survived, retainedFile, recovery }
+enum HelperKillFailure: String, Error { case snapshot, survived, retainedFile, recovery }
 
 func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         owner: RootResources, cancellation: LaneCancellation) throws {

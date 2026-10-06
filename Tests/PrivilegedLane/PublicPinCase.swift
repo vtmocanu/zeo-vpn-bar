@@ -6,7 +6,7 @@ import RunnerTrust
 import VPNCore
 @testable import OpenConnectEngine
 
-enum PublicPinFailure: Error { case optInRequired, unexpectedOutcome }
+enum PublicPinFailure: String, Error { case optInRequired, unexpectedOutcome }
 
 /// The real auth runner rejects a wrong pin before sending any HTTP login.
 func publicPinCase(configPath: String, runner: URL) async throws {

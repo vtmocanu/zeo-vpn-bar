@@ -4,7 +4,7 @@ import Foundation
 import PrivilegedLaneSupport
 import VPNCore
 
-enum KernelInterfaceFailure: Error { case unavailable, malformed, unexpected }
+enum KernelInterfaceFailure: String, Error { case unavailable, malformed, unexpected }
 
 struct KernelInterfaceSnapshot {
     struct Address: Hashable {

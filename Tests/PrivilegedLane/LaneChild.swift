@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedLaneProtocol
 
-enum LaneChildError: Error { case waitFailed, signalFailed, reapTimedOut }
+enum LaneChildError: String, Error { case waitFailed, signalFailed, reapTimedOut }
 struct LaneChildOutcome: Equatable {
     let forced: Bool
     let exitStatus: Int32?

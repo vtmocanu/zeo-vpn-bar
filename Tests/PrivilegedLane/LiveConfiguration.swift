@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import VPNCore
 
-enum LiveConfigurationFailure: Error { case file, location, schema }
+enum LiveConfigurationFailure: String, Error { case file, location, schema }
 struct LiveConfiguration: Decodable, Sendable {
     struct Endpoint: Decodable, Sendable { let host: String; let port: Int }
     struct Profile: Decodable, Sendable {

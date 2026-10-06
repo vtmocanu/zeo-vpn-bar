@@ -4,7 +4,7 @@ import Foundation
 import PrivilegedLaneSupport
 @testable import ZeoVPNHelperCore
 
-enum RootRunFailure: Error { case interrupted }
+enum RootRunFailure: String, Error { case interrupted }
 
 func runRootCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) async throws {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
