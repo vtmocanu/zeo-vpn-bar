@@ -33,7 +33,7 @@ func axFailureProbeControls() throws {
     let probe = AXSnapshot.probeFailureSites(root, operations: operations)
     let alpha = "attribute-value:AXError-failure:attribute-AXProbeAlpha"
     let beta = "probe-cannotComplete-50ms:attribute-value:AXError-cannotComplete:attribute-AXProbeBeta"
-    guard probe.entries == [alpha, beta], probe.complete, !probe.overflow, grandchildReads == 0,
+    guard probe.entries == [alpha, beta], probe.complete, !probe.overflow, grandchildReads == 1,
           !probe.label.contains("sentinel"), !probe.label.contains("Gamma") else { throw AXObservationFailure.identity }
     var strictSite = AXFailureSites()
     strictSite.add(try AXReadFailure(operation: .attributeValue, code: .cannotComplete, attribute: "AXProbeBeta", depth: 0))

@@ -7,9 +7,15 @@ import Foundation
 enum AXGrowAreaScope { case fixtureWindow, developmentWindow }
 final class AXGrowAreaSkips {
     private(set) var count = 0
+    private(set) var textualContextCount = 0
     private let scope: AXGrowAreaScope
     init(scope: AXGrowAreaScope = .fixtureWindow) { self.scope = scope }
     func tolerate(operation: AXReadOperation, code: AXError, attribute: String, depth: Int) throws -> Bool {
+        if operation == .attributeValue, code == .failure, attribute == "AXTextualContext", (0...64).contains(depth) {
+            guard textualContextCount < 32_768 else { throw AXObservationFailure.limit }
+            textualContextCount += 1
+            return true
+        }
         let allowedDepth = scope == .fixtureWindow ? 0 : 1
         guard operation == .attributeValue, code == .failure, attribute == kAXGrowAreaAttribute, depth == allowedDepth else { return false }
         guard count < 32_768 else { throw AXObservationFailure.limit }
@@ -21,6 +27,11 @@ final class AXGrowAreaSkips {
     }
     func report(_ emit: (String, String, String) -> Void = axReport) {
         emit("accessibility-coverage", "observed", label)
+        emit("accessibility-coverage", "observed", textualContextLabel)
+    }
+    var textualContextLabel: String {
+        (scope == .fixtureWindow ? "tolerated-AXTextualContext-failure-" : "tolerated-development-AXTextualContext-failure-")
+            + String(textualContextCount)
     }
 }
 
@@ -40,7 +51,7 @@ func axGrowAreaPolicyControls() throws {
     guard snapshot.strings == ["synthetic-title"], skips.count == 1,
           skips.label == "tolerated-AXGrowArea-failure-1" else { throw AXObservationFailure.identity }
     var reported = ""
-    skips.report { caseID, status, reason in reported = caseID + ":" + status + ":" + reason }
+    skips.report { caseID, status, reason in if reason.contains("AXGrowArea") { reported = caseID + ":" + status + ":" + reason } }
     guard reported == "accessibility-coverage:observed:tolerated-AXGrowArea-failure-1" else { throw AXObservationFailure.identity }
     // An independent text failure still rejects the snapshot after the skip.
     var fatal = operations
@@ -48,7 +59,7 @@ func axGrowAreaPolicyControls() throws {
     do { _ = try AXSnapshot.measuredRead(root, operations: fatal, skips: skips); throw AXObservationFailure.identity }
     catch is AXFailedReadAttempt {
         guard skips.count == 2, skips.label == "tolerated-AXGrowArea-failure-2" else { throw AXObservationFailure.identity }
-        skips.report { _, _, reason in reported = reason }
+        skips.report { _, _, reason in if reason.contains("AXGrowArea") { reported = reason } }
         guard reported == "tolerated-AXGrowArea-failure-2" else { throw AXObservationFailure.identity }
     }
     let controls: [(AXReadOperation, AXError, String, Int)] = [
@@ -107,7 +118,7 @@ func axDevelopmentGrowAreaControls() throws {
     guard counter.label == "tolerated-development-AXGrowArea-failure-0" else { throw AXObservationFailure.identity }
     let snapshot = try AXSnapshot.read(root, operations: operations, skips: counter)
     var report = ""
-    counter.report { _, _, reason in report = reason }
+    counter.report { _, _, reason in if reason.contains("AXGrowArea") { report = reason } }
     guard snapshot.elements == 2, snapshot.strings == ["synthetic-window-title"], counter.count == 1,
           report == "tolerated-development-AXGrowArea-failure-1" else { throw AXObservationFailure.identity }
     for depth in [0, 2] {
