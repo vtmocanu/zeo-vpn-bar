@@ -74,15 +74,47 @@ enum RootPreflight {
         let system = POSIXEngineProcesses()
         for pid in pids where pid > 0 && pid != getpid() {
             guard let inspected = system.inspect(pid) else {
-                // A PID that vanished is harmless; an extant unreadable one
-                // could be the helper, so do not claim absence.
-                if Darwin.kill(pid, 0) == -1 && errno == ESRCH { continue }
+                // A PID that vanished or a zombie (already exited) is harmless;
+                // an extant unreadable one could be the helper, so do not claim absence.
+                if uninspectableIsHarmless(pid) { continue }
                 throw RootPreflightFailure.processInspection
             }
             guard let path = inspected.executablePath else { throw RootPreflightFailure.processInspection }
             if URL(fileURLWithPath: path).lastPathComponent == PeerCodeSigningRequirements.helperIdentifier {
                 throw RootPreflightFailure.liveHelper
             }
+        }
+    }
+
+    /// libproc refuses a zombie with ESRCH while `kill(pid, 0)` still succeeds,
+    /// so read its state from the kernel process table.
+    static func isZombie(_ pid: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.stride else { return false }
+        return Int32(info.kp_proc.p_stat) == SZOMB
+    }
+
+    static func uninspectableIsHarmless(_ pid: pid_t) -> Bool {
+        (Darwin.kill(pid, 0) == -1 && errno == ESRCH) || isZombie(pid)
+    }
+
+    /// Spawns a child, leaves it unreaped and checks that preflight would skip it.
+    static func zombieControls() throws {
+        var pid: pid_t = 0
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
+        defer { arguments.forEach { free($0) } }
+        guard posix_spawn(&pid, "/usr/bin/true", nil, nil, &arguments, nil) == 0 else { throw LaneChildError.waitFailed }
+        defer { var status: Int32 = 0; while waitpid(pid, &status, 0) == -1 && errno == EINTR {} }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !isZombie(pid) {
+            guard ContinuousClock.now < deadline else { throw LaneChildError.waitFailed }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        guard POSIXEngineProcesses().inspect(pid) == nil, Darwin.kill(pid, 0) == 0,
+              uninspectableIsHarmless(pid), !uninspectableIsHarmless(getpid()) else {
+            throw RootPreflightFailure.processInspection
         }
     }
 
@@ -136,6 +168,7 @@ enum RootPreflight {
         var existing = stat()
         if lstat(RootLanePaths.directory, &existing) == 0 { try verifyParent() }
         else { guard errno == ENOENT else { throw RootPreflightFailure.unsafeParent } }
+        try zombieControls()
         try requireUnregisteredHelper(status: 113, exitedNormally: true)
         do { try requireUnregisteredHelper(status: 0, exitedNormally: true); throw LaneChildError.waitFailed }
         catch RootPreflightFailure.helperRegistered {}

@@ -105,6 +105,21 @@ func report(_ caseID: String, _ status: String, _ reason: String) {
     }
 }
 
+/// A fixed identifier for an unexpected error: its type, plus its case only
+/// when that case carries no associated value.
+func laneFailureLabel(_ error: any Error) -> String {
+    let name = String(describing: type(of: error))
+    let mirror = Mirror(reflecting: error)
+    guard mirror.displayStyle == .enum, mirror.children.isEmpty else { return name }
+    return name + "." + String(describing: error)
+}
+
+func failureLabelControls() throws {
+    enum CarriesValue: Error { case value(String) }
+    guard laneFailureLabel(RootPreflightFailure.processInspection) == "RootPreflightFailure.processInspection",
+          laneFailureLabel(CarriesValue.value("sentinel")) == "CarriesValue" else { throw LaneMessageError.ioFailure }
+}
+
 enum LaneReportWriteResult { case written, closed, failed }
 func writeLaneReport(_ bytes: Data, to descriptor: Int32) -> LaneReportWriteResult {
     bytes.withUnsafeBytes { body in
@@ -159,6 +174,7 @@ func selfTest() async throws {
     try await control("framing-controls") { try LaneMessage.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("report-controls") { try reportControls() }
+    try await control("failure-label-controls") { try failureLabelControls() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }
     try await control("signal-handler-controls") { try LaneSignalHandlers.selfTest() }
@@ -393,7 +409,7 @@ do {
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); finishLane(77)
 } catch {
-    report("entry", "fail", "lane-operation-failed"); finishLane(70)
+    report("entry", "fail", "lane-operation-failed:" + laneFailureLabel(error)); finishLane(70)
 }
 #else
 print("{\"caseID\":\"entry\",\"reason\":\"debug-build-required\",\"status\":\"fail\"}")
