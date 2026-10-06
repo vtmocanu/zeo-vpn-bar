@@ -9,19 +9,72 @@ enum AXObservationStage: String {
 struct AXStageFailure: Error {
     let stage: AXObservationStage
     let cause: AXObservationFailure?
+    let missingRequired: AXMissingRequiredValues?
+    init(stage: AXObservationStage, cause: AXObservationFailure?, missingRequired: AXMissingRequiredValues? = nil) {
+        self.stage = stage; self.cause = cause; self.missingRequired = missingRequired
+    }
+}
+
+/// Only fixture indices survive a failed observation, never observed AX text.
+struct AXMissingRequiredValues: Error {
+    let indices: [Int]
+    let elements: Int
+    let strings: Int
+    init(observed: [String], elements: Int) throws {
+        guard (1...4096).contains(elements), observed.count <= 32_768 else { throw AXObservationFailure.limit }
+        self.elements = elements; strings = observed.count
+        indices = AXFixtures.requiredValues.indices.filter { index in
+            !observed.contains(where: { $0.contains(AXFixtures.requiredValues[index]) })
+        }
+    }
 }
 
 func withAXStage<T>(_ stage: AXObservationStage, _ body: () throws -> T) throws -> T {
     do { return try body() }
+    catch let missing as AXMissingRequiredValues {
+        throw AXStageFailure(stage: stage, cause: .missingExpectedText, missingRequired: missing)
+    }
     catch { throw AXStageFailure(stage: stage, cause: error as? AXObservationFailure) }
 }
 
 func axFailureReason(_ error: any Error) -> String {
     if let failure = error as? AXStageFailure {
-        return failure.stage.rawValue + ":" + (failure.cause.map { "AXObservationFailure." + $0.rawValue } ?? "unexpected-error")
+        let label = failure.stage.rawValue + ":" + (failure.cause.map { "AXObservationFailure." + $0.rawValue } ?? "unexpected-error")
+        if let missing = failure.missingRequired {
+            return label + ":last-snapshot-missing-required-indices-" + missing.indices.map(String.init).joined(separator: "-")
+                + ":elements-" + String(missing.elements) + ":strings-" + String(missing.strings)
+        }
+        if failure.stage == .productionText && failure.cause == .missingExpectedText {
+            return label + ":required-indices-unobserved"
+        }
+        return label
     }
     if let failure = error as? AXObservationFailure { return "AXObservationFailure." + failure.rawValue }
     return "unexpected-error"
+}
+
+/// Preserve the last completed snapshot's missing indices across transient AX
+/// read failures. Safety errors escape immediately, without index diagnostics.
+func awaitAXProductionText<T>(timeout: Duration = .seconds(30),
+                             now: () -> ContinuousClock.Instant = { .now },
+                             pause: () -> Void = { Thread.sleep(forTimeInterval: 0.1) },
+                             read: () throws -> T, strings: (T) -> [String], elements: (T) -> Int) throws -> T {
+    var lastMissing: AXMissingRequiredValues?
+    do {
+        return try awaitAXObservation(timeout: timeout, timeoutFailure: .missingExpectedText, now: now, pause: pause) {
+            let snapshot = try read()
+            let values = strings(snapshot)
+            do { try AXTextPolicy.requireProduction(values) }
+            catch AXObservationFailure.missingExpectedText {
+                lastMissing = try AXMissingRequiredValues(observed: values, elements: elements(snapshot))
+                throw AXObservationFailure.missingExpectedText
+            }
+            return snapshot
+        }
+    } catch AXObservationFailure.missingExpectedText {
+        if let lastMissing { throw lastMissing }
+        throw AXObservationFailure.missingExpectedText
+    }
 }
 
 func axFixtureWindowIndices(_ titles: [String?]) -> (production: Int, control: Int)? {
@@ -48,6 +101,7 @@ func awaitAXObservation<T>(timeout: Duration = .seconds(30), timeoutFailure: AXO
 }
 
 func axObservationControls() throws {
+    try axMissingRequiredControls()
     let production = AXFixtures.productionTitle, control = AXFixtures.controlTitle
     guard let windows = axFixtureWindowIndices([nil, control, "other", production]),
           windows.production == 3, windows.control == 1 else { throw AXObservationFailure.unavailable }
@@ -67,7 +121,8 @@ func axObservationControls() throws {
                 try withAXStage(stage) { throw cause }
                 throw AXObservationFailure.unavailable
             } catch let failure as AXStageFailure {
-                guard axFailureReason(failure) == name + ":AXObservationFailure." + label else { throw AXObservationFailure.unavailable }
+                let suffix = stage == .productionText && cause == .missingExpectedText ? ":required-indices-unobserved" : ""
+                guard axFailureReason(failure) == name + ":AXObservationFailure." + label + suffix else { throw AXObservationFailure.unavailable }
             }
         }
         do {
@@ -131,6 +186,91 @@ func axObservationControls() throws {
         } catch let failure as AXObservationFailure {
             guard failure == fatal, pauses == 0 else { throw AXObservationFailure.unavailable }
         }
+    }
+}
+
+func axMissingRequiredControls() throws {
+    let required = AXFixtures.requiredValues
+    guard required.count == 15, try AXMissingRequiredValues(observed: required, elements: 3).indices.isEmpty else {
+        throw AXObservationFailure.identity
+    }
+    for count in [-1, 0, 4097] {
+        do { _ = try AXMissingRequiredValues(observed: required, elements: count); throw AXObservationFailure.identity }
+        catch AXObservationFailure.limit {}
+    }
+    do {
+        _ = try AXMissingRequiredValues(observed: Array(repeating: "", count: 32_769), elements: 3)
+        throw AXObservationFailure.identity
+    } catch AXObservationFailure.limit {}
+    let prefix = "production-text:AXObservationFailure.missingExpectedText:last-snapshot-missing-required-indices-"
+    let selections = required.indices.map { [$0] } + [[0, 7, 14], Array(required.indices)]
+    for removed in selections {
+        var time = ContinuousClock.now
+        var reads = 0
+        let values = required.enumerated().filter { !removed.contains($0.offset) }.map(\.element)
+        do {
+            let _: [String] = try withAXStage(.productionText) {
+                try awaitAXProductionText(timeout: .seconds(3), now: { time },
+                    pause: { time = time.advanced(by: .seconds(1)) }, read: {
+                        reads += 1
+                        // A later unavailable read must not erase the completed
+                        // snapshot's missing indices or invent unobserved ones.
+                        if reads > 1 { throw AXObservationFailure.unavailable }
+                        return values
+                    }, strings: { $0 }, elements: { _ in 3 })
+            }
+            throw AXObservationFailure.identity
+        } catch let failure as AXStageFailure {
+            guard failure.cause == .missingExpectedText, failure.missingRequired?.indices == removed,
+                  axFailureReason(failure) == prefix + removed.map(String.init).joined(separator: "-")
+                    + ":elements-3:strings-" + String(values.count), reads == 3 else {
+                throw AXObservationFailure.identity
+            }
+        }
+    }
+    var time = ContinuousClock.now
+    var reads = 0
+    do {
+        let _: [String] = try withAXStage(.productionText) {
+            try awaitAXProductionText(timeout: .seconds(3), now: { time },
+                pause: { time = time.advanced(by: .seconds(1)) }, read: { () throws -> [String] in
+                    throw AXObservationFailure.unavailable
+                }, strings: { $0 }, elements: { _ in 3 })
+        }
+        throw AXObservationFailure.identity
+    } catch let failure as AXStageFailure {
+        guard failure.missingRequired == nil,
+              axFailureReason(failure) == "production-text:AXObservationFailure.missingExpectedText:required-indices-unobserved" else {
+            throw AXObservationFailure.identity
+        }
+    }
+    // The latest completed snapshot replaces, rather than unions, earlier
+    // missing sets. No single snapshot with omissions may be accepted.
+    do {
+        let _: [String] = try withAXStage(.productionText) {
+            try awaitAXProductionText(timeout: .seconds(3), now: { time },
+                pause: { time = time.advanced(by: .seconds(1)) }, read: {
+                    reads += 1
+                    return required.enumerated().filter { $0.offset != (reads == 1 ? 0 : 14) }.map(\.element)
+                }, strings: { $0 }, elements: { _ in 3 })
+        }
+        throw AXObservationFailure.identity
+    } catch let failure as AXStageFailure {
+        guard failure.missingRequired?.indices == [14],
+              axFailureReason(failure) == prefix + "14:elements-3:strings-14" else { throw AXObservationFailure.identity }
+    }
+    let successful: [String] = try awaitAXProductionText(now: { time }, pause: {}, read: { required }, strings: { $0 }, elements: { _ in 3 })
+    guard successful == required else { throw AXObservationFailure.identity }
+    var unsafePauses = 0
+    do {
+        let _: [String] = try withAXStage(.productionText) {
+            try awaitAXProductionText(now: { time }, pause: { unsafePauses += 1; time = time.advanced(by: .seconds(31)) },
+                read: { required + [AXFixtures.rawMessage] }, strings: { $0 }, elements: { _ in 3 })
+        }
+        throw AXObservationFailure.identity
+    } catch let failure as AXStageFailure {
+        guard failure.cause == .unsafeText, failure.missingRequired == nil, unsafePauses == 0,
+              axFailureReason(failure) == "production-text:AXObservationFailure.unsafeText" else { throw AXObservationFailure.identity }
     }
 }
 #endif
