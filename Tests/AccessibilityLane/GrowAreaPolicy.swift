@@ -2,23 +2,30 @@
 import ApplicationServices
 import Foundation
 
-/// Enabled only for fixture-window snapshot roots. SDK AXAttributeConstants.h
-/// documents AXGrowArea as an element reference, not text; it is not traversed.
+/// The two approved window levels: fixture root or development-app child.
+/// SDK AXAttributeConstants.h documents AXGrowArea as an untraversed element reference.
+enum AXGrowAreaScope { case fixtureWindow, developmentWindow }
 final class AXGrowAreaSkips {
     private(set) var count = 0
+    private let scope: AXGrowAreaScope
+    init(scope: AXGrowAreaScope = .fixtureWindow) { self.scope = scope }
     func tolerate(operation: AXReadOperation, code: AXError, attribute: String, depth: Int) throws -> Bool {
-        guard operation == .attributeValue, code == .failure, attribute == kAXGrowAreaAttribute, depth == 0 else { return false }
+        let allowedDepth = scope == .fixtureWindow ? 0 : 1
+        guard operation == .attributeValue, code == .failure, attribute == kAXGrowAreaAttribute, depth == allowedDepth else { return false }
         guard count < 32_768 else { throw AXObservationFailure.limit }
         count += 1
         return true
     }
-    var label: String { "tolerated-AXGrowArea-failure-" + String(count) }
+    var label: String {
+        (scope == .fixtureWindow ? "tolerated-AXGrowArea-failure-" : "tolerated-development-AXGrowArea-failure-") + String(count)
+    }
     func report(_ emit: (String, String, String) -> Void = axReport) {
         emit("accessibility-coverage", "observed", label)
     }
 }
 
 func axGrowAreaPolicyControls() throws {
+    try axDevelopmentGrowAreaControls()
     let root = AXUIElementCreateSystemWide()
     var operations = AXReadOperations()
     operations.setTimeout = { _, _ in .success }
@@ -79,6 +86,38 @@ func axGrowAreaPolicyControls() throws {
     let probe = AXSnapshot.probeFailureSites(root, operations: operations)
     guard probe.entries.contains("attribute-value:AXError-failure:attribute-AXGrowArea"), skips.count == 2 else {
         throw AXObservationFailure.identity
+    }
+}
+
+func axDevelopmentGrowAreaControls() throws {
+    let root = AXUIElementCreateSystemWide(), window = AXUIElementCreateApplication(getpid())
+    var operations = AXReadOperations()
+    operations.setTimeout = { _, _ in .success }
+    operations.names = { element, output in
+        output.pointee = (CFEqual(element, root) ? [] : [kAXGrowAreaAttribute, kAXTitleAttribute]) as CFArray
+        return .success
+    }
+    operations.value = { element, name, output in
+        if CFEqual(element, root), name as String == kAXChildrenAttribute { output.pointee = [window] as CFArray; return .success }
+        if name as String == kAXGrowAreaAttribute { return .failure }
+        if name as String == kAXTitleAttribute { output.pointee = "synthetic-window-title" as CFString; return .success }
+        return .noValue
+    }
+    let counter = AXGrowAreaSkips(scope: .developmentWindow)
+    guard counter.label == "tolerated-development-AXGrowArea-failure-0" else { throw AXObservationFailure.identity }
+    let snapshot = try AXSnapshot.read(root, operations: operations, skips: counter)
+    var report = ""
+    counter.report { _, _, reason in report = reason }
+    guard snapshot.elements == 2, snapshot.strings == ["synthetic-window-title"], counter.count == 1,
+          report == "tolerated-development-AXGrowArea-failure-1" else { throw AXObservationFailure.identity }
+    for depth in [0, 2] {
+        let denied = AXGrowAreaSkips(scope: .developmentWindow)
+        guard try !denied.tolerate(operation: .attributeValue, code: .failure, attribute: kAXGrowAreaAttribute, depth: depth),
+              denied.count == 0 else { throw AXObservationFailure.identity }
+        do {
+            _ = try AXSnapshot.attribute(window, kAXGrowAreaAttribute, depth: depth, operations: operations, skips: denied)
+            throw AXObservationFailure.identity
+        } catch is AXReadFailure {}
     }
 }
 #endif

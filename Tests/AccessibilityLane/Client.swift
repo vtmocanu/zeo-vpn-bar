@@ -113,13 +113,15 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     }
     axReport("hosted-accessibility", "pass", "production-attribute-text-sanitized-unfiltered-ax-control-rejected")
     if let developmentPID {
+        let developmentSkips = AXGrowAreaSkips(scope: .developmentWindow)
+        defer { developmentSkips.report() }
         try withAXStage(.developmentApp) {
             guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),
                   app.bundleIdentifier == "io.github.vtmocanu.zeo-vpn-bar", let bundle = app.bundleURL,
                   bundle.pathExtension == "app", bundle.deletingLastPathComponent().lastPathComponent == "Development" else {
                 throw AXObservationFailure.identity
             }
-            let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID))
+            let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID), skips: developmentSkips)
             guard snapshot.elements > 1, !snapshot.strings.isEmpty else { throw AXObservationFailure.unavailable }
             // Never print the running app's names, profiles, values or tree.
             axReport("development-app-reachability", "pass", "external-ax-tree-readable-content-not-recorded")
