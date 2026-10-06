@@ -46,7 +46,7 @@ enum AXFixtures {
     }
 }
 
-enum AXObservationFailure: Error { case missingExpectedText, unsafeText, unavailable, limit, untrusted, identity }
+enum AXObservationFailure: String, Error { case missingExpectedText, unsafeText, unavailable, limit, untrusted, identity }
 struct AXTextPolicy {
     static func requireSafe(_ values: [String]) throws {
         guard !AXFixtures.rawValues.contains(where: { raw in values.contains(where: { $0.contains(raw) }) }) else {

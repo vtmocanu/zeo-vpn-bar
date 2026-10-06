@@ -31,6 +31,7 @@ do {
     case .selfTest:
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try AXTextPolicy.selfTest()
+        try axObservationControls()
         axReport("self-test", "pass", "fixture-types-and-attribute-policy-controls")
     case .host:
         guard CommandLine.arguments.count == 2 else { exit(64) }
@@ -45,7 +46,7 @@ do {
         try runAXClient(hostPID: pid, developmentPID: appPID)
     }
 } catch AXObservationFailure.untrusted { exit(77) }
-catch { axReport("accessibility", "fail", "fixture-or-attribute-check-failed"); exit(70) }
+catch { axReport("accessibility", "fail", axFailureReason(error)); exit(70) }
 exit(0)
 #else
 print("{\"caseID\":\"entry\",\"reason\":\"debug-build-required\",\"status\":\"fail\"}")

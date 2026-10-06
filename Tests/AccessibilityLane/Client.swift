@@ -70,55 +70,46 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
         axReport("accessibility", "blocked", "grant-accessibility-to-the-launching-terminal-and-rerun")
         throw AXObservationFailure.untrusted
     }
-    try requireFixtureProcess(hostPID)
-    let host = AXUIElementCreateApplication(hostPID)
-    guard AXUIElementSetMessagingTimeout(host, 1) == .success else {
-        throw AXObservationFailure.unavailable
-    }
-    var windows: [AXUIElement] = []
-    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
-    repeat {
-        do { windows = try AXSnapshot.attribute(host, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
-        catch AXObservationFailure.unavailable { Thread.sleep(forTimeInterval: 0.1); continue }
-        let titles = try windows.compactMap { try AXSnapshot.attribute($0, kAXTitleAttribute) as? String }
-        if titles.contains(AXFixtures.productionTitle) && titles.contains(AXFixtures.controlTitle) { break }
-        Thread.sleep(forTimeInterval: 0.1)
-    } while ContinuousClock.now < deadline
-    func window(_ title: String) throws -> AXUIElement {
-        let matches = try windows.filter { try AXSnapshot.attribute($0, kAXTitleAttribute) as? String == title }
-        guard matches.count == 1 else { throw AXObservationFailure.unavailable }
-        return matches[0]
+    let (productionWindow, controlWindow) = try withAXStage(.windows) { () throws -> (AXUIElement, AXUIElement) in
+        try requireFixtureProcess(hostPID)
+        let host = AXUIElementCreateApplication(hostPID)
+        guard AXUIElementSetMessagingTimeout(host, 1) == .success else { throw AXObservationFailure.unavailable }
+        return try awaitAXObservation(timeoutFailure: .unavailable) { () throws -> (AXUIElement, AXUIElement)? in
+            let windows = try AXSnapshot.attribute(host, kAXWindowsAttribute) as? [AXUIElement] ?? []
+            let titles = try windows.map { try AXSnapshot.attribute($0, kAXTitleAttribute) as? String }
+            guard let indices = axFixtureWindowIndices(titles) else { return nil }
+            return (windows[indices.production], windows[indices.control])
+        }
     }
     func awaitText(_ root: AXUIElement, production: Bool) throws -> AXSnapshot {
-        repeat {
-            do {
-                let snapshot = try AXSnapshot.read(root)
-                if production { try AXTextPolicy.requireProduction(snapshot.strings) }
-                else if !AXFixtures.rawValues.allSatisfy({ raw in snapshot.strings.contains(where: { $0.contains(raw) }) }) {
-                    throw AXObservationFailure.missingExpectedText
-                }
-                return snapshot
-            } catch AXObservationFailure.missingExpectedText {}
-            catch AXObservationFailure.unavailable {}
-            Thread.sleep(forTimeInterval: 0.1)
-        } while ContinuousClock.now < deadline
-        throw AXObservationFailure.missingExpectedText
+        try awaitAXObservation(timeoutFailure: .missingExpectedText) {
+            let snapshot = try AXSnapshot.read(root)
+            if production { try AXTextPolicy.requireProduction(snapshot.strings) }
+            else if !AXFixtures.rawValues.allSatisfy({ raw in snapshot.strings.contains(where: { $0.contains(raw) }) }) {
+                throw AXObservationFailure.missingExpectedText
+            }
+            return snapshot
+        }
     }
-    _ = try awaitText(window(AXFixtures.productionTitle), production: true)
-    let control = try awaitText(window(AXFixtures.controlTitle), production: false)
-    do { try AXTextPolicy.requireSafe(control.strings); throw AXObservationFailure.unavailable }
-    catch AXObservationFailure.unsafeText {}
+    _ = try withAXStage(.productionText) { try awaitText(productionWindow, production: true) }
+    let control = try withAXStage(.controlText) { try awaitText(controlWindow, production: false) }
+    try withAXStage(.controlSafety) {
+        do { try AXTextPolicy.requireSafe(control.strings); throw AXObservationFailure.unavailable }
+        catch AXObservationFailure.unsafeText {}
+    }
     axReport("hosted-accessibility", "pass", "production-attribute-text-sanitized-unfiltered-ax-control-rejected")
     if let developmentPID {
-        guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),
-              app.bundleIdentifier == "io.github.vtmocanu.zeo-vpn-bar", let bundle = app.bundleURL,
-              bundle.pathExtension == "app", bundle.deletingLastPathComponent().lastPathComponent == "Development" else {
-            throw AXObservationFailure.identity
+        try withAXStage(.developmentApp) {
+            guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),
+                  app.bundleIdentifier == "io.github.vtmocanu.zeo-vpn-bar", let bundle = app.bundleURL,
+                  bundle.pathExtension == "app", bundle.deletingLastPathComponent().lastPathComponent == "Development" else {
+                throw AXObservationFailure.identity
+            }
+            let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID))
+            guard snapshot.elements > 1, !snapshot.strings.isEmpty else { throw AXObservationFailure.unavailable }
+            // Never print the running app's names, profiles, values or tree.
+            axReport("development-app-reachability", "pass", "external-ax-tree-readable-content-not-recorded")
         }
-        let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID))
-        guard snapshot.elements > 1, !snapshot.strings.isEmpty else { throw AXObservationFailure.unavailable }
-        // Never print the running app's names, profiles, values or tree.
-        axReport("development-app-reachability", "pass", "external-ax-tree-readable-content-not-recorded")
     } else { axReport("development-app-reachability", "blocked", "running-development-app-pid-required") }
     axReport("combining-mark-overdraw", "pending", "visually-review-the-fixture-neighbour-rows")
 }
