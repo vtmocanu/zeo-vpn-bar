@@ -87,7 +87,7 @@ modes accept it. The original PBES2 fixture remains unchanged and still tests
 the recorded import refusal. These synthetic results do not establish whether
 the maintainer's actual certificate imports.
 
-## Pending local lanes
+## Local lanes
 
 The root executable now contains a desktop auth-agent role using the real
 runtime, adapter, importer, verified auth runner and helper client. Its local
@@ -111,7 +111,7 @@ an owned directory descriptor, with entry/depth bounds and no device crossing.
 Unprivileged controls observe matching copies, a changed hash after mutation,
 symlink refusal, and outside file/directory targets surviving cleanup. The
 probe and survivor use the production C drop with fixed test roles; their
-actual root launch remains pending. The survivor's terminal framing and
+actual root launches passed in the user session below. The survivor's terminal framing and
 absolute deadline have unprivileged controls. Probe observations include
 core, file-size and process limits, and the expected numeric schema fits the
 bounded progress frame.
@@ -122,9 +122,8 @@ Its parsing and policy controls run without root. The root lock, process
 inventory, interface/ioctl and route checks ran as root on macOS 26.7 with the
 local cases below. The root entry covers local cases 1-8, with the invocation lock,
 interrupt handling and owned-resource cleanup. A non-root invocation refuses
-before installing handlers or touching root state. The live entry remains
-prepared separately for the two configured real gateways; its root execution
-remains pending the user session.
+before installing handlers or touching root state. The live entry ran separately
+and concurrently for both configured real gateways in the user session below.
 Preflight also refuses a registered production helper launchd job, including
 one that is currently stopped. Every new coordinator may run the production
 full-range startup sweep, so preflight is refreshed immediately before each
@@ -132,21 +131,22 @@ construction. The degraded case permits only its ledger-owned survivor's exact
 PID, UID and start time; any other reserved process still refuses.
 Root case bodies now compile for isolation/limits, survivor sweep and UID reuse,
 and startup with a corrupt journal or unverifiable store. Their actual root
-execution is pending. The parent relay has an unprivileged real-client/router
+execution passed. The parent relay has an unprivileged real-client/router
 control, with malformed helper data and terminal trailing-byte refusal controls.
 Compilation does not establish a root-case result.
-The prepared case 7 adds one fixed documentation IPv4 host route scoped to
-a lane-owned, unaddressed utun, then invokes the actual production UDP route
-probe in the desktop fixture. It refuses an existing exact target, checks
+Case 7 adds one fixed documentation IPv4 host route scoped to a lane-owned
+addressed utun, then removes its address and invokes the actual production UDP
+route probe in the desktop fixture. It refuses an existing exact target, checks
 the whole-table delta, deletes that scoped route and verifies the pre-case
-table after detach. Kernel acknowledgements have a bounded wait and correlated
-PID/sequence. A non-root control refuses the route operation without mutation.
-This route case has not executed as root.
+table after detach. The routing socket write result is authoritative; it does
+not wait for an echo. A non-root control refuses the route operation without
+mutation. The root result is explained: UDP connect still succeeds after
+address removal, so natural EADDRNOTAVAIL was not produced.
 The helper-context fallback case injects only sweeper-launch refusal; kernel
 inspection, enumeration, signal and parent reaping remain real. The separate
 SIGKILL tunnel case requires the supervisor's recorded signal exit and interface
 absence before cleanup. Staged generation names, ownership, modes and directory
-traversability are checked. These root assertions remain unexecuted.
+traversability are checked. These root assertions passed in the user session.
 The helper-kill/restart case is prepared in a separate fixed root-only driver
 role, with the same installed lane binary, empty environment, fd3-only channel
 and null stdio. The driver requires a root lane parent matching its socket peer
@@ -161,7 +161,7 @@ to reap the orphan. Survival fails before any owned-UID cleanup sweep.
 The parent requires the 0400 identity file and engine journal record to remain
 before a fresh production coordinator removes them through startup recovery;
 it then recovers the stale lease and checks journal and UID cleanup. The root
-case is unexecuted. Non-root controls cover role/launcher refusal, bounded
+case passed in the user session. Non-root controls cover role/launcher refusal, bounded
 setup/snapshot fields, byte-preserving RPC and malformed-reply closure.
 The synthetic parent now compiles password and certificate journeys using
 the desktop fixture and auth agent, the real helper router and production
@@ -174,7 +174,8 @@ instrument runs against loopback in the self-test; planted controls reject
 an absent or extra address, a subnet mask and a different MTU. A shortened
 Darwin IPv4 netmask is zero-padded within its supplied length, with a control.
 Setup parsing has valid and malformed controls;
-the actual root journeys and interruption entry remain unexecuted.
+the actual root-case results are recorded below; these controls alone do not
+establish a root journey or interruption result.
 Certificate reconnect preparation holds the second authenticated TLS response
 until the real runtime reports reconnecting, then requires metadata completion
 and the same kernel runner identity and host/MTU. A targeted wrong-passphrase
@@ -204,7 +205,8 @@ Before root cases 1-8, disconnect other VPN clients. The host-address case
 compares the whole routing table, including routes on other interfaces and
 loopback, before/after address assignment, removal and final interface detach.
 Only flags/expiry of host neighbour/cloned rows (L/W) on other interfaces,
-including MAC-gateway host rows on lo0, are normalized; R/B/S remain observable. This hides
+including MAC-gateway host rows on lo0, are normalized; B/S remain observable,
+and R remains observable except on link-layer neighbours off any tunnel. This hides
 other flag-only changes on foreign host-cache rows. Their destination, gateway
 and interface remain observable. Additions/removals and every change to the test interface,
 protected destinations or default routes still fail, with planted controls.
@@ -225,14 +227,15 @@ the root groups/GID/UID drop passed as root on macOS 26.7. The printed sudo comm
 does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 
 - macOS 14: blocked, no host.
-- Current macOS local root cases 1-8: passed as root on macOS 26.7 (one full
-  run, exit 0), with the explained and measured results in the table below.
+- Current macOS local root cases 1-8: passed as root on macOS 26.7.0, including
+  the rerun at `aa3ea30`, exit 0, with the explained and measured results below.
 - Live GlobalProtect slot alone: passed on macOS 26.7 (real runner, reserved UID,
   kernel address and MTU, cookie accepted, no unfilled login form, clean teardown).
 - Live AnyConnect slot, concurrent real gateways and real certificate import:
-  pending a user session.
-- Hosted accessibility and combining-mark overdraw: prepared, pending a user
-  Accessibility grant and visual review.
+  passed in the user session below.
+- Hosted accessibility: passed within the documented-text-attribute scope;
+  Development app reachability failed on a documented `AXIdentifier` read.
+  Combining-mark overdraw: visual review at full size passed, no overlap.
 - Signed helper and live daemon: blocked by the signed-lane prerequisites.
 
 Only sanitized named-case results belong here. Do not record real endpoints,
@@ -297,7 +300,7 @@ second grammar check. It also records form categories and field kinds.
 Autofill is behavioural evidence
 (no unfilled login form presented), not per-field hit counts. Slot A is
 expected to expose only `_challenge` forms, and slot B none; other forms are
-reported as a finding. Real gateway and certificate results remain pending.
+reported as a finding. The measured gateway and certificate results are below.
 
 To opt into the public HTTPS wrong-pin check, set `publicTrustControl.enabled`
 to `true` locally and use a public host with a system-trusted certificate:
@@ -433,8 +436,8 @@ they do not require the user to supply root or private credentials.
 | Dropped-UID identity descriptor, reconnect and wrong passphrase | Passed as root; a wrong passphrase ends with exit reason `sessionRejected` |
 | Survivor sweep, UID reuse and process-limit behavior | Passed as root |
 | Real utun/drop/path/fallback/staging checks | Passed as root; IPv6 host addresses also add interface-scoped link-local and multicast routes, removed with the interface |
-| Real certificate import, PBES2/EC residuals | Instructions ready; user result pending |
-| Hosted AX and combining-mark overdraw | Instrument ready; user grant/visual result pending |
+| Real certificate import, PBES2/EC residuals | Actual certificate imported as provided in the Development app at `e567626`; no legacy re-export needed; profile references the stored identity. Synthetic PBES2/EC findings remain separate |
+| Hosted AX and combining-mark overdraw | Hosted documented-text-attribute check passed at `165dfa1`; full-size visual check passed with no overlap. Development app reachability has the documented-attribute finding below |
 | Portal endpoint explanation | Documented; returned unlisted gateway is refused |
 | Partial PID-match record visibility | Follow-up: no existing helper-to-app wire channel |
 | Signed verifier/Keychain/launchd process-group lanes | Still blocked with PRD #1's signed/live daemon work |
@@ -442,6 +445,39 @@ they do not require the user to supply root or private credentials.
 
 Prepared assertions and successful controls do not close a pending hardware
 result. Independent whole-milestone review/audit and G3 remain lead-owned.
+
+## User-session results, 2026-10-06
+
+These are user-run measurements on macOS 26.7.0. Build and self-test results
+are separate evidence. No macOS 14 host was available.
+
+| Check | Build revision | Measured result |
+|---|---|---|
+| Local root cases | `0fe94f7`, rerun `aa3ea30` | Passed, rerun exit 0; all cases passed or retained their explained/measured dispositions. Host-address routes passed under the tightened IPv6 classes; IPv6 attach routes were observed, confirming the lo0 UHLI numeric-link gateway inference |
+| Actual client certificate import | Development app `e567626` | Passed as provided; no legacy re-export; profile references the stored identity |
+| Live slot A, GlobalProtect with Duo push | A21 | Passed; cookie length 118, grammar accepted, clean teardown |
+| Live slot B, AnyConnect with client certificate | `cb779cd` | Passed; connected, cookie length 63, grammar accepted, forms empty, clean teardown |
+| Concurrent live slots A and B | `cb779cd` | Passed at 09:58:58Z; both connected, cookie lengths 118 and 63, grammar accepted, forms empty, clean teardown |
+| Hosted accessibility | `165dfa1` | Passed: production attribute text sanitized and unfiltered AX control rejected. Documented text attributes only; 3,195 advertised excluded names counted across reads, not distinct names. Undocumented attributes remain unverified |
+| Development app accessibility reachability | Lane `165dfa1`, app `e567626` | Failed: `AXObservationFailure.unavailable`, attribute-value operation, `AXError.failure`, documented `AXIdentifier`, depth 2. No exception added and no further user run requested |
+| Combining-mark overdraw | User visual review | Passed at full size, no overlap |
+| Cleanup | End of session | Leftover binary directory, lock and lane parent removed; no reserved-UID records or processes; no tunnel holding an address. Private configuration and helper scripts remain outside Git under the user's retention policy |
+
+Two earlier slot B attempts failed because of a private configuration slot-set
+mismatch and incorrectly entered secrets. The latter exposed the live failure
+frame-ordering defect fixed in `1c5287a`; the successful live runs above used
+`cb779cd`, and the later root rerun used `aa3ea30`.
+
+Follow-up findings, recorded without fixes:
+
+- Wrong certificate passphrase maps to `sessionRejected` (A20).
+- Development app `AXIdentifier` read fails on macOS 26.7.0, as measured above.
+- A stalled first-try GlobalProtect reconnect still shows Connected (A21 residual).
+- M7 A9's unexplained TSan stall recurred in A19; it remains a follow-up finding.
+
+The hosted AX pass has limited scope: it does not establish Development app
+reachability or coverage of undocumented attributes. Signed helper/live daemon
+lanes and the macOS 14 root lane remain blocked by their existing prerequisites.
 
 ## Cleanup and residuals
 
