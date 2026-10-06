@@ -227,7 +227,10 @@ does not execute sudo. Do not treat a build or a self-test as a root-case pass.
 - macOS 14: blocked, no host.
 - Current macOS local root cases 1-8: passed as root on macOS 26.7 (one full
   run, exit 0), with the explained and measured results in the table below.
-- Concurrent real gateways and real certificate import: pending a user session.
+- Live GlobalProtect slot alone: passed on macOS 26.7 (real runner, reserved UID,
+  kernel address and MTU, cookie accepted, no unfilled login form, clean teardown).
+- Live AnyConnect slot, concurrent real gateways and real certificate import:
+  pending a user session.
 - Hosted accessibility and combining-mark overdraw: prepared, pending a user
   Accessibility grant and visual review.
 - Signed helper and live daemon: blocked by the signed-lane prerequisites.
@@ -263,6 +266,12 @@ alone) or `AB` (both concurrently, the default):
 ```sh
 Scripts/print-privileged-lane-command.sh --live /absolute/private-directory/m9.json A
 ```
+
+Run the printed live command directly in the terminal, without piping it to
+`tee`. With sudo's pseudo-terminal handling, piping output can prevent
+keystrokes from reaching the masked prompts. For a transcript, use `script -q`
+with a private log outside the repository; it records output only. Never use
+its `-k` or `-r` options, which record typed input.
 
 The root process passes only the config path and the slot selection to its
 dropped desktop agent, which refuses a config whose slots differ.
