@@ -491,6 +491,25 @@ The hosted AX pass has limited scope: it does not establish Development app
 reachability or coverage of undocumented attributes. Signed helper/live daemon
 lanes and the macOS 14 root lane remain blocked by their existing prerequisites.
 
+## Final unattended verification, 2026-10-06
+
+The fresh detached-checkout gate at `80ac9b3` exited 201 after its TSan helper
+stalled. Normal tests passed: 1,219 tests in 145 suites (128.675 seconds).
+Two one-second samples showed multiple `__tsan::SlotLock` waits, with no
+observed deadly-signal or symbolizer frames. A launch-shim test was waiting in
+wrapped `fork` through libSystem/corecrypto atfork preparation and an unfair
+lock; other launch tests were in TSan acquisition during assertions. This adds
+launch-path evidence to the existing stall finding, without establishing the
+lock owner or cause.
+
+The lead authorized termination of only the stalled test helper and one TSan
+rerun in the same checkout. That rerun exited 0: 1,219 tests in 145 suites
+(175.639 seconds), zero sanitizer reports. Normal and rerun totals each include
+one deliberately known issue from the never-opened-gate control. The remaining
+app build, hostile verifier controls and bundle verification then all passed,
+exit 0. The original TSan attempt has no completed test count and remains a
+failed gate; passing recovery does not remove the follow-up finding.
+
 ## Cleanup and residuals
 
 The root entry disables core dumps. SIGPIPE is ignored and every root report
