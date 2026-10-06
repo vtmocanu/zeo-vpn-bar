@@ -6,21 +6,14 @@
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/route.h>
-#include <poll.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 /* Darwin routing sockaddrs use uint32_t alignment, including on arm64:
  * apple-oss-distributions/network_cmds, route.tproj/route.c ROUNDUP. */
 static size_t aligned(size_t size) { return (size + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1); }
-static int64_t milliseconds(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
 
 /* The target is frozen, not supplied by argv or a peer. The caller owns the
  * still-open utun and refuses an existing exact target before installing. */
@@ -58,33 +51,10 @@ int zeovpn_lane_documentation_route(const char *name, int add, int sequence) {
     if (descriptor < 0) return -1;
     int code = 0;
     if (fcntl(descriptor, F_SETFD, FD_CLOEXEC) || fcntl(descriptor, F_SETFL, O_NONBLOCK)) { code = errno; goto done; }
+    /* route_output performs the change inside write() and returns its error
+     * there (apple-oss-distributions/xnu bsd/net/rtsock.c), so the write
+     * result is authoritative and no echoed reply is awaited. */
     if (write(descriptor, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto done; }
-    int64_t start = milliseconds();
-    if (start < 0) { code = EIO; goto done; }
-    for (;;) {
-        int64_t now = milliseconds();
-        if (now < 0) { code = EIO; break; }
-        if (now - start >= 5000) { code = ETIMEDOUT; break; }
-        struct pollfd ready = { .fd = descriptor, .events = POLLIN };
-        int result = poll(&ready, 1, (int)(5000 - (now - start)));
-        if (result < 0 && errno == EINTR) continue;
-        if (result <= 0) { code = result == 0 ? ETIMEDOUT : errno; break; }
-        if (!(ready.revents & POLLIN)) { code = EIO; break; }
-        unsigned char response[8192];
-        ssize_t length = recv(descriptor, response, sizeof(response), MSG_DONTWAIT);
-        if (length < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (length < 4) { code = EIO; break; }
-        if (response[2] != RTM_VERSION) { code = EIO; break; }
-        if (response[3] != header.rtm_type) continue;
-        if (length < (ssize_t)sizeof(struct rt_msghdr)) { code = EIO; break; }
-        struct rt_msghdr reply;
-        memcpy(&reply, response, sizeof(reply));
-        if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != length) { code = EIO; break; }
-        if (reply.rtm_pid != getpid() || reply.rtm_seq != sequence) continue;
-        if (reply.rtm_type != header.rtm_type || reply.rtm_index != index) { code = EIO; break; }
-        code = reply.rtm_errno;
-        break;
-    }
 done:
     close(descriptor);
     errno = code;

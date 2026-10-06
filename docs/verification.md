@@ -468,5 +468,7 @@ can therefore make cleanup fail closed and require the manual recovery above.
 The relay accepts helper requests from the probe-copy auth agent without the
 production peer code-signing check; framing/router validation and runner pins
 still apply. This lane does not prove peer authentication or the signed path.
-Routing-socket reply correlation assumes the kernel stamps `rtm_pid`; removing
-the owned interface purges its route, and whole-table restoration is checked.
+The documentation route's add and delete take the routing socket's `write()`
+result, which the kernel returns synchronously, and await no echoed reply.
+Removing the owned interface purges its route, and whole-table restoration is
+checked.
