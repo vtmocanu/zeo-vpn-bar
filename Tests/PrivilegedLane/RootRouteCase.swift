@@ -20,8 +20,11 @@ func rootRouteCase(resources: RootResources, fixture: String, invoking: Invoking
     guard try KernelInterfaceSnapshot.read(interface.name.rawValue).addresses.isEmpty else { throw ScopedRouteFailure.changed }
     let baseline = try LaneRoutes.capture(interface: interface.name.rawValue)
     try route.install()
-    guard RootScopedRoute.validDelta(before: baseline, after: try LaneRoutes.capture(interface: interface.name.rawValue),
-                                     interface: interface.name.rawValue) else { throw ScopedRouteFailure.changed }
+    let installed = try LaneRoutes.capture(interface: interface.name.rawValue)
+    guard RootScopedRoute.validDelta(before: baseline, after: installed, interface: interface.name.rawValue) else {
+        LaneRoutes.reportDelta(site: "scoped-route-install", before: baseline, after: installed, testInterface: interface.name.rawValue)
+        throw ScopedRouteFailure.changed
+    }
     let executableFD = try LaneFiles.openExecutable(fixture, invokingUID: invoking.uid)
     Darwin.close(executableFD)
     var pair: [Int32] = [-1, -1]

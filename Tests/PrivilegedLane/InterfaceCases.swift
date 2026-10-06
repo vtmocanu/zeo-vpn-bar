@@ -58,6 +58,91 @@ enum LaneRoutes {
         before.isSubset(of: after) && hostOnly(after.subtracting(before))
     }
 
+    struct RowClass: Encodable, Hashable, Comparable {
+        let family: String
+        let destination: String
+        let gateway: String
+        let flags: String
+        let interface: String
+        static func < (a: Self, b: Self) -> Bool {
+            (a.family, a.destination, a.gateway, a.flags, a.interface) < (b.family, b.destination, b.gateway, b.flags, b.interface)
+        }
+    }
+
+    struct ClassCount: Encodable {
+        let row: RowClass
+        let count: Int
+    }
+
+    struct DeltaRecord: Encodable {
+        let caseID = "route-delta"
+        let site: String
+        let added: [ClassCount]
+        let removed: [ClassCount]
+    }
+
+    /// Fixed categories only: no address, MAC, interface name or expiry.
+    static func classify(_ row: String, testInterface: String?) -> RowClass {
+        let fields = row.split(separator: " ").map(String.init)
+        let destination = fields.first ?? ""
+        let gateway = fields.count > 1 ? fields[1] : ""
+        let flags = fields.count > 2 ? fields[2] : ""
+        let interface = fields.count > 3 ? fields[3] : ""
+        let unscoped = destination.components(separatedBy: "%")[0]
+        let family = unscoped.contains(":") ? "ipv6" : unscoped == "default" ? "default" : "ipv4"
+        let prefix = unscoped.split(separator: "/").dropFirst().first.flatMap { Int($0) }
+        let destinationKind = unscoped == "default" ? "default"
+            : fixtureDestinations.contains(destination) ? "fixture"
+            : protectedDestinations.contains(unscoped) ? "protected"
+            : prefix == 32 || prefix == 128 ? "host"
+            : prefix != nil ? "network"
+            : IPAddressLiteral(rawValue: unscoped) != nil ? "host"
+            : "abbreviated-network"
+        let gatewayKind = gateway.hasPrefix("link#") ? "link"
+            : gateway.split(separator: ":").count == 6 && !gateway.contains(".") ? "mac"
+            : IPAddressLiteral(rawValue: gateway.components(separatedBy: "%")[0]) != nil ? "address"
+            : "other"
+        let flagClass = flags.hasPrefix("HOST-CACHE") ? "HOST-CACHE" + flags.dropFirst(10).filter { $0.isLetter }
+            : String(flags.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(16))
+        let interfaceKind = testInterface != nil && interface == testInterface ? "test"
+            : interface == "lo0" ? "loopback"
+            : interface.hasPrefix("utun") ? "other-tunnel"
+            : "other"
+        return RowClass(family: family, destination: destinationKind, gateway: gatewayKind, flags: flagClass, interface: interfaceKind)
+    }
+
+    static func deltaRecord(site: String, before: Set<String>, after: Set<String>, testInterface: String?) -> DeltaRecord {
+        func counts(_ rows: Set<String>) -> [ClassCount] {
+            var tally: [RowClass: Int] = [:]
+            for row in rows { tally[classify(row, testInterface: testInterface), default: 0] += 1 }
+            return tally.keys.sorted().map { ClassCount(row: $0, count: tally[$0]!) }
+        }
+        return DeltaRecord(site: site, added: counts(after.subtracting(before)), removed: counts(before.subtracting(after)))
+    }
+
+    /// Reports a sanitized summary of the differing rows before a route check fails.
+    static func reportDelta(site: String, before: Set<String>, after: Set<String>, testInterface: String?) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let record = deltaRecord(site: site, before: before, after: after, testInterface: testInterface)
+        if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+    }
+
+    static func deltaControls() throws {
+        let before: Set<String> = ["default 192.0.2.1 UGScg en0", "127 127.0.0.1 UCS lo0"]
+        let after = before.subtracting(["127 127.0.0.1 UCS lo0"]).union([
+            "198.51.100.9 192.0.2.1 UGHW3I en0 7", "2001:db8::/64 link#9 UC utun300", "192.0.2.10 192.0.2.10 UH utun256",
+        ])
+        let record = deltaRecord(site: "control", before: before, after: after, testInterface: "utun256")
+        let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        guard record.added.count == 3, record.removed.count == 1,
+              record.removed[0].row == RowClass(family: "ipv4", destination: "abbreviated-network", gateway: "address", flags: "UCS", interface: "loopback"),
+              record.added.contains(where: { $0.row.destination == "fixture" && $0.row.interface == "test" }),
+              record.added.contains(where: { $0.row.family == "ipv6" && $0.row.interface == "other-tunnel" && $0.row.destination == "network" }),
+              !["192.0.2", "198.51.100", "2001:db8", "en0", "utun", "link#"].contains(where: { encoded.contains($0) })
+        else { throw InterfaceCaseFailure.routeDump }
+    }
+
     static func capture(interface: String?) throws -> Set<String> {
         let process = Process()
         let output = Pipe()
@@ -179,10 +264,15 @@ func rootInterfaceCases() throws {
     guard LaneRoutes.validAddressDelta(before: before, after: afterInstallation),
           installed.contains(where: { $0.hasPrefix("192.0.2.10 ") || $0.hasPrefix("192.0.2.10/32 ") }),
           installed.contains(where: { $0.hasPrefix("2001:db8::10 ") || $0.hasPrefix("2001:db8::10/128 ") }) else {
+        LaneRoutes.reportDelta(site: "host-address-install", before: before, after: afterInstallation, testInterface: name)
         throw InterfaceCaseFailure.routeChanged
     }
     interface.removeHostAddresses()
-    guard try LaneRoutes.capture(interface: name) == before else { throw InterfaceCaseFailure.routeChanged }
+    let afterRemoval = try LaneRoutes.capture(interface: name)
+    guard afterRemoval == before else {
+        LaneRoutes.reportDelta(site: "host-address-removal", before: before, after: afterRemoval, testInterface: name)
+        throw InterfaceCaseFailure.routeChanged
+    }
     let routeRecord = try hostRouteRecord(installed, testInterface: name)
     interface.close()
     guard if_nametoindex(name) != 0 else { throw InterfaceCaseFailure.disappearedEarly }
@@ -191,7 +281,11 @@ func rootInterfaceCases() throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
     while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
-    guard try LaneRoutes.capture(interface: nil) == beforeCreation else { throw InterfaceCaseFailure.routeChanged }
+    let afterClose = try LaneRoutes.capture(interface: nil)
+    guard afterClose == beforeCreation else {
+        LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
+        throw InterfaceCaseFailure.routeChanged
+    }
     _ = try reportHostRoutes(routeRecord)
     report("utun-control-descriptors", "pass", "busy-and-final-descriptor-detach")
 }

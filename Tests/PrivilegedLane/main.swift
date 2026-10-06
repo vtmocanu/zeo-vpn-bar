@@ -186,6 +186,7 @@ func selfTest() async throws {
     try await control("agent-ready-controls") { try readinessControls() }
     try await control("preflight-controls") { try RootPreflight.selfTest() }
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
+    try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("gateway-setup-controls") { try RootGatewayReady.selfTest() }
     try await control("kernel-interface-controls") { try KernelInterfaceSnapshot.selfTest() }

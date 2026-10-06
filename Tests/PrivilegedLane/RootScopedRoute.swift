@@ -60,7 +60,12 @@ final class RootScopedRoute {
     }
 
     func verifyRestored() throws {
-        guard !needsRemoval, try LaneRoutes.capture(interface: interface) == before else { throw ScopedRouteFailure.changed }
+        guard !needsRemoval else { throw ScopedRouteFailure.changed }
+        let after = try LaneRoutes.capture(interface: interface)
+        guard after == before else {
+            LaneRoutes.reportDelta(site: "scoped-route-restore", before: before, after: after, testInterface: interface)
+            throw ScopedRouteFailure.changed
+        }
     }
 
     static func selfTest() throws {
