@@ -46,6 +46,10 @@ final class LaneAgentTransport: PrivilegedIPCTransport, @unchecked Sendable {
         try write(LaneMessage(kind: .progress, body: Data(progress.rawValue.utf8)))
     }
 
+    func agentFailure(_ error: any Error) throws {
+        try write(LaneMessage(kind: .progress, body: LaneAgentFailure.body(error)))
+    }
+
     func failureCause(_ cause: RuntimeFailureCause) throws {
         try write(LaneMessage(kind: .progress, body: LaneFailureCause.body(cause)))
     }

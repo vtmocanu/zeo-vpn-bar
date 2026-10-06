@@ -176,6 +176,7 @@ func selfTest() async throws {
     try await control("report-controls") { try reportControls() }
     try await control("failure-label-controls") { try failureLabelControls() }
     try await control("failure-cause-controls") { try LaneFailureCause.selfTest() }
+    try await control("agent-failure-controls") { try LaneAgentFailure.selfTest() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }
     try await control("signal-handler-controls") { try LaneSignalHandlers.selfTest() }
@@ -371,7 +372,14 @@ do {
     if role == .isolationProbe { try runIsolationProbe(); exit(0) }
     if role == .survivor { try runSurvivor(); exit(0) }
     if role == .authAgent { try await runAuthAgent(); exit(0) }
-    if role == .liveAgent { try await runLiveAgent(); exit(0) }
+    if role == .liveAgent {
+        do { try await runLiveAgent() }
+        catch {
+            try? liveAgentTransport?.agentFailure(error)
+            throw error
+        }
+        exit(0)
+    }
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
         try await selfTest(); exit(0)

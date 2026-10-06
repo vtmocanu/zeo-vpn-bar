@@ -36,6 +36,32 @@ struct LiveAgentSetup: Codable {
     }
 }
 
+/// Lets the entry point report a fixed failure label before the agent exits.
+nonisolated(unsafe) var liveAgentTransport: LaneAgentTransport?
+
+/// A fixed label for why the live agent stopped, sent to root before exit.
+enum LaneAgentFailure {
+    static let prefix = "agent-failure:"
+    static func body(_ error: any Error) -> Data {
+        Data((prefix + laneFailureLabel(error) + (LiveTerminal.lastFailure.map { ":" + $0 } ?? "")).utf8)
+    }
+    /// Only letters, digits, '.', '-' and ':' within 160 bytes.
+    static func decode(_ body: Data) throws -> String {
+        guard body.starts(with: Data(prefix.utf8)), body.count <= prefix.utf8.count + 160 else { throw LaneMessageError.unknownKind }
+        let label = body.dropFirst(prefix.utf8.count)
+        guard !label.isEmpty, label.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 46 || $0 == 45 || $0 == 58 }) else {
+            throw LaneMessageError.unknownKind
+        }
+        return String(decoding: label, as: UTF8.self)
+    }
+    static func selfTest() throws {
+        guard try decode(body(LiveTerminalFailure.io)).hasPrefix("LiveTerminalFailure.io") else { throw LaneMessageError.unknownKind }
+        for invalid in ["agent-failure:", "agent-failure:/private/path", "agent-failure:a b", "other:x"] {
+            do { _ = try decode(Data(invalid.utf8)); throw LaneMessageError.ioFailure } catch LaneMessageError.unknownKind {}
+        }
+    }
+}
+
 func runLiveAgent() async throws {
     guard getuid() != 0, geteuid() != 0 else { throw GuardFailure.desktopRequired }
     let cancellation = LaneCancellation()
@@ -53,6 +79,7 @@ func runLiveAgent() async throws {
     }
     try LaneMessage.configureSocket(3, timeoutSeconds: 30)
     let transport = LaneAgentTransport(descriptor: 3)
+    liveAgentTransport = transport
     try transport.progress(.ready)
     let frame = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(30)))
     guard frame.kind == .setup else { throw LaneMessageError.unknownKind }

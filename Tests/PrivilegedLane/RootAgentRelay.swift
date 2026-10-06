@@ -24,6 +24,8 @@ final class RootAgentRelay: @unchecked Sendable {
     private var reconnected = false
     private var certificateReason: EngineExitReason?
     private var failureCause: String?
+    private var protocolFailure: String?
+    private var agentFailure: String?
     private var liveReports: [String: LiveSlotReport] = [:]
     init(descriptor: Int32, router: HelperRequestRouter, live: Bool = false,
          observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
@@ -55,6 +57,7 @@ final class RootAgentRelay: @unchecked Sendable {
         lock.withLock {
             [connected ? "connected" : "not-connected", reconnecting ? "reconnecting" : nil, reconnected ? "reconnected" : nil,
              "terminal-" + (terminal?.rawValue ?? "none"), protocolFailed ? "protocol-failed" : nil,
+             protocolFailure.map { "at-" + $0 }, agentFailure.map { "agent-" + $0 },
              "cause-" + (failureCause ?? "none")].compactMap { $0 }.joined(separator: ",")
         }
     }
@@ -67,17 +70,26 @@ final class RootAgentRelay: @unchecked Sendable {
                 lock.withLock { ended = true }
                 end.signal()
             }
+            // Fixed stage names locate a protocol failure for the report.
+            var stage = "read"
             do {
                 while true {
+                    stage = "read"
                     let message = try LaneMessage.read(from: descriptor, deadline: deadline)
+                    stage = "message"
                     switch message.kind {
                     case .helperRequest:
                         guard lock.withLock({ terminal == nil }) else { throw LaneMessageError.unknownKind }
+                        stage = "helper-handle"
                         let (reply, error) = handle(message.body)
-                        guard error == nil, let reply else { throw LaneMessageError.ioFailure }
+                        if let error { throw error }
+                        guard let reply else { throw LaneMessageError.ioFailure }
+                        stage = "observe-reply"
                         try observeReply(reply)
+                        stage = "reply-write"
                         try LaneMessage(kind: .helperReply, body: reply).write(to: descriptor)
                     case .setup:
+                        stage = "live-report"
                         guard live else { throw LaneMessageError.unknownKind }
                         let report = try LiveSlotReport.decode(message.body)
                         try lock.withLock {
@@ -85,6 +97,12 @@ final class RootAgentRelay: @unchecked Sendable {
                             liveReports[report.slot] = report
                         }
                     case .progress:
+                        stage = "progress"
+                        if message.body.starts(with: Data(LaneAgentFailure.prefix.utf8)) {
+                            let label = try LaneAgentFailure.decode(message.body)
+                            lock.withLock { agentFailure = label }
+                            continue
+                        }
                         if message.body.starts(with: Data(LaneFailureCause.prefix.utf8)) {
                             let cause = try LaneFailureCause.decode(message.body)
                             try lock.withLock {
@@ -137,7 +155,8 @@ final class RootAgentRelay: @unchecked Sendable {
                     }
                 }
             } catch {
-                lock.withLock { failed = true; protocolFailed = true }
+                let label = stage + "-" + laneFailureLabel(error)
+                lock.withLock { failed = true; protocolFailed = true; protocolFailure = label }
                 invalidateConnection()
                 _ = shutdown(descriptor, SHUT_RDWR)
             }

@@ -7,6 +7,8 @@ enum LiveTerminalFailure: Error { case unavailable, cancelled, empty, oversized,
 
 /// Inputs never become Strings or enter argv/environment/config files.
 final class LiveTerminal {
+    /// Fixed detail of the last read failure, for the agent's failure report.
+    nonisolated(unsafe) static var lastFailure: String?
     private let descriptor: Int32
     init() throws {
         guard getuid() != 0, geteuid() != 0 else { throw GuardFailure.desktopRequired }
@@ -72,12 +74,15 @@ final class LiveTerminal {
             var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let code = poll(&ready, 1, 100)
             if code < 0 && errno == EINTR { continue }
-            guard code >= 0 else { throw LiveTerminalFailure.io }
+            guard code >= 0 else { throw failure("poll-" + RootScopedRoute.errnoName(errno), descriptor) }
             if code == 0 { continue }
             var byte: UInt8 = 0
             let count = Darwin.read(descriptor, &byte, 1)
             if count < 0 && errno == EINTR { continue }
-            guard count == 1 else { throw LiveTerminalFailure.io }
+            guard count == 1 else {
+                let detail = count < 0 ? "read-" + RootScopedRoute.errnoName(errno) : "read-zero-revents-\(ready.revents)"
+                throw failure(detail, descriptor)
+            }
             if byte == 10 || byte == 13 {
                 guard !bytes.isEmpty else { throw LiveTerminalFailure.empty }
                 return SecretBytes(copying: bytes)
@@ -90,6 +95,15 @@ final class LiveTerminal {
             bytes.append(byte)
         }
         throw LiveTerminalFailure.cancelled
+    }
+
+    /// Records whether the reader is in the terminal's foreground process group.
+    private static func failure(_ detail: String, _ descriptor: Int32) -> LiveTerminalFailure {
+        let foreground = tcgetpgrp(descriptor)
+        let group = foreground < 0 ? "pgrp-" + RootScopedRoute.errnoName(errno)
+            : foreground == getpgrp() ? "foreground" : "background"
+        lastFailure = detail + ":" + group
+        return .io
     }
 
     static func selfTest() throws {
