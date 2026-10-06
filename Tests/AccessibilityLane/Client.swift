@@ -4,17 +4,24 @@ import ApplicationServices
 import Darwin
 import Foundation
 
+/// Internal test seam; the client always uses the actual Apple operations.
+struct AXReadOperations {
+    var setTimeout: (AXUIElement, Float) -> AXError = { AXUIElementSetMessagingTimeout($0, $1) }
+    var names: (AXUIElement, UnsafeMutablePointer<CFArray?>) -> AXError = { AXUIElementCopyAttributeNames($0, $1) }
+    var value: (AXUIElement, CFString, UnsafeMutablePointer<CFTypeRef?>) -> AXError = { AXUIElementCopyAttributeValue($0, $1, $2) }
+}
+
 struct AXSnapshot {
     let strings: [String]
     let elements: Int
-    static func attribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
+    static func attribute(_ element: AXUIElement, _ name: String, depth: Int = 0,
+                          operations: AXReadOperations = AXReadOperations()) throws -> CFTypeRef? {
         var value: CFTypeRef?
-        let code = AXUIElementCopyAttributeValue(element, name as CFString, &value)
-        if code == .noValue || code == .attributeUnsupported { return nil }
-        guard code == .success else { throw AXObservationFailure.unavailable }
+        let code = operations.value(element, name as CFString, &value)
+        guard try AXReadFailure.check(code, operation: .attributeValue, attribute: name, depth: depth) else { return nil }
         return value
     }
-    static func read(_ root: AXUIElement) throws -> Self {
+    static func read(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations()) throws -> Self {
         var strings: [String] = []
         var byteCount = 0
         var seen: [AXUIElement] = []
@@ -31,21 +38,23 @@ struct AXSnapshot {
             if seen.contains(where: { CFEqual($0, element) }) { return }
             guard depth <= 64, seen.count < 4096, ContinuousClock.now < deadline else { throw AXObservationFailure.limit }
             seen.append(element)
-            guard AXUIElementSetMessagingTimeout(element, 1) == .success else { throw AXObservationFailure.unavailable }
+            _ = try AXReadFailure.check(operations.setTimeout(element, 1), operation: .setTimeout, depth: depth)
             var attributes: CFArray?
-            guard AXUIElementCopyAttributeNames(element, &attributes) == .success, let names = attributes as? [String] else {
-                throw AXObservationFailure.unavailable
+            let code = operations.names(element, &attributes)
+            _ = try AXReadFailure.check(code, operation: .attributeNames, depth: depth)
+            guard let names = attributes as? [String] else {
+                throw try AXReadFailure(operation: .attributeNames, code: code, depth: depth)
             }
             // CHANNEL: every string/attributed-string/collection value of
             // every AX attribute on the window and its child descendants.
             // Parent/application links are not followed into other windows.
             for name in names {
-                if let value = try attribute(element, name) { try text(value) }
+                if let value = try attribute(element, name, depth: depth, operations: operations) { try text(value) }
             }
-            if let children = try attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+            if let children = try attribute(element, kAXChildrenAttribute, depth: depth, operations: operations) as? [AXUIElement] {
                 for child in children { try visit(child, depth: depth + 1) }
             }
-            if let label = try attribute(element, kAXTitleUIElementAttribute), CFGetTypeID(label) == AXUIElementGetTypeID() {
+            if let label = try attribute(element, kAXTitleUIElementAttribute, depth: depth, operations: operations), CFGetTypeID(label) == AXUIElementGetTypeID() {
                 try visit(label as! AXUIElement, depth: depth + 1)
             }
         }

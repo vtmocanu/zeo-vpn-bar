@@ -10,8 +10,13 @@ struct AXStageFailure: Error {
     let stage: AXObservationStage
     let cause: AXObservationFailure?
     let missingRequired: AXMissingRequiredValues?
-    init(stage: AXObservationStage, cause: AXObservationFailure?, missingRequired: AXMissingRequiredValues? = nil) {
+    let readFailure: AXReadFailure?
+    let unobservedRead: AXUnobservedProductionRead?
+    init(stage: AXObservationStage, cause: AXObservationFailure?, missingRequired: AXMissingRequiredValues? = nil,
+         readFailure: AXReadFailure? = nil, unobservedRead: AXUnobservedProductionRead? = nil) {
         self.stage = stage; self.cause = cause; self.missingRequired = missingRequired
+        self.readFailure = readFailure
+        self.unobservedRead = unobservedRead
     }
 }
 
@@ -31,6 +36,12 @@ struct AXMissingRequiredValues: Error {
 
 func withAXStage<T>(_ stage: AXObservationStage, _ body: () throws -> T) throws -> T {
     do { return try body() }
+    catch let unobserved as AXUnobservedProductionRead {
+        throw AXStageFailure(stage: stage, cause: .missingExpectedText, unobservedRead: unobserved)
+    }
+    catch let failure as AXReadFailure {
+        throw AXStageFailure(stage: stage, cause: .unavailable, readFailure: failure)
+    }
     catch let missing as AXMissingRequiredValues {
         throw AXStageFailure(stage: stage, cause: .missingExpectedText, missingRequired: missing)
     }
@@ -45,9 +56,10 @@ func axFailureReason(_ error: any Error) -> String {
                 + ":elements-" + String(missing.elements) + ":strings-" + String(missing.strings)
         }
         if failure.stage == .productionText && failure.cause == .missingExpectedText {
-            return label + ":required-indices-unobserved"
+            return label + ":required-indices-unobserved" + (failure.unobservedRead.map { ":" + $0.label }
+                ?? failure.readFailure.map { ":" + $0.label } ?? "")
         }
-        return label
+        return label + (failure.readFailure.map { ":" + $0.label } ?? "")
     }
     if let failure = error as? AXObservationFailure { return "AXObservationFailure." + failure.rawValue }
     return "unexpected-error"
@@ -60,9 +72,15 @@ func awaitAXProductionText<T>(timeout: Duration = .seconds(30),
                              pause: () -> Void = { Thread.sleep(forTimeInterval: 0.1) },
                              read: () throws -> T, strings: (T) -> [String], elements: (T) -> Int) throws -> T {
     var lastMissing: AXMissingRequiredValues?
+    var readHistory = AXReadHistory()
     do {
         return try awaitAXObservation(timeout: timeout, timeoutFailure: .missingExpectedText, now: now, pause: pause) {
-            let snapshot = try read()
+            let snapshot: T
+            do { snapshot = try read() }
+            catch let failure as AXReadFailure {
+                try readHistory.record(failure)
+                throw AXObservationFailure.unavailable
+            }
             let values = strings(snapshot)
             do { try AXTextPolicy.requireProduction(values) }
             catch AXObservationFailure.missingExpectedText {
@@ -73,6 +91,10 @@ func awaitAXProductionText<T>(timeout: Duration = .seconds(30),
         }
     } catch AXObservationFailure.missingExpectedText {
         if let lastMissing { throw lastMissing }
+        if let lastReadFailure = readHistory.last {
+            throw AXUnobservedProductionRead(lastFailure: lastReadFailure, failedReads: readHistory.count,
+                sameReportedSite: readHistory.sameReportedSite)
+        }
         throw AXObservationFailure.missingExpectedText
     }
 }
@@ -95,6 +117,7 @@ func awaitAXObservation<T>(timeout: Duration = .seconds(30), timeoutFailure: AXO
         do { if let value = try attempt() { return value } }
         catch AXObservationFailure.missingExpectedText {}
         catch AXObservationFailure.unavailable {}
+        catch is AXReadFailure {}
         pause()
     }
     throw timeoutFailure
@@ -102,6 +125,7 @@ func awaitAXObservation<T>(timeout: Duration = .seconds(30), timeoutFailure: AXO
 
 func axObservationControls() throws {
     try axMissingRequiredControls()
+    try axReadFailureControls()
     let production = AXFixtures.productionTitle, control = AXFixtures.controlTitle
     guard let windows = axFixtureWindowIndices([nil, control, "other", production]),
           windows.production == 3, windows.control == 1 else { throw AXObservationFailure.unavailable }
