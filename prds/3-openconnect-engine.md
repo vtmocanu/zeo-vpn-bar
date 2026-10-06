@@ -480,7 +480,17 @@ Inherits PRD #1's blocked lane: the same checks through the registered, signed a
 | A real cookie exceeds 4,096 bytes | Connect fails | Measured in the privileged lane; raising the limit needs a chunked field like `pkcs12Chunks` |
 | Without routes and DNS the tunnel is not yet useful | Delayed user value | The split routing and DNS PRD is authored next |
 
+## Where to pick up
+
+State after M9 (2026-10-06): every milestone is merged; PRD #3 stays open only for the items below. Detail and evidence live in `.claude/agent-briefs/prd-3-m9.md` (A20-A24) and the recorded residuals above.
+
+1. **Close PRD #3** once PRD #1's signed, registered helper exists: run both profiles concurrently from the app (first success criterion), through the live daemon lane, and run the macOS 14 checks on a macOS 14 host. Until then the privileged local lane is the evidence (live A, B and AB passed on macOS 26.7.0).
+2. **Write the split routing and split DNS PRD** (the hand-off named at the top). It applies the routes, DNS servers and domains this engine already captures and validates.
+3. **Follow-up findings to file as issues** (none fixed): wrong certificate passphrase reported as `sessionRejected`; Development app `AXIdentifier` read failure; stalled reconnect still showing Connected (GlobalProtect first try, AnyConnect before TLS); ThreadSanitizer slot-lock stall with launch-shim fork evidence; `aResolutionFailureTriesTheNextCandidate` timing under load; the out-of-process PKCS#12 validation and runner sandbox follow-ups.
+4. **Logging and debugging, undecided (candidate follow-up PRD):** options from M9 A21, in recommended order: fixed phase and cause codes in the existing diagnostics (certificate loading, TLS, tunnel setup, reconnect, teardown); a bounded per-attempt event timeline with sanitized export; OSLog from the same typed emitter. Every option builds events from typed values only, never raw library text, credentials, cookies, certificate bytes, usernames, paths or gateway URLs. Needs the user's choice.
+5. **Accessibility coverage:** hosted checks read Apple's documented text attributes only; undocumented and parameterized attributes are unverified (M9 A22-A23).
+
 ## Open questions
 
 - Does launchd re-validate the helper's code signature at each launch? This decides whether the helper itself should follow the runner's staging rule; answering it does not change this PRD's contracts.
-- If `/dev/fd/N` does not work as OpenConnect's certificate path, the fallback is a root-owned, traverse-only (0711) directory outside the lease store, holding one file per engine named by lease ID, owned by the runner's UID with mode 0400. The runner cannot write the directory, so it cannot swap entries; the helper removes exactly that name, descriptor-relative and no-follow.
+- Resolved in M9: `/dev/fd/N` works as OpenConnect's certificate path for the engine-owned 0400 `client.p12`, including an in-session reconnect and a wrong-passphrase attempt (root cases, A20 and A22), so the traverse-only directory fallback is not needed.
