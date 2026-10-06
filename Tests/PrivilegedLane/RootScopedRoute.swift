@@ -21,7 +21,7 @@ final class RootScopedRoute {
         guard index != 0 else { throw ScopedRouteFailure.identity }
     }
 
-    private static func isTarget(_ row: String) -> Bool {
+    static func isTarget(_ row: String) -> Bool {
         let destination = row.split(separator: " ").first
         return destination == "198.51.100.77" || destination == "198.51.100.77/32"
     }

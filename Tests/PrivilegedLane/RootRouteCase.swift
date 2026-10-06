@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
+import VPNCore
 @testable import ZeoVPNHelperCore
 
 func rootRouteCase(resources: RootResources, fixture: String, invoking: InvokingIdentity) throws {
@@ -17,13 +18,33 @@ func rootRouteCase(resources: RootResources, fixture: String, invoking: Invoking
     resources.record(interface)
     let route = try RootScopedRoute(interface: interface.name.rawValue, before: before)
     resources.record(route)
-    guard try KernelInterfaceSnapshot.read(interface.name.rawValue).addresses.isEmpty else { throw ScopedRouteFailure.changed }
-    let baseline = try LaneRoutes.capture(interface: interface.name.rawValue)
+    let name = interface.name.rawValue
+    guard try KernelInterfaceSnapshot.read(name).addresses.isEmpty else { throw ScopedRouteFailure.changed }
+    // The kernel refuses a scoped route on an address-less utun (ENETUNREACH,
+    // measured as root). Install it while the interface holds an IPv4 address,
+    // then remove the address: the state a tunnel leaves when its address goes
+    // away under a live route.
+    try interface.applyHostAddresses(ipv4: IPAddressLiteral(rawValue: "192.0.2.10"), ipv6: nil, mtu: 1400)
+    let baseline = try LaneRoutes.capture(interface: name)
     try route.install()
-    let installed = try LaneRoutes.capture(interface: interface.name.rawValue)
-    guard RootScopedRoute.validDelta(before: baseline, after: installed, interface: interface.name.rawValue) else {
-        LaneRoutes.reportDelta(site: "scoped-route-install", before: baseline, after: installed, testInterface: interface.name.rawValue)
+    let installed = try LaneRoutes.capture(interface: name)
+    guard RootScopedRoute.validDelta(before: baseline, after: installed, interface: name) else {
+        LaneRoutes.reportDelta(site: "scoped-route-install", before: baseline, after: installed, testInterface: name)
         throw ScopedRouteFailure.changed
+    }
+    interface.removeHostAddresses()
+    guard try KernelInterfaceSnapshot.read(name).addresses.isEmpty else { throw ScopedRouteFailure.changed }
+    guard try LaneRoutes.capture(interface: name).contains(where: { RootScopedRoute.isTarget($0) }) else {
+        // The kernel purged the route with the address: no route-unusable state
+        // can be produced locally without fault injection.
+        try route.remove()
+        interface.close()
+        let detach = ContinuousClock.now.advanced(by: .seconds(5))
+        while if_nametoindex(name) != 0 && ContinuousClock.now < detach { Thread.sleep(forTimeInterval: 0.01) }
+        guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
+        try route.verifyRestored()
+        report("natural-route-probe", "explained", "kernel-refuses-unaddressed-route-and-purges-it-with-the-address")
+        return
     }
     let executableFD = try LaneFiles.openExecutable(fixture, invokingUID: invoking.uid)
     Darwin.close(executableFD)
@@ -63,11 +84,11 @@ func rootRouteCase(resources: RootResources, fixture: String, invoking: Invoking
     guard observation.unusable == (observation.result == .addressNotAvailable) else { throw ScopedRouteFailure.changed }
     switch observation.result {
     case .addressNotAvailable: report("natural-route-probe", "pass", "kernel-address-not-available-production-probe")
-    case .connected: report("natural-route-probe", "explained", "scoped-unaddressed-route-probe-connected")
-    case .noRoute: report("natural-route-probe", "explained", "scoped-unaddressed-route-probe-no-route")
-    case .invalid: report("natural-route-probe", "explained", "scoped-unaddressed-route-probe-invalid")
-    case .refused: report("natural-route-probe", "explained", "scoped-unaddressed-route-probe-refused")
-    case .other: report("natural-route-probe", "explained", "scoped-unaddressed-route-probe-other-kernel-result")
+    case .connected: report("natural-route-probe", "explained", "route-after-address-removal-probe-connected")
+    case .noRoute: report("natural-route-probe", "explained", "route-after-address-removal-probe-no-route")
+    case .invalid: report("natural-route-probe", "explained", "route-after-address-removal-probe-invalid")
+    case .refused: report("natural-route-probe", "explained", "route-after-address-removal-probe-refused")
+    case .other: report("natural-route-probe", "explained", "route-after-address-removal-probe-other-kernel-result")
     }
 }
 #endif
