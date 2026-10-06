@@ -19,9 +19,10 @@ struct LiveAgentSetup: Codable {
     let runner: String
     let arm64: String
     let x86: String
+    let slots: String
     static func decode(_ body: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys) == ["directory", "config", "runner", "arm64", "x86"] else { throw LaneMessageError.malformedHeader }
+              Set(fields.keys) == ["directory", "config", "runner", "arm64", "x86", "slots"] else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         var info = stat()
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
@@ -29,7 +30,8 @@ struct LiveAgentSetup: Codable {
               info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700,
               setup.config.hasPrefix("/"), !setup.config.contains("\0"),
               setup.runner.hasPrefix("/"), !setup.runner.contains("\0"),
-              RunnerCodeDirectoryHash(hex: setup.arm64) != nil, RunnerCodeDirectoryHash(hex: setup.x86) != nil else { throw LaneMessageError.malformedHeader }
+              RunnerCodeDirectoryHash(hex: setup.arm64) != nil, RunnerCodeDirectoryHash(hex: setup.x86) != nil,
+              LiveSlots.parse(setup.slots) != nil else { throw LaneMessageError.malformedHeader }
         return setup
     }
 }
@@ -56,6 +58,10 @@ func runLiveAgent() async throws {
     guard frame.kind == .setup else { throw LaneMessageError.unknownKind }
     let setup = try LiveAgentSetup.decode(frame.body)
     let config = try LiveConfiguration.load(setup.config)
+    // The config must hold exactly the slots root asked for.
+    guard let slots = LiveSlots.parse(setup.slots), config.profiles.map(\.slot).sorted() == slots else {
+        throw LiveConfigurationFailure.schema
+    }
     let terminal = try LiveTerminal()
     guard let arm64 = RunnerCodeDirectoryHash(hex: setup.arm64), let x86 = RunnerCodeDirectoryHash(hex: setup.x86) else { throw LaneMessageError.malformedHeader }
     RunnerIdentityRegistry.install(try RunnerCodeIdentity(teamID: nil, codeDirectoryHashes: [.arm64: arm64, .x86_64: x86]))
@@ -100,11 +106,11 @@ func runLiveAgent() async throws {
     var connected: Set<String> = []
     var failures: [String: String] = [:]
     do {
-        for slot in ["A", "B"] { _ = try await runtime.connect(profileID: ids[slot]!) }
+        for slot in slots { _ = try await runtime.connect(profileID: ids[slot]!) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(300))
         while !cancellation.isRequested && ContinuousClock.now < deadline {
             connected.removeAll()
-            for slot in ["A", "B"] {
+            for slot in slots {
                 let id = ids[slot]!
                 switch await runtime.state(of: id) {
                 case .connected, .connectedWithPersistenceWarning: connected.insert(slot)
@@ -135,22 +141,22 @@ func runLiveAgent() async throws {
                 }
             }
             if !failures.isEmpty { break }
-            if connected.count == 2 { try transport.progress(.connected); break }
+            if connected.count == slots.count { try transport.progress(.connected); break }
             try await Task.sleep(for: .milliseconds(25))
         }
-        if connected.count != 2 && failures.isEmpty {
-            for slot in ["A", "B"] where !connected.contains(slot) { failures[slot] = "connect-timeout" }
+        if connected.count != slots.count && failures.isEmpty {
+            for slot in slots where !connected.contains(slot) { failures[slot] = "connect-timeout" }
         }
-        if connected.count == 2 && failures.isEmpty {
+        if connected.count == slots.count && failures.isEmpty {
             let hold = ContinuousClock.now.advanced(by: .seconds(120))
             while !cancellation.isRequested && ContinuousClock.now < hold { try await Task.sleep(for: .milliseconds(25)) }
         }
-        for slot in ["A", "B"] { await runtime.disconnect(profileID: ids[slot]!) }
-        for slot in ["A", "B"] {
+        for slot in slots { await runtime.disconnect(profileID: ids[slot]!) }
+        for slot in slots {
             let report = measurements.report(slot: slot, id: ids[slot]!, connected: connected.contains(slot), failure: failures[slot])
             try transport.liveReport(report)
         }
-        if connected.count == 2 && failures.isEmpty { try transport.progress(.disconnected) }
+        if connected.count == slots.count && failures.isEmpty { try transport.progress(.disconnected) }
         else { try transport.progress(.failed); throw LaneMessageError.ioFailure }
     } catch {
         for id in ids.values { await runtime.disconnect(profileID: id) }

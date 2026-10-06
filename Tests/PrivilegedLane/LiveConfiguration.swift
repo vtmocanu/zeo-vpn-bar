@@ -75,7 +75,7 @@ struct LiveConfiguration: Decodable, Sendable {
             return object
         }
         let object = try keys(JSONSerialization.jsonObject(with: data), ["profiles", "publicTrustControl"])
-        guard let profiles = object["profiles"] as? [Any], profiles.count == 2 else { throw LiveConfigurationFailure.schema }
+        guard let profiles = object["profiles"] as? [Any], (1...2).contains(profiles.count) else { throw LiveConfigurationFailure.schema }
         for raw in profiles {
             let profile = try keys(raw, ["slot", "endpoints", "pins", "username", "certificateFile"])
             guard let endpoints = profile["endpoints"] as? [Any] else { throw LiveConfigurationFailure.schema }
@@ -83,7 +83,8 @@ struct LiveConfiguration: Decodable, Sendable {
         }
         if let control = object["publicTrustControl"] { _ = try keys(control, ["enabled", "host", "port"]) }
         let config = try JSONDecoder().decode(Self.self, from: data)
-        guard Set(config.profiles.map(\.slot)) == ["A", "B"] else { throw LiveConfigurationFailure.schema }
+        let slots = config.profiles.map(\.slot)
+        guard Set(slots).count == slots.count, Set(slots).isSubset(of: ["A", "B"]) else { throw LiveConfigurationFailure.schema }
         for profile in config.profiles {
             guard (1...4).contains(profile.endpoints.count), (1...4).contains(profile.pins.count),
                   VPNUsername(rawValue: profile.username) != nil,
@@ -109,6 +110,20 @@ struct LiveConfiguration: Decodable, Sendable {
     }
     static func selfTest() throws {
         _ = try decode(template)
+        guard LiveSlots.parse("A") == ["A"], LiveSlots.parse("B") == ["B"], LiveSlots.parse("AB") == ["A", "B"],
+              LiveSlots.parse("BA") == nil, LiveSlots.parse("") == nil, LiveSlots.parse("C") == nil else { throw LiveConfigurationFailure.schema }
+        for keep in [0, 1] {
+            var single = try JSONSerialization.jsonObject(with: template) as! [String: Any]
+            single["profiles"] = [(single["profiles"] as! [[String: Any]])[keep]]
+            guard try decode(JSONSerialization.data(withJSONObject: single)).profiles.map(\.slot) == [keep == 0 ? "A" : "B"] else {
+                throw LiveConfigurationFailure.schema
+            }
+        }
+        var duplicate = try JSONSerialization.jsonObject(with: template) as! [String: Any]
+        let first = (duplicate["profiles"] as! [[String: Any]])[0]
+        duplicate["profiles"] = [first, first]
+        do { _ = try decode(JSONSerialization.data(withJSONObject: duplicate)); throw LiveConfigurationFailure.file }
+        catch LiveConfigurationFailure.schema {}
         var fields = try JSONSerialization.jsonObject(with: template) as! [String: Any]
         fields["password"] = "forbidden-config-field"
         do { _ = try decode(JSONSerialization.data(withJSONObject: fields)); throw LiveConfigurationFailure.file }
@@ -143,6 +158,19 @@ struct LiveConfiguration: Decodable, Sendable {
         try FileManager.default.removeItem(at: marker)
         try Data(repeating: 32, count: 32_769).write(to: file)
         do { _ = try load(path); throw LiveConfigurationFailure.schema } catch LiveConfigurationFailure.file {}
+    }
+}
+/// The live slots one invocation runs: A (GlobalProtect), B (AnyConnect with
+/// a client certificate) or both concurrently. Root takes it from its own
+/// argument, never from the private config.
+enum LiveSlots {
+    static func parse(_ text: String) -> [String]? {
+        switch text {
+        case "A": ["A"]
+        case "B": ["B"]
+        case "AB": ["A", "B"]
+        default: nil
+        }
     }
 }
 #endif

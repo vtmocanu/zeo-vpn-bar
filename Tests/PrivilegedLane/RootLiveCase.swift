@@ -25,7 +25,7 @@ final class RootLiveKernelChecks: @unchecked Sendable {
 }
 
 struct SanitizedLiveReport: Encodable {
-    let caseID = "live-two-tunnels"
+    let caseID: String
     let date: String
     let macOS: String
     let profiles: [LiveSlotReport]
@@ -33,8 +33,9 @@ struct SanitizedLiveReport: Encodable {
     let cookieGrammarEvidence = "accepted-by-engine-start-request-decoder"
 }
 
-func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
+func rootLiveCase(config: String, slots: [String], invoking: InvokingIdentity, source: String,
                   runner: URL, cancellation: LaneCancellation) throws {
+    let caseID = slots.count == 2 ? "live-two-tunnels" : "live-slot-" + slots.joined()
     guard config.hasPrefix("/"), !config.contains("\0"), config.utf8.count <= 4096 else { throw LiveConfigurationFailure.location }
     try RootPreflight.check()
     guard let pins = RunnerIdentityRegistry.installed, let arm = pins.codeDirectoryHashes[.arm64],
@@ -46,7 +47,7 @@ func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
     var relay: RootAgentRelay?
     func record(_ reports: [LiveSlotReport]) throws {
         let version = ProcessInfo.processInfo.operatingSystemVersion
-        let value = SanitizedLiveReport(date: ISO8601DateFormatter().string(from: Date()),
+        let value = SanitizedLiveReport(caseID: caseID, date: ISO8601DateFormatter().string(from: Date()),
             macOS: "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)", profiles: reports)
         _ = writeLaneReport(try JSONEncoder().encode(value) + Data([10]), to: STDOUT_FILENO)
     }
@@ -78,7 +79,8 @@ func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
         let reader = RootAgentRelay(descriptor: pair[0], router: HelperServiceFactory.makeRouter(sharing: helper),
             live: true, observeReply: { try checks.observe($0) })
         relay = reader; reader.start(lifetime: .seconds(1800))
-        let setup = LiveAgentSetup(directory: files.desktopPath, config: config, runner: runner.path, arm64: arm.hex, x86: x86.hex)
+        let setup = LiveAgentSetup(directory: files.desktopPath, config: config, runner: runner.path, arm64: arm.hex, x86: x86.hex,
+            slots: slots.joined())
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: pair[0])
         let deadline = ContinuousClock.now.advanced(by: .seconds(1500))
         while !reader.hasConnected && !reader.hasFailed && reader.terminalProgress == nil && ContinuousClock.now < deadline {
@@ -86,16 +88,18 @@ func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
             if let exit = try child.poll(), exit.exitStatus != 0 { throw RootJourneyFailure.childExit }
             Thread.sleep(forTimeInterval: 0.025)
         }
-        guard reader.hasConnected, !reader.hasFailed, checks.observedInterfaces.count == 2 else { throw RootJourneyFailure.connection }
+        guard reader.hasConnected, !reader.hasFailed, checks.observedInterfaces.count == slots.count else {
+            throw journeyFailure("live-connect", reader)
+        }
         let launches = runtime.processes.launched
-        guard launches.count == 2, Set(launches.map(\.uid)).count == 2 else { throw RootJourneyFailure.runnerIdentity }
+        guard launches.count == slots.count, Set(launches.map(\.uid)).count == slots.count else { throw RootJourneyFailure.runnerIdentity }
         for launch in launches {
             guard let process = runtime.processes.inspect(launch.pid), process.realUID == launch.uid,
                   process.effectiveUID == launch.uid, process.executablePath == launch.path else { throw RootJourneyFailure.runnerIdentity }
             try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
             try verifyRootStagedGeneration(launch.path, root: files.path)
         }
-        guard launches.filter({ $0.identityFile != nil }).count == 1 else { throw RootJourneyFailure.runnerIdentity }
+        guard launches.filter({ $0.identityFile != nil }).count == (slots.contains("B") ? 1 : 0) else { throw RootJourneyFailure.runnerIdentity }
         for launch in launches where launch.identityFile != nil {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid, file.mode == 0o400 else {
                 throw RootJourneyFailure.runnerIdentity
@@ -105,7 +109,7 @@ func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
         guard outcome == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else { throw RootJourneyFailure.childExit }
         try reader.finish()
         let reports = reader.reports
-        guard reader.terminalProgress == .disconnected, reports.count == 2,
+        guard reader.terminalProgress == .disconnected, reports.count == slots.count,
               reports.allSatisfy({ $0.connected && $0.cookieGrammar && $0.cookieLength != nil && $0.failure == nil }) else { throw RootJourneyFailure.connection }
         let teardown = ContinuousClock.now.advanced(by: .seconds(15))
         while (helper.engineSupervisor.hasActiveEngines || !runtime.processes.isClean) && ContinuousClock.now < teardown { Thread.sleep(forTimeInterval: 0.01) }
@@ -118,7 +122,8 @@ func rootLiveCase(config: String, invoking: InvokingIdentity, source: String,
         guard reports.allSatisfy(\.autofillBehaviourExpected) else {
             report("live-autofill", "fail", "unexpected-unfilled-login-form"); throw RootJourneyFailure.connection
         }
-        report("live-two-tunnels", "pass", "concurrent-kernel-runners-host-mtu-cookie-grammar-and-clean-teardown")
+        report(caseID, "pass", slots.count == 2 ? "concurrent-kernel-runners-host-mtu-cookie-grammar-and-clean-teardown"
+            : "kernel-runner-host-mtu-cookie-grammar-and-clean-teardown")
     } catch {
         let failure = error
         do { try cleanup() }

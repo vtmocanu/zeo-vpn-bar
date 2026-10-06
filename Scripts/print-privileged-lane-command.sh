@@ -3,11 +3,15 @@ set -euo pipefail
 
 role=--root-cases
 config=
-if [[ $# == 2 && "$1" == --live && "$2" == /* ]]; then
+slots=AB
+if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
     role=--live
     config="$2"
+    if [[ $# == 3 ]]; then slots="$3"; fi
+    [[ "$slots" == A || "$slots" == B || "$slots" == AB ]] \
+        || { echo 'Slots must be A (GlobalProtect), B (AnyConnect) or AB (both).' >&2; exit 64; }
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--live /absolute/outside-repository/config.json]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--live /absolute/outside-repository/config.json [A|B|AB]]' >&2
     exit 64
 fi
 
@@ -27,5 +31,5 @@ printf '%q %q %q ' "$product" "$fixture" "$runner"
 printf '%s\n' '"$lane_bin/" && sudo /bin/chmod 0755 "$lane_bin"'
 printf '%s' 'sudo "$lane_bin/ZeoVPNPrivilegedLane" '
 printf '%q' "$role"
-if [[ "$role" == --live ]]; then printf ' %q' "$config"; fi
+if [[ "$role" == --live ]]; then printf ' %q %q' "$config" "$slots"; fi
 printf '\n'

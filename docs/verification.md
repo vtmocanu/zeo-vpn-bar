@@ -246,8 +246,9 @@ repository (use the real path, rather than a symlink such as `/tmp`):
 ```
 
 The command creates a new 0600 file and refuses to overwrite an existing file.
-Fill its two fixed slots locally: A is GlobalProtect gateway mode; B is
-AnyConnect with a client certificate. Provide endpoints, full server pins,
+Fill its fixed slots locally: A is GlobalProtect gateway mode; B is
+AnyConnect with a client certificate. A config may hold only the slot or
+slots one run uses; delete the other row for a single-slot run. Provide endpoints, full server pins,
 usernames and the absolute certificate-file path only. Choose a neutral config
 filename and directory name: the `--live` argument is visible in process
 arguments and sudo's log, even though its contents are not printed. Never put passwords,
@@ -255,13 +256,16 @@ passphrases or second-factor answers in the config. The desktop loader refuses
 symlinks, hard links, other owners or modes, unknown fields and files over
 32 KiB. Keep the certificate outside the repository too.
 
-Print the installation and live command, then run those printed commands:
+Print the installation and live command, then run those printed commands.
+The last argument picks the slots: `A` (GlobalProtect alone), `B` (AnyConnect
+alone) or `AB` (both concurrently, the default):
 
 ```sh
-Scripts/print-privileged-lane-command.sh --live /absolute/private-directory/m9.json
+Scripts/print-privileged-lane-command.sh --live /absolute/private-directory/m9.json A
 ```
 
-The root process passes only the config path to its dropped desktop agent.
+The root process passes only the config path and the slot selection to its
+dropped desktop agent, which refuses a config whose slots differ.
 That agent opens the invoking terminal, masks secret input, and uses the real
 profile store, importer, credential store, runtime, adapter and verified auth
 runner. Credentials are held in the lane's in-memory credential backend;
@@ -272,9 +276,9 @@ masked terminal prompts. For a select field, sanitized, capped labels and
 their numeric indices appear only on the invoking terminal; enter the chosen
 index. Labels never enter the report. Terminal labels are bounded to 128
 Unicode scalars and four nonspacing/enclosing marks per grapheme cluster.
-The two profiles must be connected
-simultaneously before the parent verifies both real kernel runners, reserved
-UIDs, installed host addresses and MTU. It then requests cooperative shutdown
+Every selected profile must be connected (both
+simultaneously for `AB`) before the parent verifies each real kernel runner,
+reserved UIDs, installed host addresses and MTU. It then requests cooperative shutdown
 and requires runner reaping, empty UIDs and interface departure.
 
 The report contains slots A/B, date, macOS version, cookie lengths and grammar,
@@ -368,8 +372,10 @@ they do not require the user to supply root or private credentials.
    pass/fail plus the fixed UI error category. If decoding refuses a valid
    modern export, obtain or create the described legacy export and record
    that import separately. Do not provide the file, passphrase or screenshot.
-3. **Concurrent real gateways:** create the private template, fill slots A/B
-   and the certificate path locally, and print the live command as above.
+3. **Real gateways, one at a time, then concurrently:** create the private
+   template, fill slot A (and later slot B with the certificate path)
+   locally, and print the live command as above. Run `A` first, then `B`
+   after step 2, then `AB` for the concurrent journey.
    Execute its installation and live commands in the same terminal; enter
    the masked passwords/passphrase and second factor. Paste only the generated
    sanitized JSON and exit status. Actual endpoints, usernames and pins stay

@@ -385,7 +385,7 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-        guard CommandLine.arguments.count == (role == .live ? 3 : 2), let runner = installedProducts?.runner,
+        guard CommandLine.arguments.count == (role == .live ? 4 : 2), let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
@@ -401,7 +401,8 @@ do {
             let invocation = try RootLaneLock()
             defer { withExtendedLifetime(invocation) {} }
             _ = try installDevelopmentRunnerIdentity(at: runner)
-            try rootLiveCase(config: CommandLine.arguments[2], invoking: identity, source: source, runner: runner, cancellation: cancellation)
+            guard let slots = LiveSlots.parse(CommandLine.arguments[3]) else { throw LiveConfigurationFailure.schema }
+            try rootLiveCase(config: CommandLine.arguments[2], slots: slots, invoking: identity, source: source, runner: runner, cancellation: cancellation)
             finishLane(0)
         }
     }
