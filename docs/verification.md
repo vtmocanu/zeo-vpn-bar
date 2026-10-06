@@ -348,6 +348,9 @@ text allowlist, including undocumented attributes, are **unverified**. Their
 values are not read. An `accessibility-coverage` record explicitly reports
 `documented-text-attributes-only` and the count of advertised excluded names
 on success and failure, including repeated names across nodes and attempts.
+Parameterized text attributes, such as `AXStringForRange` and
+`AXAttributedStringForRange`, are neither read nor included in that count;
+they are also unverified.
 Traversal attributes are checked and do not count as excluded. The probe uses
 the same text allowlist and full traversal. Neither tree nor values are printed.
 
@@ -473,7 +476,16 @@ Follow-up findings, recorded without fixes:
 - Wrong certificate passphrase maps to `sessionRejected` (A20).
 - Development app `AXIdentifier` read fails on macOS 26.7.0, as measured above.
 - A stalled first-try GlobalProtect reconnect still shows Connected (A21 residual).
+- An AnyConnect reconnect to a cached peer that stalls before TLS negotiation
+  still shows Connected until the kernel connect attempt completes or fails.
+  The TLS-start classification fixes the later handshake stage only.
 - M7 A9's unexplained TSan stall recurred in A19; it remains a follow-up finding.
+- The resolution-failover fixture's receive timeout recurred under high host
+  load at `94cf1cf`: normal 1,219 tests passed; TSan ran 1,219 tests and failed
+  `aResolutionFailureTriesTheNextCandidate` with errno 35, with no sanitizer
+  report. It then passed 20 isolated TSan repetitions (8.0–11.5 seconds,
+  mean 9.1 seconds). The fixture uses a 15-second per-read socket timeout;
+  host DNS resolution and scheduling affect arrival of the next frame.
 
 The hosted AX pass has limited scope: it does not establish Development app
 reachability or coverage of undocumented attributes. Signed helper/live daemon
