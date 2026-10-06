@@ -73,33 +73,58 @@ enum RootPreflight {
         }
         let system = POSIXEngineProcesses()
         for pid in pids where pid > 0 && pid != getpid() {
-            guard let inspected = system.inspect(pid) else {
-                // A PID that vanished or a zombie (already exited) is harmless;
-                // an extant unreadable one could be the helper, so do not claim absence.
-                if uninspectableIsHarmless(pid) { continue }
-                throw RootPreflightFailure.processInspection
-            }
-            guard let path = inspected.executablePath else {
-                // An executable replaced or deleted while running (an app update)
-                // has no path; its exec-time name still identifies it.
-                guard let name = executableName(pid) else { throw RootPreflightFailure.processInspection }
+            switch try candidate(pid, inspect: system.inspect, presence: presence, name: executableName) {
+            case nil: continue
+            case .path(let path):
+                if URL(fileURLWithPath: path).lastPathComponent == PeerCodeSigningRequirements.helperIdentifier {
+                    throw RootPreflightFailure.liveHelper
+                }
+            case .name(let name):
                 if nameCouldBeHelper(name) { throw RootPreflightFailure.liveHelper }
-                continue
-            }
-            if URL(fileURLWithPath: path).lastPathComponent == PeerCodeSigningRequirements.helperIdentifier {
-                throw RootPreflightFailure.liveHelper
             }
         }
     }
 
-    /// libproc refuses a zombie with ESRCH while `kill(pid, 0)` still succeeds,
-    /// so read its state from the kernel process table.
-    static func isZombie(_ pid: pid_t) -> Bool {
+    enum Presence { case gone, zombie, present, unknown }
+
+    /// What could identify a process as the helper: its executable path, or,
+    /// for an executable replaced or deleted while running (an app update),
+    /// its exec-time name.
+    enum Candidate: Equatable { case path(String), name(String) }
+
+    /// The kernel process table's view, which unlike libproc still answers
+    /// for a zombie. An empty successful lookup means no such process.
+    static func presence(_ pid: pid_t) -> Presence {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-        guard sysctl(&name, 4, &info, &size, nil, 0) == 0, size == MemoryLayout<kinfo_proc>.stride else { return false }
-        return Int32(info.kp_proc.p_stat) == SZOMB
+        guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return .unknown }
+        if size == 0 { return .gone }
+        guard size == MemoryLayout<kinfo_proc>.stride else { return .unknown }
+        return Int32(info.kp_proc.p_stat) == SZOMB ? .zombie : .present
+    }
+
+    /// nil only for proven absence or a zombie. A process can exit between the
+    /// separate libproc and sysctl reads, so an incomplete read is classified
+    /// and retried; a present process that stays unreadable fails closed.
+    static func candidate(
+        _ pid: pid_t,
+        inspect: (Int32) -> InspectedProcess?,
+        presence: (pid_t) -> Presence,
+        name: (pid_t) -> String?,
+        attempts: Int = 3
+    ) throws -> Candidate? {
+        for attempt in 0..<attempts {
+            let inspected = inspect(pid)
+            if let path = inspected?.executablePath { return .path(path) }
+            switch presence(pid) {
+            case .gone, .zombie: return nil
+            case .present: if inspected != nil, let current = name(pid) { return .name(current) }
+            case .unknown: break
+            }
+            if attempt + 1 < attempts { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        throw RootPreflightFailure.processInspection
     }
 
     /// The kernel's copy of the name the process was executed with, truncated
@@ -118,25 +143,46 @@ enum RootPreflight {
         name.isEmpty || PeerCodeSigningRequirements.helperIdentifier.hasPrefix(name)
     }
 
-    static func uninspectableIsHarmless(_ pid: pid_t) -> Bool {
-        (Darwin.kill(pid, 0) == -1 && errno == ESRCH) || isZombie(pid)
-    }
-
-    /// Spawns a child, leaves it unreaped and checks that preflight would skip it.
-    static func zombieControls() throws {
+    /// A real unreaped child is a zombie and a reaped one is gone; scripted
+    /// reads cover exits between the separate lookups.
+    static func processStateControls() throws {
         var pid: pid_t = 0
         var arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
         defer { arguments.forEach { free($0) } }
         guard posix_spawn(&pid, "/usr/bin/true", nil, nil, &arguments, nil) == 0 else { throw LaneChildError.waitFailed }
-        defer { var status: Int32 = 0; while waitpid(pid, &status, 0) == -1 && errno == EINTR {} }
+        var reaped = false
+        defer { if !reaped { var status: Int32 = 0; while waitpid(pid, &status, 0) == -1 && errno == EINTR {} } }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !isZombie(pid) {
+        while presence(pid) != .zombie {
             guard ContinuousClock.now < deadline else { throw LaneChildError.waitFailed }
             Thread.sleep(forTimeInterval: 0.01)
         }
-        guard POSIXEngineProcesses().inspect(pid) == nil, Darwin.kill(pid, 0) == 0,
-              uninspectableIsHarmless(pid), !uninspectableIsHarmless(getpid()) else {
-            throw RootPreflightFailure.processInspection
+        let system = POSIXEngineProcesses()
+        guard system.inspect(pid) == nil, Darwin.kill(pid, 0) == 0, presence(getpid()) == .present,
+              try candidate(pid, inspect: system.inspect, presence: presence, name: executableName) == nil,
+              try candidate(getpid(), inspect: system.inspect, presence: presence, name: executableName) != nil
+        else { throw RootPreflightFailure.processInspection }
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        reaped = true
+        guard presence(pid) == .gone else { throw RootPreflightFailure.processInspection }
+
+        let identity = EngineProcessIdentity(processID: 7, startSeconds: 1, startMicroseconds: 2)
+        let pathless = InspectedProcess(effectiveUID: 501, realUID: 501, identity: identity, executablePath: nil)
+        let full = InspectedProcess(effectiveUID: 501, realUID: 501, identity: identity, executablePath: "/fixture/app")
+        func run(_ reads: [InspectedProcess?], _ states: [Presence], name: String? = "app") throws -> Candidate? {
+            var readIndex = 0, stateIndex = 0
+            return try candidate(7, inspect: { _ in defer { readIndex += 1 }; return reads[min(readIndex, reads.count - 1)] },
+                presence: { _ in defer { stateIndex += 1 }; return states[min(stateIndex, states.count - 1)] },
+                name: { _ in name })
+        }
+        guard try run([pathless], [.gone]) == nil, try run([nil], [.gone]) == nil, try run([nil], [.zombie]) == nil,
+              try run([nil, full], [.unknown]) == .path("/fixture/app"),
+              try run([pathless], [.present]) == .name("app")
+        else { throw RootPreflightFailure.processInspection }
+        for (reads, states, name) in [([nil], [Presence.present], "app"), ([nil], [.unknown], "app"), ([pathless], [.present], nil)] as [([InspectedProcess?], [Presence], String?)] {
+            do { _ = try run(reads, states, name: name); throw LaneChildError.waitFailed }
+            catch RootPreflightFailure.processInspection {}
         }
     }
 
@@ -190,7 +236,7 @@ enum RootPreflight {
         var existing = stat()
         if lstat(RootLanePaths.directory, &existing) == 0 { try verifyParent() }
         else { guard errno == ENOENT else { throw RootPreflightFailure.unsafeParent } }
-        try zombieControls()
+        try processStateControls()
         let helper = PeerCodeSigningRequirements.helperIdentifier
         guard nameCouldBeHelper(""), nameCouldBeHelper(helper), nameCouldBeHelper(String(helper.prefix(31))),
               !nameCouldBeHelper("codex"), !nameCouldBeHelper(helper + "x"),
