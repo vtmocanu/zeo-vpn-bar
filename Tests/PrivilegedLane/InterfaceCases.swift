@@ -37,7 +37,10 @@ enum LaneRoutes {
             let protected = protectedDestinations.contains(destination) || protectedDestinations.contains(unscoped)
             if otherInterface && neighbourFlags && literal && !protected {
                 if fields.count == 4 || expiringNeighbour {
-                    let semantic = String(flags.filter { "RBS".contains($0) }.sorted())
+                    // R (reject) on a link-layer neighbour entry off any tunnel tracks
+                    // ARP/NDP resolution and clears on its own (measured as root).
+                    let neighbour = flags.contains("L") && !fields[3].hasPrefix("utun")
+                    let semantic = String(flags.filter { (neighbour ? "BS" : "RBS").contains($0) }.sorted())
                     return [destination, String(fields[1]), "HOST-CACHE" + semantic, String(fields[3])].joined(separator: " ")
                 }
             }
@@ -76,6 +79,20 @@ enum LaneRoutes {
     /// After host-address removal only the interface's own IPv6 attachment may remain.
     static func validRemoval(before: Set<String>, after: Set<String>, testInterface: String) -> Bool {
         before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface) }
+    }
+
+    static func rejectFlagControls() throws {
+        let name = "utun256"
+        guard rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5 20", interface: name)
+                == rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWI en5", interface: name),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5", interface: name)
+                != rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIS en5", interface: name),
+              rows("198.51.100.7 aa:bb:cc:dd:ee:ff UHLWIR en5", interface: name)
+                != rows("198.51.100.8 aa:bb:cc:dd:ee:ff UHLWI en5", interface: name),
+              rows("default 192.0.2.1 UGScR en5", interface: name) != rows("default 192.0.2.1 UGSc en5", interface: name),
+              rows("198.51.100.7 link#14 UHLWIR utun12", interface: name) != rows("198.51.100.7 link#14 UHLWI utun12", interface: name),
+              rows("198.51.100.7 192.0.2.1 UHWIR en5", interface: name) != rows("198.51.100.7 192.0.2.1 UHWI en5", interface: name)
+        else { throw InterfaceCaseFailure.routeDump }
     }
 
     static func attachControls() throws {
