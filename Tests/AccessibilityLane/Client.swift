@@ -15,14 +15,14 @@ struct AXSnapshot {
     let strings: [String]
     let elements: Int
     static func attribute(_ element: AXUIElement, _ name: String, depth: Int = 0,
-                          operations: AXReadOperations = AXReadOperations(), skips: AXGrowAreaSkips? = nil) throws -> CFTypeRef? {
+                          operations: AXReadOperations = AXReadOperations()) throws -> CFTypeRef? {
         var value: CFTypeRef?
         let code = operations.value(element, name as CFString, &value)
-        if let skips, try skips.tolerate(operation: .attributeValue, code: code, attribute: name, depth: depth) { return nil }
         guard try AXReadFailure.check(code, operation: .attributeValue, attribute: name, depth: depth) else { return nil }
         return value
     }
-    static func read(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations(), skips: AXGrowAreaSkips? = nil) throws -> Self {
+    static func read(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations(),
+                     coverage: AXDocumentedCoverage? = nil) throws -> Self {
         var strings: [String] = []
         var byteCount = 0
         var seen: [AXUIElement] = []
@@ -46,11 +46,11 @@ struct AXSnapshot {
             guard let names = attributes as? [String] else {
                 throw try AXReadFailure(operation: .attributeNames, code: code, depth: depth)
             }
-            // CHANNEL: every string/attributed-string/collection value of
-            // every AX attribute on the window and its child descendants.
-            // Parent/application links are not followed into other windows.
-            for name in names {
-                if let value = try attribute(element, name, depth: depth, operations: operations, skips: skips) { try text(value) }
+            try coverage?.record(names)
+            // CHANNEL: documented text/potential-text attributes advertised by
+            // each node, plus the complete children/title-label traversal.
+            for name in names where AXDocumentedAttributes.text.contains(name) {
+                if let value = try attribute(element, name, depth: depth, operations: operations) { try text(value) }
             }
             if let children = try attribute(element, kAXChildrenAttribute, depth: depth, operations: operations) as? [AXUIElement] {
                 for child in children { try visit(child, depth: depth + 1) }
@@ -80,8 +80,8 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
         axReport("accessibility", "blocked", "grant-accessibility-to-the-launching-terminal-and-rerun")
         throw AXObservationFailure.untrusted
     }
-    let skips = AXGrowAreaSkips()
-    defer { skips.report() }
+    let coverage = AXDocumentedCoverage()
+    defer { coverage.report() }
     let (productionWindow, controlWindow) = try withAXStage(.windows) { () throws -> (AXUIElement, AXUIElement) in
         try requireFixtureProcess(hostPID)
         let host = AXUIElementCreateApplication(hostPID)
@@ -95,10 +95,10 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     }
     func awaitText(_ root: AXUIElement, production: Bool) throws -> AXSnapshot {
         if production {
-            return try awaitAXProductionText(read: { try AXSnapshot.measuredRead(root, skips: skips) }, strings: { $0.strings }, elements: { $0.elements })
+            return try awaitAXProductionText(read: { try AXSnapshot.measuredRead(root, coverage: coverage) }, strings: { $0.strings }, elements: { $0.elements })
         }
         return try awaitAXObservation(timeoutFailure: .missingExpectedText) {
-            let snapshot = try AXSnapshot.read(root, skips: skips)
+            let snapshot = try AXSnapshot.read(root, coverage: coverage)
             if !AXFixtures.rawValues.allSatisfy({ raw in snapshot.strings.contains(where: { $0.contains(raw) }) }) {
                 throw AXObservationFailure.missingExpectedText
             }
@@ -113,15 +113,13 @@ func runAXClient(hostPID: pid_t, developmentPID: pid_t?) throws {
     }
     axReport("hosted-accessibility", "pass", "production-attribute-text-sanitized-unfiltered-ax-control-rejected")
     if let developmentPID {
-        let developmentSkips = AXGrowAreaSkips(scope: .developmentWindow)
-        defer { developmentSkips.report() }
         try withAXStage(.developmentApp) {
             guard developmentPID != hostPID, let app = NSRunningApplication(processIdentifier: developmentPID),
                   app.bundleIdentifier == "io.github.vtmocanu.zeo-vpn-bar", let bundle = app.bundleURL,
                   bundle.pathExtension == "app", bundle.deletingLastPathComponent().lastPathComponent == "Development" else {
                 throw AXObservationFailure.identity
             }
-            let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID), skips: developmentSkips)
+            let snapshot = try AXSnapshot.read(AXUIElementCreateApplication(developmentPID), coverage: coverage)
             guard snapshot.elements > 1, !snapshot.strings.isEmpty else { throw AXObservationFailure.unavailable }
             // Never print the running app's names, profiles, values or tree.
             axReport("development-app-reachability", "pass", "external-ax-tree-readable-content-not-recorded")

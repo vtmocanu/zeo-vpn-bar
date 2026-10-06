@@ -36,8 +36,8 @@ extension AXSnapshot {
     /// The strict read remains authoritative. A diagnostic probe after failure
     /// can collect other sites but can never supply an acceptable snapshot.
     static func measuredRead(_ root: AXUIElement, operations: AXReadOperations = AXReadOperations(),
-                             skips: AXGrowAreaSkips? = nil) throws -> Self {
-        do { return try read(root, operations: operations, skips: skips) }
+                             coverage: AXDocumentedCoverage? = nil) throws -> Self {
+        do { return try read(root, operations: operations, coverage: coverage) }
         catch let initial as AXReadFailure {
             var sites = probeFailureSites(root, operations: operations)
             sites.add(initial)
@@ -83,7 +83,7 @@ extension AXSnapshot {
                     throw try AXReadFailure(operation: .attributeNames, code: code, depth: depth)
                 }
                 if attributes.count > 256 { result.complete = false }
-                for name in attributes.prefix(256) { _ = value(element, name, depth: depth) }
+                for name in attributes.prefix(256) where AXDocumentedAttributes.text.contains(name) { _ = value(element, name, depth: depth) }
             } catch let failure as AXReadFailure { result.add(failure, fromProbe: true); result.complete = false }
             catch { result.complete = false }
             do {

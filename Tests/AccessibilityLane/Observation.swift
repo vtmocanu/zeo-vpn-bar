@@ -128,8 +128,7 @@ func awaitAXObservation<T>(timeout: Duration = .seconds(30), timeoutFailure: AXO
 }
 
 func axObservationControls() throws {
-    try axTextualContextControls()
-    try axGrowAreaPolicyControls()
+    try axDocumentedAttributeControls()
     try axMissingRequiredControls()
     try axReadFailureControls()
     let production = AXFixtures.productionTitle, control = AXFixtures.controlTitle

@@ -328,9 +328,25 @@ needed; otherwise grant the terminal in System Settings, then run the separate
 Use one running Development app instance and open its main window. The client
 verifies its fixture host's executable path and user identity, waits up to
 30 seconds for the two fixture windows, and reads the production window's AX
-attributes externally. It checks strings, attributed strings and string
-collections on each descendant, including title, description, value, help
-and accessible-label references. It never prints the tree or attribute values.
+attributes externally. It checks a fixed allowlist of documented text and
+potential-text attributes from Apple's HIServices `AXAttributeConstants.h`,
+reading each only when advertised by the element. This includes title,
+description, help, value, role descriptions, labels, placeholders, identifiers
+and documented value collections. The source allowlist cites the header line
+ranges. Children and title-label references are traversed fully within the
+existing limits; failures in traversal or allowlisted reads remain fatal,
+except the existing absent-value results.
+
+On macOS 26.7, broad enumeration of SwiftUI attributes failed on `AXGrowArea`,
+`AXTextualContext`, `AXRespondsToInteraction` and `AXMakeScreenRectVisible`.
+`AXGrowArea` is documented non-text metadata; `AXTextualContext` has public
+classification-enum evidence outside HIServices. Fields outside the documented
+text allowlist, including undocumented attributes, are **unverified**. Their
+values are not read. An `accessibility-coverage` record explicitly reports
+`documented-text-attributes-only` and the count of advertised excluded names
+on success and failure, including repeated names across nodes and attempts.
+Traversal attributes are checked and do not count as excluded. The probe uses
+the same text allowlist and full traversal. Neither tree nor values are printed.
 
 The host mounts the actual production gateway prompt, connection details and
 diagnostics views. Text/password/select labels and the selected option use
@@ -339,8 +355,8 @@ domain, and diagnostics include literal Markdown characters. Required sanitized
 values must be present and original hostile values absent. An unfiltered
 control in a separate window must expose every planted raw value through AX and
 fail the same safety policy. In-process self-tests check the fixture types,
-expected/absent values and rejection policy. The external AX result remains
-pending a user grant; compilation is not that result.
+expected/absent values and rejection policy. The external AX result requires
+a user run; compilation is not that result.
 
 The client separately reads the running Development app identified by its
 bundle and Development path. This selects the reachability target, without
@@ -394,7 +410,10 @@ they do not require the user to supply root or private credentials.
    adding one only if needed;
    `task privileged:accessibility` prints the fixture and Development-app
    commands. Open the Development main window, run the commands and record
-   hosted-AX and app-reachability results separately. Visually assess the
+   hosted-AX and app-reachability results separately, together with the
+   documented-text-attributes-only coverage record. Attributes outside that
+   allowlist remain unverified, even when the documented-field checks pass.
+   Visually assess the
    combining-mark row and record whether it overlaps its neighbours. Close
    both fixture windows. Keep any neutral screenshot local.
 5. **Final hygiene:** after all lane processes exit, confirm no `run.*` or

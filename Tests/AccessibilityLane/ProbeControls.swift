@@ -17,7 +17,7 @@ func axFailureProbeControls() throws {
     operations.setTimeout = { _, _ in .success }
     operations.names = { element, output in
         if CFEqual(element, grandchild) { grandchildReads += 1 }
-        output.pointee = ["AXProbeAlpha", "AXProbeBeta", "AXProbeGamma"] as CFArray
+        output.pointee = [kAXTitleAttribute, kAXHelpAttribute, kAXDescriptionAttribute] as CFArray
         return .success
     }
     operations.value = { element, name, output in
@@ -27,21 +27,21 @@ func axFailureProbeControls() throws {
             return .success
         }
         if name as String == kAXTitleUIElementAttribute { return .noValue }
-        if name as String == "AXProbeGamma" { output.pointee = "sentinel-successful-value" as CFString; return .success }
-        return name as String == "AXProbeAlpha" ? .failure : .cannotComplete
+        if name as String == kAXDescriptionAttribute { output.pointee = "sentinel-successful-value" as CFString; return .success }
+        return name as String == kAXTitleAttribute ? .failure : .cannotComplete
     }
     let probe = AXSnapshot.probeFailureSites(root, operations: operations)
-    let alpha = "attribute-value:AXError-failure:attribute-AXProbeAlpha"
-    let beta = "probe-cannotComplete-50ms:attribute-value:AXError-cannotComplete:attribute-AXProbeBeta"
+    let alpha = "attribute-value:AXError-failure:attribute-kAXTitleAttribute"
+    let beta = "probe-cannotComplete-50ms:attribute-value:AXError-cannotComplete:attribute-kAXHelpAttribute"
     guard probe.entries == [alpha, beta], probe.complete, !probe.overflow, grandchildReads == 1,
-          !probe.label.contains("sentinel"), !probe.label.contains("Gamma") else { throw AXObservationFailure.identity }
+          !probe.label.contains("sentinel"), !probe.label.contains("kAXDescriptionAttribute") else { throw AXObservationFailure.identity }
     var strictSite = AXFailureSites()
-    strictSite.add(try AXReadFailure(operation: .attributeValue, code: .cannotComplete, attribute: "AXProbeBeta", depth: 0))
-    guard strictSite.entries == ["attribute-value:AXError-cannotComplete:attribute-AXProbeBeta"] else { throw AXObservationFailure.identity }
+    strictSite.add(try AXReadFailure(operation: .attributeValue, code: .cannotComplete, attribute: kAXHelpAttribute, depth: 0))
+    guard strictSite.entries == ["attribute-value:AXError-cannotComplete:attribute-kAXHelpAttribute"] else { throw AXObservationFailure.identity }
     // A diagnostic probe cannot turn the failed strict read into a snapshot.
     do { _ = try AXSnapshot.measuredRead(root, operations: operations); throw AXObservationFailure.identity }
     catch let failed as AXFailedReadAttempt {
-        guard failed.initial.attribute == "AXProbeAlpha", failed.sites.entries == probe.entries else { throw AXObservationFailure.identity }
+        guard failed.initial.attribute == "kAXTitleAttribute", failed.sites.entries == probe.entries else { throw AXObservationFailure.identity }
     }
     var expanded = AXFailureSites(); expanded.measured = true
     for letter in "ABCDEFGHI" {
@@ -53,7 +53,7 @@ func axFailureProbeControls() throws {
     var time = ContinuousClock.now
     var shortOperations = operations
     shortOperations.names = { _, output in
-        output.pointee = ["AXProbeAlpha"] as CFArray
+        output.pointee = [kAXTitleAttribute] as CFArray
         time = time.advanced(by: .seconds(3))
         return .success
     }
@@ -61,7 +61,7 @@ func axFailureProbeControls() throws {
     guard !partial.complete, partial.label.contains("probe-complete-no") else { throw AXObservationFailure.identity }
     var count = 0
     var manyOperations = operations
-    manyOperations.names = { _, output in output.pointee = Array(repeating: "AXProbeAlpha", count: 600) as CFArray; return .success }
+    manyOperations.names = { _, output in output.pointee = Array(repeating: kAXTitleAttribute, count: 600) as CFArray; return .success }
     manyOperations.value = { _, _, _ in count += 1; return .failure }
     let bounded = AXSnapshot.probeFailureSites(root, operations: manyOperations)
     guard !bounded.complete, count <= 258 else { throw AXObservationFailure.identity }
@@ -72,7 +72,7 @@ func axFailureProbeControls() throws {
                 read: { () throws -> [String] in
                     reads += 1
                     throw AXFailedReadAttempt(initial: try AXReadFailure(operation: .attributeValue, code: .failure,
-                        attribute: "AXProbeAlpha", depth: 0), sites: probe)
+                        attribute: kAXTitleAttribute, depth: 0), sites: probe)
                 }, strings: { $0 }, elements: { _ in 3 })
         }
         throw AXObservationFailure.identity
