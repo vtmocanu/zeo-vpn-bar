@@ -330,7 +330,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - product build: `task app:build` (universal unsigned Development app)
 - bundle contract: `task app:verify` (after `app:build`)
 - bundle-verifier control: `task app:verifier-controls` (after `app:build`)
-- Integration settings: `task check:integration-settings`
+- Integration settings: `task check:integration-settings` (includes `check:signing-identity-controls`: exported certificate OU and class must match a valid identity hash)
 - signed-verifier control: `task check:signed-verifier-controls` (includes `check:live-app-controls`: package compiler flags, per-slice live code and rejection of ad hoc live artifacts)
 - public-content scan: `task check:public-content`
 - security scan: `task scan:secrets` (gitleaks at the pinned version over every ref including merges, with its own planted controls; locally it also scans unpushed branches of other worktrees, so it is stricter than CI)

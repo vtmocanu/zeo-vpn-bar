@@ -4,6 +4,8 @@ Development is unsigned or ad hoc. Its `ZEO_FAKE_HELPER_TRANSPORT` compilation c
 
 Integration derives from the hardened Release configuration. It fixes signing, hardened-runtime, entitlement, and compilation-condition safety settings after the optional local override is read. The ignored `LocalSigning.xcconfig` may supply the local Team ID, but it cannot weaken those fixed settings.
 
+The Integration validator matches a valid code-signing identity's SHA-1 to its exported certificate, then requires an Apple Development common name and a subject OU equal to the configured Team ID. The parenthetical in an Apple Development display name identifies the member, so it is not used as the team check. `task check:signing-identity-controls`, included in `check:integration-settings`, tests this distinction with neutral certificates and mocked keychain enumeration.
+
 `verify-signed-artifacts.sh` delegates embedded app/helper requirement validation to the authoritative bundle verifier, which exact-matches both expanded templates and signature Team ID and compiles them with the system Security parser. CI runs hostile controls against a weakened embedded requirement and every forbidden top-level entitlement key through those same verifier paths. The signed scheme does not attach LLDB: build it first, verify the products, then launch the app separately.
 
 See [Signed verification](../docs/signed-verification.md) for what the Apple Development fixture and the live daemon lane each validate and their required evidence fields. Current pass/blocked status lives only in the PRD's ["M8 lane ledger"](../prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); neither this file nor the signed-verification page duplicates it.

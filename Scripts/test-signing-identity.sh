@@ -1,0 +1,90 @@
+#!/bin/bash
+# Real neutral X.509 subjects, mocked keychain enumeration, no installed keys.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/zeo-identity-controls.XXXXXX")"
+trap 'rm -rf "$temp_dir"' EXIT
+mkdir "$temp_dir/tools"
+cat >"$temp_dir/tools/security" <<'STUB'
+#!/bin/bash
+case "$1" in
+    find-identity) cat "$LH1_IDENTITIES" ;;
+    find-certificate) cat "$LH1_CERTIFICATES" ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod +x "$temp_dir/tools/security"
+export LH1_IDENTITIES="$temp_dir/identities.txt"
+export LH1_CERTIFICATES="$temp_dir/certificates.pem"
+
+make_certificate() {
+    local label="$1" common_name="$2" ou="$3"
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+        -subj "/CN=$common_name/OU=$ou" \
+        -keyout "$temp_dir/$label.key" -out "$temp_dir/$label.pem" >/dev/null 2>&1
+}
+certificate_hash() {
+    local fingerprint
+    fingerprint="$(/usr/bin/openssl x509 -in "$1" -noout -fingerprint -sha1)"
+    fingerprint="${fingerprint#*=}"
+    printf '%s' "${fingerprint//:/}"
+}
+select_certificate() {
+    local label="$1" displayed_member="$2"
+    printf '  1) %s "Apple Development: Fixture (%s)"\n     1 valid identities found\n' \
+        "$(certificate_hash "$temp_dir/$label.pem")" "$displayed_member" >"$LH1_IDENTITIES"
+    cp "$temp_dir/$label.pem" "$LH1_CERTIFICATES"
+}
+validate() {
+    env PATH="$temp_dir/tools:$PATH" \
+        CONFIGURATION=Integration DEVELOPMENT_TEAM=ABCDE12345 \
+        CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_STYLE=Manual \
+        CODE_SIGN_IDENTITY='Apple Development' CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION=NO \
+        CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO ENABLE_DEBUG_DYLIB=NO ENABLE_HARDENED_RUNTIME=YES \
+        ENABLE_TESTABILITY=NO OTHER_CODE_SIGN_FLAGS= SWIFT_ACTIVE_COMPILATION_CONDITIONS=ZEO_SIGNED_INTEGRATION \
+        PRODUCT_BUNDLE_IDENTIFIER=io.github.vtmocanu.zeo-vpn-bar \
+        CODE_SIGN_ENTITLEMENTS=Resources/ZeoVPNBarApp.entitlements SRCROOT="$root" \
+        ZEO_SKIP_SIGNING_IDENTITY_CHECK=NO "$root/Scripts/validate-signing-configuration.sh"
+}
+expect_rejected() {
+    local diagnosis="$1" control="${2:-$1}"
+    if validate >"$temp_dir/result.log" 2>&1; then
+        printf 'signing identity control incorrectly passed: %s\n' "$control" >&2
+        exit 1
+    fi
+    grep -F "$diagnosis" "$temp_dir/result.log" >/dev/null
+}
+expect_accepted() {
+    if ! validate >"$temp_dir/result.log" 2>&1; then
+        printf 'signing identity control rejected a valid-hash Apple Development certificate with matching OU\n' >&2
+        exit 1
+    fi
+}
+
+make_certificate matching 'Apple Development: Fixture (MEMBER1234)' ABCDE12345
+make_certificate wrong-ou 'Apple Development: Fixture (ABCDE12345)' FGHIJ67890
+make_certificate wrong-cn 'Developer ID Application: Fixture (ABCDE12345)' ABCDE12345
+
+# The certificate OU wins over the display-name parenthetical, in both directions.
+select_certificate matching MEMBER1234
+expect_accepted
+select_certificate wrong-ou ABCDE12345
+expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU' 'displayed team with wrong certificate OU'
+printf '     0 valid identities found\n' >"$LH1_IDENTITIES"
+cp "$temp_dir/matching.pem" "$LH1_CERTIFICATES"
+expect_rejected 'no valid code-signing identities are installed'
+
+# A matching certificate without the enumerated valid identity/private key is insufficient.
+select_certificate wrong-ou ABCDE12345
+cp "$temp_dir/matching.pem" "$LH1_CERTIFICATES"
+expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU' 'certificate absent from valid identity hashes'
+# Do not accept another certificate class merely because its OU matches.
+select_certificate wrong-cn ABCDE12345
+expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU'
+
+# Search all valid candidates instead of accepting/rejecting by the first name.
+printf '  1) %s "Apple Development: Fixture (ABCDE12345)"\n  2) %s "Apple Development: Fixture (MEMBER1234)"\n     2 valid identities found\n' \
+    "$(certificate_hash "$temp_dir/wrong-ou.pem")" "$(certificate_hash "$temp_dir/matching.pem")" >"$LH1_IDENTITIES"
+cat "$temp_dir/wrong-ou.pem" "$temp_dir/matching.pem" >"$LH1_CERTIFICATES"
+expect_accepted
+printf '%s\n' 'Signing identity certificate-OU, class, valid-hash and no-identity controls passed.'

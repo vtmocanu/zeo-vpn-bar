@@ -145,6 +145,12 @@ tasks:
     desc: Verify the Integration build settings
     cmds:
       - Scripts/verify-integration-build-settings.sh
+      - task: check:signing-identity-controls
+
+  check:signing-identity-controls:
+    desc: Test Apple Development certificate OU matching against valid identity hashes
+    cmds:
+      - Scripts/test-signing-identity.sh
 
   check:signed-verifier-controls:
     desc: Test signed entitlements, signing order and live app build guards
