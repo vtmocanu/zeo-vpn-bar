@@ -119,7 +119,7 @@ struct HelperStatusTests {
         await h.model.performHelperAction(.checkAgain)
         #expect(h.status.observeCount == beforeCheck + 1)
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
-        // Ready offers no actions, so a second check is not performed.
+        // Ready does not offer Check Again, so a second check is not performed.
         await h.model.performHelperAction(.checkAgain)
         #expect(h.status.observeCount == beforeCheck + 1)
     }

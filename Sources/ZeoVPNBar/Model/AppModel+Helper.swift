@@ -10,8 +10,8 @@ extension AppModel {
         let observation = await dependencies.helperStatusSource.observe()
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
         // Manual recovery ends when the helper is ready or observed as not
-        // installed. Any other read, such as a
-        // transient unreachable one, keeps it for the next paused read.
+        // installed. Any other read, such as a transient unreachable one,
+        // keeps it for the next paused read.
         if helperRemovalPhase == .needsAttention(.manualRecovery), Self.endsManualRecovery(resolved) {
             helperRemovalPhase = nil
         }
