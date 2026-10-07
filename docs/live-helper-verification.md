@@ -62,6 +62,8 @@ verifier only after checking that archive against the reviewed tree. A receipt
 binds the signing-copy digest and each app/helper/runner architecture's CDHash;
 reverification must match it. These owner-only receipts detect drift; they are
 not external authentication against the same user who owns the run directory.
+The builder and tree checker run from the working tree's `Scripts` directory
+and are trusted tooling; this check does not authenticate those tools.
 
 The explicit build invocation supplies `ZEOVPN_LIVE_XPC` and
 `ZEO_SIGNED_INTEGRATION` globally to Xcode's Swift compiler, including package

@@ -22,6 +22,8 @@ temporary="$(cd "$temporary" && pwd -P)"
 trap 'rm -rf "$temporary"' EXIT
 
 verify_run() {
+    [[ -f "$output/artifact-seal.txt" && ! -L "$output/artifact-seal.txt" ]] \
+        || fail 'build artifact receipt is missing or not a regular file'
     "$snapshot" --tree "$root" "$sha" "$source" || return 1
     mkdir "$temporary/reviewed" || return 1
     git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1

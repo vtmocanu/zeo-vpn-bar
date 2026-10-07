@@ -59,12 +59,14 @@ check_tree() {
         [[ ! -L "$tree/$path" ]] || fail 'build-output directory is a symlink'
         [[ ! -e "$tree/$path" || -d "$tree/$path" ]] || fail 'build-output path is not a directory'
     done
-    find "$tree" \( -path "$tree/.build" -o -path "$tree/.swiftpm" -o -path "$tree/.deps" \) -prune -o -print0 >"$temporary/actual-entries" \
+    # Relative patterns keep literal glob characters in the root pathname out
+    # of find's pattern language.
+    (cd "$tree" && find . \( -path './.build' -o -path './.swiftpm' -o -path './.deps' \) -prune -o -print0) >"$temporary/actual-entries" \
         || fail 'could not enumerate source tree'
     : >"$temporary/actual"
     while IFS= read -r -d '' found; do
-        [[ "$found" != "$tree" ]] || continue
-        relative="${found#"$tree/"}"
+        [[ "$found" != . ]] || continue
+        relative="${found#./}"
         case "$relative" in *$'\n'*|*$'\r'*|*$'\t'*) fail 'unexpected source path' ;; esac
         printf '%s\n' "$relative" >>"$temporary/actual"
     done <"$temporary/actual-entries"

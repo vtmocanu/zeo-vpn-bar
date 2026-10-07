@@ -18,6 +18,7 @@ cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 set -euo pipefail
 [[ "$1" == --live && -d "$2" && -f "$3" ]]
 [[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
+printf '%s\n' "$(cd "$(dirname "$0")" && pwd -P)" >"$ZEO_TEST_VERIFIER_PATH"
 STUB
 cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
@@ -58,6 +59,7 @@ ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
 export ZEOVPN_LIVE_SHA
 export ZEOVPN_LIVE_RUN=frozen
 export PATH="$temp_dir/tools:$PATH"
+export ZEO_TEST_VERIFIER_PATH="$temp_dir/verifier-path"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
 printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\n' >"$fixture/Configurations/LocalSigning.xcconfig"
@@ -70,7 +72,19 @@ if ! "$builder" >"$temp_dir/output.log" 2>&1; then
     done
     exit 1
 fi
+physical_output="$(cd "$output" && pwd -P)"
+assert_fresh_verifier() {
+    local executed
+    executed="$(cat "$ZEO_TEST_VERIFIER_PATH")"
+    [[ -n "$executed" ]] || { printf 'verifier execution path was not recorded\n' >&2; exit 1; }
+    case "$executed" in
+        "$physical_output"|"$physical_output"/*)
+            printf 'frozen-source verifier was executed\n' >&2; exit 1 ;;
+    esac
+}
+assert_fresh_verifier
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
+assert_fresh_verifier
 [[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
 cmp -s "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
 [[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]]
@@ -101,6 +115,9 @@ expect_failure 'this run already exists' "$builder"
 expect_failure 'simple run name' env ZEOVPN_LIVE_RUN=../escape "$builder"
 expect_failure 'full reviewed commit SHA' env ZEOVPN_LIVE_SHA=HEAD "$builder"
 expect_failure 'SHA record is missing or different' env ZEOVPN_LIVE_RUN=absent "$builder" --verify
+mv "$output/artifact-seal.txt" "$temp_dir/artifact-seal"
+expect_failure 'build artifact receipt is missing' "$builder" --verify
+mv "$temp_dir/artifact-seal" "$output/artifact-seal.txt"
 # The two local signing policy guards must be independently effective.
 printf '.build/\n' >"$fixture/.gitignore"
 expect_failure 'must be gitignored' env ZEOVPN_LIVE_RUN=no-ignore "$builder"
@@ -138,6 +155,9 @@ printf '#!/bin/bash\nexit 0\n' >"$output/source/Scripts/verify-signed-artifacts.
 expect_failure 'tracked file differs' "$builder" --verify
 cp "$temp_dir/verifier.original" "$output/source/Scripts/verify-signed-artifacts.sh"
 expect_failure 'differs from its receipt' env ZEO_TEST_HASH=2 "$builder" --verify
+printf 'format-control export-subst\n' >"$fixture/.git/info/attributes"
+expect_failure 'tracked file differs' "$builder" --verify
+: >"$fixture/.git/info/attributes"
 expect_failure 'signing copy is not a regular file' env ZEOVPN_LIVE_RUN=copy-race ZEO_TEST_COPY_RACE=1 "$builder"
 printf 'DEVELOPMENT_TEAM = FGHIJ67890\n' >"$output/source/Configurations/LocalSigning.xcconfig"
 expect_failure 'differs from its receipt' "$builder" --verify
