@@ -105,7 +105,7 @@ If a test genuinely needs another direct dependency, STOP and report; do not add
 | live lane not compiled (every current build) | notIncludedInThisBuild | none; text: helper not part of this build, editing available, connecting not |
 | `.notRegistered` | notInstalled | "Install helper…" (explanation, then register) |
 | `.requiresApproval` (includes denial / toggled off, `SMAppService.h:244`) | approvalRequired | Open System Settings |
-| `.notFound` | missingFromApp | none; text: reinstall the app |
+| `.notFound` | notInstalled | Install Helper (LH3 correction, 2026-10-07: the host returns this before first registration) |
 | `.enabled` + `helperUnavailableOrUntrusted` | unreachableOrUntrusted (ONE state, PRD :290) | Open System Settings + Check again |
 | `.enabled` + `noCommonProtocolVersion` / `protocolVersionMismatch` | incompatible | Open System Settings (replacement is M8 / live lane) |
 | `.enabled` + other protocol error; `@unknown` status | unavailable | Check again |

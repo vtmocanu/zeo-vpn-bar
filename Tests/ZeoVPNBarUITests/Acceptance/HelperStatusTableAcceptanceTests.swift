@@ -19,7 +19,7 @@ struct HelperStatusTableAcceptanceTests {
         case nil: return .notIncludedInThisBuild
         case .notRegistered: return .notInstalled
         case .requiresApproval: return .approvalRequired
-        case .notFound: return .missingFromApp
+        case .notFound: return .notInstalled
         case .unknown: return .unavailable
         case .enabled:
             switch probe {
@@ -36,7 +36,7 @@ struct HelperStatusTableAcceptanceTests {
 
     static func oracleActions(_ status: HelperStatus) -> [HelperAction] {
         switch status {
-        case .notIncludedInThisBuild, .missingFromApp, .removing: return []
+        case .notIncludedInThisBuild, .removing: return []
         case .ready: return [.removeHelper]
         case .paused: return [.resumeHelper, .removeHelper]
         case .removalIncomplete: return [.retryRemoval, .removeAnyway]
@@ -70,7 +70,7 @@ struct HelperStatusTableAcceptanceTests {
         #expect(cells == Self.registrations.count * Self.probes.count)
         #expect(cells > 100)
         // Every status the table names was produced at least once.
-        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "missingFromApp", "unreachableOrUntrusted", "incompatible", "unavailable", "paused", "ready"])
+        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted", "incompatible", "unavailable", "paused", "ready"])
     }
 
     @Test("a healthy probe never rescues a non-enabled registration, and nil registration always means not in this build")

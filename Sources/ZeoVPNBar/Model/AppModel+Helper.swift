@@ -9,8 +9,8 @@ extension AppModel {
     func refreshHelperStatus() async {
         let observation = await dependencies.helperStatusSource.observe()
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
-        // Manual recovery ends when the helper is repaired (ready) or gone
-        // (not installed, missing from the app). Any other read, such as a
+        // Manual recovery ends when the helper is ready or observed as not
+        // installed. Any other read, such as a
         // transient unreachable one, keeps it for the next paused read.
         if helperRemovalPhase == .needsAttention(.manualRecovery), Self.endsManualRecovery(resolved) {
             helperRemovalPhase = nil
@@ -40,9 +40,9 @@ extension AppModel {
     }
 
     /// The text the profile's lease cleanup section renders, or nil when it
-    /// shows nothing. With no helper installed, an unreleased lease is not
-    /// reported as such: a complete removal already removed every helper
-    /// lease, and the records left clear when the helper is reinstalled.
+    /// shows nothing. With no registration, the section describes outstanding
+    /// app records awaiting reinstall. Status observation does not erase those
+    /// records or establish that helper-side cleanup completed.
     func leaseCleanupLines(_ id: ProfileID, state: ProfileRuntimeState) -> LeaseCleanupLines? {
         if let summary = leaseReleaseCleanup(id) {
             if helperStatus == .notInstalled {
@@ -70,7 +70,7 @@ extension AppModel {
 
     private static func endsManualRecovery(_ resolved: HelperStatus) -> Bool {
         switch resolved {
-        case .ready, .notInstalled, .missingFromApp: return true
+        case .ready, .notInstalled: return true
         default: return false
         }
     }

@@ -16,7 +16,7 @@ struct HelperStatusTests {
             (Self.resolve(nil), []),
             (Self.resolve(.notRegistered), [.installHelper]),
             (Self.resolve(.requiresApproval), [.openSystemSettings]),
-            (Self.resolve(.notFound), []),
+            (Self.resolve(.notFound), [.installHelper]),
             (Self.resolve(.enabled, .unreachableOrUntrusted), [.openSystemSettings, .checkAgain]),
             (Self.resolve(.enabled, .protocolError(.noCommonProtocolVersion)), [.openSystemSettings]),
             (Self.resolve(.enabled, .protocolError(.protocolVersionMismatch)), [.openSystemSettings]),
@@ -28,7 +28,7 @@ struct HelperStatusTests {
             (Self.resolve(.enabled, .healthy(mode: .active, activeLeaseCount: 3)), [.removeHelper]),
         ]
         let expected: [HelperStatus] = [
-            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .missingFromApp, .unreachableOrUntrusted,
+            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .notInstalled, .unreachableOrUntrusted,
             .incompatible, .incompatible, .unavailable, .unavailable, .unavailable, .unavailable, .paused,
             .ready(activeLeaseCount: 3),
         ]
@@ -55,7 +55,7 @@ struct HelperStatusTests {
     @Test("only ready allows privileged actions")
     func onlyReadyAllows() {
         let all: [HelperStatus] = [
-            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .missingFromApp, .unreachableOrUntrusted,
+            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .unreachableOrUntrusted,
             .incompatible, .unavailable, .paused, .ready(activeLeaseCount: 0), .removing,
             .removalIncomplete(profiles: []), .removalNeedsAttention(.retryLimitReached),
             .removalNeedsAttention(.permanentCleanupFailure), .removalNeedsAttention(.manualRecovery),
@@ -71,7 +71,7 @@ struct HelperStatusTests {
             (HelperObservation(registration: nil, probe: nil), .notIncludedInThisBuild),
             (HelperObservation(registration: .notRegistered, probe: nil), .notInstalled),
             (HelperObservation(registration: .requiresApproval, probe: nil), .approvalRequired),
-            (HelperObservation(registration: .notFound, probe: nil), .missingFromApp),
+            (HelperObservation(registration: .notFound, probe: nil), .notInstalled),
             (HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted), .unreachableOrUntrusted),
             (HelperObservation(registration: .enabled, probe: .protocolError(.protocolVersionMismatch)), .incompatible),
             (HelperObservation(registration: .unknown, probe: nil), .unavailable),
@@ -122,5 +122,45 @@ struct HelperStatusTests {
         // Ready offers no actions, so a second check is not performed.
         await h.model.performHelperAction(.checkAgain)
         #expect(h.status.observeCount == beforeCheck + 1)
+    }
+
+    @Test("a daemon without a registration record offers Install Helper and stays gated until approved and healthy")
+    func notFoundCanInstall() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(
+            profiles: [profile], helperObservation: HelperObservation(registration: .notFound, probe: nil)
+        )
+        #expect(h.model.helperStatus == .notInstalled)
+        #expect(h.model.helperStatus.actions == [.installHelper])
+        #expect(h.model.profileEditingBlock == nil)
+        #expect(h.model.connectControl(for: profile) == .unavailable(.helperNotReady))
+        let reads = h.status.observeCount
+        h.status.set(HelperObservation(registration: .requiresApproval, probe: nil))
+        await h.model.performHelperAction(.installHelper)
+        #expect(h.status.registerCount == 1)
+        #expect(h.status.observeCount == reads + 1)
+        #expect(h.model.helperStatus == .approvalRequired)
+        #expect(!h.model.helperStatus.allowsPrivilegedActions)
+        #expect(h.model.connectControl(for: profile) == .unavailable(.helperNotReady))
+        h.status.set(HelperObservation(registration: .enabled, probe: nil))
+        await h.model.refreshHelperStatus()
+        #expect(!h.model.helperStatus.allowsPrivilegedActions)
+        h.status.set(FixedHelperStatusSource.ready)
+        await h.model.refreshHelperStatus()
+        #expect(h.model.helperStatus.allowsPrivilegedActions)
+        #expect(h.helper.calls.isEmpty)
+    }
+
+    @Test("failed registration from notFound stays visible and offers retry without enabling privileged actions")
+    func notFoundRegistrationFailure() async throws {
+        let h = try await UIHarness.make(helperObservation: HelperObservation(registration: .notFound, probe: nil))
+        h.status.replyToRegistration(.failed)
+        await h.model.performHelperAction(.installHelper)
+        #expect(h.status.registerCount == 1)
+        #expect(h.model.helperMessage == .helperRegistrationFailed)
+        #expect(h.model.helperStatus == .notInstalled)
+        #expect(h.model.helperStatus.actions == [.installHelper])
+        #expect(!h.model.helperStatus.allowsPrivilegedActions)
+        #expect(h.helper.calls.isEmpty)
     }
 }

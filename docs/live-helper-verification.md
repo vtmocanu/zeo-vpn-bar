@@ -61,6 +61,10 @@ An unhealthy helper that cannot complete cleanup requires a separate decision.
 1. Launch the installed app. Use **Install Helper**. Record the resulting
    registration status. If approval is required, open System Settings and have
    an administrator approve the helper in Login Items.
+   Both initial `.notRegistered` and `.notFound` observations offer Install
+   Helper. The local host reported `.notFound` before its first registration,
+   with no background-task registration record. A failed registration remains
+   visible in the app; Connect stays gated until approval and healthy XPC.
 2. Return to the app. Activation refreshes status; **Check Again** is available
    for applicable error states. Connect becomes available only after the real
    client negotiates and receives healthy active-mode status from the helper.
