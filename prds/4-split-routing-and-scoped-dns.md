@@ -1,0 +1,240 @@
+# PRD #4: Split Routing and Scoped DNS
+
+- **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
+- **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
+- **Priority:** High
+- **Status:** Draft (review rounds 1 and 2 folded in: buddy and architect)
+- **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
+- **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1's measurement spike also settles PRD #5's resolver mechanism.
+
+## Summary
+
+Make a connected profile usable. The privileged helper turns the network metadata an engine already captures (PRD #3) plus the profile's network policy into an owned set of split routes, protection host routes and one domain-scoped resolver entry. It applies them, keeps them correct across reconnects and network changes, and removes them on disconnect, failure, helper restart or crash. Several profiles work at once. The default route, local networks, the system's own resolvers and every name outside a profile's domains keep using the normal system and LAN paths. Nothing global is rewritten.
+
+## Problem
+
+After PRD #3 a profile authenticates and brings its tunnel interface up with a host address, but routes, DNS servers and domains are shown as "Received, not applied". The tunnel cannot reach anything.
+
+Users today fill that gap outside the app: a local DNS forwarder with per-domain blocks, plus scripts that rewrite resolver settings and repair stale state. That setup exists because vendor clients write high-priority resolver keys and gateway routes and leave them behind after an unclean teardown, a roam or sleep. The failure modes this PRD must not reproduce:
+
+1. A dead tunnel's resolver stays the machine's only resolver, so nothing resolves, including the VPN's own gateway, and the VPN cannot reconnect.
+2. While a tunnel is up but its resolver is unreachable, an internal name is answered by public DNS with a cached "no such host", and callers stop retrying.
+3. A health check removes resolver or route state mid-connect (during a second-factor prompt), leaving the tunnel up but useless.
+4. A gateway host route stays pinned to an interface that no longer has an address after a roam, and the next connect fails with "can't assign requested address".
+5. Global DNS, `/etc/resolv.conf` and per-service DNS of physical interfaces are rewritten to work around the above, and must be restored by hand.
+
+## Outcome
+
+Each connected profile applies, by default, exactly what its server pushed, within safety rules: split include routes through its own tunnel interface, and a resolver entry that answers only the pushed domains through the pushed servers. The profile's network policy can add or exclude prefixes, add domains, override servers and set search domains. Everything the helper adds is owned, reconciled and removed.
+
+Disconnected behaviour is deliberate: after a user disconnect or engine exit, the profile's domains resolve through the normal system resolver like any other name. Failure mode 2 is prevented while the resolver entry is installed (connected, including engine transport reconnects), not after disconnect.
+
+Acceptance examples (documentation prefixes and `.test` domains):
+
+1. **Two profiles.** Profile A pushes `198.51.100.0/24`, server `198.51.100.53`, domain `a.test`. Profile B pushes `203.0.113.0/24`, server `203.0.113.53`, domains `b.test` and `lab.b.test`. With both connected: `scutil --dns` shows supplemental resolvers for each profile's domains pointing at its own server; `netstat -rn` shows each prefix on its own interface; `www.example.org` resolves through the system resolver and reaches the internet through the original default route. Disconnecting A removes exactly A's routes and resolver entries; B is unaffected.
+2. **Crash.** With A connected, the helper is killed. On restart, before accepting requests, A's resolver entry and protection routes are gone and A's tunnel routes have gone with its interface; the helper-marked entries in `netstat -rn` and `scutil --dns` match the baseline before A connected.
+3. **Conflict and takeover.** A is connected with `198.51.100.0/24` and `a.test`. B connects and also pushes them. B connects, its other routes and domains apply, and its details list the two entries as "Skipped: owned by Profile A". When A disconnects, B takes them over within one reconcile and its details update.
+4. **Local network wins.** The Mac is on `192.0.2.0/24`; a profile pushes `192.0.2.0/24` and `192.0.0.0/16`. The `/24` is skipped as "Conflicts with local network"; the `/16` is installed, and the LAN stays reachable because the connected route is more specific.
+5. **System resolver protected.** The system resolver is `192.0.2.1` on the LAN and an off-link ISP resolver `100.64.0.53`; a profile pushes `100.64.0.0/10`. The prefix is installed and an owned host route keeps `100.64.0.53` on the physical path, so unrelated names keep resolving.
+6. **Tunnel resolver silent.** The tunnel's server stops answering. Names in the profile's domains fail with a timeout or server failure, never with a public "no such host"; unrelated names keep resolving; the profile shows "Degraded: resolver not answering" after the grace period. Nothing is removed until the user disconnects or the engine exits.
+
+## Out of scope
+
+- Full-tunnel routing and VPN-wide DNS (PRD #5). Here a default or broad route is skipped and reported, never installed.
+- A local DNS forwarder or any resolver process; rewriting global DNS, `/etc/resolv.conf`, the primary service or physical interfaces' DNS.
+- Keeping a profile's domains away from public DNS while it is disconnected.
+- DNS rules unrelated to a VPN profile (home or LAN domain forwarding, hosts-file overrides).
+- Repairing state written by other VPN clients; removing any route or resolver key the helper cannot prove it created.
+- Kill switch, captive portal handling, per-application routing, proxy settings.
+- Re-applying a changed MTU on reconnect, and changing the existing `ipChangedOnReconnect` refusal.
+- Applying a policy edit to a connected profile (takes effect on the next connect).
+- OpenVPN pushed-option mapping (the OpenVPN engine PRD maps its options onto the same metadata and policy contract).
+
+## Decisions fixed by this PRD
+
+| Decision | Choice |
+|---|---|
+| Authority | The helper computes, applies and reconciles the plan. The app sends policy with `engine.start` and reads results through `engine.status`; no separate apply operation |
+| Compatibility | `engine.start` requires operation protocol v3; the app refuses to start an engine against a v2 helper, so a policy is never silently dropped |
+| Default policy | Pushed include routes and pushed domains (split domains plus the default domain) through pushed servers; no search domains |
+| Policy location | The engine-neutral `networkPolicyExtension` slot, with its own extension schema version. The profile schema stays 1: an older app already refuses a non-null extension (`ProfilesCodec`), and never rewrites the primary file |
+| Tunnel routes | Unscoped interface routes: gateway is the tunnel's link-level address, flags `RTF_UP`, `RTF_STATIC`, `RTF_PROTO1`; no `RTF_GATEWAY`, no `RTF_IFSCOPE`; installed only after host addresses |
+| Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (confirmed by the M1 measurement). Live ownership is held in memory |
+| Protection host routes | Owned host routes on the physical path for every live gateway and every system resolver covered by any installed route; journaled; shared by reference count across leases; re-pointed with `RTM_CHANGE`. The next hop (gateway, interface, scope, on-link flag) comes from the **underlying route**: the longest-prefix match in a bounded kernel route dump after removing every helper-owned route (tunnel, protection and, in PRD #5, half-default, reject and physical-exclude routes) and every route on a helper tunnel interface, so a stale protection route is never its own source. An existing foreign host route for the destination is reused without ownership or mutation. With no usable underlying route, the covering route is skipped (`unprotectable`) instead of installed |
+| System resolver limit | The planner considers the first 8 system resolvers from `State:/Network/Global/DNS`; any route that would cover a system resolver beyond the 8th, or one that cannot be protected, is skipped (`unprotectable`), so a covered system resolver is never left unprotected |
+| Excludes | Prefix subtraction in the pure planner (include minus exclude) |
+| Broad and special prefixes | Broad check on the original includes before subtraction: IPv4 shorter than `/8` and IPv6 shorter than `/16` are skipped (requires full tunnel). Special ranges `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255/32`, `::1/128`, `fe80::/10`, `ff00::/8`, `::ffff:0:0/96`: a prefix equal to or inside one is skipped; a prefix containing one keeps the remainder by subtraction (`169.0.0.0/8` installs without `169.254.0.0/16`), counted in the work bound. A prefix equal to any tunnel's own host address is skipped; prefixes containing it are kept, since the interface's own host route is more specific. `0.0.0.0/32` in excludes (the local-LAN signal) is ignored, since LAN always wins |
+| Special domains | Skipped: single-label domains (requires VPN-wide DNS), `local` and below, `localhost`, bare `arpa`, `in-addr.arpa`, `ip6.arpa`. Deeper reverse zones are allowed |
+| Families | A route or DNS server of a family the tunnel has no address for is skipped (`familyUnavailable`). Link-local DNS servers are skipped |
+| Caps | Per lease after dedupe: 512 routes including DNS-server and protection host routes; 64 match domains (excess skipped `tooMany`, not a failure); 3 servers. Helper-wide: 2,048 installed routes of every kind across all leases; a connect that would exceed it fails with `networkPolicyTooLarge` (a large profile can block a later one; the error says so). Planner intermediate work bounded at 4,096 prefixes per lease; exceeding it fails the connect with `networkPolicyTooLarge` |
+| Local network | Any prefix equal to or inside a connected subnet of an up, running, non-loopback, non-point-to-point interface (bridges included, link-local ignored) is skipped |
+| Profile overlap | Identical prefix or match domain: the earlier-connected owner keeps it and later profiles skip it. When the owner releases it (disconnect or engine exit), remaining leases take it over in connection order. Transport reconnects keep ownership. Nested prefixes and domains are allowed (most specific wins) and shown as informational |
+| DNS server reachability | Decided on the effective global plan: longest-prefix selection across every lease's routes, protection routes and foreign routes, after excludes and LAN. A server is usable only when its effective route is this profile's tunnel, either through an installed route or through a tunnel host route this lease adds when no more specific foreign, protection or other-lease route exists. A server that is excluded, on a local network, equal to a system resolver, or effectively routed elsewhere (for example inside another profile's nested prefix) is unusable. Identical DNS host routes requested by two leases follow the ownership rule. A resolver entry is installed only with at least one usable server; otherwise the domains are skipped `serversUnreachable` |
+| Resolver | One entry per lease under an opaque per-lease key below `State:/Network/Service/`, written with `SCDynamicStoreAddTemporaryValue` from one long-lived store session; no profile names. The exact entities and members are fixed by the M1 measurements |
+| Foreign state | Never modified. Overlaps with foreign resolver entries or routes are reported in diagnostics. An existing route for a planned prefix (`EEXIST`) is skipped, never replaced |
+| Health | App-side probe; Degraded is a connection detail, not a lifecycle state; never removes state |
+| Failure | A failure to install the resolver entry or a non-conflict route error rolls back the attempt's network state and ends it with `networkApplyFailed` |
+
+## Decision log
+
+| Date | Decision | Rationale | Impact | Owner |
+|---|---|---|---|---|
+| 2026-10-07 | Split into this PRD and PRD #5 | Each is independently valuable; split routing alone replaces the external DNS setup | PRD #5 blocked by this PRD | User |
+| 2026-10-07 | Policy with `engine.start`; helper owns the plan | No window where a tunnel is up without routes; reconciliation needs no app round trip; conflicts need the helper's global view | Protocol v3; no new operation | Lead and buddy |
+| 2026-10-07 | Prefix subtraction for excludes | Pure, testable, independent of the primary interface | Bounded intermediate work | Lead and buddy |
+| 2026-10-07 | No profile schema bump | The v1 codec already refuses a non-null extension, and a bump would make older apps refuse every store | Extension version carries downgrade refusal | Lead, architect review |
+| 2026-10-07 | Journal only routes that outlive the tunnel interface | Interface routes go with the interface; journaling them adds ~270 KB rewrites per reconcile | Journal v3 holds protection routes and the resolver key | Lead, architect review |
+| 2026-10-07 | Protection host routes for gateways and system resolvers, next hop from the underlying route | "Primary next hop" is wrong for on-link, tunneled and IPv6 link-local next hops; a split route covering another profile's gateway or the system resolver breaks it | One mechanism, shared by reference count | Lead, buddy and architect |
+| 2026-10-07 | Rejected: binding gateway sockets to the physical interface in the runner | OpenConnect-only; host routes stay engine-neutral | — | Lead, architect review |
+| 2026-10-07 | Takeover when the owner releases | Otherwise a later profile half-works until reconnect; takeover is deterministic because it happens only on release | Re-plan of remaining leases on release | Lead and buddy |
+| 2026-10-07 | Protect covered system resolvers with a physical-path host route rather than skipping the covering route | Keeps both the VPN subnet and system DNS working | A pushed server equal to a system resolver is unusable for the tunnel | Lead and buddy |
+| 2026-10-07 | Health probe in the app, as a connection detail | Keeps network-response parsing out of root; details are not lifecycle states (PRD #3, 2026-10-03) | Helper reports no `degraded` | Lead, architect review |
+| 2026-10-07 | Health never tears down | A probe cannot tell a connect in progress from a dead tunnel; removing state mid-connect broke live tunnels | Disconnect and engine exit still clean up | Lead |
+| 2026-10-07 | User-specified search domains only | Metadata keeps only one default domain (GlobalProtect extras are dropped with `overflow`); pushed search lists caused slow short-name lookups | `dns.searchDomains` list, default empty | Lead and buddy |
+| 2026-10-07 | Measurements first | Results change the journal record and PRD #5's feasibility | M1 starts with a root-lane spike | Lead, architect review |
+| 2026-10-07 | Reconnect needs no gateway re-resolution check | `TunnelSession.swift` installs `openconnect_override_getaddrinfo` returning the pinned numeric address | Regression test only | Lead, buddy and architect |
+| 2026-10-07 | Review round 2: DNS usability on the effective global plan; underlying-route selection ignores every helper route; ambiguous `intent` records and changed resolver values are left and reported; helper-wide 2,048-route cap restored; special ranges subtracted from enclosing prefixes; startup removes protection routes only after runners are reaped; attempt-scoped cancellation | Closes nested-prefix misrouting, stale next-hop reuse, unproven deletions, unbounded aggregate work and a startup routing loop | Planner, applier, journal and recovery contracts | Lead and buddy |
+| 2026-10-07 | Never remove routes or keys the helper cannot prove it created | Ownership-scoped cleanup (PRD #3, 2026-09-26) | Foreign stale state is reported | User (PRD #3) |
+
+## Modules and seams
+
+### Network policy (VPNCore, ProfileStore)
+
+- `NetworkPolicy` in `networkPolicyExtension`, extension schema version 1:
+  - `routes.usePushed: Bool` (default true), `routes.include: [IPPrefix]` (≤ 64), `routes.exclude: [IPPrefix]` (≤ 64)
+  - `dns.usePushedDomains: Bool` (default true), `dns.extraDomains: [DNSDomain]` (≤ 32), `dns.servers: [IPAddressLiteral]` (≤ 3; replaces pushed servers when non-empty), `dns.searchDomains: [DNSDomain]` (≤ 8, default empty)
+  - `routingScope: split` and `dnsScope: scoped`: reserved; only the default value is accepted. PRD #5 widens them with extension version 2.
+- Null extension means the default policy. Unknown extension versions are refused (`schemaMismatch`), never dropped.
+- Validation rejects duplicates, non-canonical prefixes, invalid domains and out-of-bound counts at decode, at edit and in the helper.
+
+### Network planner (helper core, pure)
+
+- Input: validated metadata, policy, the lease's interface, the local network table, the system resolvers (`State:/Network/Global/DNS`), the kernel routes to each live gateway and covered system resolver, foreign routes and resolver entries, and the ownership table of every live lease with connection order.
+- Output: `NetworkPlan` per lease (tunnel routes, DNS-server host routes, resolver entry) plus the helper-wide set of protection host routes with their referencing leases; `skipped` entries each with one reason: `ownedByOtherProfile`, `localNetwork`, `requiresFullTunnel`, `specialPurpose`, `excluded`, `familyUnavailable`, `serversUnreachable`, `foreignRoute`, `unprotectable`, `tooMany`. Informational: `nested`, `foreignResolverOverlap`, `gatewayHostInOtherProfileDomain` (another profile's gateway hostname falls inside this profile's match domains).
+- Order: validate and dedupe → broad check on original includes → special-range skip and subtraction → exclude subtraction → LAN → foreign routes → cross-lease ownership → protection coverage and underlying-route selection over the resulting global plan (skipping unprotectable routes) → DNS server usability on the effective global plan → domain checks and caps → per-lease and helper-wide caps.
+- Deterministic for equal inputs. Never emits a default, broad or special route, or an item owned by another lease.
+- Tests: table-driven unit tests in `ZeoVPNHelperCoreTests` for both families and every reason, including the worst case (64 includes × 64 excludes plus pushed lists) within the work bound and a wall-time bound.
+
+### Network actor (helper)
+
+- One serial executor owns the ownership table, the applier, the resolver store session, monitor callbacks and every SystemConfiguration object (not `Sendable`).
+- Lock order: network actor → coordinator lock (journal writes only); never the reverse.
+- `EngineSupervisor.runEventStream` hands the `.up` metadata to the actor after host addresses and waits a bounded time (10 s) for the first apply. `markUp` happens only after the apply commits; a timeout or failure ends the attempt with `networkApplyFailed`.
+- Every unit of work carries its attempt ID. When an attempt ends (timeout, stop, exit), the actor drops its queued work, rolls back anything it applied, and refuses later work for that attempt, so nothing is installed after the engine has ended.
+- Queue bound: at most one pending reconcile per lease plus one global re-plan; newer triggers coalesce into the pending one.
+
+### Network applier (helper)
+
+- `RouteTable` seam (get, add, change, delete, dump) on a routing-socket client in C beside `interface.c`; replies filtered by `rtm_pid` and `rtm_seq`; dumps bounded (fail closed beyond the bound).
+- `ResolverStore` seam (add temporary, verify, remove, list by prefix) on SystemConfiguration in Swift. One long-lived store session bound to the actor's queue. Before removal the stored value is compared with what the helper wrote; a value updated by another session is left and reported.
+- Both injected through `EngineEnvironment`, with fakes beside the existing engine doubles. `ZeoVPNHelperCore` links SystemConfiguration (`Package.swift` `linkedFramework`, carried into Xcode through the package product).
+- Transaction per apply or reconcile: journal intent (protection routes and resolver key) → protection routes → tunnel routes → resolver entry → journal commit. Rollback reverses completed steps. Removal is the reverse order and idempotent.
+- Deletion of a protection route: `RTM_GET` then `RTM_DELETE`, only when destination, mask, gateway, interface, scope and `RTF_PROTO1` all match the journal. `RTF_PROTO1` is a marker, never proof. The race between get and delete is documented like PRD #3's PID re-check.
+- `EEXIST` on a tunnel route add becomes `foreignRoute` skipped; the existing route is never touched. `EEXIST` on a protection route add means a foreign host route already exists: it is reused without ownership (as in the underlying-route rule) and the intent is cleared.
+- Ownership evidence: matching fields plus `RTF_PROTO1` never prove exclusive creation. A protection route is deleted only when its journal record is in phase `applied` and every field verifies. A record still in phase `intent` (crash after intent, before the outcome was journaled) is ambiguous: the route, if present, is left, and reported in diagnostics and the troubleshooting guide.
+- Resolver ownership: the journal stores a digest of the value the helper wrote. Removal, including startup and prefix sweeps, deletes a key only when its current value matches that digest; a key with the helper's prefix that is unjournaled or changed by another session is preserved and reported.
+- A configd restart (store session invalidated) re-adds every live resolver entry.
+- Source-scan rule (`RepositorySourceScanTests`): only the applier files may reference `RTM_ADD`, `RTM_DELETE`, `RTM_CHANGE`, `SCDynamicStoreSetValue`, `SCDynamicStoreAddTemporaryValue`, `SCDynamicStoreRemoveValue`; `State:/Network/Global/` writes and `Setup:` keys are banned everywhere.
+
+### Lease journal v3 and recovery (helper)
+
+- Each engine record gains `network`: protection routes (destination, prefix length, gateway, interface, scope, kind) with their phase (`intent`, `applied`), and the resolver key with the digest of its value. Readable versions {1, 2, 3}; explicit key allowlists. The `LeaseJournal.swift` comment on not storing hosts is updated.
+- Size: 128 leases with at most (3 servers + 1 gateway + system resolvers ≤ 8) protection references each, plus tombstones; a test fills the journal at the worst case and asserts it stays under 1 MiB.
+- Startup order, all before `listener.resume()`: (1) tear down journaled engines and wait, bounded by the existing teardown deadline, until each runner is reaped and its interface is gone, so its tunnel routes are gone; (2) remove resolver keys that verify against their digest; (3) delete protection routes that verify as ours, only after step 1, so gateway traffic never loops into a still-routed tunnel. If step 1 misses its deadline, the helper keeps those leases' protection routes, enters the existing degraded mode, and reports them.
+- Degraded journal: no record can be trusted, so nothing is deleted on ownership grounds. Resolver keys with the helper's prefix are reported (temporary values already vanished with the crashed session); protection routes are left and reported, and the troubleshooting guide gives the manual removal.
+
+### Network monitor (helper)
+
+- A routing-socket listener (address added and removed, interface state, route deleted) catches LAN renumbering, roams and anyone deleting the helper's routes. A dynamic-store watch covers primary-service changes and the helper's resolver keys. Debounced 1 s; each triggers a re-plan and reconcile for every live lease. A runner `metadata` frame (transport reconnect) and a lease release trigger the same.
+- No sleep or wake hooks: wake arrives as network changes.
+
+### Wire (PrivilegedIPC, codec, HelperClient)
+
+- Protocol v3: `engine.start` gains `networkPolicy`. Budget at the policy maximum (64 + 64 IPv6 prefixes, 32 + 8 maximal domains, 3 servers): about 16.5 KB and under 220 nodes. With PRD #3's `engine.start` content (about 47 KB at its maximum) the total is about 63 KB of the 65,536-byte frame and under 260 nodes. M1's golden test pins the maximal request; if the measured margin is under 2 KB, M1 lowers `dns.extraDomains` to 16 and records it.
+- `engine.status` gains `network`: `{ state: pending | applied | partial | failed, installedRouteCount, protectionRouteCount, resolver: { servers ≤ 3, matchDomainCount, searchDomainCount } | null, skipped ≤ 32 of { item, reason }, skippedOverflow }`. Budget: under 140 nodes and 10 KB, within the 1,024-node limit alongside PRD #3's 360-node metadata and diagnostics. Golden test at the maximum.
+- New failure causes: `networkApplyFailed`, `networkPolicyTooLarge`.
+
+### Runtime and app
+
+- `RuntimeConnectionDetails` gains the network report and a health value. `ProfileRuntimeState` is unchanged.
+- Health probe (app, unprivileged): while connected and not reconnecting, and not within 30 s after wake, every 30 s a UDP query for the SOA of the profile's first match domain to each usable server, sent directly (not through the system resolver, whose cache hides a dead server). Only the header is validated (matching ID, QR bit, ≤ 512 bytes); any response code counts as alive. 90 s of silence from every server sets Degraded; any answer clears it.
+- Details view: "Applied" and "Skipped" with reasons, the resolver and Degraded. Profile editor: a network section for the policy.
+
+### Resource bounds (untrusted input)
+
+Inputs: engine metadata from a gateway (bounded by PRD #3) and policy from the user's profile file (bounded above, re-validated in the helper). Planner work ≤ 4,096 intermediate prefixes; output ≤ 512 routes, 64 domains, 3 servers per lease and 2,048 routes helper-wide; at most 128 active leases; at most 8 system resolvers considered; reconcile queue coalesced to one pending item per lease plus one global. Routing-socket dumps and replies bounded; monitor events debounced; all work on the network actor, never under the router lock. Nothing is removed from the system unless it verifies against what the helper wrote.
+
+## Security model
+
+- No process is executed to change routes or DNS (spawn ban unchanged); the new source-scan rule confines route and dynamic-store writes to the applier and bans global and setup writes.
+- A hostile gateway can install only split routes within the broad, special-purpose, LAN, protection and cap rules on its own interface, and resolver entries for its own non-special domains. It cannot remove another profile's entries, capture the system resolvers, or install a default route. Everything it caused is visible in the details view.
+- Resolver keys, journal records and route marks carry no profile names or hostnames.
+
+## External facts
+
+Resolved:
+
+- `SCDynamicStoreAddTemporaryValue` adds a key only if absent and removes it when the creating session closes, unless another session updated it (SDK `SCDynamicStore.h`; Apple documentation).
+- `SupplementalMatchDomains`, `SupplementalMatchOrders`, `SearchOrder` and `OverridePrimary` are public schema keys (SDK `SCSchemaDefinitions.h`). Apple's configd `IPMonitor/dns-configuration.c` treats an empty match-domain string as a supplemental default.
+- `RTF_PROTO1` (0x8000), `RTF_IFSCOPE`, `RTF_REJECT` and `RTF_BLACKHOLE` are defined in `net/route.h`. An `RTF_IFSCOPE` route is used only for lookups scoped to that interface.
+- The kernel refuses a scoped route on an address-less tunnel interface (PRD #3 M9 A20).
+- The OpenConnect runner resolves the gateway only through `openconnect_override_getaddrinfo` with the pinned numeric address (`TunnelSession.swift`), so reconnects never resolve the hostname.
+- The common OpenConnect connect script on macOS writes `State:/Network/Service/<tunnel>/DNS` and `.../IPv4` and, in split mode, `SupplementalMatchDomains`; in other modes it also edits the primary service's DNS, which this PRD does not do.
+
+Measured in M1's spike (one root-lane session), results recorded here before M1's contracts freeze:
+
+1. Whether a `DNS` entity alone produces a supplemental resolver, or a minimal `IPv4` entity is required. If required, it carries no `Router` and no `OverridePrimary`, is journaled and removed with the DNS entity, and the spike confirms IPMonitor adds no route for it and never makes it primary, including with no physical network.
+2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected: no query leaves through the physical interface.
+3. Whether supplemental match domains enter the search list when `SearchDomains` is absent; whether `InterfaceName` in the DNS entity scopes queries (default: omit it); which resolver wins for nested domains and how `SupplementalMatchOrders` breaks ties.
+4. Whether a cached "no such host" for a matched name survives installing the resolver entry.
+5. Whether a root daemon needs any entitlement to write `State:` keys, and whether a same-session `SetValue` keeps a temporary key temporary (fallback: remove then add).
+6. That interface routes are purged when the tunnel interface detaches, including after the helper is killed.
+7. Kernel behaviour when a roam brings a LAN equal to an installed tunnel prefix, and whether the connected route returns after the helper removes its route.
+8. For PRD #5: which minimal entry makes a resolver the default without changing the default route or primary interface. Candidates: an entry with an empty-string match domain and a `SupplementalMatchOrders`/`SearchOrder` ahead of physical services; an entry with no match domains and a lower `SearchOrder`; an `IPv4` entity with `OverridePrimary`.
+
+If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
+
+## Testing decisions
+
+- Planner and policy: pure table-driven unit tests, every skip reason, both families, IPv4-only, IPv6-only and dual-stack metadata; enclosing special ranges (`169.0.0.0/8`); a server inside another profile's nested prefix; identical DNS host routes from two leases; underlying-route selection on first apply, after roam with a stale protection route present, for an on-link gateway, and with an existing foreign host route; the system-resolver limit.
+- Applier, journal, recovery and actor: helper core tests with fakes; crash points between each journal phase, including an ambiguous `intent` record; protection-route `EEXIST`; sweeps preserving a key changed by another session; route replacement and temporary-key replacement failures; configd restart; attempt cancellation dropping queued work after a timeout; startup ordering with a runner that misses its teardown deadline.
+- Wire: golden tests for maximal `engine.start` and `engine.status`; negotiation tests updated for v3 and v2 refusal.
+- Privileged lane (root, outside `task gate`): documentation prefixes and `.test` domains only; baselines compared on helper-marked entries; a lane harness answers DNS on a tunnel descriptor it owns. Cases: `network-apply-remove`, `network-two-profiles`, `network-takeover`, `network-crash-recovery`, `network-lan-precedence`, `network-protection-routes`, `network-resolver-silent`, `network-ipv6`. Results are recorded separately from CI gates; manual roam and sleep results are recorded separately from lane results.
+- UI: details and editor views in `ZeoVPNBarUITests`, with accessibility identifiers.
+- Live: a user-owned `acceptance` issue with the two-profile, roam, sleep and migration checklist.
+
+## Milestones
+
+| # | Milestone | Blocked by | Acceptance |
+|---|---|---|---|
+| M1 | [ ] **Spike, contracts and one profile's routes.** Measurements 1-8 recorded; contracts frozen (full `NetworkPolicy` value and grammar, plan and skip reasons, `engine.status.network`, failure causes, health detail, journal v3, protocol v3, source-scan rule); network actor; routing-socket client; single-profile plan (pushed includes, broad and special-range rules, LAN precedence, family checks, protection routes for its own gateway and every covered system resolver, with underlying-route selection); journal and startup recovery; details view shows applied and skipped routes; docs | none | Spike results in this PRD; one profile's routes apply and are removed on disconnect and helper kill (`network-apply-remove`, `network-crash-recovery`); maximal wire goldens; v2 helper refused; `task gate` passes |
+| M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1 | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
+| M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep and configd-restart re-add; match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains); `scutil --dns` returns to baseline after disconnect and helper kill; no query for a matched name leaves the physical interface while the resolver is installed |
+| M4 | [ ] **Editable network policy.** Persistence, validation, editor section, import and export carry the policy; downgrade refusal for unknown extension versions | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
+| M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
+| M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
+| M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
+
+M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor and profile store; helper monitor; app probe); the lead integrates.
+
+## Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Supplemental resolver falls back to public DNS while its servers are unreachable | Failure mode 2 returns | Measured first (M1); decision amended before freeze |
+| A `DNS` entity alone is ignored | Domains do not resolve | Measured first; minimal journaled `IPv4` entity if required |
+| Another VPN client or forwarder owns the same domain or prefix | Unpredictable resolution | Reported (M7); never modified; `EEXIST` skips |
+| A split route covers another profile's gateway or a system resolver | Reconnect or all DNS breaks | Protection host routes over the global plan (M2) |
+| Degraded journal leaves a protection route on a physical interface | Failure mode 4 for that address | Reported in diagnostics; documented manual removal |
+| Route expansion from adversarial excludes | Helper time and kernel table growth | Work bound 4,096; output cap 512 per lease |
+| Concurrent apply, reconcile and teardown | Inconsistent state | One network actor; fixed lock order; journal phases |
+| A gateway hostname falls inside another profile's match domain | That profile's auth resolves through another tunnel | Reported as information |
+| Lane collides with live routes or domains | False results | Documentation prefixes, `.test`, marker-filtered baselines |
+
+## Where to pick up
+
+Start M1 with `/prd-start 4`. PRD #5 waits for this PRD to merge.
+
+## Open questions
+
+None blocking. M1's measurements may amend the resolver decisions; the lead and buddy record any amendment.
