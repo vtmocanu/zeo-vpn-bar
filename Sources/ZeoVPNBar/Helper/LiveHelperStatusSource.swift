@@ -1,6 +1,6 @@
 // The only file in this target allowed to name the platform service-management
-// API. It compiles only with the live helper lane, which no build configuration
-// defines today.
+// API. It compiles only with the live helper flag, supplied explicitly by the
+// signed local build task and omitted by the default configurations.
 #if ZEOVPN_LIVE_XPC
 import HelperClient
 import PrivilegedIPC

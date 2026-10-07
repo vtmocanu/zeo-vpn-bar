@@ -15,7 +15,7 @@ struct HelperStatusTests {
         let rows: [(HelperStatus, [HelperAction])] = [
             (Self.resolve(nil), []),
             (Self.resolve(.notRegistered), [.installHelper]),
-            (Self.resolve(.requiresApproval), [.openSystemSettings]),
+            (Self.resolve(.requiresApproval), [.openSystemSettings, .checkAgain]),
             (Self.resolve(.notFound), [.installHelper]),
             (Self.resolve(.enabled, .unreachableOrUntrusted), [.openSystemSettings, .checkAgain]),
             (Self.resolve(.enabled, .protocolError(.noCommonProtocolVersion)), [.openSystemSettings]),
@@ -162,5 +162,46 @@ struct HelperStatusTests {
         #expect(h.model.helperStatus.actions == [.installHelper])
         #expect(!h.model.helperStatus.allowsPrivilegedActions)
         #expect(h.helper.calls.isEmpty)
+    }
+
+    @Test("approval-required offers a manual status refresh without registering again")
+    func approvalCheckAgain() async throws {
+        let h = try await UIHarness.make(helperObservation: HelperObservation(registration: .requiresApproval, probe: nil))
+        #expect(h.model.helperStatus.actions == [.openSystemSettings, .checkAgain])
+        #expect(!h.model.helperStatus.allowsPrivilegedActions)
+        let reads = h.status.observeCount
+        h.status.set(FixedHelperStatusSource.ready)
+        await h.model.performHelperAction(.checkAgain)
+        #expect(h.status.observeCount == reads + 1)
+        #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
+        #expect(h.status.registerCount == 0)
+        #expect(h.helper.calls.isEmpty)
+    }
+
+    @Test("a thrown register call is resolved by the observed approval or healthy status",
+          arguments: [HelperObservation(registration: .requiresApproval, probe: nil), FixedHelperStatusSource.ready])
+    func registrationRecordedDespiteError(observed: HelperObservation) async throws {
+        let h = try await UIHarness.make(helperObservation: HelperObservation(registration: .notFound, probe: nil))
+        h.status.replyToRegistration(.failed)
+        h.status.set(observed)
+        await h.model.performHelperAction(.installHelper)
+        #expect(h.status.registerCount == 1)
+        #expect(h.model.helperMessage == nil)
+        #expect(h.model.helperStatus == HelperStatus.resolve(registration: observed.registration, probe: observed.probe))
+        #expect(h.model.helperStatus.allowsPrivilegedActions == (observed.registration == .enabled))
+    }
+
+    @Test("failed registration remains an error when the observed service is absent or unavailable",
+          arguments: [HelperRegistrationObservation.notFound, .notRegistered, .unknown, .enabled])
+    func genuineRegistrationFailure(registration: HelperRegistrationObservation) async throws {
+        let h = try await UIHarness.make(helperObservation: HelperObservation(registration: .notFound, probe: nil))
+        h.status.replyToRegistration(.failed)
+        h.status.set(HelperObservation(registration: registration, probe: nil))
+        await h.model.performHelperAction(.installHelper)
+        #expect(h.model.helperMessage == .helperRegistrationFailed)
+        #expect(!h.model.helperStatus.allowsPrivilegedActions)
+        if registration == .notFound || registration == .notRegistered {
+            #expect(h.model.helperStatus.actions == [.installHelper])
+        }
     }
 }

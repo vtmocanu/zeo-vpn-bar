@@ -1,14 +1,12 @@
 import Foundation
 import PrivilegedIPC
 
-/// Live XPC registration and transport for the signed, notarized app.
+/// Live XPC registration and transport for explicitly signed helper builds.
 ///
-/// This entire lane sits behind `ZEOVPN_LIVE_XPC`, which the default SwiftPM
-/// build and unsigned builds never define. CI compiles it only as a type check
-/// (the live-xpc-build job), never runs it, and the live daemon lane stays
-/// BLOCKED. Establishing it requires implemented M4 code (here), a
-/// signed and notarized app, administrator approval, and a dedicated test
-/// account. It is not exercised or claimed by the automated gate.
+/// Default configurations omit `ZEOVPN_LIVE_XPC`; the signed local build task
+/// supplies it explicitly. CI compiles this path only as a type check. Local
+/// registration and runtime evidence are recorded separately from the gate
+/// and from distribution signing/notarization acceptance.
 #if ZEOVPN_LIVE_XPC
 import ServiceManagement
 

@@ -169,7 +169,9 @@ enum HelperStatus: Equatable, Sendable {
             return [.resumeHelper, .checkAgain]
         case .notInstalled:
             return [.installHelper]
-        case .approvalRequired, .incompatible:
+        case .approvalRequired:
+            return [.openSystemSettings, .checkAgain]
+        case .incompatible:
             return [.openSystemSettings]
         case .unreachableOrUntrusted:
             return [.openSystemSettings, .checkAgain]

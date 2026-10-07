@@ -341,7 +341,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - dead code: none (gap)
 - coverage: none (gap)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
-- live daemon integration: blocked until an appropriately signed and notarized app, administrator approval, and dedicated test account are available; never substitute ad hoc signing
+- live daemon integration: explicit signed local task; registration/launch measured after administrator approval, remaining runtime and dedicated-account controls pending; distribution notarization separate, never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: `task gate` (~16 min measured), `task test:private-content-scanner` (about 2-4 min, load-dependent)
 

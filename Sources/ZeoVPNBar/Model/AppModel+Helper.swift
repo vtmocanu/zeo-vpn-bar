@@ -23,8 +23,15 @@ extension AppModel {
         switch action {
         case .installHelper:
             let result = await dependencies.helperStatusSource.register()
-            helperMessage = result == .failed ? .helperRegistrationFailed : nil
             await refreshHelperStatus()
+            // A daemon may be recorded for approval even when register throws.
+            // Prefer the observed state to the call's error or error code.
+            switch helperStatus {
+            case .approvalRequired, .ready:
+                helperMessage = nil
+            default:
+                helperMessage = result == .failed ? .helperRegistrationFailed : nil
+            }
         case .openSystemSettings:
             dependencies.helperStatusSource.openSystemSettings()
         case .checkAgain:

@@ -15,7 +15,7 @@ Build and run it with the commands in [Configurations/README.md](../Configuratio
 
 ## Live daemon lane
 
-This mandatory lane remains blocked until an appropriately signed and notarized app is available for a dedicated test account with administrator approval; Apple Development signing alone is insufficient. Milestones M4, M5, and M9 remain incomplete until it passes. For each run, record the test date, macOS version, notarized app/helper identities, approval state, and a sanitized result artifact.
+The [explicit local lane](live-helper-verification.md) recorded daemon registration and launch on 2026-10-07 using an Apple Development signed, non-quarantined app on macOS 26.7 after administrator approval. Notarization was not enforced in that local run. Full acceptance still needs the remaining trust, runtime, cleanup and dedicated-account controls below; this finding does not establish notarized distribution or Gatekeeper acceptance. Milestones M4, M5, and M9 remain incomplete until their required controls pass. Record the test date, macOS version, app/helper build and signing identity class, approval state, and a sanitized result artifact.
 
 1. Register, approve, deny, query, replace, and unregister the launch daemon.
 2. Verify both public requirement setters against the registered daemon.
@@ -23,7 +23,7 @@ This mandatory lane remains blocked until an appropriately signed and notarized 
 4. Move or replace the app and verify stale registration and version-skew recovery.
 5. Exercise unregister with no leases, active leases, stale leases, and cleanup failure.
 
-Update 2026-10-07: the host now has one valid Apple Development signing identity. The default configurations still omit `ZEOVPN_LIVE_XPC` for package targets. The explicit [local live helper lane](live-helper-verification.md) supplies global compiler flags and checks their propagation; host registration and Data Protection Keychain acceptance remain unverified. The earlier zero-identity measurement describes the earlier host state.
+Update 2026-10-07: the host now has one valid Apple Development signing identity. Default configurations omit `ZEOVPN_LIVE_XPC`; the explicit local task supplies global compiler flags and checks their propagation. Registration and launch were measured as above; trusted health and Data Protection Keychain acceptance remain pending. The earlier zero-identity measurement describes the earlier host state.
 
 ## Manual UX
 

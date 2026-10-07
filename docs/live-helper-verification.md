@@ -5,12 +5,17 @@ reuses Integration signing settings; the default Integration scheme still
 builds the non-daemon fixture. No signing identity, Team ID, credentials or
 host-specific configuration belongs in a commit.
 
-As of 2026-10-07, registration with a locally built, non-quarantined Apple
-Development app is unverified. The installed SDK says LaunchDaemon apps must
-be notarized. Data Protection Keychain access with empty entitlements is also
-unverified: [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
-requires provisioning-authorized entitlements for access groups. A valid
-development signing identity alone proves neither capability.
+On 2026-10-07, the local Apple Development signed, non-quarantined app at
+`cc4d3d4` recorded its daemon registration on macOS 26.7. Registration threw
+while approval was required; administrator approval in Login Items then let
+launchd start the daemon. No notarization rejection occurred in that local run.
+The SDK states that LaunchDaemon apps must be notarized; this bounded local
+measurement did not enforce that statement. It does not establish Gatekeeper
+acceptance of distributed apps.
+Trusted health readback and Data Protection Keychain access remain unverified:
+[Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+requires provisioning-authorized entitlements for access groups. Registration
+and daemon launch alone do not establish Keychain or connection acceptance.
 
 ## Build a frozen app
 
@@ -63,10 +68,12 @@ An unhealthy helper that cannot complete cleanup requires a separate decision.
    an administrator approve the helper in Login Items.
    Both initial `.notRegistered` and `.notFound` observations offer Install
    Helper. The local host reported `.notFound` before its first registration,
-   with no background-task registration record. A failed registration remains
-   visible in the app; Connect stays gated until approval and healthy XPC.
-2. Return to the app. Activation refreshes status; **Check Again** is available
-   for applicable error states. Connect becomes available only after the real
+   with no background-task registration record. A thrown registration call is
+   resolved using refreshed status: approval-required or ready suppresses the
+   failure banner; absent or unavailable status keeps it visible. Connect stays
+   gated until approval and healthy XPC.
+2. Return to the app. Activation refreshes status; **Check Again** is also
+   available while approval is required. Connect becomes available only after the real
    client negotiates and receives healthy active-mode status from the helper.
    Registration alone is insufficient evidence of trusted XPC.
 3. If registration fails, capture the numeric failure on the host from unified

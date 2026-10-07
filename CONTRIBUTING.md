@@ -74,7 +74,7 @@ PATH="$PWD/.devbox/nix/profile/default/bin:$PATH" task gate
 
 The current M8 pass/blocked status for every control above lives in the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24); this file does not duplicate it.
 
-The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture lane does not prove daemon registration. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
+The Apple Development fixture and live daemon lanes are separate maintainer gates. The fixture does not prove daemon registration. The explicit signed local lane defines `ZEOVPN_LIVE_XPC` for package targets and has measured registration and launch after administrator approval. Full acceptance still needs trusted runtime, credential, cleanup and dedicated-account controls; distribution signing/notarization is separate. Never substitute ad hoc signing or weakened peer requirements. See [Signed verification](docs/signed-verification.md) and [Configurations/README.md](Configurations/README.md).
 
 ## OpenConnect local verification
 

@@ -4,7 +4,7 @@ import Testing
 
 /// Brief D3: every row of the helper-status table, checked over the full
 /// cross product of observations against an oracle transcribed from the brief
-/// (not from the resolver), plus the one action per status.
+/// (not from the resolver), plus each status's action set.
 @Suite("Acceptance: helper status table")
 struct HelperStatusTableAcceptanceTests {
     static let registrations: [HelperRegistrationObservation?] = [nil, .notRegistered, .enabled, .requiresApproval, .notFound, .unknown]
@@ -44,13 +44,14 @@ struct HelperStatusTableAcceptanceTests {
              .removalNeedsAttention(.manualRecovery):
             return [.resumeHelper, .checkAgain]
         case .notInstalled: return [.installHelper]
-        case .approvalRequired, .incompatible: return [.openSystemSettings]
+        case .approvalRequired: return [.openSystemSettings, .checkAgain]
+        case .incompatible: return [.openSystemSettings]
         case .unreachableOrUntrusted: return [.openSystemSettings, .checkAgain]
         case .unavailable: return [.checkAgain]
         }
     }
 
-    @Test("every observation resolves to the D3 status, with its action, and only ready allows privileged actions")
+    @Test("every observation resolves to the D3 status, with its action set, and only ready allows privileged actions")
     func crossProduct() {
         var seen: Set<String> = []
         var cells = 0
