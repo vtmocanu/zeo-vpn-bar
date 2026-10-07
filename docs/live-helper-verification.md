@@ -12,10 +12,19 @@ launchd start the daemon. No notarization rejection occurred in that local run.
 The SDK states that LaunchDaemon apps must be notarized; this bounded local
 measurement did not enforce that statement. It does not establish Gatekeeper
 acceptance of distributed apps.
-Trusted health readback and Data Protection Keychain access remain unverified:
+The app then showed ready with zero leases: negotiation and health passed with
+bilateral code requirements. Its Data Protection Keychain read/query path ran
+without `-34018` and without a provisioning profile before a live connection.
+That does not prove retrieval of an existing saved value or Keychain writes.
 [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
-requires provisioning-authorized entitlements for access groups. Registration
-and daemon launch alone do not establish Keychain or connection acceptance.
+documents provisioning-authorized access groups; Remember was not exercised.
+
+One AnyConnect client-certificate profile connected from the app. Its `utun256`
+was up and point-to-point, with the pushed MTU and a `/32` address; the runner
+used reserved UID 34000 under the root helper. After user disconnect, no `utun`
+at 256 or above and no runner remained. Concurrent GlobalProtect plus AnyConnect
+was deferred by the user. Keychain save, negative/dedicated-account controls,
+macOS 14 and distribution acceptance are not established by this run.
 
 ## Build a frozen app
 
@@ -70,7 +79,9 @@ An unhealthy helper that cannot complete cleanup requires a separate decision.
    Helper. The local host reported `.notFound` before its first registration,
    with no background-task registration record. A thrown registration call is
    resolved using refreshed status: approval-required or ready suppresses the
-   failure banner; absent or unavailable status keeps it visible. Connect stays
+   registration-failure banner, including on a later activation or refresh;
+   absent or unavailable status keeps it visible. Other messages are retained.
+   Connect stays
    gated until approval and healthy XPC.
 2. Return to the app. Activation refreshes status; **Check Again** is also
    available while approval is required. Connect becomes available only after the real

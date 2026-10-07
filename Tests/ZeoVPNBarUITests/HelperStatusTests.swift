@@ -204,4 +204,27 @@ struct HelperStatusTests {
             #expect(h.model.helperStatus.actions == [.installHelper])
         }
     }
+
+    @Test("a later status refresh clears a stale registration failure only when approval is recorded or health is ready",
+          arguments: [HelperObservation(registration: .requiresApproval, probe: nil), FixedHelperStatusSource.ready])
+    func laterRefreshClearsRegistrationFailure(observed: HelperObservation) async throws {
+        let h = try await UIHarness.make(helperObservation: HelperObservation(registration: .notFound, probe: nil))
+        h.status.replyToRegistration(.failed)
+        await h.model.performHelperAction(.installHelper)
+        #expect(h.model.helperMessage == .helperRegistrationFailed)
+        h.status.set(observed)
+        await h.model.refreshHelperStatus()
+        #expect(h.model.helperMessage == nil)
+        #expect(h.status.registerCount == 1)
+    }
+
+    @Test("status refresh preserves non-registration messages even when approval or health is observed",
+          arguments: [HelperObservation(registration: .requiresApproval, probe: nil), FixedHelperStatusSource.ready])
+    func refreshPreservesOtherMessages(observed: HelperObservation) async throws {
+        let h = try await UIHarness.make()
+        h.model.helperMessage = .helperRemovalBusy
+        h.status.set(observed)
+        await h.model.refreshHelperStatus()
+        #expect(h.model.helperMessage == .helperRemovalBusy)
+    }
 }

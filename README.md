@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it; daemon registration and launch after administrator approval were measured, while live app connection acceptance remains pending. OpenVPN has no engine yet. The separate [verification lane](docs/verification.md) exercises the engine independently.
+The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it; trusted helper health, Keychain read/query and one AnyConnect client-certificate tunnel with teardown were measured. Concurrent profiles and Remember remain untested. OpenVPN has no engine yet. The separate [verification lane](docs/verification.md) exercises the engine independently.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -54,7 +54,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture and live daemon lanes have separate acceptance controls. The local signed lane has measured daemon registration and launch; remaining trusted runtime, credential, cleanup and dedicated-account controls are recorded separately from distribution signing/notarization. See [Signing configurations](Configurations/README.md) for build mechanics and [local verification](docs/live-helper-verification.md) for the measured scope.
+The Apple Development fixture and live daemon lanes have separate acceptance controls. The local signed lane has measured registration, trusted health, Keychain read/query and one AnyConnect connection with teardown. Concurrent profiles, Keychain saves and the remaining negative/dedicated-account controls remain separate from distribution acceptance. See [Signing configurations](Configurations/README.md) for build mechanics and [local verification](docs/live-helper-verification.md) for the measured scope.
 
 ## Documentation
 

@@ -17,8 +17,9 @@ import VPNCore
 /// This type is intentionally not exercised in CI: the real Keychain prompts or
 /// hangs on headless machines (PRD Risks: "Keychain integration prompts or hangs
 /// CI"). Behaviour is validated in CI through `InMemoryCredentialBackend` (in the
-/// test-only `CredentialStoreTestSupport` target) and against the real Keychain
-/// only in the local Apple Development fixture lane.
+/// test-only `CredentialStoreTestSupport` target). Real Keychain operations are
+/// checked manually in signed local app lanes; record read/query and write
+/// evidence separately.
 public struct SystemKeychainBackend: CredentialBackend {
     public init() {}
 

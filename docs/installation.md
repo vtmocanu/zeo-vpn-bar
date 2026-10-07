@@ -36,7 +36,7 @@ The separately verified OpenConnect runner is embedded under `Contents/Helpers`.
 OpenConnect profile editing, certificate import and credential UI are present;
 real app connections still need the live helper lane below.
 
-This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon and its helper returns without starting a listener. The debug-only fake transport compiles into it, but the app does not construct or use it, and there is no signing fallback. The separate [signed local lane](live-helper-verification.md) supplies the live flag and has measured Apple Development daemon registration and launch after administrator approval. Trusted runtime, credential, cleanup and dedicated-account acceptance remain pending; distribution signing/notarization is separate. See [Signing configurations](../Configurations/README.md) for build mechanics.
+This Development build omits `ZEOVPN_LIVE_XPC`, so it cannot register the daemon and its helper returns without starting a listener. The debug-only fake transport compiles into it, but the app does not construct or use it, and there is no signing fallback. The separate [signed local lane](live-helper-verification.md) supplies the live flag and has measured Apple Development registration, trusted helper health, Keychain read/query without provisioning and one AnyConnect connection with teardown. Remember, concurrent profiles and negative/dedicated-account acceptance remain untested; distribution acceptance is separate. See [Signing configurations](../Configurations/README.md) for build mechanics.
 
 SwiftPM remains the reusable-module and unit-test path. The tests link the OpenConnect stack, so build or reuse it first, with the pinned tools on `PATH` as above:
 
