@@ -1,0 +1,102 @@
+# Local signed live helper verification
+
+This maintainer lane builds the ordinary app with live XPC compiled in. It
+reuses Integration signing settings; the default Integration scheme still
+builds the non-daemon fixture. No signing identity, Team ID, credentials or
+host-specific configuration belongs in a commit.
+
+As of 2026-10-07, registration with a locally built, non-quarantined Apple
+Development app is unverified. The installed SDK says LaunchDaemon apps must
+be notarized. Data Protection Keychain access with empty entitlements is also
+unverified: [Apple TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+requires provisioning-authorized entitlements for access groups. A valid
+development signing identity alone proves neither capability.
+
+## Build a frozen app
+
+Run signing on the host outside an agent sandbox, with the pinned Task binary
+on `PATH`. Keep `Configurations/LocalSigning.xcconfig` gitignored and local.
+Set `ZEOVPN_LIVE_SHA` to the full reviewed commit SHA and choose a fresh
+`ZEOVPN_LIVE_RUN` name:
+
+```sh
+export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
+export ZEOVPN_LIVE_RUN=first
+task app:build-live
+task app:verify-live
+```
+
+The builder archives that commit into
+`.build/live-app/<sha>/<run>/source`, copies the local signing file privately,
+and builds into that run's `DerivedData`. It refuses to overwrite a run.
+Choose a new run name to retry a failed build. The app is
+`DerivedData/Build/Products/Integration/ZeoVPNBar.app` within the run directory.
+No task installs the app or registers its helper.
+
+The explicit build invocation supplies `ZEOVPN_LIVE_XPC` and
+`ZEO_SIGNED_INTEGRATION` globally to Xcode's Swift compiler, including package
+targets. Verification requires actual compiler invocations for HelperClient,
+ZeoVPNBarUI and RunnerTrust on arm64 and x86_64, with both flags and without
+DEBUG or the ad hoc runner condition. It also checks live transport and status
+types in both app slices, no ad hoc verifier marker, and the existing signed
+bundle, bilateral requirement, hardened-runtime, entitlement and runner-hash
+contracts. Failure stops the lane. `check:live-app-controls`, also run by
+`check:signed-verifier-controls`, tests those guards without a signing identity,
+along with committed-source selection, private local signing and refusal to
+overwrite a frozen run.
+
+Build logs and products may contain private signing metadata and local paths.
+They remain under gitignored `.build` with owner-only permissions. Record only
+sanitized results; do not attach raw logs to issues or commits. Keep the source,
+staging products and installed app frozen while a human run is underway.
+
+## Measure registration and Keychain access
+
+Quit other app copies. Install the verified frozen app in `/Applications`
+after checking the destination. The SDK recommends this location and recommends
+unregistering before re-registering a changed daemon executable. Use the
+existing gated Remove Helper action before replacing a registered build.
+An unhealthy helper that cannot complete cleanup requires a separate decision.
+
+1. Launch the installed app. Use **Install Helper**. Record the resulting
+   registration status. If approval is required, open System Settings and have
+   an administrator approve the helper in Login Items.
+2. Return to the app. Activation refreshes status; **Check Again** is available
+   for applicable error states. Connect becomes available only after the real
+   client negotiates and receives healthy active-mode status from the helper.
+   Registration alone is insufficient evidence of trusted XPC.
+3. If registration fails, capture the numeric failure on the host from unified
+   logs for service management and background task management, `sfltool dumpbtm`
+   and `launchctl print` for the helper label. Sanitize before recording.
+4. With the helper ready, create a neutral throwaway profile using
+   `vpn.example.com`, then select Connect. Credential resolution reads the
+   Data Protection Keychain before gateway authentication. Record the UI's
+   OSStatus. `-34018` identifies missing entitlements. A missing item or a
+   credential prompt does not prove Keychain writes work.
+
+If either capability fails, stop dependent work. Options include measuring a
+free-team Mac provisioning profile and its expiry, paid Developer Program
+signing/provisioning and notarization, or stopping the lane. Provisioning would
+change the current empty-entitlement contract and requires an agreed plan.
+Never substitute file-based Keychain storage, ad hoc daemon signing, broader
+peer requirements or a different daemon installation mechanism.
+
+## Real concurrent connection run
+
+After both prerequisite measurements permit connection, enter real profile
+configuration and secrets only in the app. Connect Profile A and Profile B
+concurrently, verify both independently, then disconnect each separately.
+Remember stages a credential in memory and commits it only after successful
+authentication. A user-selected Remember run, reconnect and Forget can provide
+separate persistence evidence; a neutral profile cannot provide that evidence.
+
+Use the app's gated Remove Helper flow for cleanup. It requires helper cleanup,
+a fresh quiescing health response with zero leases, and the app's ledger policy
+before service unregistration. The helper root is retained, so a reinstalled
+helper can be paused and need Resume. Record actual outcomes, including failures.
+
+Record the reviewed SHA, macOS version, signing identity class, registration
+and approval states, trusted XPC outcome, Keychain statuses, concurrent profile
+and interface counts, independent disconnects and cleanup. This run does not
+establish macOS 14 coverage, dedicated-account negative controls, notarized
+distribution or any unexecuted acceptance item.

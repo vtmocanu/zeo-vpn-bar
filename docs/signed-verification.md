@@ -23,7 +23,7 @@ This mandatory lane remains blocked until an appropriately signed and notarized 
 4. Move or replace the app and verify stale registration and version-skew recovery.
 5. Exercise unregister with no leases, active leases, stale leases, and cleanup failure.
 
-Not runnable today: no build configuration defines `ZEOVPN_LIVE_XPC` for the package targets (Xcode compilation conditions do not reach SwiftPM package targets), and a `security find-identity -v -p codesigning` check found 0 valid signing identities.
+Update 2026-10-07: the host now has one valid Apple Development signing identity. The default configurations still omit `ZEOVPN_LIVE_XPC` for package targets. The explicit [local live helper lane](live-helper-verification.md) supplies global compiler flags and checks their propagation; host registration and Data Protection Keychain acceptance remain unverified. The earlier zero-identity measurement describes the earlier host state.
 
 ## Manual UX
 

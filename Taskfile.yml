@@ -147,9 +147,26 @@ tasks:
       - Scripts/verify-integration-build-settings.sh
 
   check:signed-verifier-controls:
-    desc: Test the signed artifact verifier's entitlement controls
+    desc: Test signed entitlements, signing order and live app build guards
     cmds:
       - Scripts/test-signed-artifact-verifier.sh
+      - task: check:live-app-controls
+
+  check:live-app-controls:
+    desc: Test frozen live builds, compiler flags and signed-code guards without an identity
+    cmds:
+      - Scripts/test-live-app-verifier.sh
+      - Scripts/test-live-app-builder.sh
+
+  app:build-live:
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
+    cmds:
+      - Scripts/build-live-app.sh
+
+  app:verify-live:
+    desc: Reverify the frozen signed live app for ZEOVPN_LIVE_SHA and ZEOVPN_LIVE_RUN
+    cmds:
+      - Scripts/build-live-app.sh --verify
 
   app:build:
     desc: Build the unsigned universal app into DerivedData
