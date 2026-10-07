@@ -251,4 +251,26 @@ expect_rejected_release "contain $adhoc_marker" 'release objects with the ad hoc
 planted_object 'RunnerVerifier'
 expect_rejected_release 'lack positive control RunnerVerificationFailure' 'release objects without the control'
 
+# A failed inspection with no stdout must not look like a runner without an
+# entitlement blob. All other signature calls use the real platform tool.
+"$root/Scripts/verify-app-bundle.sh" "$app" >"$log" 2>&1 \
+    || fail 'baseline bundle failed before entitlement-inspection controls'
+mkdir "$temp_dir/tools"
+cat >"$temp_dir/tools/codesign" <<'STUB'
+#!/bin/bash
+if [[ " $* " == *' --entitlements '* && " $* " == *" --arch $LH2_FAILURE_ARCH "* ]]; then
+    exit 1
+fi
+exec /usr/bin/codesign "$@"
+STUB
+chmod +x "$temp_dir/tools/codesign"
+for arch in arm64 x86_64; do
+    if env PATH="$temp_dir/tools:$PATH" LH2_FAILURE_ARCH="$arch" \
+        "$root/Scripts/verify-app-bundle.sh" "$app" >"$log" 2>&1; then
+        fail "$arch runner entitlement-inspection failure was accepted as an absent blob"
+    fi
+    grep -F "runner $arch entitlement inspection failed" "$log" >/dev/null \
+        || fail "$arch inspection failed outside the entitlement-status assertion"
+done
+
 printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, slice string, runner, licence and release marker controls passed.'

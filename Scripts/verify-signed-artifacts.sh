@@ -41,7 +41,8 @@ verify_entitlements_data() {
     if [[ -z "$entitlements" ]]; then
         return 0
     fi
-    printf '%s' "$entitlements" | plutil -lint - >/dev/null
+    printf '%s' "$entitlements" | plutil -lint - >/dev/null \
+        || fail "$label entitlement output is not a plist"
 
     for entitlement in "${forbidden_entitlements[@]}"; do
         key_path="${entitlement//./\.}"
@@ -55,7 +56,11 @@ verify_entitlements_data() {
 verify_effective_entitlements() {
     local binary="$1"
     local entitlements
-    entitlements="$(codesign -d --entitlements - "$binary" 2>/dev/null)"
+    # A successful empty result means no entitlement blob. An inspection
+    # failure must not be mistaken for that result. Request plist XML because
+    # current codesign defaults to a human-readable dictionary representation.
+    entitlements="$(codesign -d --entitlements - --xml "$binary" 2>/dev/null)" \
+        || fail "$binary entitlement inspection failed"
     verify_entitlements_data "$binary" "$entitlements"
 }
 

@@ -152,7 +152,8 @@ case "$configuration" in
                 [[ "$(signature_field "$details" TeamIdentifier)" == "$team_id" ]] \
                     || fail "runner $arch slice Team ID differs from DEVELOPMENT_TEAM"
             fi
-            entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)"
+            entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" \
+                || fail "runner $arch entitlement inspection failed"
             [[ -z "$entitlements" ]] || fail "runner $arch slice has entitlements"
             hash_lines+=("$arch" "$cdhash")
         done

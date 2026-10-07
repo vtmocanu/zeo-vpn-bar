@@ -95,7 +95,7 @@ plutil -create xml1 "$toy/Contents/Info.plist"
 plutil -insert CFBundleExecutable -string ZeoVPNBar "$toy/Contents/Info.plist"
 plutil -insert CFBundleIdentifier -string io.example.live-control "$toy/Contents/Info.plist"
 for binary in "$toy/Contents/Resources/"* "$toy/Contents/Helpers/"*; do
-    codesign -f -s - -o runtime "$binary" 2>/dev/null
+    codesign -f -s - -o runtime -i "$(basename "$binary")" "$binary" 2>/dev/null
 done
 codesign -f -s - -o runtime "$toy" 2>/dev/null
 write_log
@@ -110,12 +110,51 @@ printf '#!/bin/bash\nexit 0\n' >"$temp_dir/verifier/verify-app-bundle.sh"
 cat >"$temp_dir/tools/codesign" <<'STUB'
 #!/bin/bash
 case " $* " in
-    *' --verify '*|*' --entitlements '*) exit 0 ;;
+    *' --verify '*) exit 0 ;;
+    *' --entitlements '*)
+        # Emulate the current human default unless XML was explicitly requested.
+        if [[ " $* " != *' --xml '* ]]; then
+            printf '[Dict]\n'
+            exit 0
+        fi
+        [[ -z "${LH2_TARGET:-}" || "${!#}" == "$LH2_TARGET" ]] || exit 0
+        case "${LH2_MODE:-absent}" in
+            absent) exit 0 ;;
+            xml) cat "$LH2_XML" ;;
+            human) printf '[Dict]\n' ;;
+            failure) exit 1 ;;
+            failure-with-xml) cat "$LH2_XML"; exit 1 ;;
+        esac
+        exit
+        ;;
 esac
 printf '%s\n' 'TeamIdentifier=ABCDE12345' 'CodeDirectory flags=0x10000(runtime)' 'Authority=Apple Development: Fixture'
 STUB
 chmod +x "$temp_dir/verifier/"*.sh "$temp_dir/tools/codesign"
 entrypoint="$temp_dir/verifier/verify-signed-artifacts.sh"
+
+# Check the platform extraction path for each binary, not only plist fixtures.
+plutil -create xml1 "$temp_dir/empty.xml"
+cp "$temp_dir/empty.xml" "$temp_dir/forbidden.xml"
+plutil -insert 'com\.apple\.security\.get-task-allow' -bool YES "$temp_dir/forbidden.xml"
+env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_XML="$temp_dir/empty.xml" \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
+    "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; do
+    expect_failure "$binary entitlement output is not a plist" \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=human LH2_TARGET="$binary" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_XML="$temp_dir/forbidden.xml" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    for mode in failure failure-with-xml; do
+        expect_failure "$binary entitlement inspection failed" \
+            env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$binary" LH2_XML="$temp_dir/empty.xml" \
+            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    done
+done
 PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
 write_log HelperClient x86_64 missing-live
 expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
@@ -124,4 +163,25 @@ write_log
 cp "$temp_dir/mixed" "$toy/Contents/MacOS/ZeoVPNBar"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' \
     env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+
+# The identity generator inspects both real ad hoc toy runner slices. It must
+# diagnose an extraction failure and never write identity constants from it.
+mkdir "$temp_dir/native-tools" "$temp_dir/generated"
+cat >"$temp_dir/native-tools/codesign" <<'STUB'
+#!/bin/bash
+if [[ " $* " == *' --entitlements '* && " $* " == *" --arch ${LH2_FAILURE_ARCH:-none} "* ]]; then
+    exit 1
+fi
+exec /usr/bin/codesign "$@"
+STUB
+chmod +x "$temp_dir/native-tools/codesign"
+generator_env=(CONFIGURATION=Development SWIFT_ACTIVE_COMPILATION_CONDITIONS=ZEOVPN_ADHOC_RUNNER
+    "SCRIPT_INPUT_FILE_1=$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+    "SCRIPT_OUTPUT_FILE_0=$temp_dir/generated/GeneratedRunnerIdentity.swift" "TEMP_DIR=$temp_dir")
+env "${generator_env[@]}" "$root/Scripts/generate-runner-identity.sh" generate >/dev/null
+for arch in arm64 x86_64; do
+    expect_failure "runner $arch entitlement inspection failed" \
+        env "${generator_env[@]}" PATH="$temp_dir/native-tools:$PATH" LH2_FAILURE_ARCH="$arch" \
+        "$root/Scripts/generate-runner-identity.sh" generate
+done
 printf '%s\n' 'Live compiler, per-slice code presence, and signing controls passed.'
