@@ -1,0 +1,61 @@
+# Brief: Live helper lane (Apple Development signed, local)
+
+- **Base:** `main` @ `2df962c` (PRD #3 M9 merged at `964561e`).
+- **Branch / worktree:** `feature/live-helper-lane` in `../zeo-vpn-bar-live-helper`. The worker writes only here. Nobody works in the `main` worktree.
+- **Roles:** worker = Codex buddy (investigation, design plan, code, tests, docs). Steerer and reviewer = lead Claude (verdicts, signed builds and `task` gates outside any sandbox, independent review arrangement, PRD edits, merge). User = System Settings approval, real secrets, Connect from the app.
+- **Decision authority (user, standing):** lead and worker decide design and plan jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
+- **User request (2026-10-07, verbatim):** "yes, go ahead with the buddy, buddy does the heavy lifting, u steer and review pls". Approved scope: (1) gitignored local signing file, (2) a signed build lane with the live helper compiled in, (3) a live run: build, install, register, approve, connect both profiles concurrently from the app.
+
+## Why this is possible now (measured 2026-10-07 by the lead)
+
+- One valid code-signing identity: `Apple Development`, issuer Apple WWDR G3, certificate OU (Team ID) in the gitignored `Configurations/LocalSigning.xcconfig`, valid until 2027-10-07. The G3 intermediate was missing and is now installed in the login keychain.
+- `Configurations/LocalSigning.xcconfig` exists in this worktree (gitignored, `DEVELOPMENT_TEAM`). Never commit it, never quote the Team ID into a tracked file.
+- Both entitlements files are empty and Integration signs manually, so no provisioning profile is needed (inferred: the free-team 7-day profile limit does not apply; verify at G1).
+- Inferred, verify at G1: a locally built app carries no quarantine attribute, so Gatekeeper does not require notarization, and `SMAppService.daemon(plistName:)` registration works with an Apple Development signed app after administrator approval in Login Items. PRD #1 records the opposite ("Apple Development alone is insufficient", `prds/1-secure-application-foundation.md:470`, decision 2026-09-18, and `Configurations/README.md:3`). If G1 measurement confirms the inference, the lead amends those records; if not, the lane stops and the finding goes to the user.
+
+## Current state (pointers)
+
+- `ZEOVPN_LIVE_XPC` gates `LiveXPCTransport`, `HelperRegistration` and `LazyLiveTransport` (`Sources/ZeoVPNBar/Composition/AppComposition.swift:87`). No build configuration defines it; `task build:live-xpc` compiles it as a type check only.
+- `Configurations/Integration.xcconfig`: Release + `LocalSigning.xcconfig`, manual signing, `CODE_SIGN_IDENTITY = Apple Development`, hardened runtime, `ZEO_SIGNED_INTEGRATION`. Documented as the non-daemon signed fixture (`docs/signed-verification.md`).
+- Helper: `Resources/io.github.vtmocanu.zeo-vpn-bar.helper.plist`, `Sources/ZeoVPNHelper/**`, `Sources/ZeoVPNHelperLaunch/**`. Peer trust: `Sources/PrivilegedIPC/CodeSigningRequirements.swift` (`anchor apple generic and certificate leaf[subject.OU] = <team>`). Runner trust signed path: `Sources/RunnerTrust/RunnerVerifier.swift` (Team ID plus per-architecture code-directory hashes).
+- Bundle and signing checks: `Scripts/verify-integration-build-settings.sh`, `Scripts/validate-signing-configuration.sh`, `Scripts/verify-signed-artifacts.sh`, `Scripts/verify-app-bundle.sh`.
+- Open PRD #3 items this lane closes: first success criterion "from the app" (`prds/3-openconnect-engine.md:487`). PRD #1 live daemon lane items it may close: M4, M5, M8 rows marked blocked on the live daemon lane (`prds/1-secure-application-foundation.md:416-428, 470, 495-504`).
+
+## Design questions (answer at G1, measured or inferred labelled)
+
+1. Lane shape: a new configuration (for example `LiveHelper` = Integration + `ZEOVPN_LIVE_XPC`), or `ZEOVPN_LIVE_XPC` added to Integration? Keep the non-daemon fixture meaning intact or explain why merging is better. Name every script, check and CI job that enumerates configurations and must learn the new one.
+2. How do SwiftPM package targets see `ZEOVPN_LIVE_XPC` in the Xcode build (the `ZEOVPN_ADHOC_RUNNER` precedent in `Package.swift`)? Which targets need it?
+3. Does any `#if DEBUG` fake path, `ZEO_SIGNED_INTEGRATION` guard or compile-time `#error` conflict with the live flag in a signed release-configuration build?
+4. Registration UX: what does the app do today on first launch with the live lane (register call site, status observation, `openSystemSettingsLoginItems`)? What does the user see before and after approval?
+5. Install location: does registration require `/Applications`? What happens on app move or rebuild (code identity changes per build: re-approval needed?).
+6. Runner trust with a signed build: does `RunnerIdentity` generation (`Scripts/generate-runner-identity.sh`) produce the Team ID and hashes for the signed runner, and in what build order?
+7. Keychain: the signed app's credential store versus items written by the unsigned Development app. Does the user re-enter secrets? Any access group or entitlement needed (avoid anything that requires a provisioning profile)?
+8. Signing inside the Codex sandbox: can `codesign` reach the login keychain? If not, the worker hands the exact `task` target to the lead, who builds outside the sandbox.
+9. Unregister and cleanup: how the user removes the helper after the run (the gated unregister path) and how a stale registration from an earlier build is handled.
+10. Which PRD #1 blocked rows this run can honestly close, and which stay blocked (macOS 14 host, dedicated test account, notarization for distribution).
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames, certificate pins, Team IDs, local absolute paths never enter a tracked file, commit message, fixture, screenshot or quoted report. Use `Work VPN`, `Profile A`, `vpn.example.com`.
+- Trust checks are never relaxed: no ad hoc signing in this lane, no weakened code requirements, no new trust path. A lane failure is a finding, routed through an amendment.
+- Take ideas from other projects, never code; never name them in anything tracked.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages and user-facing docs.
+- Docs describe only implemented, verified behaviour.
+- Every command lives in `Taskfile.yml`; name targets. Inside the Codex sandbox use `swift build|test --disable-sandbox`; the lead runs `task` targets outside any sandbox (`.claude/agent-team.md` "Codex worker sandbox").
+
+## Check-in protocol (steer and execute)
+
+- Blocking `ask` to the lead at each gate:
+  - **Brief review:** `APPROVE` or `REVISE: N items` on this brief.
+  - **G0 sandbox:** loopback bind, a write to each writable root, `git update-ref`, a commit (explicit paths), `task deps:openconnect` or a confirmed cache hit, one filtered `swift test --disable-sandbox`, and whether `codesign` can see the identity. Report each result.
+  - **G1 plan:** answers to the design questions, file list, tests and checks, slice order (riskiest first: does a signed live build register and connect to the helper at all), the user step list, proposed amendments. No code before APPROVE (scratch probes fine).
+  - **G2 each slice:** SHAs, scoped results with exit codes, what's next.
+  - **G3 merge readiness:** live run recorded (sanitized), lead-run `task gate` EXIT=0 at a named SHA, independent review findings resolved, docs and PRD amendments listed.
+- Routine check-ins about every 20 minutes of active work via non-blocking `dispatch`, led by `Lane: NN%` (inferred), then current slice, done SHAs, next, blockers.
+- Every verdict names the SHA it reviewed. The worker's own review never counts as independent review.
+- The worker never pushes, merges, edits PRDs or edits this brief except by appending under "Reports".
+
+## Amendments
+
+## Reports
