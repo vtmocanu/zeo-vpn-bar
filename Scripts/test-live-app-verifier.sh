@@ -1,0 +1,206 @@
+#!/bin/bash
+# Offline controls for the live lane. Toy signatures are never live identities.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+verifier="$root/Scripts/verify-signed-artifacts.sh"
+temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/zeo-live-controls.XXXXXX")"
+trap 'rm -rf "$temp_dir"' EXIT
+fail() { printf 'live verifier control failed: %s\n' "$1" >&2; exit 1; }
+expect_failure() {
+    local diagnosis="$1"
+    shift
+    if "$@" >"$temp_dir/failure.log" 2>&1; then
+        fail "accepted control: $diagnosis"
+    fi
+    grep -F "$diagnosis" "$temp_dir/failure.log" >/dev/null \
+        || fail "control failed outside assertion: $diagnosis"
+}
+
+write_log() {
+    local selected_module="${1:-}" selected_arch="${2:-}" change="${3:-}" module arch flags
+    : >"$temp_dir/build.log"
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
+        for arch in arm64 x86_64; do
+            flags='-D ZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
+            if [[ "$module" == "$selected_module" && "$arch" == "$selected_arch" ]]; then
+                case "$change" in
+                    missing-live) flags='-DZEO_SIGNED_INTEGRATION' ;;
+                    missing-signed) flags='-DZEOVPN_LIVE_XPC' ;;
+                    missing-invocation) continue ;;
+                    debug) flags+=' -D DEBUG' ;;
+                    adhoc) flags+=' -DZEOVPN_ADHOC_RUNNER' ;;
+                esac
+            fi
+            printf 'builtin-SwiftDriver -- /compiler/swiftc -module-name %s %s -target %s-apple-macos14.0 -O\n' \
+                "$module" "$flags" "$arch" >>"$temp_dir/build.log"
+        done
+    done
+}
+write_log
+"$verifier" --check-live-build-log "$temp_dir/build.log" >/dev/null
+for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
+    for arch in arm64 x86_64; do
+        write_log "$module" "$arch" missing-live
+        expect_failure "$module $arch compiler invocation omits ZEOVPN_LIVE_XPC" \
+            "$verifier" --check-live-build-log "$temp_dir/build.log"
+        write_log "$module" "$arch" missing-signed
+        expect_failure "$module $arch compiler invocation omits ZEO_SIGNED_INTEGRATION" \
+            "$verifier" --check-live-build-log "$temp_dir/build.log"
+        write_log "$module" "$arch" missing-invocation
+        expect_failure "$module $arch compiler invocation is missing" \
+            "$verifier" --check-live-build-log "$temp_dir/build.log"
+        for change in debug adhoc; do
+            write_log "$module" "$arch" "$change"
+            expect_failure "$module $arch compiler invocation enables debug or ad hoc code" \
+                "$verifier" --check-live-build-log "$temp_dir/build.log"
+        done
+    done
+done
+
+write_code() {
+    local omitted="${1:-}" extra="${2:-}" marker
+    {
+        printf '__attribute__((used)) static const char markers[] = "'
+        for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener; do
+            [[ "$marker" == "$omitted" ]] || printf '%s ' "$marker"
+        done
+        printf '%s";\nint main(void) { return 0; }\n' "$extra"
+    } >"$temp_dir/toy.c"
+}
+write_code
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/live" "$temp_dir/toy.c"
+"$verifier" --check-live-code "$temp_dir/live" >/dev/null
+for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource; do
+    write_code "$marker"
+    xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/missing" "$temp_dir/toy.c"
+    expect_failure "live app arm64 slice omits $marker" "$verifier" --check-live-code "$temp_dir/missing"
+done
+# A good arm64 slice must not conceal missing live code in x86_64.
+lipo "$temp_dir/live" -thin arm64 -output "$temp_dir/good-arm64"
+lipo "$temp_dir/missing" -thin x86_64 -output "$temp_dir/bad-x86_64"
+lipo -create "$temp_dir/good-arm64" "$temp_dir/bad-x86_64" -output "$temp_dir/mixed"
+expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' "$verifier" --check-live-code "$temp_dir/mixed"
+write_code LiveHelperListener
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-listener" "$temp_dir/toy.c"
+expect_failure 'live helper arm64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/no-listener"
+write_code LeaseCoordinator
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-coordinator" "$temp_dir/toy.c"
+expect_failure 'live helper arm64 slice omits LeaseCoordinator' "$verifier" --check-live-helper-code "$temp_dir/no-coordinator"
+lipo "$temp_dir/no-listener" -thin x86_64 -output "$temp_dir/no-listener-x86_64"
+lipo -create "$temp_dir/good-arm64" "$temp_dir/no-listener-x86_64" -output "$temp_dir/mixed-helper"
+expect_failure 'live helper x86_64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/mixed-helper"
+write_code '' 'ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/adhoc-marker" "$temp_dir/toy.c"
+expect_failure 'live app arm64 slice includes the ad hoc runner verifier' \
+    "$verifier" --check-live-code "$temp_dir/adhoc-marker"
+
+# Live code and a complete compiler log do not authorize an ad hoc bundle.
+toy="$temp_dir/Toy.app"
+mkdir -p "$toy/Contents/MacOS" "$toy/Contents/Resources" "$toy/Contents/Helpers"
+cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
+cp "$temp_dir/live" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
+cp "$temp_dir/live" "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+plutil -create xml1 "$toy/Contents/Info.plist"
+plutil -insert CFBundleExecutable -string ZeoVPNBar "$toy/Contents/Info.plist"
+plutil -insert CFBundleIdentifier -string io.example.live-control "$toy/Contents/Info.plist"
+for binary in "$toy/Contents/Resources/"* "$toy/Contents/Helpers/"*; do
+    codesign -f -s - -o runtime -i "$(basename "$binary")" "$binary" 2>/dev/null
+done
+codesign -f -s - -o runtime "$toy" 2>/dev/null
+write_log
+expect_failure 'ad hoc signatures are not accepted' "$verifier" --live "$toy" "$temp_dir/build.log"
+
+# Exercise the full --live dispatch with a signature seam. These synthetic
+# claims are not signed-build evidence; real ad hoc rejection is tested above.
+# If --live stops calling either live guard, these controls must turn red.
+mkdir -p "$temp_dir/verifier" "$temp_dir/tools"
+cp "$verifier" "$temp_dir/verifier/verify-signed-artifacts.sh"
+printf '#!/bin/bash\nexit 0\n' >"$temp_dir/verifier/verify-app-bundle.sh"
+cat >"$temp_dir/tools/codesign" <<'STUB'
+#!/bin/bash
+case " $* " in
+    *' --verify '*) exit 0 ;;
+    *' --entitlements '*)
+        # Emulate the current human default unless XML was explicitly requested.
+        if [[ " $* " != *' --xml '* ]]; then
+            printf '[Dict]\n'
+            exit 0
+        fi
+        [[ -z "${LH2_TARGET:-}" || "${!#}" == "$LH2_TARGET" ]] || exit 0
+        [[ -z "${LH2_SLICE:-}" || " $* " == *" --arch $LH2_SLICE "* ]] || exit 0
+        case "${LH2_MODE:-absent}" in
+            absent) exit 0 ;;
+            xml) cat "$LH2_XML" ;;
+            human) printf '[Dict]\n' ;;
+            failure) exit 1 ;;
+            failure-with-xml) cat "$LH2_XML"; exit 1 ;;
+        esac
+        exit
+        ;;
+esac
+printf '%s\n' 'TeamIdentifier=ABCDE12345' 'CodeDirectory flags=0x10000(runtime)' 'Authority=Apple Development: Fixture'
+STUB
+chmod +x "$temp_dir/verifier/"*.sh "$temp_dir/tools/codesign"
+entrypoint="$temp_dir/verifier/verify-signed-artifacts.sh"
+
+# Check the platform extraction path for each binary, not only plist fixtures.
+plutil -create xml1 "$temp_dir/empty.xml"
+cp "$temp_dir/empty.xml" "$temp_dir/forbidden.xml"
+plutil -insert 'com\.apple\.security\.get-task-allow' -bool YES "$temp_dir/forbidden.xml"
+env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_XML="$temp_dir/empty.xml" \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
+    "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; do
+    expect_failure "$binary entitlement output is not a plist" \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=human LH2_TARGET="$binary" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_XML="$temp_dir/forbidden.xml" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    for mode in failure failure-with-xml; do
+        expect_failure "$binary entitlement inspection failed" \
+            env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$binary" LH2_XML="$temp_dir/empty.xml" \
+            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    done
+    for arch in arm64 x86_64; do
+        expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
+            env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_SLICE="$arch" LH2_XML="$temp_dir/forbidden.xml" \
+            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    done
+done
+PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+write_log HelperClient x86_64 missing-live
+expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+write_log
+cp "$temp_dir/mixed" "$toy/Contents/MacOS/ZeoVPNBar"
+expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' \
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
+cp "$temp_dir/mixed-helper" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
+expect_failure 'live helper x86_64 slice omits LiveHelperListener' \
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+
+# The identity generator inspects both real ad hoc toy runner slices. It must
+# diagnose an extraction failure and never write identity constants from it.
+mkdir "$temp_dir/native-tools" "$temp_dir/generated"
+cat >"$temp_dir/native-tools/codesign" <<'STUB'
+#!/bin/bash
+if [[ " $* " == *' --entitlements '* && " $* " == *" --arch ${LH2_FAILURE_ARCH:-none} "* ]]; then
+    exit 1
+fi
+exec /usr/bin/codesign "$@"
+STUB
+chmod +x "$temp_dir/native-tools/codesign"
+generator_env=(CONFIGURATION=Development SWIFT_ACTIVE_COMPILATION_CONDITIONS=ZEOVPN_ADHOC_RUNNER
+    "SCRIPT_INPUT_FILE_1=$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+    "SCRIPT_OUTPUT_FILE_0=$temp_dir/generated/GeneratedRunnerIdentity.swift" "TEMP_DIR=$temp_dir")
+env "${generator_env[@]}" "$root/Scripts/generate-runner-identity.sh" generate >/dev/null
+for arch in arm64 x86_64; do
+    expect_failure "runner $arch entitlement inspection failed" \
+        env "${generator_env[@]}" PATH="$temp_dir/native-tools:$PATH" LH2_FAILURE_ARCH="$arch" \
+        "$root/Scripts/generate-runner-identity.sh" generate
+done
+printf '%s\n' 'Live compiler, per-slice code presence, and signing controls passed.'

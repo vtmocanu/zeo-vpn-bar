@@ -4,7 +4,7 @@ import Testing
 
 /// Brief D3: every row of the helper-status table, checked over the full
 /// cross product of observations against an oracle transcribed from the brief
-/// (not from the resolver), plus the one action per status.
+/// (not from the resolver), plus each status's action set.
 @Suite("Acceptance: helper status table")
 struct HelperStatusTableAcceptanceTests {
     static let registrations: [HelperRegistrationObservation?] = [nil, .notRegistered, .enabled, .requiresApproval, .notFound, .unknown]
@@ -19,7 +19,7 @@ struct HelperStatusTableAcceptanceTests {
         case nil: return .notIncludedInThisBuild
         case .notRegistered: return .notInstalled
         case .requiresApproval: return .approvalRequired
-        case .notFound: return .missingFromApp
+        case .notFound: return .notInstalled
         case .unknown: return .unavailable
         case .enabled:
             switch probe {
@@ -36,7 +36,7 @@ struct HelperStatusTableAcceptanceTests {
 
     static func oracleActions(_ status: HelperStatus) -> [HelperAction] {
         switch status {
-        case .notIncludedInThisBuild, .missingFromApp, .removing: return []
+        case .notIncludedInThisBuild, .removing: return []
         case .ready: return [.removeHelper]
         case .paused: return [.resumeHelper, .removeHelper]
         case .removalIncomplete: return [.retryRemoval, .removeAnyway]
@@ -44,13 +44,14 @@ struct HelperStatusTableAcceptanceTests {
              .removalNeedsAttention(.manualRecovery):
             return [.resumeHelper, .checkAgain]
         case .notInstalled: return [.installHelper]
-        case .approvalRequired, .incompatible: return [.openSystemSettings]
+        case .approvalRequired: return [.openSystemSettings, .checkAgain]
+        case .incompatible: return [.openSystemSettings]
         case .unreachableOrUntrusted: return [.openSystemSettings, .checkAgain]
         case .unavailable: return [.checkAgain]
         }
     }
 
-    @Test("every observation resolves to the D3 status, with its action, and only ready allows privileged actions")
+    @Test("every observation resolves to the D3 status, with its action set, and only ready allows privileged actions")
     func crossProduct() {
         var seen: Set<String> = []
         var cells = 0
@@ -70,7 +71,7 @@ struct HelperStatusTableAcceptanceTests {
         #expect(cells == Self.registrations.count * Self.probes.count)
         #expect(cells > 100)
         // Every status the table names was produced at least once.
-        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "missingFromApp", "unreachableOrUntrusted", "incompatible", "unavailable", "paused", "ready"])
+        #expect(seen == ["notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted", "incompatible", "unavailable", "paused", "ready"])
     }
 
     @Test("a healthy probe never rescues a non-enabled registration, and nil registration always means not in this build")

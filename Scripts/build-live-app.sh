@@ -1,0 +1,83 @@
+#!/bin/bash
+# Host-only signed lane. Sources and products are frozen per SHA and run name.
+set -euo pipefail
+umask 077
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+snapshot="$root/Scripts/check-live-app-snapshot.sh"
+sha="${ZEOVPN_LIVE_SHA:-}"
+run="${ZEOVPN_LIVE_RUN:-first}"
+fail() { printf 'live app build failed: %s\n' "$1" >&2; exit 1; }
+[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail 'set ZEOVPN_LIVE_SHA to a full reviewed commit SHA'
+[[ "$run" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || fail 'ZEOVPN_LIVE_RUN must be a simple run name'
+[[ "$(git -C "$root" rev-parse --verify "${sha}^{commit}")" == "$sha" ]] \
+    || fail 'ZEOVPN_LIVE_SHA does not name a commit in this repository'
+
+output="$root/.build/live-app/$sha/$run"
+source="$output/source"
+app="$output/DerivedData/Build/Products/Integration/ZeoVPNBar.app"
+log="$output/build.log"
+temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-live-verify.XXXXXX")"
+temporary="$(cd "$temporary" && pwd -P)"
+trap 'rm -rf "$temporary"' EXIT
+
+verify_run() {
+    [[ -f "$output/artifact-seal.txt" && ! -L "$output/artifact-seal.txt" ]] \
+        || fail 'build artifact receipt is missing or not a regular file'
+    "$snapshot" --tree "$root" "$sha" "$source" || return 1
+    mkdir "$temporary/reviewed" || return 1
+    git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1
+    "$snapshot" --tree "$root" "$sha" "$temporary/reviewed" || return 1
+    "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" || return 1
+    "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" >"$temporary/seal.txt" || return 1
+    cmp -s "$output/artifact-seal.txt" "$temporary/seal.txt" || fail 'built artifact or signing copy differs from its receipt'
+}
+
+if [[ "${1:-}" == '--verify' ]]; then
+    [[ "$#" -eq 1 ]] || fail 'verify mode accepts no arguments'
+    [[ -f "$output/source-sha" && "$(cat "$output/source-sha")" == "$sha" ]] \
+        || fail 'build source SHA record is missing or different'
+    verify_run
+    exit 0
+fi
+[[ "$#" -eq 0 ]] || fail 'build mode accepts no arguments'
+[[ ! -e "$output" ]] || fail 'this run already exists; choose a fresh ZEOVPN_LIVE_RUN to preserve frozen products'
+signing="$root/Configurations/LocalSigning.xcconfig"
+[[ ! -L "$root/Configurations" ]] || fail 'signing directory is a symlink'
+[[ -f "$signing" && ! -L "$signing" ]] || fail 'a local signing configuration is required'
+git -C "$root" check-ignore --no-index -q -- Configurations/LocalSigning.xcconfig \
+    || fail 'the local signing configuration must be gitignored'
+tracked_signing="$(git -C "$root" ls-files -- Configurations/LocalSigning.xcconfig)" \
+    || fail 'could not inspect local signing tracking'
+[[ -z "$tracked_signing" ]] \
+    || fail 'the local signing configuration must not be tracked'
+
+mkdir -p "$output"
+mkdir "$source"
+git -C "$root" archive "$sha" | tar -x -C "$source"
+"$snapshot" --tree "$root" "$sha" "$source"
+[[ -x "$source/Scripts/verify-signed-artifacts.sh" ]] || fail 'reviewed commit lacks the signed verifier'
+"$snapshot" --copy-signing "$signing" "$source/Configurations/LocalSigning.xcconfig"
+"$snapshot" --tree "$root" "$sha" "$source"
+printf '%s\n' "$sha" >"$output/source-sha"
+
+if ! "$source/Scripts/build-openconnect.sh" >"$output/dependencies.log" 2>&1; then
+    fail 'dependency preparation failed; inspect the private dependencies.log in this run'
+fi
+printf 'Building frozen live app at %s (run %s). Build output stays in the private build.log.\n' "$sha" "$run"
+if ! xcodebuild \
+    -project "$source/ZeoVPNBar.xcodeproj" \
+    -scheme ZeoVPNBar-SignedIntegration \
+    -configuration Integration \
+    -destination 'generic/platform=macOS' \
+    -derivedDataPath "$output/DerivedData" \
+    ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+    'OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION' \
+    build >"$log" 2>&1; then
+    fail 'signed build failed; inspect the private build.log in this run'
+fi
+"$snapshot" --tree "$root" "$sha" "$source"
+"$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" >"$output/artifact-seal.txt"
+verify_run >"$output/verification.log" 2>&1 \
+    || fail 'live artifact verification failed; inspect the private verification.log in this run'
+printf 'Verified frozen live app at %s (run %s). No install or registration performed.\n' "$sha" "$run"

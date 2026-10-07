@@ -10,7 +10,7 @@ A native macOS menu bar app for managing multiple concurrent OpenConnect and Ope
 
 ## Quick Start
 
-The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Current builds cannot connect because the live privileged helper is not enabled. OpenVPN has no engine yet. The privileged-helper daemon is a no-op until a build defines `ZEOVPN_LIVE_XPC` for the package targets and that build is signed, notarized, and approved. The separate [verification lane](docs/verification.md) exercises the engine without claiming live daemon availability.
+The app includes an OpenConnect adapter for AnyConnect-compatible and GlobalProtect gateway or portal profiles, profile editing, client-certificate import and Keychain-backed credentials. Default builds omit the live helper. The explicit [signed local lane](docs/live-helper-verification.md) enables it; trusted helper health, Keychain read/query and one AnyConnect client-certificate tunnel with teardown were measured. Concurrent profiles and Remember remain untested. OpenVPN has no engine yet. The separate [verification lane](docs/verification.md) exercises the engine independently.
 
 ```bash
 git clone https://github.com/vtmocanu/zeo-vpn-bar.git
@@ -22,7 +22,7 @@ open DerivedData/Build/Products/Development/ZeoVPNBar.app
 
 The first build also builds the pinned OpenConnect stack (about 10 minutes; cached per user afterwards). It needs `pkg-config`, which `devbox install` provides, and Rosetta 2 on Apple Silicon for the stack's x86_64 self-test.
 
-The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it cannot register or contact the daemon: the live transport sits behind a compilation condition no build configuration defines, and the helper binary itself is a no-op without it. The debug-only fake in-process transport compiles into this build, but the app does not construct or use it.
+The Development build is universal for Apple Silicon and Intel. It embeds an ad hoc helper and launch-daemon property list at the production bundle paths, but it omits the live flag and cannot register or contact the daemon; its helper returns without starting a listener. The debug-only fake in-process transport compiles into this build, but the app does not construct or use it. The signed local lane is a separate task.
 
 ## Foundation contracts
 
@@ -54,7 +54,7 @@ Scripts/build-unsigned-app.sh
 Scripts/verify-app-bundle.sh DerivedData/Build/Products/Development/ZeoVPNBar.app
 ```
 
-The Apple Development fixture lane and live daemon lane remain blocked. Live `SMAppService` LaunchDaemon acceptance requires a build that defines `ZEOVPN_LIVE_XPC` for the package targets, an appropriately signed and notarized app, administrator approval, and a dedicated test account; see [Signing configurations](Configurations/README.md) for build mechanics, or the PRD's ["M8 lane ledger"](prds/1-secure-application-foundation.md#m8-lane-ledger-2026-09-24) for current availability.
+The Apple Development fixture and live daemon lanes have separate acceptance controls. The local signed lane has measured registration, trusted health, Keychain read/query and one AnyConnect connection with teardown. Concurrent profiles, Keychain saves and the remaining negative/dedicated-account controls remain separate from distribution acceptance. See [Signing configurations](Configurations/README.md) for build mechanics and [local verification](docs/live-helper-verification.md) for the measured scope.
 
 ## Documentation
 

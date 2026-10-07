@@ -82,7 +82,6 @@ enum HelperStatus: Equatable, Sendable {
     case notIncludedInThisBuild
     case notInstalled
     case approvalRequired
-    case missingFromApp
     case unreachableOrUntrusted
     case incompatible
     case unavailable
@@ -99,12 +98,13 @@ enum HelperStatus: Equatable, Sendable {
     static func resolve(registration: HelperRegistrationObservation?, probe: HelperProbeOutcome?) -> HelperStatus {
         guard let registration else { return .notIncludedInThisBuild }
         switch registration {
-        case .notRegistered:
+        // notFound can precede first registration, before a background-task
+        // record exists. Offer registration so the service can validate its
+        // bundled files; privileged actions still require enabled + health.
+        case .notRegistered, .notFound:
             return .notInstalled
         case .requiresApproval:
             return .approvalRequired
-        case .notFound:
-            return .missingFromApp
         case .unknown:
             return .unavailable
         case .enabled:
@@ -157,7 +157,7 @@ enum HelperStatus: Equatable, Sendable {
 
     var actions: [HelperAction] {
         switch self {
-        case .notIncludedInThisBuild, .missingFromApp, .removing:
+        case .notIncludedInThisBuild, .removing:
             return []
         case .ready:
             return [.removeHelper]
@@ -169,7 +169,9 @@ enum HelperStatus: Equatable, Sendable {
             return [.resumeHelper, .checkAgain]
         case .notInstalled:
             return [.installHelper]
-        case .approvalRequired, .incompatible:
+        case .approvalRequired:
+            return [.openSystemSettings, .checkAgain]
+        case .incompatible:
             return [.openSystemSettings]
         case .unreachableOrUntrusted:
             return [.openSystemSettings, .checkAgain]
@@ -184,7 +186,6 @@ enum HelperStatus: Equatable, Sendable {
         case .notIncludedInThisBuild: return "Helper: not included in this build"
         case .notInstalled: return "Helper: not installed"
         case .approvalRequired: return "Helper: approval required"
-        case .missingFromApp: return "Helper: missing from the app"
         case .unreachableOrUntrusted: return "Helper: unreachable or untrusted"
         case .incompatible: return "Helper: incompatible version"
         case .unavailable: return "Helper: unavailable"
@@ -204,8 +205,6 @@ enum HelperStatus: Equatable, Sendable {
             return "The privileged helper is not installed. Connecting needs it to manage network resources."
         case .approvalRequired:
             return "The privileged helper is waiting for approval in System Settings."
-        case .missingFromApp:
-            return "The privileged helper is missing from the app. Reinstall the app."
         case .unreachableOrUntrusted:
             return "The privileged helper is unreachable or not trusted."
         case .incompatible:

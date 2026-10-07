@@ -269,6 +269,14 @@ struct HelperRemovalUITests {
         #expect(lines.headline == "Helper lease records for this profile are outstanding. They clear when the helper is reinstalled.")
         #expect(lines.details.isEmpty)
 
+        // A missing registration record is also installable, but never proves
+        // that the outstanding app-side lease intent may be discarded.
+        rig.harness.status.set(HelperObservation(registration: .notFound, probe: nil))
+        await rig.model.refreshHelperStatus()
+        #expect(rig.model.helperStatus == .notInstalled)
+        #expect(rig.model.profilesWithLeaseRecords == [a.id])
+        #expect(try await rig.model.profileStore.leaseIntents().map(\.profileID) == [a.id])
+
         // With the helper installed, the note makes no reinstall claim.
         rig.harness.status.set(FixedHelperStatusSource.ready)
         await rig.model.refreshHelperStatus()
@@ -393,11 +401,12 @@ struct HelperRemovalUITests {
         #expect(rig.model.helperRemovalPhase == nil)
     }
 
-    @Test("a transient unreachable or unavailable read keeps manual recovery for the next paused read",
+    @Test("a transient notFound, unreachable or unavailable read keeps manual recovery for the next paused read",
           arguments: [
               HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted),
               HelperObservation(registration: .enabled, probe: .malformedResponse),
               HelperObservation(registration: .unknown, probe: nil),
+              HelperObservation(registration: .notFound, probe: nil),
           ])
     func transientReadKeepsManualRecovery(blip: HelperObservation) async throws {
         let rig = try await RemovalRig.make()
@@ -416,11 +425,10 @@ struct HelperRemovalUITests {
         #expect(rig.model.helperStatus == .removalNeedsAttention(.manualRecovery))
     }
 
-    @Test("manual recovery ends when the helper is ready, not installed, or missing from the app",
+    @Test("manual recovery ends when the helper is ready or explicitly notRegistered",
           arguments: [
               (FixedHelperStatusSource.ready, HelperStatus.ready(activeLeaseCount: 0)),
               (HelperObservation(registration: .notRegistered, probe: nil), .notInstalled),
-              (HelperObservation(registration: .notFound, probe: nil), .missingFromApp),
           ])
     func manualRecoveryEnds(observation: HelperObservation, expected: HelperStatus) async throws {
         let rig = try await RemovalRig.make()

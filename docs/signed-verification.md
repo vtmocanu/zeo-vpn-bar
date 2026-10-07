@@ -15,7 +15,7 @@ Build and run it with the commands in [Configurations/README.md](../Configuratio
 
 ## Live daemon lane
 
-This mandatory lane remains blocked until an appropriately signed and notarized app is available for a dedicated test account with administrator approval; Apple Development signing alone is insufficient. Milestones M4, M5, and M9 remain incomplete until it passes. For each run, record the test date, macOS version, notarized app/helper identities, approval state, and a sanitized result artifact.
+The [explicit local lane](live-helper-verification.md) measured daemon registration/launch, bilateral trusted negotiation/health, the Data Protection Keychain read/query path without provisioning, and one AnyConnect client-certificate tunnel followed by interface/runner teardown on 2026-10-07. The Apple Development signed, non-quarantined app ran on macOS 26.7 after administrator approval; notarization was not enforced locally. Remember/save, concurrent profiles, negative/dedicated-account controls and macOS 14 remain untested. This finding does not establish notarized distribution or Gatekeeper acceptance. Milestones M4, M5, and M9 remain incomplete until their required controls pass. Record the test date, macOS version, app/helper build and signing identity class, approval state, and a sanitized result artifact.
 
 1. Register, approve, deny, query, replace, and unregister the launch daemon.
 2. Verify both public requirement setters against the registered daemon.
@@ -23,17 +23,17 @@ This mandatory lane remains blocked until an appropriately signed and notarized 
 4. Move or replace the app and verify stale registration and version-skew recovery.
 5. Exercise unregister with no leases, active leases, stale leases, and cleanup failure.
 
-Not runnable today: no build configuration defines `ZEOVPN_LIVE_XPC` for the package targets (Xcode compilation conditions do not reach SwiftPM package targets), and a `security find-identity -v -p codesigning` check found 0 valid signing identities.
+Update 2026-10-07: the host now has one valid Apple Development signing identity. Default configurations omit `ZEOVPN_LIVE_XPC`; the explicit local task supplies global compiler flags and checks their propagation. The measured subset above does not close the full acceptance matrix. The earlier zero-identity measurement describes the earlier host state.
 
 ## Manual UX
 
-A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on the unsigned Development build (`Scripts/build-unsigned-app.sh`). Row 5 needs a Release build; the recipe builds it directly. Row 2 shows only the "not included" helper state without the live helper lane; its four named states need that blocked lane. Row 3 is automated-only because Connect is unavailable without the helper, even though OpenConnect declares credential slots. The credential half of row 4 is automated-only because a planted retryable failure can be cleared by launch-time cleanup before it is observed.
+A human runs this checklist against a build; it covers the PRD's "Validation strategy / Manual UX" bullets. Row 1 and the lease half of row 4 run on unsigned Development. Row 5 needs Release. The explicit signed local app enables the helper states and Connect path for rows 2 and 3; its remaining negative and locked-Keychain scenarios have not been measured. Credential-cleanup failure in row 4 remains automated coverage, because a planted retryable failure can be cleared by launch-time cleanup before it is observed.
 
 | # | PRD bullet | Lane |
 |---|---|---|
 | 1 | Profile validation displays a field-specific error without losing edits | Unsigned Development |
-| 2 | Denied, missing, disabled, or incompatible helper leaves profile editing available and privileged controls disabled with one actionable status | Unsigned Development shows only the "not included" state; the four named states need the live helper lane (blocked) |
-| 3 | Locked Keychain waits without prompting for replacement | Not runnable in any current build; automated-only |
+| 2 | Denied, missing, disabled, or incompatible helper leaves profile editing available and privileged controls disabled with one actionable status | Explicit signed local app; remaining negative states not measured |
+| 3 | Locked Keychain waits without prompting for replacement | Explicit signed local app; locked-Keychain behavior not measured |
 | 4 | Failed credential or lease cleanup remains visible and retryable after restart | Lease half: unsigned Development with a planted store. Credential half: not runnable, automated-only |
 | 5 | Production foundation build contains no active fake Connect action | Release build only |
 
@@ -53,13 +53,13 @@ Remove both endpoints and Save: "Add between 1 and 16 endpoints." Add one endpoi
 
 ### 2. Denied, missing, disabled, or incompatible helper leaves editing available, privileged controls disabled
 
-Lane: unsigned Development shows the "not included" state only; the four named helper states and their specific actions need a build with the live helper lane, which is blocked. Build and open the app.
+Lane: unsigned Development shows the "not included" state only. The explicit signed local app supplies the live helper path; the remaining negative states and their actions need separate measurements.
 
 Expected: the menu shows "Helper: not included in this build"; the main window's helper banner reads "The privileged helper is not part of this build. Profile editing is available; connecting is not."; no helper action button appears; New Profile and Edit still work. Automated coverage for the four named states: `Tests/ZeoVPNBarUITests` helper-status and action-table tests.
 
 ### 3. Locked Keychain waits without prompting for replacement
 
-Not runnable through Connect in any current build: OpenConnect declares login-password and certificate-passphrase slots, but the app cannot start an attempt without the live helper. Automated coverage remains in `Tests/ZeoVPNBarUITests/Acceptance/CredentialJourneyAcceptanceTests`: a locked Keychain waits without secret fields, retries an unlock hint, keeps waiting if still locked, and never replaces a saved value merely because it is locked. Revisit in the live helper lane.
+The explicit signed local app can start a live attempt, but locked-Keychain behavior has not been measured. Automated coverage remains in `Tests/ZeoVPNBarUITests/Acceptance/CredentialJourneyAcceptanceTests`: a locked Keychain waits without secret fields, retries an unlock hint, keeps waiting if still locked, and never replaces a saved value merely because it is locked. A successful unlocked read/query does not establish these locked-access behaviors.
 
 ### 4. Failed cleanup remains visible and retryable after restart
 

@@ -39,6 +39,7 @@ final class FixedHelperStatusSource: HelperStatusSource, @unchecked Sendable {
     private let lock = NSLock()
     private var observation: HelperObservation
     private var registrations = 0
+    private var registrationResult: HelperRegistrationResult = .submitted
     private var settingsOpens = 0
     private var observations = 0
 
@@ -64,8 +65,14 @@ final class FixedHelperStatusSource: HelperStatusSource, @unchecked Sendable {
     }
 
     func register() async -> HelperRegistrationResult {
-        lock.withLock { registrations += 1 }
-        return .submitted
+        lock.withLock {
+            registrations += 1
+            return registrationResult
+        }
+    }
+
+    func replyToRegistration(_ result: HelperRegistrationResult) {
+        lock.withLock { registrationResult = result }
     }
 
     @MainActor func openSystemSettings() {

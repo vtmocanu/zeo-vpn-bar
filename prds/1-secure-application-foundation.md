@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope; the Apple Development fixture and live daemon lane are blocked, so the PRD cannot close)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". Still open before closing: the remaining live daemon cases (deny, replace, unregister with leases, crash), a dedicated test account, macOS 14, and the concurrent two-profile run)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -89,6 +89,8 @@ The foundation must support future concurrent profiles and two separate engine f
 | 2026-09-25 | Ship `.claude/**` and `prds/**` in the public repository | Both passed the M9 private-content scan; the docs link the M8 lane ledger as the single pass/blocked status source | Private strings found only on unpushed local M8 branches and in one remote branch's commit identity, neither on `main`; their removal is a separate user action before the public flip | User |
 | 2026-09-25 | Skip every CI job while the repository is private; run the same jobs locally | Private-repository Actions minutes are billed and GitHub has not started a job since 2026-09-18 for billing reasons | Triggers stay; each job runs only on `workflow_dispatch` or when the repository is public, so the public flip re-enables CI without an edit. `Scripts/ci-local.sh` runs every job's commands and is the "Required in CI" evidence while private | User |
 | 2026-09-25 | M9 closes blocked (`[!]`) | The PRD requires the live daemon lane before M4, M5 and M9 complete; no signing identity exists | Documentation, checklists, Taskfile gate, CI secret scan and private-content scanner are complete; a local `task gate` at the M9 tip passed (628 tests, clean Thread Sanitizer run); closing PRD #1 needs a signing identity, the Apple Development fixture, and a notarized live-daemon run | Lead |
+| 2026-10-07 | Run the live helper lane locally with an Apple Development signed build, without notarization | The host now has one valid Apple Development identity. Measured on macOS 26.7: `SMAppService` registered the daemon, the user approved it in Login Items, launchd started it, and the app and helper passed bilateral code-requirement checks and health. The SDK header still says apps containing LaunchDaemons must be notarized (`SMAppService.h:55`); a locally built, non-quarantined app is not refused | The 2026-09-18 deferral and "Apple Development alone is insufficient" are superseded for local verification only; notarization stays required for distribution (distribution PRD). The lane is `task app:build-live` / `app:verify-live` (`docs/live-helper-verification.md`); trust checks are unchanged | User + lead + worker (`.claude/agent-briefs/live-helper-lane.md` A1) |
+| 2026-10-07 | `SMAppService.Status.notFound` offers Install Helper | Before the first registration the status is `notFound` (no background-task record yet), not a helper missing from the bundle; mapping it to "missing from the app" with no action made first registration unreachable | `notFound` resolves to not installed; the "missing from the app" state is removed. The 2026-09-24 manual-recovery row now clears on ready or not installed | User + lead + worker (live helper lane LH3) |
 
 ## Goals
 
@@ -467,7 +469,18 @@ This mandatory maintainer fixture validates signed build mechanics without claim
 
 ### Required live daemon integration
 
-This mandatory lane remains blocked until M4 transport exists and the app is appropriately signed and notarized for a dedicated test account with administrator approval. Apple Development alone is insufficient. M4, M5, and M9 remain incomplete until this lane passes. Record the test date, macOS version, notarized app/helper identities, approval state, and sanitized result artifact.
+This mandatory lane was written as blocked until the app is appropriately signed and notarized for a dedicated test account with administrator approval. The 2026-10-07 decision superseded "Apple Development alone is insufficient" for local verification (results below); notarization remains required for distribution. M4, M5, and M9 remain incomplete until the remaining cases below pass. Record the test date, macOS version, app/helper signing identity class, approval state, and sanitized result artifact.
+
+#### Live helper lane results (2026-10-07, macOS 26.7, Apple Development, not notarized)
+
+Build: `task app:build-live` at `cc4d3d4` (run `lh3`), verified by `task app:verify-live`; installed in `/Applications`, no quarantine attribute.
+
+- Pass: first registration from the app (Install Helper; status `notFound` before the first registration, fixed in LH3), approval in System Settings Login Items, launchd started the daemon (running, never exited).
+- Pass: the app connected to the helper, both sides passed their code-requirement checks, negotiate and health returned ready with 0 active leases.
+- Pass: Data Protection keychain read from the signed app without a provisioning profile (no `-34018`). Saving with Remember is not yet measured.
+- Pass: one AnyConnect profile with a client certificate connected from the app: `utun256` up with the pushed MTU and a `/32` address, the runner ran as reserved UID 34000 under the helper; after disconnect no `utun` at 256 or above and no runner remained.
+- Found: register reports an error while approval is pending, and approval is not refreshed without app activation (LH4, fixed at `743e712` and `0bd037b`; host rerun pending); a wrong passphrase or password is still reported as sign-in rejected (PRD #3 follow-up).
+- Open: concurrent two-profile run (GlobalProtect with a second factor plus AnyConnect), deny, replace and stale registration, unregister with no, active and stale leases, daemon crash, a dedicated test account, macOS 14.
 
 - Register, approve, deny, query, replace, and unregister the launch daemon
 - Verify both public requirement setters against the registered daemon
@@ -501,7 +514,7 @@ CI means the jobs in `.github/workflows/test.yml`, run locally on macOS 26 with 
 | Crash recovery | CI, in process | Pass | Journal and manifest restart tests; the "helper restart" test swaps the router in process and is not a process crash. A real daemon crash and crash-artifact leakage: live daemon lane, blocked |
 | Cleanup and gated unregister orchestration | CI | Pass | Removal actor, UI and runtime gate tests, end to end over the real client, router and coordinator; the must-not-compile check for forged unregister evidence |
 | Platform-side `requirePermission` inside the live unregister, and `SMAppService` unregister with no, active or stale leases | Live daemon | Blocked | CI compiles the live lane (`live-xpc-build`) but runs it nowhere |
-| Signed build flags, requirement parser, bilateral XPC fixture, real Keychain, two fake lifecycles in a signed build | Apple Development | Blocked | 0 valid signing identities; no non-daemon XPC fixture; a `#if DEBUG` fake cannot reach a signed build |
+| Signed build flags, requirement parser, bilateral XPC fixture, real Keychain, two fake lifecycles in a signed build | Apple Development | Blocked | 0 valid signing identities; no non-daemon XPC fixture; a `#if DEBUG` fake cannot reach a signed build. 2026-10-07: signed build flags, the live bilateral XPC round trip and a real keychain read passed in the live helper lane (see "Live helper lane results"); keychain save and the fake lifecycles remain open |
 
 Recorded residuals: a second app instance is not prevented. `HelperRemoval.live(client:)` over a caller-written transport, and an alias of `HelperRemoval`, are confined by source scans, not by the type system. Many suites keep a 5-second wall-clock wait that can flake under a process stall. No single test composes the app model, the runtime gate and the real helper stack; the two halves are each covered.
 

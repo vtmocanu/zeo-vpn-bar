@@ -41,7 +41,8 @@ verify_entitlements_data() {
     if [[ -z "$entitlements" ]]; then
         return 0
     fi
-    printf '%s' "$entitlements" | plutil -lint - >/dev/null
+    printf '%s' "$entitlements" | plutil -lint - >/dev/null \
+        || fail "$label entitlement output is not a plist"
 
     for entitlement in "${forbidden_entitlements[@]}"; do
         key_path="${entitlement//./\.}"
@@ -54,10 +55,77 @@ verify_entitlements_data() {
 
 verify_effective_entitlements() {
     local binary="$1"
-    local entitlements
-    entitlements="$(codesign -d --entitlements - "$binary" 2>/dev/null)"
-    verify_entitlements_data "$binary" "$entitlements"
+    local entitlements arch
+    # A successful empty result means no entitlement blob. An inspection
+    # failure must not be mistaken for that result. Request plist XML because
+    # current codesign defaults to a human-readable dictionary representation.
+    for arch in arm64 x86_64; do
+        entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$binary" 2>/dev/null)" \
+            || fail "$binary entitlement inspection failed"
+        verify_entitlements_data "$binary" "$entitlements"
+    done
 }
+
+# Read compiler invocations, rather than showBuildSettings: project settings
+# alone do not establish which flags reached the package targets.
+verify_live_build_log() {
+    local log="$1" module arch line normalized found
+    [[ -f "$log" ]] || fail 'live build compiler log is missing'
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
+        for arch in arm64 x86_64; do
+            found=NO
+            while IFS= read -r line; do
+                [[ "$line" == *'swiftc '* && "$line" == *" -module-name $module "* \
+                    && "$line" == *" -target $arch-apple-macos"* ]] || continue
+                found=YES
+                normalized=" ${line//-D /-D} "
+                [[ "$normalized" == *' -DZEOVPN_LIVE_XPC '* ]] \
+                    || fail "$module $arch compiler invocation omits ZEOVPN_LIVE_XPC"
+                [[ "$normalized" == *' -DZEO_SIGNED_INTEGRATION '* ]] \
+                    || fail "$module $arch compiler invocation omits ZEO_SIGNED_INTEGRATION"
+                [[ "$normalized" != *' -DDEBUG '* && "$normalized" != *' -DZEOVPN_ADHOC_RUNNER '* ]] \
+                    || fail "$module $arch compiler invocation enables debug or ad hoc code"
+            done <"$log"
+            [[ "$found" == YES ]] || fail "$module $arch compiler invocation is missing"
+        done
+    done
+}
+
+verify_live_code() {
+    local executable="$1" label="$2" arch text marker
+    shift 2
+    [[ -f "$executable" ]] || fail "live $label executable is missing"
+    for arch in arm64 x86_64; do
+        # strings -arch reads just that Mach-O slice. The backend is a
+        # positive control, also required by the ordinary bundle verifier.
+        text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read live $label $arch slice"
+        for marker in "$@"; do
+            grep -F "$marker" <<<"$text" >/dev/null || fail "live $label $arch slice omits $marker"
+        done
+        if grep -F 'ZEOVPN-ADHOC-RUNNER-VERIFIER-v1' <<<"$text" >/dev/null; then
+            fail "live $label $arch slice includes the ad hoc runner verifier"
+        fi
+    done
+}
+
+if [[ "${1:-}" == '--check-live-build-log' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-build-log LOG'
+    verify_live_build_log "$2"
+    printf '%s\n' 'Live package compiler flags verified for both architectures.'
+    exit 0
+fi
+if [[ "${1:-}" == '--check-live-code' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-code EXECUTABLE'
+    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    printf '%s\n' 'Live app code presence verified for both architectures.'
+    exit 0
+fi
+if [[ "${1:-}" == '--check-live-helper-code' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-helper-code EXECUTABLE'
+    verify_live_code "$2" helper LeaseCoordinator LiveHelperListener
+    printf '%s\n' 'Live helper code presence verified for both architectures.'
+    exit 0
+fi
 
 if [[ "${1:-}" == '--check-entitlements-plist' ]]; then
     fixture="${2:?usage: verify-signed-artifacts.sh --check-entitlements-plist FILE}"
@@ -89,7 +157,14 @@ if [[ "${1:-}" == '--check-signing-order' ]]; then
     exit 0
 fi
 
-app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
+live_log=''
+if [[ "${1:-}" == '--live' ]]; then
+    [[ "$#" -eq 3 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG'
+    app="$2"
+    live_log="$3"
+else
+    app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
+fi
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 
@@ -120,4 +195,9 @@ helper_team="$(team_identifier "$helper_details")"
 verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
+if [[ -n "$live_log" ]]; then
+    verify_live_build_log "$live_log"
+    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_code "$helper" helper LeaseCoordinator LiveHelperListener
+fi
 printf '%s\n' 'Signed-artifact requirements, flags, and entitlements verification passed.'

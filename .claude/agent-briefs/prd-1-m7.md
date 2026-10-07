@@ -100,12 +100,12 @@ If a test genuinely needs another direct dependency, STOP and report; do not add
 - Live glue in `Sources/ZeoVPNBar/Helper/LiveHelperStatusSource.swift`, the WHOLE file under `#if ZEOVPN_LIVE_XPC` (converts `SMAppService.Status`, calls `register()` and `SMAppService.openSystemSettingsLoginItems()`, runs negotiate + health). **No `SMAppService`/`ServiceManagement` reference anywhere else in `Sources/ZeoVPNBar`** (unsigned bundle gate `Scripts/verify-app-bundle.sh:156-158`; PRD :144). `@unknown default` maps to `.unavailable` (privileged off). `.enabled` alone never enables privileged actions without a successful negotiate + health.
 - `allowsPrivilegedActions == true` only for `.ready`. Profile editing is never gated on helper status. Refresh on start, on app activation, after register, and from "Check again"; no polling.
 
-| Observation | Status | One action |
+| Observation | Status | Actions |
 |---|---|---|
-| live lane not compiled (every current build) | notIncludedInThisBuild | none; text: helper not part of this build, editing available, connecting not |
+| live lane not compiled | notIncludedInThisBuild | none; text: helper not part of this build, editing available, connecting not |
 | `.notRegistered` | notInstalled | "Install helper…" (explanation, then register) |
-| `.requiresApproval` (includes denial / toggled off, `SMAppService.h:244`) | approvalRequired | Open System Settings |
-| `.notFound` | missingFromApp | none; text: reinstall the app |
+| `.requiresApproval` (includes denial / toggled off, `SMAppService.h:244`) | approvalRequired | Open System Settings + Check Again (LH4 correction, 2026-10-07) |
+| `.notFound` | notInstalled | Install Helper (LH3 correction, 2026-10-07: the host returns this before first registration) |
 | `.enabled` + `helperUnavailableOrUntrusted` | unreachableOrUntrusted (ONE state, PRD :290) | Open System Settings + Check again |
 | `.enabled` + `noCommonProtocolVersion` / `protocolVersionMismatch` | incompatible | Open System Settings (replacement is M8 / live lane) |
 | `.enabled` + other protocol error; `@unknown` status | unavailable | Check again |

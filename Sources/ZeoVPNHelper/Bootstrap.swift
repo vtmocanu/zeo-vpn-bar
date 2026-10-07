@@ -6,12 +6,11 @@ import PrivilegedIPCCodec
 ///
 /// The listener that binds the launchd Mach service, installs bilateral peer
 /// trust, and serves the router lives behind the `ZEOVPN_LIVE_XPC` compilation
-/// condition. That condition is never defined by the SwiftPM build (`swift
-/// build`/`swift test`) or by unsigned builds, so live registration and listener
-/// construction are compiled out and the live daemon lane stays BLOCKED: it
-/// requires a signed and notarized app, administrator approval, and a dedicated
-/// test account. The router, codec, and peer-trust resolution are exercised by
-/// CI through the in-process paths.
+/// condition. Default builds omit it and compile out listener construction;
+/// the explicit signed local task supplies it to the app and helper modules.
+/// Local daemon registration/launch and distribution acceptance are recorded
+/// separately. CI exercises the router, codec and peer trust in-process and
+/// compiles the live path without registering a daemon.
 public enum ZeoVPNHelperBootstrap {
     public static func run() {
         #if ZEOVPN_LIVE_XPC

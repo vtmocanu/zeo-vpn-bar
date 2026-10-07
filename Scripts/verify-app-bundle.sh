@@ -254,7 +254,9 @@ for arch in arm64 x86_64; do
         || fail "runner $arch slice flags are ${BASH_REMATCH[1]}, expected $expected_runner_flags"
     cdhash="$(signature_field "$details" CDHash)"
     [[ "$cdhash" =~ ^[0-9a-f]{40}$ ]] || fail "runner $arch slice has no 40-hex CDHash"
-    [[ -z "$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" ]] \
+    runner_entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$runner" 2>/dev/null)" \
+        || fail "runner $arch entitlement inspection failed"
+    [[ -z "$runner_entitlements" ]] \
         || fail "runner $arch slice has entitlements"
     runner_hashes+=("$cdhash")
 done
