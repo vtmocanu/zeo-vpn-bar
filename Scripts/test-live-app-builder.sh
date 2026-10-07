@@ -7,8 +7,10 @@ trap 'rm -rf "$temp_dir"' EXIT
 fixture="$temp_dir/repo"
 mkdir -p "$fixture/Scripts" "$fixture/Configurations" "$temp_dir/tools"
 cp "$root/Scripts/build-live-app.sh" "$fixture/Scripts/"
+cp "$root/Scripts/check-live-app-snapshot.sh" "$fixture/Scripts/"
 printf 'Configurations/LocalSigning.xcconfig\n.build/\n' >"$fixture/.gitignore"
 printf 'reviewed\n' >"$fixture/snapshot-control"
+printf '$Format:H$\n' >"$fixture/format-control"
 printf '// fixture\n' >"$fixture/Configurations/Integration.xcconfig"
 printf '#!/bin/bash\nexit 0\n' >"$fixture/Scripts/build-openconnect.sh"
 cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
@@ -16,12 +18,15 @@ cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 set -euo pipefail
 [[ "$1" == --live && -d "$2" && -f "$3" ]]
 [[ "$(cat "$(dirname "$0")/../snapshot-control")" == reviewed ]]
-[[ -f "$(dirname "$0")/../Configurations/LocalSigning.xcconfig" ]]
 STUB
 cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* ]]
+if [[ " $* " == *'DisableManifestSandbox'* || " $* " == *'DisablePluginExecutionSandbox'* ]]; then
+    printf 'host lane disabled a package sandbox\n' >&2
+    exit 1
+fi
 while [[ "$#" -gt 0 ]]; do
     if [[ "$1" == -derivedDataPath ]]; then
         mkdir -p "$2/Build/Products/Integration/ZeoVPNBar.app"
@@ -31,18 +36,31 @@ while [[ "$#" -gt 0 ]]; do
 done
 printf 'stub build\n'
 STUB
-chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild"
+cat >"$temp_dir/tools/codesign" <<'STUB'
+#!/bin/bash
+printf 'CDHash=%040d\n' "${ZEO_TEST_HASH:-1}"
+STUB
+cat >"$temp_dir/tools/cp" <<'STUB'
+#!/bin/bash
+if [[ "${ZEO_TEST_COPY_RACE:-0}" == 1 && "$1" == -P ]]; then
+    ln -s "$2" "$3"
+    exit 0
+fi
+exec /bin/cp "$@"
+STUB
+chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild" "$temp_dir/tools/codesign" "$temp_dir/tools/cp"
 git init -q "$fixture"
 git -C "$fixture" config core.fsmonitor false
-git -C "$fixture" add -- .gitignore snapshot-control Configurations/Integration.xcconfig Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/verify-signed-artifacts.sh
+git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/verify-signed-artifacts.sh
 git -C "$fixture" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -qm 'Reviewed builder fixture'
-export ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
+ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
+export ZEOVPN_LIVE_SHA
 export ZEOVPN_LIVE_RUN=frozen
 export PATH="$temp_dir/tools:$PATH"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
-printf 'LOCAL_SIGNING_SENTINEL\n' >"$fixture/Configurations/LocalSigning.xcconfig"
+printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\n' >"$fixture/Configurations/LocalSigning.xcconfig"
 builder="$fixture/Scripts/build-live-app.sh"
 output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/frozen"
 if ! "$builder" >"$temp_dir/output.log" 2>&1; then
@@ -54,8 +72,14 @@ if ! "$builder" >"$temp_dir/output.log" 2>&1; then
 fi
 "$builder" --verify >>"$temp_dir/output.log" 2>&1
 [[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
-[[ "$(cat "$output/source/Configurations/LocalSigning.xcconfig")" == LOCAL_SIGNING_SENTINEL ]]
+cmp -s "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
 [[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]]
+[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 7 ]]
+for role in app helper runner; do
+    for arch in arm64 x86_64; do
+        grep -E "^$role $arch [0-9a-f]{40}$" "$output/artifact-seal.txt" >/dev/null
+    done
+done
 if grep -F LOCAL_SIGNING_SENTINEL "$temp_dir/output.log" >/dev/null; then
     printf 'builder printed local signing data\n' >&2
     exit 1
@@ -67,12 +91,72 @@ expect_failure() {
         printf 'builder accepted control: %s\n' "$diagnosis" >&2
         exit 1
     fi
-    grep -F "$diagnosis" "$temp_dir/failure.log" >/dev/null
+    if ! grep -F "$diagnosis" "$temp_dir/failure.log" >/dev/null; then
+        cat "$temp_dir/failure.log" >&2
+        printf 'builder control missed expected diagnosis: %s\n' "$diagnosis" >&2
+        exit 1
+    fi
 }
 expect_failure 'this run already exists' "$builder"
 expect_failure 'simple run name' env ZEOVPN_LIVE_RUN=../escape "$builder"
 expect_failure 'full reviewed commit SHA' env ZEOVPN_LIVE_SHA=HEAD "$builder"
 expect_failure 'SHA record is missing or different' env ZEOVPN_LIVE_RUN=absent "$builder" --verify
+# The two local signing policy guards must be independently effective.
+printf '.build/\n' >"$fixture/.gitignore"
+expect_failure 'must be gitignored' env ZEOVPN_LIVE_RUN=no-ignore "$builder"
+git -C "$fixture" show "$ZEOVPN_LIVE_SHA:.gitignore" >"$fixture/.gitignore"
+git -C "$fixture" add -f -- Configurations/LocalSigning.xcconfig
+expect_failure 'must not be tracked' env ZEOVPN_LIVE_RUN=tracked-signing "$builder"
+git -C "$fixture" reset -q HEAD -- Configurations/LocalSigning.xcconfig
+# Both archive attribute transformations must fail before any build executes.
+printf 'snapshot-control export-ignore\n' >"$fixture/.git/info/attributes"
+expect_failure 'tracked file is missing' env ZEOVPN_LIVE_RUN=export-ignore "$builder"
+printf 'format-control export-subst\n' >"$fixture/.git/info/attributes"
+expect_failure 'tracked file differs' env ZEOVPN_LIVE_RUN=export-subst "$builder"
+: >"$fixture/.git/info/attributes"
+# Reverify must attest the bytes, not trust source-sha or execute an injected verifier.
+printf 'changed\n' >"$output/source/snapshot-control"
+expect_failure 'tracked file differs' "$builder" --verify
+git -C "$fixture" show "$ZEOVPN_LIVE_SHA:snapshot-control" >"$output/source/snapshot-control"
+mv "$output/source/snapshot-control" "$temp_dir/control.original"
+expect_failure 'tracked file is missing' "$builder" --verify
+ln -s "$temp_dir/control.original" "$output/source/snapshot-control"
+expect_failure 'tracked path is a symlink' "$builder" --verify
+rm "$output/source/snapshot-control"
+mv "$temp_dir/control.original" "$output/source/snapshot-control"
+chmod +x "$output/source/snapshot-control"
+expect_failure 'tracked file mode differs' "$builder" --verify
+chmod -x "$output/source/snapshot-control"
+mkdir "$output/source/extra-directory"
+expect_failure 'unexpected source entry' "$builder" --verify
+rmdir "$output/source/extra-directory"
+printf 'injected\n' >"$output/source/injected-file"
+expect_failure 'unexpected source entry' "$builder" --verify
+rm "$output/source/injected-file"
+cp "$output/source/Scripts/verify-signed-artifacts.sh" "$temp_dir/verifier.original"
+printf '#!/bin/bash\nexit 0\n' >"$output/source/Scripts/verify-signed-artifacts.sh"
+expect_failure 'tracked file differs' "$builder" --verify
+cp "$temp_dir/verifier.original" "$output/source/Scripts/verify-signed-artifacts.sh"
+expect_failure 'differs from its receipt' env ZEO_TEST_HASH=2 "$builder" --verify
+expect_failure 'signing copy is not a regular file' env ZEOVPN_LIVE_RUN=copy-race ZEO_TEST_COPY_RACE=1 "$builder"
+printf 'DEVELOPMENT_TEAM = FGHIJ67890\n' >"$output/source/Configurations/LocalSigning.xcconfig"
+expect_failure 'differs from its receipt' "$builder" --verify
+cp "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
+case_number=0
+for setting in '#include "other.xcconfig"' 'CODE_SIGNING_ALLOWED = NO' 'DEVELOPMENT_TEAM = ABCDE12345'; do
+    case_number=$((case_number + 1))
+    cp "$fixture/Configurations/LocalSigning.xcconfig" "$temp_dir/signing.original"
+    printf '%s\n' "$setting" >>"$fixture/Configurations/LocalSigning.xcconfig"
+    expect_failure 'invalid local signing grammar' env ZEOVPN_LIVE_RUN="invalid-$case_number" "$builder"
+    cp "$temp_dir/signing.original" "$fixture/Configurations/LocalSigning.xcconfig"
+done
+ZEOVPN_LIVE_RUN=frozen
+export ZEOVPN_LIVE_RUN
+mv "$fixture/Configurations" "$temp_dir/configurations"
+ln -s "$temp_dir/configurations" "$fixture/Configurations"
+expect_failure 'signing directory is a symlink' env ZEOVPN_LIVE_RUN=linked-configurations "$builder"
+rm "$fixture/Configurations"
+mv "$temp_dir/configurations" "$fixture/Configurations"
 mv "$fixture/Configurations/LocalSigning.xcconfig" "$temp_dir/local-signing"
 expect_failure 'a local signing configuration is required' env ZEOVPN_LIVE_RUN=no-signing "$builder"
 ln -s "$temp_dir/local-signing" "$fixture/Configurations/LocalSigning.xcconfig"

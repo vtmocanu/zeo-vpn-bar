@@ -1,2 +1,3 @@
 // Copy to LocalSigning.xcconfig only on an approved integration-test Mac.
+// Allow only blank lines, // comments, and this single Team assignment.
 DEVELOPMENT_TEAM = ABCDE12345

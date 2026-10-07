@@ -55,13 +55,15 @@ verify_entitlements_data() {
 
 verify_effective_entitlements() {
     local binary="$1"
-    local entitlements
+    local entitlements arch
     # A successful empty result means no entitlement blob. An inspection
     # failure must not be mistaken for that result. Request plist XML because
     # current codesign defaults to a human-readable dictionary representation.
-    entitlements="$(codesign -d --entitlements - --xml "$binary" 2>/dev/null)" \
-        || fail "$binary entitlement inspection failed"
-    verify_entitlements_data "$binary" "$entitlements"
+    for arch in arm64 x86_64; do
+        entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$binary" 2>/dev/null)" \
+            || fail "$binary entitlement inspection failed"
+        verify_entitlements_data "$binary" "$entitlements"
+    done
 }
 
 # Read compiler invocations, rather than showBuildSettings: project settings
@@ -69,7 +71,7 @@ verify_effective_entitlements() {
 verify_live_build_log() {
     local log="$1" module arch line normalized found
     [[ -f "$log" ]] || fail 'live build compiler log is missing'
-    for module in HelperClient ZeoVPNBarUI RunnerTrust; do
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
         for arch in arm64 x86_64; do
             found=NO
             while IFS= read -r line; do
@@ -90,17 +92,18 @@ verify_live_build_log() {
 }
 
 verify_live_code() {
-    local executable="$1" arch text marker
-    [[ -f "$executable" ]] || fail 'live app executable is missing'
+    local executable="$1" label="$2" arch text marker
+    shift 2
+    [[ -f "$executable" ]] || fail "live $label executable is missing"
     for arch in arm64 x86_64; do
         # strings -arch reads just that Mach-O slice. The backend is a
         # positive control, also required by the ordinary bundle verifier.
-        text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read live app $arch slice"
-        for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource; do
-            grep -F "$marker" <<<"$text" >/dev/null || fail "live app $arch slice omits $marker"
+        text="$(strings -a -arch "$arch" "$executable")" || fail "cannot read live $label $arch slice"
+        for marker in "$@"; do
+            grep -F "$marker" <<<"$text" >/dev/null || fail "live $label $arch slice omits $marker"
         done
         if grep -F 'ZEOVPN-ADHOC-RUNNER-VERIFIER-v1' <<<"$text" >/dev/null; then
-            fail "live app $arch slice includes the ad hoc runner verifier"
+            fail "live $label $arch slice includes the ad hoc runner verifier"
         fi
     done
 }
@@ -113,8 +116,14 @@ if [[ "${1:-}" == '--check-live-build-log' ]]; then
 fi
 if [[ "${1:-}" == '--check-live-code' ]]; then
     [[ "$#" -eq 2 ]] || fail 'usage: --check-live-code EXECUTABLE'
-    verify_live_code "$2"
+    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
     printf '%s\n' 'Live app code presence verified for both architectures.'
+    exit 0
+fi
+if [[ "${1:-}" == '--check-live-helper-code' ]]; then
+    [[ "$#" -eq 2 ]] || fail 'usage: --check-live-helper-code EXECUTABLE'
+    verify_live_code "$2" helper LeaseCoordinator LiveHelperListener
+    printf '%s\n' 'Live helper code presence verified for both architectures.'
     exit 0
 fi
 
@@ -188,6 +197,7 @@ verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
 if [[ -n "$live_log" ]]; then
     verify_live_build_log "$live_log"
-    verify_live_code "$app/Contents/MacOS/ZeoVPNBar"
+    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_code "$helper" helper LeaseCoordinator LiveHelperListener
 fi
 printf '%s\n' 'Signed-artifact requirements, flags, and entitlements verification passed.'

@@ -163,6 +163,7 @@ tasks:
     cmds:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
+      - Scripts/test-live-app-snapshot.sh
 
   app:build-live:
     desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)

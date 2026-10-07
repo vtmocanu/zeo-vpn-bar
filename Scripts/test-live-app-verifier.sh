@@ -19,7 +19,7 @@ expect_failure() {
 write_log() {
     local selected_module="${1:-}" selected_arch="${2:-}" change="${3:-}" module arch flags
     : >"$temp_dir/build.log"
-    for module in HelperClient ZeoVPNBarUI RunnerTrust; do
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
         for arch in arm64 x86_64; do
             flags='-D ZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
             if [[ "$module" == "$selected_module" && "$arch" == "$selected_arch" ]]; then
@@ -38,7 +38,7 @@ write_log() {
 }
 write_log
 "$verifier" --check-live-build-log "$temp_dir/build.log" >/dev/null
-for module in HelperClient ZeoVPNBarUI RunnerTrust; do
+for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore; do
     for arch in arm64 x86_64; do
         write_log "$module" "$arch" missing-live
         expect_failure "$module $arch compiler invocation omits ZEOVPN_LIVE_XPC" \
@@ -61,7 +61,7 @@ write_code() {
     local omitted="${1:-}" extra="${2:-}" marker
     {
         printf '__attribute__((used)) static const char markers[] = "'
-        for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource; do
+        for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener; do
             [[ "$marker" == "$omitted" ]] || printf '%s ' "$marker"
         done
         printf '%s";\nint main(void) { return 0; }\n' "$extra"
@@ -80,6 +80,15 @@ lipo "$temp_dir/live" -thin arm64 -output "$temp_dir/good-arm64"
 lipo "$temp_dir/missing" -thin x86_64 -output "$temp_dir/bad-x86_64"
 lipo -create "$temp_dir/good-arm64" "$temp_dir/bad-x86_64" -output "$temp_dir/mixed"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' "$verifier" --check-live-code "$temp_dir/mixed"
+write_code LiveHelperListener
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-listener" "$temp_dir/toy.c"
+expect_failure 'live helper arm64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/no-listener"
+write_code LeaseCoordinator
+xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/no-coordinator" "$temp_dir/toy.c"
+expect_failure 'live helper arm64 slice omits LeaseCoordinator' "$verifier" --check-live-helper-code "$temp_dir/no-coordinator"
+lipo "$temp_dir/no-listener" -thin x86_64 -output "$temp_dir/no-listener-x86_64"
+lipo -create "$temp_dir/good-arm64" "$temp_dir/no-listener-x86_64" -output "$temp_dir/mixed-helper"
+expect_failure 'live helper x86_64 slice omits LiveHelperListener' "$verifier" --check-live-helper-code "$temp_dir/mixed-helper"
 write_code '' 'ZEOVPN-ADHOC-RUNNER-VERIFIER-v1'
 xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/adhoc-marker" "$temp_dir/toy.c"
 expect_failure 'live app arm64 slice includes the ad hoc runner verifier' \
@@ -118,6 +127,7 @@ case " $* " in
             exit 0
         fi
         [[ -z "${LH2_TARGET:-}" || "${!#}" == "$LH2_TARGET" ]] || exit 0
+        [[ -z "${LH2_SLICE:-}" || " $* " == *" --arch $LH2_SLICE "* ]] || exit 0
         case "${LH2_MODE:-absent}" in
             absent) exit 0 ;;
             xml) cat "$LH2_XML" ;;
@@ -154,6 +164,11 @@ for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.hel
             env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$binary" LH2_XML="$temp_dir/empty.xml" \
             "$entrypoint" --live "$toy" "$temp_dir/build.log"
     done
+    for arch in arm64 x86_64; do
+        expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
+            env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_SLICE="$arch" LH2_XML="$temp_dir/forbidden.xml" \
+            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    done
 done
 PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
 write_log HelperClient x86_64 missing-live
@@ -162,6 +177,10 @@ expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
 write_log
 cp "$temp_dir/mixed" "$toy/Contents/MacOS/ZeoVPNBar"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' \
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
+cp "$temp_dir/mixed-helper" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
+expect_failure 'live helper x86_64 slice omits LiveHelperListener' \
     env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
 
 # The identity generator inspects both real ad hoc toy runner slices. It must

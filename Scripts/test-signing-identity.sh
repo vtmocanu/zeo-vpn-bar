@@ -64,6 +64,8 @@ expect_accepted() {
 make_certificate matching 'Apple Development: Fixture (MEMBER1234)' ABCDE12345
 make_certificate wrong-ou 'Apple Development: Fixture (ABCDE12345)' FGHIJ67890
 make_certificate wrong-cn 'Developer ID Application: Fixture (ABCDE12345)' ABCDE12345
+make_certificate duplicate-ou 'Apple Development: Fixture (MEMBER1234)' 'ABCDE12345/OU=ABCDE12345'
+make_certificate duplicate-cn 'Apple Development: Fixture (MEMBER1234)/CN=Apple Development: Duplicate' ABCDE12345
 
 # The certificate OU wins over the display-name parenthetical, in both directions.
 select_certificate matching MEMBER1234
@@ -81,6 +83,10 @@ expect_rejected 'no valid Apple Development identity matches the configured cert
 # Do not accept another certificate class merely because its OU matches.
 select_certificate wrong-cn ABCDE12345
 expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU'
+for label in duplicate-ou duplicate-cn; do
+    select_certificate "$label" MEMBER1234
+    expect_rejected 'no valid Apple Development identity matches the configured certificate subject OU' "duplicate certificate subject field ($label)"
+done
 
 # Search all valid candidates instead of accepting/rejecting by the first name.
 printf '  1) %s "Apple Development: Fixture (ABCDE12345)"\n  2) %s "Apple Development: Fixture (MEMBER1234)"\n     2 valid identities found\n' \

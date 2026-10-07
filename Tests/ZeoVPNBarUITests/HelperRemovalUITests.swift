@@ -401,11 +401,12 @@ struct HelperRemovalUITests {
         #expect(rig.model.helperRemovalPhase == nil)
     }
 
-    @Test("a transient unreachable or unavailable read keeps manual recovery for the next paused read",
+    @Test("a transient notFound, unreachable or unavailable read keeps manual recovery for the next paused read",
           arguments: [
               HelperObservation(registration: .enabled, probe: .unreachableOrUntrusted),
               HelperObservation(registration: .enabled, probe: .malformedResponse),
               HelperObservation(registration: .unknown, probe: nil),
+              HelperObservation(registration: .notFound, probe: nil),
           ])
     func transientReadKeepsManualRecovery(blip: HelperObservation) async throws {
         let rig = try await RemovalRig.make()
@@ -424,11 +425,10 @@ struct HelperRemovalUITests {
         #expect(rig.model.helperStatus == .removalNeedsAttention(.manualRecovery))
     }
 
-    @Test("manual recovery ends when the helper is ready or has no registration record",
+    @Test("manual recovery ends when the helper is ready or explicitly notRegistered",
           arguments: [
               (FixedHelperStatusSource.ready, HelperStatus.ready(activeLeaseCount: 0)),
               (HelperObservation(registration: .notRegistered, probe: nil), .notInstalled),
-              (HelperObservation(registration: .notFound, probe: nil), .notInstalled),
           ])
     func manualRecoveryEnds(observation: HelperObservation, expected: HelperStatus) async throws {
         let rig = try await RemovalRig.make()

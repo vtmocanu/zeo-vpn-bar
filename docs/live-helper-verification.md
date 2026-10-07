@@ -42,22 +42,42 @@ task app:verify-live
 
 The builder archives that commit into
 `.build/live-app/<sha>/<run>/source`, copies the local signing file privately,
-and builds into that run's `DerivedData`. It refuses to overwrite a run.
+and checks every tracked file's raw Git blob hash and executable bit before
+and after building into that run's `DerivedData`. No tracked symlinks or
+submodules are supported. Source extras are rejected except the validated
+local signing file and declared `.build`, `.swiftpm` and `.deps` output trees.
+Archive attribute transformations fail the Git-object check. It refuses to overwrite a run.
 Choose a new run name to retry a failed build. The app is
 `DerivedData/Build/Products/Integration/ZeoVPNBar.app` within the run directory.
 No task installs the app or registers its helper.
 
+The local signing copy allows only blank lines, `//` comments and exactly one
+`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value. Includes,
+other settings, duplicate assignments and symlinked signing paths are rejected.
+Validation examines the copy used by the build. Host builds keep Xcode's
+manifest and plugin sandboxes enabled.
+
+Reverification checks the frozen source again and executes a fresh Git archive's
+verifier only after checking that archive against the reviewed tree. A receipt
+binds the signing-copy digest and each app/helper/runner architecture's CDHash;
+reverification must match it. These owner-only receipts detect drift; they are
+not external authentication against the same user who owns the run directory.
+
 The explicit build invocation supplies `ZEOVPN_LIVE_XPC` and
 `ZEO_SIGNED_INTEGRATION` globally to Xcode's Swift compiler, including package
 targets. Verification requires actual compiler invocations for HelperClient,
-ZeoVPNBarUI and RunnerTrust on arm64 and x86_64, with both flags and without
+ZeoVPNBarUI, RunnerTrust and ZeoVPNHelperCore on arm64 and x86_64, with both flags and without
 DEBUG or the ad hoc runner condition. It also checks live transport and status
-types in both app slices, no ad hoc verifier marker, and the existing signed
+types in both app slices and the listener in both helper slices, no ad hoc verifier marker, and the existing signed
 bundle, bilateral requirement, hardened-runtime, entitlement and runner-hash
 contracts. Failure stops the lane. `check:live-app-controls`, also run by
 `check:signed-verifier-controls`, tests those guards without a signing identity,
 along with committed-source selection, private local signing and refusal to
-overwrite a frozen run.
+overwrite a frozen run. Effective entitlement reads inspect both architectures.
+
+The pre-existing OpenConnect stack cache is reused without content hashes.
+Source-tree attestation does not attest that cache; adding cache-content
+verification remains a separate follow-up.
 
 Build logs and products may contain private signing metadata and local paths.
 They remain under gitignored `.build` with owner-only permissions. Record only

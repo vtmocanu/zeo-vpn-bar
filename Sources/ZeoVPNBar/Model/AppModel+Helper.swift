@@ -9,10 +9,11 @@ extension AppModel {
     func refreshHelperStatus() async {
         let observation = await dependencies.helperStatusSource.observe()
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
-        // Manual recovery ends when the helper is ready or observed as not
-        // installed. Any other read, such as a transient unreachable one,
-        // keeps it for the next paused read.
-        if helperRemovalPhase == .needsAttention(.manualRecovery), Self.endsManualRecovery(resolved) {
+        // Manual recovery ends when the helper is ready or explicitly not
+        // registered. A transient notFound or unreachable read preserves the
+        // phase for the next paused read.
+        if helperRemovalPhase == .needsAttention(.manualRecovery),
+           Self.endsManualRecovery(resolved, registration: observation.registration) {
             helperRemovalPhase = nil
         }
         helperStatus = HelperStatus.overlay(resolved, phase: helperRemovalPhase)
@@ -78,11 +79,9 @@ extension AppModel {
         return "Helper lease records for this profile are outstanding."
     }
 
-    private static func endsManualRecovery(_ resolved: HelperStatus) -> Bool {
-        switch resolved {
-        case .ready, .notInstalled: return true
-        default: return false
-        }
+    private static func endsManualRecovery(_ resolved: HelperStatus, registration: HelperRegistrationObservation?) -> Bool {
+        if case .ready = resolved { return true }
+        return registration == .notRegistered
     }
 
     // MARK: Removal
