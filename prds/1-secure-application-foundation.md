@@ -479,7 +479,7 @@ Build: `task app:build-live` at `cc4d3d4` (run `lh3`), verified by `task app:ver
 - Pass: the app connected to the helper, both sides passed their code-requirement checks, negotiate and health returned ready with 0 active leases.
 - Pass: Data Protection keychain read from the signed app without a provisioning profile (no `-34018`). Saving with Remember is not yet measured.
 - Pass: one AnyConnect profile with a client certificate connected from the app: `utun256` up with the pushed MTU and a `/32` address, the runner ran as reserved UID 34000 under the helper; after disconnect no `utun` at 256 or above and no runner remained.
-- Found: register reports an error while approval is pending, and approval is not refreshed without app activation (LH4, fix in review); a wrong passphrase or password is still reported as sign-in rejected (PRD #3 follow-up).
+- Found: register reports an error while approval is pending, and approval is not refreshed without app activation (LH4, fixed at `743e712` and `0bd037b`; host rerun pending); a wrong passphrase or password is still reported as sign-in rejected (PRD #3 follow-up).
 - Open: concurrent two-profile run (GlobalProtect with a second factor plus AnyConnect), deny, replace and stale registration, unregister with no, active and stale leases, daemon crash, a dedicated test account, macOS 14.
 
 - Register, approve, deny, query, replace, and unregister the launch daemon
