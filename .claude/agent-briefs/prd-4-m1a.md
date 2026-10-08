@@ -70,9 +70,59 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 - **2026-10-08 A2 G3 revisions (lead + worker agreed; approved at `4514819`):**
   - Measurement 2: the unmatched physical control runs first and must be seen on a physical interface; a non-positive outcome with zero fixture receipts and zero matched physical count is inconclusive; a plain-DNS preflight asks the user to disable Private Relay, encrypted-DNS profiles and other VPN egress.
   - Measurement 3: the nested resolver gets the worse order so specificity and order oppose; a variant varies only `SupplementalMatchOrders`.
-  - Baseline: the full resolver digest is kept; baseline interface identity is projected to default-route interfaces (capture coverage unchanged); 30 s post-offline settle. In any phase, owned residue (manifest entry not absent, a spike server address, owned utun token or nonce in `scutil --dns`) or a protected-field change is a hard failure with recovery; a foreign-only resolver difference emits a session-level `resolverBaselineChanged`, prompts retry/skip/stop, ends inconclusive with exit 69 and keeps manifests.
+  - Baseline: the full resolver digest is kept; baseline interface identity is projected to default-route interfaces (capture coverage unchanged); 30 s post-offline settle. In any phase, owned residue (manifest entry not absent, a spike server address, owned utun token or nonce in `scutil --dns`) or a protected-field change is a hard failure with recovery; a foreign-only resolver difference emits a session-level `resolverBaselineChanged` and ends inconclusive with exit 69, keeping manifests; the retry/skip/stop prompt applies only at offline restoration.
   - Read-only tools run as allowlisted `posix_spawn` children with a 5 s bound in their own process group; `dscacheutil` is the direct desktop child.
   - Gates: G3 reviews at `67ec7fc` (REVISE 16), `4eacb8b` (REVISE 3), `4514819` (APPROVE: reviewer, auditor, `task gate` EXIT=0, 1291 tests).
   - Paused 2026-10-08 by the user before the root run. Deferred nits: `unchanged` after the settle deadline counts as restored; doc note that routed `serverUnreachable` should match `serverSilent`.
 
 ## Reports
+
+## G4 results template (worker draft, 2026-10-08)
+
+
+Status: G3 approved at 4514819; user paused before the root run. No measurement result is filled in.
+Candidate: 4514819, F1-F3 revisions over 4eacb8b; R1/R2 separately at e4b44b6. Lead owns PRD edits.
+
+### Run metadata and integrity
+
+- Approved harness commit: 4514819cbf8bbbe39a47e991239fae801ff0f56c. Handoff app and lane builds passed; rebuild for the future root session using the PRD pick-up commands.
+- macOS product version and reported build: [pending; preserve each record's macOSBuild]
+- Full task gate: EXIT=0 at 4514819, 1291 tests / 153 suites, TSan/app/verifier passed; reviewer and auditor approved.
+- User run exit and final baseline-restoration report: [pending]
+- Offline/default-DNS phases run or skipped: [pending]
+- Any capture invalidation, fixture rejection, deadline, failed positive control or preserved cleanup entry: [pending]
+- Per-case and overall recovery/verification outcomes: [pending]
+
+Keep the public write-up to fixed case/method/variant/outcome identifiers, counts, durations, OS metadata and confidence. Exclude runtime paths, recovery nonces, interface names, service names and process identities from the public report. Do not copy unrelated console diagnostics blindly.
+
+### Evidence extraction
+
+Select schemaVersion=1 NetworkSpikeRecord JSON lines for measurements; retain scope=session restoration events separately, without assigning a measurement or default-candidate case. Group by measurement, caseID, method and variant. Extract confidence, disposition, observation, macOSBuild, elapsedMilliseconds and resolverBaselineChanged. The flag records a foreign-resolver difference during the offline transition. Exit 69 does not establish full restoration. For every lookup retain lookup.outcome, lookup.fixtureReceiptCount and lookup.matchedPhysicalCount together with capture and fixture quality counters. Compare these with fixture.udpQueries and capture.matchedPhysicalUDPQueries; they must agree. A missing or invalid pairing is not evidence.
+
+Capture fields: matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged. Fixture fields: udpQueries, tcpSYNs, criticalFixtureRejects and every ignored reason.
+
+Interpret system APIs separately: getaddrinfo, dscacheutil and multiResolver. bindBypass is a labelled res_query control, never evidence about system API routing. Control/other physical UDP packets cannot be called matched leaks. A positive matched count remains a reported packet fact even when other quality problems make the case inconclusive. A physical SYN is ambiguous and cannot prove a matched-query leak. Zero counts support only the observed valid window, not behavior after its deadline. Native failure outcomes alone never establish a public-DNS answer or query destination. A deadline is distinct from temporaryFailure and is inconclusive. No cache flush occurs.
+
+### Measurement table to fill after the run
+
+| Item | Cases and evidence | Result/confidence | Decision consequence |
+| --- | --- | --- | --- |
+| 1 | dnsOnlyOnline/dnsWithIPv4Online and offline counterparts; resolver presence, own fixture receipts/API outcome; routes/default/primary comparisons; final baseline | [pending] | Resolver decision: DNS alone versus DNS plus minimal IPv4. A required IPv4 entity must retain no Router/OverridePrimary. A route or primary change contradicts the proposed safe minimal entity and requires revision before M1b. Offline skips leave that part unresolved. |
+| 2 | serverPositive seed/control; silent, failure, negative, unreachable and TC per API; physicalControl prerequisite, primary/repeatCached/withoutServerRoute records; paired outcomes/receipts/matched counts and quality; separate owned SYN observation | [pending] | Acceptance example 6, failure mode 2 and scoped-DNS milestone: valid matched physical UDP contradicts the no-physical-query claim for that API. Failed receipt controls or deadlines cannot establish the guarantee. SERVFAIL/NXDOMAIN/native failure labels are interpreted using each adapter's reachable set. TCP evidence is SYN-only. |
+| 3 | implicitSearch/emptySearch scutil reduction and short lookup; dnsInterfaceScope omitted/present; nestedDomains first/second receipt+answer; nested resolver worse order than base; equalDomainOrder primary/reversed with only SupplementalMatchOrders changing | [pending] | Default policy has no search domains. If omitted SearchDomains introduces match domains into search, require an explicit empty array. InterfaceName behavior informs whether to omit it. Nested specificity and match-order tie behavior affect Profile overlap and exact Resolver members. |
+| 4 | cachedNegative seed, repeatCached and moreSpecific for the same name; negative receipt seed, receipt-free repeat, outcome and subsequent positive fixture receipt; disposition | [pending] | Resolver installation/cache contract: a confirmed cached negative that survives installation requires explicit handling or a documented limitation. A positive result after installation confirms replacement only when the seed/repeat actually proved caching. Failure to establish the cached seed is inconclusive. This tests a controlled parent resolver followed by a more-specific entry, not every source of public cached negatives. |
+| 5 | entitlement-free signature precondition; sameSessionReplacement and otherSessionReplacement keyRemoved/keyPersisted; creator close and writerClosed variant; cleanup verification | [pending] | Resolver seam and temporary-store lifetime: same-session persistence after close would contradict relying on temporary SetValue and require remove/add or explicit removal. Different-session control tests the documented ownership transfer boundary. Root success without entitlements answers the spike's privilege question on this build only. |
+| 6 | normalDetach and helperKill with ipv4Host/ipv4Network/ipv6Host/ipv6Network; exact route-state observation and restored baseline; actual attested helper/runner departure | [pending] | Tunnel route ownership is deliberately pending measurement 6. Purged routes support live-only ownership after descriptor release. Remaining owned routes contradict it and require journal/recovery changes. Changed/unavailable observations are inconclusive. Do not generalize an observed detach to an unreleased descriptor. |
+| 7 | equalLANPrefix addressAssigned/addressRejected; connected route beforeRemoval/afterRemoval; global and scoped selection variants; exact own-delete acknowledgement; final baseline | [pending] | Local network precedence and reconcile behavior during a roam. If the connected route does not return after own removal, automatic restore assumptions need amendment. A rejected address leaves route-selection interpretation inconclusive. Never infer ownership of a remaining foreign connected route. |
+| 8 | emptyMatchDefault and unmatchedDefault, per API; resolver publication, paired receipt/answer/control traffic; primary/default invariants throughout windows; skipped records; OverridePrimary inferred exclusion | [pending] | Future PRD #5 default-DNS choice. Fixture receipts with matching answers and stable primary/default routes support a candidate on this build. A cached failure or missing receipt does not disqualify it by itself. Any primary/default change contradicts the candidate constraint. OverridePrimary remains inferred, not measured. |
+
+### Proposed amendments, after evidence
+
+For each confirmed contradiction: name the existing decision-table row, quote its current choice briefly, propose the precise replacement and its evidence window/API/build. Separate unresolved or skipped measurements from confirmed contradictions. Do not freeze M1b contracts while a required result is unresolved. The worker proposes; the lead applies PRD decision/external-fact/progress edits.
+
+### Revision integrity notes
+
+The embedded-dot label comparison issue is fixed at 4eacb8b with a synthetic regression. Measurement 2 requires a visible unmatched physical UDP control before interpretation; absent receipts plus absent matched packets remain inconclusive even if the control passed. Private Relay/encrypted DNS and excluded VPN egress are outside this capture's claim. Detach must verify interface absence. Targeted question/transport rejection invalidates zero-receipt reasoning. After a foreign resolver difference, remaining records are flagged; the full original resolver baseline must return for exit 0. If only the foreign difference persists, exit 69 retains manifests and does not satisfy the full restoration acceptance condition.
+
+
+F1-F3 integrity additions: the routed unreachable second endpoint has a silent fixture dispatched by the same tunnel reader, so arrivals count without a response. Foreign-only classification rejects any spike server address, owned tunnel token, changed manifest state or nonce resolver. Final foreign-only classification is phase-independent, including online-only runs; unresolved foreign drift exits 69 and retains manifests.
