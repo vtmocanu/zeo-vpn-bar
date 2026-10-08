@@ -57,6 +57,14 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 
 ## Amendments
 
-(none yet)
+- **2026-10-08 A1 G1 joint plan (lead + worker agreed, at `c813183`; worker APPROVE-REVISIONS at `d229663`):**
+  - Shape: a spike mode of the existing privileged lane executable; a supervising parent keeps the ledger and baselines; disposable workers own store sessions and tunnel descriptors; the parent holds no tunnel descriptor during detach tests. Measurement 6 extends the helper-kill fixture; measurement 7 uses an owned `feth` pair, never a physical interface. Reports carry fixed case ids, outcome enums, counts, timings, macOS build and confidence only.
+  - DNS fixture answers UDP only (positive A/AAAA/SOA, NXDOMAIN with SOA, SERVFAIL, silence, TC=1). TCP is observed at SYN level on the owned utun and never answered; no userspace TCP stack, no reassembly.
+  - Capture: lane-owned in-memory libpcap on each physical egress interface, `port 53`, nothing written to disk, per-case counts only. UDP matched on the per-run nonce in the question; a physical TCP SYN to port 53, pcap drops or an interface-set change make the case inconclusive. Replaces "without capturing unrelated traffic" with "unrelated packets are inspected in memory only and never stored or reported".
+  - The no-leak claim is stated per API (`getaddrinfo`, `dscacheutil`, the multi-resolver API). `res_query` is a labelled bypass control, never evidence about those APIs.
+  - Disruptive phases (measurement 1 offline, measurement 8 default-DNS windows) wait for a keypress and can be skipped (recorded as not run); the user confirms them at handoff.
+  - Crash boundary: a manifest written before each mutation (`feth` names, store keys with value digests, route identities); a guarded cleanup mode removes only entries that still verify and reports the rest; recovery instructions printed before the first mutation. Automatic restoration after killing the whole process group is not promised.
+  - Measurement 8: `OverridePrimary` not executed under the no-primary-change constraint; disqualification labelled inferred.
+  - PRD wording for tunnel route purge changed to pending measurement 6 (`3f5e2bd`).
 
 ## Reports
