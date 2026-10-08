@@ -111,6 +111,16 @@ public struct NetworkSpikeTunnelDNS: Sendable {
     public let server: NetworkSpikeDNSServer
     public let mode: NetworkSpikeDNSMode
 
+    /// One descriptor has one reader. Dispatch by fixed destination before
+    /// parsing, so a second silent endpoint cannot race the first responder.
+    public static func observe(_ packet: Data, fixtures: [Self]) -> NetworkSpikePacketObservation {
+        for fixture in fixtures {
+            let observation = fixture.observe(packet)
+            if observation.targetsFixture { return observation }
+        }
+        return fixtures.first?.observe(packet) ?? .init(result: .ignored(.destination), targetsFixture: false)
+    }
+
     public init(nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone, server: NetworkSpikeDNSServer, mode: NetworkSpikeDNSMode) {
         self.nonce = nonce
         self.zone = zone

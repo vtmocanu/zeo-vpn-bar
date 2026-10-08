@@ -231,3 +231,21 @@ including skips, to retain this transition history. If the original full
 baseline still differs at the end, the run reports inconclusive and exits 69,
 keeps the manifests and never claims successful full restoration. A key/route
 or other protected-baseline difference stops with recovery instructions.
+
+
+The routed serverUnreachable leg is retained: one reader on the owned tunnel
+dispatches packets to the positive first fixture or a silent second endpoint.
+Queries to the published second server count as receipts without a response.
+This separately measures switching to an unanswered endpoint on the same tunnel;
+serverSilent changes the first endpoint's response mode instead. The subsequent
+withoutServerRoute leg still withdraws the second endpoint's owned host routes.
+
+Foreign-only classification rejects changed manifest entries, any remaining
+spike server address in the resolver dump (including the default candidates
+without a nonce domain), and any owned tunnel name. Resolver baseline changes
+are session-level events, not emptyMatchDefault observations. The final check
+uses this classification regardless of whether offline ran: foreign-only drift
+reports resolverBaselineChanged and exits 69; owned or protected-state differences
+are hard failures. Read-command children have their own process groups so a
+terminal interrupt reaches the lane without terminating cleanup's scutil/netstat.
+Dscacheutil names cannot begin with an option-like hyphen.

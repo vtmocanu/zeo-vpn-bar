@@ -202,3 +202,14 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// Run-level restoration event, separate from all eight measurement cases.
+public struct NetworkSpikeSessionRecord: Encodable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "session"
+    public let confidence = NetworkSpikeConfidence.measured
+    public let disposition = NetworkSpikeDisposition.inconclusive
+    public let observation = NetworkSpikeObservation.resolverBaselineChanged
+    public let macOSBuild: NetworkSpikeBuild
+    public init(macOSBuild: NetworkSpikeBuild) { self.macOSBuild = macOSBuild }
+}

@@ -56,6 +56,9 @@ public enum NetworkSpikeInterpretation {
 
 public enum NetworkSpikeBaselineDifference: Sendable { case unchanged, foreignResolverOnly, protectedStateChanged }
 extension NetworkSpikeInterpretation {
+    public static func ownedStateAbsent(_ states: [NetworkSpikeResourceState]) -> Bool {
+        states.allSatisfy { $0 == .absent }
+    }
     public static func baselineDifference(current: NetworkSpikeBaseline, expected: NetworkSpikeBaseline,
                                           ownedStateAbsent: Bool, nonceResolverAbsent: Bool) -> NetworkSpikeBaselineDifference {
         guard ownedStateAbsent, nonceResolverAbsent, current.ownedStoreKeyCount == expected.ownedStoreKeyCount,

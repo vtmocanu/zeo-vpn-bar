@@ -12,11 +12,11 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     private let completed = DispatchSemaphore(value: 0)
     private var stopping = false
     private var stopped = false
-    private var fixture: NetworkSpikeTunnelDNS
+    private var fixtures: [NetworkSpikeTunnelDNS]
     private var counts = NetworkSpikeFixtureCounts()
     private var failed = false
 
-    init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS) throws {
+    init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS, additionalFixtures: [NetworkSpikeTunnelDNS] = []) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         let copy = fcntl(ownedDescriptor, F_DUPFD_CLOEXEC, 6)
         guard copy >= 0 else { throw RootNetworkSpikeFailure.worker }
@@ -24,19 +24,20 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
         guard flags >= 0, fcntl(copy, F_SETFL, flags | O_NONBLOCK) == 0 else {
             Darwin.close(copy); throw RootNetworkSpikeFailure.worker
         }
-        descriptor = copy; self.fixture = fixture
+        descriptor = copy; self.fixtures = [fixture] + additionalFixtures
         let thread = Thread { [self] in serve() }
         thread.start()
     }
 
     func setMode(_ mode: NetworkSpikeDNSMode) {
         lock.withLock {
-            fixture = NetworkSpikeTunnelDNS(nonce: fixture.nonce, zone: fixture.zone, server: fixture.server, mode: mode)
+            let first = fixtures[0]
+            fixtures[0] = NetworkSpikeTunnelDNS(nonce: first.nonce, zone: first.zone, server: first.server, mode: mode)
         }
     }
     func setQuery(_ nonce: NetworkSpikeNonce) {
         lock.withLock {
-            fixture = NetworkSpikeTunnelDNS(nonce: nonce, zone: fixture.zone, server: fixture.server, mode: fixture.mode)
+            fixtures = fixtures.map { NetworkSpikeTunnelDNS(nonce: nonce, zone: $0.zone, server: $0.server, mode: $0.mode) }
         }
     }
     func snapshot() throws -> NetworkSpikeFixtureCounts {
@@ -68,7 +69,7 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             let result: NetworkSpikeTunnelDNSResult
             do {
                 result = try lock.withLock {
-                    let observation = fixture.observe(packet)
+                    let observation = NetworkSpikeTunnelDNS.observe(packet, fixtures: fixtures)
                     try counts.account(observation)
                     return observation.result
                 }

@@ -66,6 +66,33 @@ struct NetworkSpikeInterpretationTests {
         #expect(NetworkSpikeInterpretation.baselineDifference(current: routeChanged, expected: baseline, ownedStateAbsent: true, nonceResolverAbsent: true) == .protectedStateChanged)
     }
 
+    @Test("changed, present or unavailable owned entries block foreign-only classification")
+    func ownedStateGuard() {
+        #expect(NetworkSpikeInterpretation.ownedStateAbsent([.absent, .absent]))
+        for state in [NetworkSpikeResourceState.matches, .changed, .unavailable] {
+            #expect(!NetworkSpikeInterpretation.ownedStateAbsent([.absent, state]))
+        }
+    }
+    @Test("default candidate servers and owned tunnel names remain spike state without a nonce")
+    func resolverResidue() throws {
+        let nonce = try NetworkSpikeNonce(hex: "0123456789abcdef")
+        for address in ["198.51.100.53", "203.0.113.53", "2001:db8::53", "2001:db8::54", "2001:0db8:0:0:0:0:0:0054"] {
+            let snapshot = NetworkSpikeResolverSnapshot("resolver #1\n nameserver[0] : " + address)
+            #expect(snapshot.containsSpikeState(nonces: [nonce], interfaces: []))
+        }
+        #expect(NetworkSpikeResolverSnapshot("resolver #1\n if_index : 8 (utun256)").containsSpikeState(nonces: [nonce], interfaces: ["utun256"]))
+        #expect(!NetworkSpikeResolverSnapshot("resolver #1\n nameserver[0] : 192.0.2.53\n if_index : 8 (utun2569)").containsSpikeState(nonces: [nonce], interfaces: ["utun256"]))
+        #expect(NetworkSpikeResolverSnapshot("resolver #1\n domain : lab." + nonce.label + ".a.test").containsSpikeState(nonces: [nonce], interfaces: []))
+    }
+    @Test("resolver baseline events belong to the session, never to a default candidate case")
+    func sessionEvent() throws {
+        let bytes = try JSONEncoder().encode(NetworkSpikeSessionRecord(macOSBuild: .init("25G229")))
+        let fields = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        #expect(fields["scope"] as? String == "session")
+        #expect(fields["observation"] as? String == "resolverBaselineChanged")
+        #expect(fields["caseID"] == nil && fields["measurement"] == nil)
+    }
+
     @Test("publication route attribution excludes foreign neighbour churn but retains defaults and tunnel rows")
     func routeProjection() {
         let before: Set<String> = ["default 192.0.2.1 UG en0", "198.51.100.53 link#8 UH utun256", "192.0.2.3 link#2 UHL en0"]

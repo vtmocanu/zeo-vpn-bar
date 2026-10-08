@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Reduces scutil --dns in memory. Reports never carry its original text.
 public struct NetworkSpikeResolverSnapshot: Sendable {
@@ -20,6 +21,27 @@ public struct NetworkSpikeResolverSnapshot: Sendable {
             }
             return nameserver && match
         }
+    }
+    public func containsSpikeState(nonces: [NetworkSpikeNonce], interfaces: Set<String>) -> Bool {
+        let names = Set(nonces.map { $0.label }).union(interfaces.map { $0.lowercased() })
+        for lines in blocks {
+            for line in lines {
+                let tokens = line.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "-" }.map(String.init)
+                if tokens.contains(where: names.contains) { return true }
+                let fields = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard fields.count == 2, fields[0].hasPrefix("nameserver[") else { continue }
+                let address = String(fields[1].split(separator: "%").first ?? "")
+                var v4 = in_addr(), v6 = in6_addr()
+                if inet_pton(AF_INET, address, &v4) == 1 {
+                    let bytes = withUnsafeBytes(of: v4) { Array($0) }
+                    if [NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4].contains(bytes) { return true }
+                } else if inet_pton(AF_INET6, address, &v6) == 1 {
+                    let bytes = withUnsafeBytes(of: v6) { Array($0) }
+                    if [NetworkSpikeDNSServer.first.ipv6, NetworkSpikeDNSServer.second.ipv6].contains(bytes) { return true }
+                }
+            }
+        }
+        return false
     }
     public func searches(_ domain: String) -> Bool {
         blocks.contains { lines in lines.contains { line in

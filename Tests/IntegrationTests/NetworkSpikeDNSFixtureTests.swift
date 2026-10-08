@@ -139,9 +139,9 @@ struct NetworkSpikeDNSFixtureTests {
         source + destination + (ipv6 ? [0, 0] + word(UInt16(length)) + [0, 0, 0, proto] : [0, proto] + word(UInt16(length)))
     }
 
-    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil) -> Data {
+    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil, server: NetworkSpikeDNSServer = .first) -> Data {
         let source: [UInt8] = ipv6 ? [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x10] : [192, 0, 2, 10]
-        let destination = ipv6 ? NetworkSpikeDNSServer.first.ipv6 : NetworkSpikeDNSServer.first.ipv4
+        let destination = ipv6 ? server.ipv6 : server.ipv4
         var transport: [UInt8]
         let proto: UInt8 = tcp ? 6 : 17
         if tcp {
@@ -298,6 +298,22 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(badHeader.targetsFixture && badHeader.result == .ignored(.ipHeader))
         b = Array(packet(ipv6: ipv6)); b[ipv6 ? 43 : 23] ^= 1
         #expect(!fixture().observe(Data(b)).targetsFixture)
+    }
+
+    @Test("a configured second server on one descriptor receives silence without racing the first fixture", arguments: [false, true])
+    func secondSilentEndpoint(ipv6: Bool) throws {
+        let first = fixture()
+        let second = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .silent)
+        let input = packet(ipv6: ipv6, server: .second)
+        #expect(first.observe(input).result == .ignored(.destination))
+        let observation = NetworkSpikeTunnelDNS.observe(input, fixtures: [first, second])
+        #expect(observation.targetsFixture)
+        #expect(observation.result == .udpQuery(type: 1, response: nil))
+        var counts = NetworkSpikeFixtureCounts()
+        try counts.account(observation)
+        #expect(counts.udpQueries == 1 && !counts.invalidatesCase)
+        #expect(NetworkSpikeInterpretation.disposition(outcome: .temporaryFailure, receipts: counts.udpQueries,
+            matched: 0, prerequisites: true, captureCovered: true, requiresCoverage: true) == .observed)
     }
 
     @Test("embedded dot octets do not forge domain or control label boundaries")

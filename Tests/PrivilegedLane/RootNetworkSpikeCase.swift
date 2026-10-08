@@ -35,7 +35,8 @@ enum RootNetworkSpikeRead {
               posix_spawn_file_actions_adddup2(&actions, descriptors[1], STDOUT_FILENO) == 0,
               posix_spawnattr_setsigmask(&attributes, &mask) == 0,
               posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
-              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0 else { throw RootNetworkSpikeFailure.worker }
+              posix_spawnattr_setpgroup(&attributes, 0) == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0 else { throw RootNetworkSpikeFailure.worker }
         let strings = ([path] + arguments).map { strdup($0) }
         defer { strings.forEach { free($0) } }
         var argv = strings + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil], pid: pid_t = 0
@@ -94,7 +95,7 @@ private final class RootNetworkSpikeCaseContext {
         let store = try RootNetworkSpikeStore(nonce: channel.nonce); stores.append(store); return store
     }
     func tunnel(server: NetworkSpikeDNSServer = .first, mode: NetworkSpikeDNSMode = .positive,
-                routes: [NetworkSpikeRoutePrefix]? = nil) throws -> NetworkSpikeInterfaceIdentity {
+                routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false) throws -> NetworkSpikeInterfaceIdentity {
         guard let unit = (256...383).first(where: { if_nametoindex("utun\($0)") == 0 }) else { throw InterfaceCaseFailure.noUnit }
         let intent = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: UInt16(unit))
         var opened: (any TunnelInterface)?
@@ -116,7 +117,8 @@ private final class RootNetworkSpikeCaseContext {
         let descriptor = try opened.duplicateDescriptor()
         defer { Darwin.close(descriptor) }
         services.append(try RootNetworkSpikeDNSService(descriptor: descriptor,
-            fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode)))
+            fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode),
+            additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : []))
         return identity
     }
     func emit(_ observation: NetworkSpikeObservation, method: NetworkSpikeMethod? = nil,
@@ -244,7 +246,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
         .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative]
-    let interface = try c.tunnel(mode: modes[id] ?? .positive)
+    let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable)
     let store = try c.store()
     Thread.sleep(forTimeInterval: 0.2)
     let routesBefore = NetworkSpikeInterpretation.publicationRows(try LaneRoutes.capture(interface: interface.name), interface: interface.name)

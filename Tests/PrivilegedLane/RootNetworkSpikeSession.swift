@@ -6,10 +6,13 @@ import Security
 import PrivilegedLaneSupport
 @testable import ZeoVPNHelperCore
 
-func networkSpikePrint(_ record: NetworkSpikeRecord) throws {
+private func printNetworkSpikeValue<T: Encodable>(_ record: T) throws {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     guard writeLaneReport(try encoder.encode(record) + Data([10]), to: STDOUT_FILENO) == .written else { throw RootNetworkSpikeFailure.worker }
 }
+
+func networkSpikePrint(_ record: NetworkSpikeRecord) throws { try printNetworkSpikeValue(record) }
+func networkSpikePrint(_ record: NetworkSpikeSessionRecord) throws { try printNetworkSpikeValue(record) }
 
 private func networkSpikeSource() throws -> String {
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -139,14 +142,20 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
             }
             for entry in manifest.entries {
                 let state = adapter.observe(entry.resource)
-                if state == .matches || state == .unavailable {
+                if !NetworkSpikeInterpretation.ownedStateAbsent([state]) {
                     networkSpikeRecovery(source: source, nonce: nonce); return false
                 }
             }
             let text = try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"])
             // A lingering nonce resolver after key removal is still
             // spike state, not evidence of a foreign-only difference.
-            if text.contains(nonce.label) { networkSpikeRecovery(source: source, nonce: nonce); return false }
+            let interfaces = Set(manifest.entries.compactMap { entry -> String? in
+                if case .interface(let identity) = entry.resource, identity.kind == .tunnel { return identity.name }
+                return nil
+            })
+            if NetworkSpikeResolverSnapshot(text).containsSpikeState(nonces: [nonce], interfaces: interfaces) {
+                networkSpikeRecovery(source: source, nonce: nonce); return false
+            }
         }
         return NetworkSpikeInterpretation.baselineDifference(current: current, expected: wholeBaseline,
             ownedStateAbsent: true, nonceResolverAbsent: true) == .foreignResolverOnly
@@ -163,8 +172,7 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         catch {
             guard try onlyResolverDiffers() else { networkSpikeRecovery(source: source, nonce: wholeNonce); throw RootNetworkSpikeFailure.baseline }
             resolverBaselineChanged = true
-            try emit(.init(caseID: .emptyMatchDefault, method: .resolverConfiguration, confidence: .measured,
-                disposition: .inconclusive, observation: .resolverBaselineChanged, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
+            try networkSpikePrint(NetworkSpikeSessionRecord(macOSBuild: build))
             let retry = try spikeChoice("Only foreign resolver configuration differs; spike keys/routes are absent. Enter r then Return to retry restoration once and continue with flagged results if only this difference persists, or s then Return to skip remaining cases. Any other answer stops. Full restoration will still be reported incomplete if the difference remains.", cancellation: cancellation)
             if retry == "s" { skipRemaining = true }
             else if retry == "r" {
@@ -182,9 +190,11 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         observation: .constraintDisqualification, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
     let restored = (try? networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline)) != nil
     if !restored {
-        guard resolverBaselineChanged, try onlyResolverDiffers() else {
+        guard try onlyResolverDiffers() else {
             networkSpikeRecovery(source: source, nonce: wholeNonce); throw RootNetworkSpikeFailure.baseline
         }
+        if !resolverBaselineChanged { try networkSpikePrint(NetworkSpikeSessionRecord(macOSBuild: build)) }
+        resolverBaselineChanged = true
     }
     report("network-spike", restored ? "pass" : "inconclusive", restored ? "owned-state-and-resolver-baseline-restored" : "foreign-resolver-baseline-changed-owned-state-restored")
     if restored {

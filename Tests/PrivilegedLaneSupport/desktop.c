@@ -107,7 +107,7 @@ pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gi
 /* The tool itself is the owned desktop lookup child, so terminating that
  * client cannot leave a nested dscacheutil process behind. */
 pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output) {
-    if (!name || !*name || strnlen(name, 256) >= 256) { errno = EINVAL; return -1; }
+    if (!name || !*name || name[0] == '-' || strnlen(name, 256) >= 256) { errno = EINVAL; return -1; }
     for (const char *p = name; *p; ++p) {
         if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '.')) { errno = EINVAL; return -1; }
     }
