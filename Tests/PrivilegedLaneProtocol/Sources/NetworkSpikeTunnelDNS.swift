@@ -34,7 +34,7 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         switch observation.result {
         case .ignored(let reason):
             next.ignored[reason] = try increment(next.ignored[reason] ?? 0)
-            if observation.targetsFixture && [.checksum, .ipHeader, .fragmented].contains(reason) {
+            if observation.targetsFixture && [.checksum, .ipHeader, .fragmented, .dnsQuestion, .transport].contains(reason) {
                 next.criticalFixtureRejects = try increment(next.criticalFixtureRejects)
             }
         case .udpQuery: next.udpQueries = try increment(next.udpQueries)
@@ -79,7 +79,7 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         criticalFixtureRejects = try c.decode(UInt32.self, forKey: .criticalFixtureRejects)
         udpQueries = try c.decode(UInt32.self, forKey: .udpQueries)
         tcpSYNs = try c.decode(UInt32.self, forKey: .tcpSYNs)
-        let criticalTotal = [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented].reduce(UInt32(0)) { $0 + (ignored[$1] ?? 0) }
+        let criticalTotal = [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented, .dnsQuestion, .transport].reduce(UInt32(0)) { $0 + (ignored[$1] ?? 0) }
         guard [criticalFixtureRejects, udpQueries, tcpSYNs].allSatisfy({ $0 <= NetworkSpikeCaptureCounts.maximumCount }),
               criticalFixtureRejects <= criticalTotal else { throw NetworkSpikeValidationError.count }
     }

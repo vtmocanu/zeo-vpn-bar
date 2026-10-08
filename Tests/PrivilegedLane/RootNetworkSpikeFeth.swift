@@ -81,9 +81,10 @@ enum RootNetworkSpikeFeth {
     }
 
     static func observe(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeResourceState {
+        errno = 0
         let current = if_nametoindex(identity.name)
-        if current == 0 { return .absent }
-        return identity.index != 0 && current == identity.index ? .matches : .changed
+        let code = errno
+        return NetworkSpikeInterpretation.interfaceState(index: current, error: code, expected: identity.index)
     }
     static func remove(_ identity: NetworkSpikeInterfaceIdentity) -> Bool {
         guard identity.kind == .fakeEthernet, observe(identity) == .matches else { return false }

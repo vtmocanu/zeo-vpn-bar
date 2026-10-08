@@ -57,6 +57,10 @@ int zeovpn_lane_dns_reply_outcome(const unsigned char *b, size_t n) {
     return result;
 }
 
+int zeovpn_lane_dns_failure_outcome(int error) {
+    return error == HOST_NOT_FOUND ? 3 : error == TRY_AGAIN ? 4 : error == NO_DATA ? 7 : 8;
+}
+
 int zeovpn_lane_network_lookup(const char *name, int method) {
     if (getuid() == 0 || geteuid() == 0) { errno = EPERM; return 8; }
     if (!name || !*name || strnlen(name, 256) >= 256 || method < 0 || method > 2) { errno = EINVAL; return 8; }
@@ -83,6 +87,6 @@ int zeovpn_lane_network_lookup(const char *name, int method) {
         count = dns_query(client, name, 1, 1, (char *)response, sizeof(response), (struct sockaddr *)&from, &from_count);
         dns_free(client);
     } else { count = res_query(name, 1, 1, response, sizeof(response)); }
-    if (count <= 0) return h_errno == HOST_NOT_FOUND ? 3 : h_errno == TRY_AGAIN ? 4 : 8;
+    if (count <= 0) return zeovpn_lane_dns_failure_outcome(h_errno);
     return zeovpn_lane_dns_reply_outcome(response, (size_t)count);
 }

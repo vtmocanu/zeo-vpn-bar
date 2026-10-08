@@ -1,6 +1,7 @@
 import Foundation
 
 public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
+    case physicalControl, withoutServerRoute, writerClosed
     case beforeRemovalScoped, afterRemovalScoped
     case ipv4Host, ipv4Network, ipv6Host, ipv6Network
     case primary, reversed, interfaceOmitted, interfacePresent, seed, repeatCached, moreSpecific, ipv4, ipv6, beforeRemoval, afterRemoval
@@ -40,4 +41,15 @@ public enum NetworkSpikePlan {
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
+}
+
+public enum NetworkSpikeSelectionPlan {
+    /// Nested resolver has worse search and match order, separating specificity.
+    public static func nested() throws -> NetworkSpikeDNSConfiguration {
+        try .init(server: .second, match: .nested, order: 30_000, matchOrder: 30_000)
+    }
+    /// SearchOrder stays worse and fixed; only SupplementalMatchOrders varies.
+    public static func equal(reversed: Bool) throws -> NetworkSpikeDNSConfiguration {
+        try .init(server: .second, order: 30_000, matchOrder: reversed ? 30_000 : 10_000)
+    }
 }

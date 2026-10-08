@@ -55,5 +55,9 @@ struct NetworkSpikeLookupTests {
             } == expected)
         }
         #expect(zeovpn_lane_dns_reply_outcome(nil, 0) == 8)
+        // SDK h_errno values: HOST_NOT_FOUND=1, TRY_AGAIN=2, NO_DATA=4.
+        #expect(zeovpn_lane_dns_failure_outcome(1) == 3)
+        #expect(zeovpn_lane_dns_failure_outcome(2) == 4)
+        #expect(zeovpn_lane_dns_failure_outcome(4) == 7)
     }
 }

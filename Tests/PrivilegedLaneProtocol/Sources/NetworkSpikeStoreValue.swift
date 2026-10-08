@@ -1,7 +1,7 @@
 import Foundation
 
 public enum NetworkSpikeDNSMatch: Sendable { case base, nested, emptyDefault, omitted }
-public enum NetworkSpikeSearch: Sendable { case omitted, empty, matchedDomain }
+public enum NetworkSpikeSearch: Sendable { case omitted, empty }
 public enum NetworkSpikeDNSFamily: Sendable { case ipv4, ipv6 }
 public enum NetworkSpikeHost: Sendable {
     case first, second
@@ -14,16 +14,18 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
     public let family: NetworkSpikeDNSFamily
     public let match: NetworkSpikeDNSMatch
     public let order: UInt32
+    public let matchOrder: UInt32
     public let search: NetworkSpikeSearch
     public let interface: NetworkSpikeInterfaceIdentity?
 
     public init(server: NetworkSpikeDNSServer = .first, family: NetworkSpikeDNSFamily = .ipv4,
-                match: NetworkSpikeDNSMatch = .base, order: UInt32 = 20_000,
+                match: NetworkSpikeDNSMatch = .base, order: UInt32 = 20_000, matchOrder: UInt32? = nil,
                 search: NetworkSpikeSearch = .omitted, interface: NetworkSpikeInterfaceIdentity? = nil) throws {
-        guard order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0) else {
+        let matchOrder = matchOrder ?? order
+        guard matchOrder > 0, matchOrder <= 1_000_000, order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0) else {
             throw NetworkSpikeOwnershipError.bounds
         }
-        self.server = server; self.family = family; self.match = match; self.order = order; self.search = search; self.interface = interface
+        self.server = server; self.family = family; self.match = match; self.order = order; self.matchOrder = matchOrder; self.search = search; self.interface = interface
     }
 
     public func domain(nonce: NetworkSpikeNonce) -> String {
@@ -36,12 +38,11 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
         var value: [String: Any] = ["ServerAddresses": [address], "SearchOrder": order]
         if match != .omitted {
             value["SupplementalMatchDomains"] = [match == .emptyDefault ? "" : domain(nonce: nonce)]
-            value["SupplementalMatchOrders"] = [order]
+            value["SupplementalMatchOrders"] = [matchOrder]
         }
         switch search {
         case .omitted: break
         case .empty: value["SearchDomains"] = [String]()
-        case .matchedDomain: value["SearchDomains"] = [domain(nonce: nonce)]
         }
         if let interface { value["InterfaceName"] = interface.name }
         return value

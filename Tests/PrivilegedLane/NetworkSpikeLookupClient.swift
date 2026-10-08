@@ -22,36 +22,8 @@ func runNetworkSpikeLookupClient() throws {
     let request = try JSONDecoder().decode(NetworkSpikeLookupRequest.self, from: setup.body)
     let name = request.hostname + (request.name == .short ? "" : ".")
     let outcome: NetworkSpikeLookupOutcome
-    if request.method == .dscacheutil {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/dscacheutil")
-        process.arguments = ["-q", "host", "-a", "name", name]
-        process.environment = [:]; process.standardInput = FileHandle.nullDevice
-        process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-        try process.run()
-        try pipe.fileHandleForWriting.close()
-        let read = pipe.fileHandleForReading.fileDescriptor
-        guard fcntl(read, F_SETFL, O_NONBLOCK) == 0 else { process.terminate(); throw RootNetworkSpikeFailure.worker }
-        var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
-        while true {
-            let count = Darwin.read(read, &buffer, buffer.count)
-            if count > 0 {
-                guard data.count + count <= 8192 else { process.terminate(); throw RootNetworkSpikeFailure.worker }
-                data.append(contentsOf: buffer.prefix(count)); continue
-            }
-            if count == 0 { break }
-            if errno == EINTR { continue }
-            guard errno == EAGAIN || errno == EWOULDBLOCK else { throw RootNetworkSpikeFailure.worker }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        process.waitUntilExit()
-        let text = String(decoding: data, as: UTF8.self)
-        if process.terminationReason != .exit || process.terminationStatus != 0 { outcome = .otherFailure }
-        else if text.contains("198.51.100.80") || text.contains("2001:db8::80") { outcome = .firstAnswer }
-        else if text.contains("203.0.113.80") || text.contains("2001:db8::81") { outcome = .secondAnswer }
-        else if data.isEmpty { outcome = .noAnswer }
-        else { outcome = .otherAnswer }
-    } else {
+    guard request.method != .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
+    do {
         let mode: Int32 = request.method == .getaddrinfo ? 0 : request.method == .multiResolver ? 1 : 2
         let code = name.withCString { zeovpn_lane_network_lookup($0, mode) }
         let outcomes: [NetworkSpikeLookupOutcome] = [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost,
@@ -63,7 +35,7 @@ func runNetworkSpikeLookupClient() throws {
 }
 
 func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: InvokingIdentity,
-                            capture: RootNetworkSpikeCapture?, service: RootNetworkSpikeDNSService?,
+                            capture: RootNetworkSpikeCapture?,
                             seconds: Int = 60, monitor: () throws -> Void = {}) throws -> (NetworkSpikeLookupOutcome, UInt32) {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -73,12 +45,21 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
     defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
     try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
-    let pid = source.withCString { zeovpn_lane_spawn_desktop_network_lookup($0, identity.uid, identity.gid, pair[1]) }
+    let name = request.hostname + (request.name == .short ? "" : ".")
+    let pid: pid_t
+    if request.method == .dscacheutil {
+        let executable = try LaneFiles.openExecutable("/usr/bin/dscacheutil", invokingUID: 0)
+        Darwin.close(executable)
+        pid = name.withCString { zeovpn_lane_spawn_desktop_dscacheutil($0, identity.uid, identity.gid, pair[1]) }
+    } else {
+        pid = source.withCString { zeovpn_lane_spawn_desktop_network_lookup($0, identity.uid, identity.gid, pair[1]) }
+    }
     guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
     let child = LaneChild(pid: pid)
     defer { _ = try? child.stop(grace: .seconds(1)) }
     Darwin.close(pair[1]); pair[1] = -1
-    try LaneMessage(kind: .setup, body: JSONEncoder().encode(request)).write(to: pair[0])
+    if request.method != .dscacheutil { try LaneMessage(kind: .setup, body: JSONEncoder().encode(request)).write(to: pair[0]) }
+    var output = Data(), buffer = [UInt8](repeating: 0, count: 1024)
     let start = ContinuousClock.now, deadline = start.advanced(by: .seconds(seconds))
     var nextMonitor = start
     while ContinuousClock.now < deadline {
@@ -90,6 +71,20 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
         let ready = poll(&input, 1, 50)
         if ready < 0 && errno == EINTR { continue }
         guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
+        if ready > 0 && request.method == .dscacheutil {
+            let count = Darwin.read(pair[0], &buffer, buffer.count)
+            guard count >= 0 else { if errno == EINTR { continue }; throw RootNetworkSpikeFailure.worker }
+            if count > 0 {
+                guard output.count + count <= 8192 else { throw RootNetworkSpikeFailure.worker }
+                output.append(contentsOf: buffer.prefix(count)); continue
+            }
+            while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            guard let status = try child.poll() else { break }
+            try monitor()
+            let elapsed = start.duration(to: .now).components
+            return (NetworkSpikeInterpretation.dscacheutil(output: output, success: status.exitStatus == 0),
+                UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
+        }
         if ready > 0 {
             let frame = try LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(2)))
             guard frame.kind == .progress else { throw RootNetworkSpikeFailure.protocolViolation }
@@ -99,7 +94,7 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
             let elapsed = start.duration(to: .now).components
             return (reply.outcome, UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
         }
-        if try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
+        if request.method != .dscacheutil, try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
     }
     let elapsed = start.duration(to: .now).components
     return (.deadline, UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))

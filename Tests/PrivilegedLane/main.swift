@@ -239,6 +239,9 @@ func selfTest() async throws {
     try await control("host-route-report-controls") { try hostRouteReportControls() }
     try await control("core-limit-controls") { try disableLaneCoreDumps() }
     try await control("signal-handler-controls") { try LaneSignalHandlers.selfTest() }
+    try await control("network-read-process-controls") {
+        _ = try NetworkSpikeBuild(RootNetworkSpikeRead.output("/usr/bin/sw_vers", ["-buildVersion"]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
     try await control("installed-products-controls") { try RootInstalledProducts.selfTest() }
     try await control("fixture-exec-controls") { try desktopFixtureControl() }
     try await control("relay-controls") { try await relayControls() }
@@ -463,7 +466,8 @@ do {
         try executableIsSafe(for: identity.uid)
         if role == .networkSpike {
             guard let cancellation = rootCancellation?.cancellation else { throw GuardFailure.signalHandlers }
-            try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation)
+            let restored = try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation)
+            finishLane(restored ? 0 : 69)
         } else {
             try networkSpikeRecoveryCommand(nonce: .init(hex: CommandLine.arguments[2]), cleanup: role == .networkSpikeCleanup)
         }

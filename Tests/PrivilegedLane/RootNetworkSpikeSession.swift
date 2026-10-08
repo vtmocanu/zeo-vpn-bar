@@ -26,23 +26,26 @@ private func networkSpikeRecovery(source: String, nonce: NetworkSpikeNonce) {
     fflush(stdout)
 }
 
-private func spikePrompt(_ text: String, cancellation: LaneCancellation) throws -> Bool {
+private func spikeChoice(_ text: String, cancellation: LaneCancellation) throws -> String {
     guard isatty(STDIN_FILENO) == 1 else { throw GuardFailure.invokingIdentity }
     print(text); fflush(stdout)
     var bytes: [UInt8] = []
     while bytes.count < 16 {
         if cancellation.isRequested { throw RootRunFailure.interrupted }
-        var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-        let ready = poll(&input, 1, 100)
+        let ready = zeovpn_lane_wait_readable(STDIN_FILENO, 100)
         if ready < 0 && errno == EINTR { continue }
         guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
         if ready == 0 { continue }
         var byte: UInt8 = 0
         guard Darwin.read(STDIN_FILENO, &byte, 1) == 1 else { throw RootNetworkSpikeFailure.worker }
-        if byte == 10 { return bytes == Array("r".utf8) }
+        if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
         bytes.append(byte)
     }
     throw RootNetworkSpikeFailure.worker
+}
+
+private func spikePrompt(_ text: String, cancellation: LaneCancellation) throws -> Bool {
+    try spikeChoice(text, cancellation: cancellation) == "r"
 }
 
 private func noSpikeEntitlements(_ source: String) throws {
@@ -56,13 +59,15 @@ private func noSpikeEntitlements(_ source: String) throws {
        let blob = fields[kSecCodeInfoEntitlements as String] as? Data, !blob.isEmpty { throw GuardFailure.executableUnsafe }
 }
 
-func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) throws {
+func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) throws -> Bool {
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
     try RootPreflight.check()
     let source = try networkSpikeSource()
     try noSpikeEntitlements(source)
     let wholeNonce = try networkSpikeNonce(), build = try RootNetworkSpikeRead.build()
+    var runNonces = [wholeNonce]
+    var resolverBaselineChanged = false
     let wholeBaseline = try RootNetworkSpikeBaseline.capture(nonce: wholeNonce)
     let wholeFile = try RootNetworkSpikeManifestFile(nonce: wholeNonce, create: true)
     try wholeFile.save(.init(nonce: wholeNonce, baseline: wholeBaseline))
@@ -71,10 +76,16 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
     fflush(stdout)
     print("Network measurement spike: online API windows are capped at 60 seconds each; retries are separate windows. No cache flush occurs. Default-DNS windows are capped at five seconds per API. Keep other VPN clients disconnected.")
     print("The staged binaries remain available for recovery and verification. After verification, remove only the exact printed bin directory with the cleanup command supplied at handoff.")
+    func emit(_ record: NetworkSpikeRecord) throws {
+        try networkSpikePrint(.init(caseID: record.caseID, method: record.method, confidence: record.confidence,
+            disposition: record.disposition, observation: record.observation, macOSBuild: record.macOSBuild,
+            elapsedMilliseconds: record.elapsedMilliseconds, capture: record.capture, fixture: record.fixture,
+            lookup: record.lookup, variant: record.variant, resolverBaselineChanged: resolverBaselineChanged))
+    }
     func skipped(_ cases: [NetworkSpikeCase]) throws {
         for caseID in cases {
             for method in NetworkSpikePlan.methods(for: caseID) {
-                try networkSpikePrint(.init(caseID: caseID, method: method, confidence: .measured, disposition: .notRun,
+                try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: .notRun,
                     observation: .userSkipped, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
             }
         }
@@ -83,12 +94,13 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         for caseID in cases {
             if cancellation.isRequested { throw RootRunFailure.interrupted }
             if caseID == .helperKill {
-                try rootNetworkSpikeHelperKill(invoking: invoking, source: source, runner: runner, cancellation: cancellation, invocation: invocation)
+                runNonces.append(try rootNetworkSpikeHelperKill(invoking: invoking, source: source, runner: runner, cancellation: cancellation, invocation: invocation))
                 continue
             }
             for method in NetworkSpikePlan.methods(for: caseID) {
                 if cancellation.isRequested { throw RootRunFailure.interrupted }
                 let nonce = try networkSpikeNonce()
+                runNonces.append(nonce)
                 networkSpikeRecovery(source: source, nonce: nonce)
                 let supervisor = try RootNetworkSpikeSupervisor(nonce: nonce, source: source, invocation: invocation)
                 let adapter = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
@@ -99,7 +111,7 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                 }
                 do {
                     try supervisor.verifyBaseline()
-                    try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation, report: networkSpikePrint)
+                    try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation, report: emit)
                     try cleanup()
                     guard supervisor.departedCleanly else { throw RootNetworkSpikeFailure.worker }
                 } catch {
@@ -110,8 +122,36 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
             }
         }
     }
+    guard try spikePrompt("Plain-DNS preflight: disable Private Relay and encrypted-DNS profiles, and disconnect other point-to-point/VPN egress. These transports are outside the port-53 capture. Enter r then Return only after checking, or s then Return to stop.", cancellation: cancellation) else { throw RootRunFailure.interrupted }
     try run(NetworkSpikePlan.online)
     let offline = try spikePrompt("Offline phase: disable all physical networking yourself before choosing r. Enter r then Return to run (up to eight 60-second lookup windows), or s then Return to skip. The lane will not change physical interfaces.", cancellation: cancellation)
+    func onlyResolverDiffers() throws -> Bool {
+        let current = try RootNetworkSpikeBaseline.capture(nonce: wholeNonce)
+        guard current.markedRoutes == wholeBaseline.markedRoutes, current.defaultRoutes == wholeBaseline.defaultRoutes,
+              current.primaryIdentity == wholeBaseline.primaryIdentity, current.physicalInterfaces == wholeBaseline.physicalInterfaces,
+              current.ownedStoreKeyCount == 0 else { return false }
+        for nonce in runNonces {
+            let file = try RootNetworkSpikeManifestFile(nonce: nonce, create: false)
+            let adapter = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
+            let manifest = try file.load()
+            guard try RootNetworkSpikeBaseline.capture(nonce: nonce).ownedStoreKeyCount == 0 else {
+                networkSpikeRecovery(source: source, nonce: nonce); return false
+            }
+            for entry in manifest.entries {
+                let state = adapter.observe(entry.resource)
+                if state == .matches || state == .unavailable {
+                    networkSpikeRecovery(source: source, nonce: nonce); return false
+                }
+            }
+            let text = try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"])
+            // A lingering nonce resolver after key removal is still
+            // spike state, not evidence of a foreign-only difference.
+            if text.contains(nonce.label) { networkSpikeRecovery(source: source, nonce: nonce); return false }
+        }
+        return NetworkSpikeInterpretation.baselineDifference(current: current, expected: wholeBaseline,
+            ownedStateAbsent: true, nonceResolverAbsent: true) == .foreignResolverOnly
+    }
+    var skipRemaining = false
     if offline {
         guard try RootNetworkSpikeBaseline.physicalInterfaceNames().isEmpty else { throw RootNetworkSpikeFailure.baseline }
         do { try run(NetworkSpikePlan.offline) }
@@ -119,23 +159,50 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
             print("Offline phase stopped. Recover and verify affected cases in the offline phase, then restore physical networking and run the overall online verify command."); throw error
         }
         guard try spikePrompt("Offline cases finished and their owned state was cleaned. Restore physical networking now. Enter r then Return only after restoration; any other answer stops the session.", cancellation: cancellation) else { throw RootRunFailure.interrupted }
-        try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline)
+        do { try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline) }
+        catch {
+            guard try onlyResolverDiffers() else { networkSpikeRecovery(source: source, nonce: wholeNonce); throw RootNetworkSpikeFailure.baseline }
+            resolverBaselineChanged = true
+            try emit(.init(caseID: .emptyMatchDefault, method: .resolverConfiguration, confidence: .measured,
+                disposition: .inconclusive, observation: .resolverBaselineChanged, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
+            let retry = try spikeChoice("Only foreign resolver configuration differs; spike keys/routes are absent. Enter r then Return to retry restoration once and continue with flagged results if only this difference persists, or s then Return to skip remaining cases. Any other answer stops. Full restoration will still be reported incomplete if the difference remains.", cancellation: cancellation)
+            if retry == "s" { skipRemaining = true }
+            else if retry == "r" {
+                do { try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline) }
+                catch { guard try onlyResolverDiffers() else { networkSpikeRecovery(source: source, nonce: wholeNonce); throw RootNetworkSpikeFailure.baseline } }
+            } else { throw RootRunFailure.interrupted }
+        }
     } else { try skipped(NetworkSpikePlan.offline) }
     for candidate in NetworkSpikePlan.defaults {
+        if skipRemaining { try skipped([candidate]); continue }
         let runCandidate = try spikePrompt("Default-DNS candidate \(candidate.rawValue): this temporarily offers an owned resolver for unrelated names. Up to four five-second API windows plus publication/cleanup time (about 30 seconds). Enter r then Return to run, or s then Return to skip.", cancellation: cancellation)
         if runCandidate { try run([candidate]) } else { try skipped([candidate]) }
     }
-    try networkSpikePrint(.init(caseID: .overridePrimary, method: .sourceInspection, confidence: .inferred, disposition: .notRun,
+    try emit(.init(caseID: .overridePrimary, method: .sourceInspection, confidence: .inferred, disposition: .notRun,
         observation: .constraintDisqualification, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
-    try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline)
-    report("network-spike", "pass", "owned-state-and-resolver-baseline-restored")
+    let restored = (try? networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline)) != nil
+    if !restored {
+        guard resolverBaselineChanged, try onlyResolverDiffers() else {
+            networkSpikeRecovery(source: source, nonce: wholeNonce); throw RootNetworkSpikeFailure.baseline
+        }
+    }
+    report("network-spike", restored ? "pass" : "inconclusive", restored ? "owned-state-and-resolver-baseline-restored" : "foreign-resolver-baseline-changed-owned-state-restored")
+    if restored {
+        let directories = runNonces.map { RootLanePaths.directory + "/network." + $0.label }
+        let files = directories.map { "\"" + $0 + "/manifest.json\"" }.joined(separator: " ")
+        let folders = directories.map { "\"" + $0 + "\"" }.joined(separator: " ")
+        print("After verification, optional removal of only this run's private manifests:")
+        print("sudo /bin/rm " + files + " && sudo /bin/rmdir " + folders)
+    }
+    return restored
 }
 
 private func networkSpikeAwaitBaseline(nonce: NetworkSpikeNonce, expected: NetworkSpikeBaseline) throws {
-    for _ in 0..<80 {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    repeat {
         if try RootNetworkSpikeBaseline.capture(nonce: nonce) == expected { return }
         Thread.sleep(forTimeInterval: 0.1)
-    }
+    } while ContinuousClock.now < deadline
     throw RootNetworkSpikeFailure.baseline
 }
 
@@ -164,7 +231,7 @@ func networkSpikeRecoveryCommand(nonce: NetworkSpikeNonce, cleanup: Bool) throws
     report("network-spike-verify", "pass", "manifest-resources-absent-and-baseline-restored")
 }
 
-private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: String, runner: URL, cancellation: LaneCancellation, invocation: RootLaneLock) throws {
+private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: String, runner: URL, cancellation: LaneCancellation, invocation: RootLaneLock) throws -> NetworkSpikeNonce {
     defer { withExtendedLifetime(invocation) {} }
     let nonce = try networkSpikeNonce(), build = try RootNetworkSpikeRead.build()
     networkSpikeRecovery(source: source, nonce: nonce)
@@ -203,9 +270,10 @@ private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: Stri
                 }
             }, networkAfterKill: { _ in
                 for route in routes {
+                    let state = RootNetworkSpikeRoutes.observe(route)
                     try networkSpikePrint(.init(caseID: .helperKill, method: .helperKill, confidence: .measured,
-                        disposition: [.changed, .unavailable].contains(RootNetworkSpikeRoutes.observe(route)) ? .inconclusive : .observed,
-                        observation: RootNetworkSpikeRoutes.observe(route) == .absent ? .routePurged : RootNetworkSpikeRoutes.observe(route) == .matches ? .routeRemained : .routeObservationUnavailable,
+                        disposition: [.changed, .unavailable].contains(state) ? .inconclusive : .observed,
+                        observation: state == .absent ? .routePurged : state == .matches ? .routeRemained : .routeObservationUnavailable,
                         macOSBuild: build, elapsedMilliseconds: 0, capture: .init(),
                         variant: route.prefix == .ipv6Server ? .ipv6Host : route.prefix == .ipv6Network ? .ipv6Network : route.prefix == .firstServer ? .ipv4Host : .ipv4Network))
                 }
@@ -214,5 +282,6 @@ private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: Stri
     } catch {
         let failure = error; try cleanup(); throw failure
     }
+    return nonce
 }
 #endif

@@ -12,10 +12,11 @@ final class RootNetworkSpikeSupervisor {
     private let descriptor: Int32
     private var state: NetworkSpikeSupervisorProtocol
     private var closed = false
+    private var shutdownProtocolFailed = false
     private var peerTool: LaneChild?
     private(set) var workerOutcome: LaneChildOutcome?
     var departedCleanly: Bool {
-        closed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
+        closed && !shutdownProtocolFailed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
     }
 
     init(nonce: NetworkSpikeNonce, source: String, invocation: RootLaneLock? = nil) throws {
@@ -60,7 +61,7 @@ final class RootNetworkSpikeSupervisor {
         guard !closed else { throw RootNetworkSpikeFailure.worker }
         let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(seconds))))
         if let reply = try state.receive(message, save: file.save) { try reply.frame().write(to: descriptor) }
-        if case .pair(_, _, let first, let second) = message {
+        if case .pair(_, _, let first, let second) = message, !state.shuttingDown {
             try RootNetworkSpikeFeth.performPair(first: first, second: second, retain: { peerTool = $0 })
             guard let reply = try state.receive(.paired, save: file.save) else { throw RootNetworkSpikeFailure.protocolViolation }
             try reply.frame().write(to: descriptor)
@@ -99,14 +100,16 @@ final class RootNetworkSpikeSupervisor {
 
     func verifyRestored() throws {
         guard closed else { throw RootNetworkSpikeFailure.worker }
-        for _ in 0..<50 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        repeat {
             if try RootNetworkSpikeBaseline.capture(nonce: file.nonce) == state.ledger.manifest.baseline { return }
             Thread.sleep(forTimeInterval: 0.1)
-        }
+        } while ContinuousClock.now < deadline
         throw RootNetworkSpikeFailure.baseline
     }
 
     func stop() throws {
+        state.beginShutdown()
         if let peerTool {
             _ = try peerTool.stop(grace: .seconds(2))
             guard try peerTool.poll() != nil else { throw RootNetworkSpikeFailure.worker }
@@ -121,16 +124,29 @@ final class RootNetworkSpikeSupervisor {
         if case .awaitingApplied = state.phase { _ = try? receive() }
         if case .awaitingConfigured = state.phase { _ = try? receive() }
         if case .awaitingRemoval = state.phase { _ = try? receive() }
-        if state.phase == .ready {
-            do {
-                try NetworkSpikeWorkerMessage.finish.frame().write(to: descriptor)
-                guard try receive() == .finished else { throw RootNetworkSpikeFailure.protocolViolation }
-            } catch {
-                // A broken channel is a failed case, but cannot prevent
-                // reaping the worker and cleaning its verified resources.
+        do {
+            try NetworkSpikeWorkerMessage.finish.frame().write(to: descriptor)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while ContinuousClock.now < deadline {
+                var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&input, 1, 50)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
+                if ready > 0 {
+                    if input.revents & Int16(POLLHUP) != 0 && input.revents & Int16(POLLIN) == 0 { break }
+                    do {
+                        _ = try receive(seconds: 1)
+                        if state.phase == .finished {
+                            try LaneMessage.configureSocket(descriptor, timeoutSeconds: 1)
+                            try LaneMessage.requireEnd(from: descriptor); break
+                        }
+                    }
+                    catch { shutdownProtocolFailed = true; break }
+                }
+                if try child.poll() != nil { break }
             }
-        }
-        if state.phase == .finished {
+        } catch { /* Reap before guarded cleanup even after a broken channel. */ }
+        if state.phase == .finished && !shutdownProtocolFailed {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
         }

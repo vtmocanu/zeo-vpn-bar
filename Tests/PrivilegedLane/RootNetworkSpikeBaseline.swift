@@ -34,7 +34,10 @@ enum RootNetworkSpikeBaseline {
         guard let keys = SCDynamicStoreCopyKeyList(store, expression as CFString) as? [String], keys.count <= 128 else {
             throw RootNetworkSpikeFailure.baseline
         }
-        let physical = try physicalInterfaceNames()
+        let physical = Set(defaults.compactMap { row -> String? in
+            let fields = row.split(separator: " ")
+            return fields.count >= 4 ? String(fields[3]) : nil
+        })
         return try NetworkSpikeBaseline(
             markedRoutes: digest(marked.sorted()), defaultRoutes: digest(defaults.sorted()),
             primaryIdentity: digest(primary), physicalInterfaces: digest(physical.sorted()),

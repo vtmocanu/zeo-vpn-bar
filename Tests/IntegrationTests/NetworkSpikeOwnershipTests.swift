@@ -260,6 +260,22 @@ struct NetworkSpikeOwnershipTests {
         #expect(state.phase == .ready)
     }
 
+    @Test("shutdown refuses every new intent without saving or granting")
+    func shutdownPermission() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        state.beginShutdown()
+        var saves = 0
+        let resource = try store()
+        for message in [NetworkSpikeWorkerMessage.willMutate(sequence: 1, resource: resource),
+                        .willReplace(sequence: 1, previous: 1, resource: resource),
+                        .willRemove(sequence: 1, resource: resource), .willConfigure(sequence: 1, resource: resource)] {
+            #expect(try state.receive(message, save: { _ in saves += 1 }) == .finish)
+        }
+        #expect(saves == 0 && state.ledger.manifest.entries.isEmpty && state.phase == .ready)
+        #expect(try state.receive(.finished, save: { _ in saves += 1 }) == nil)
+    }
+
     @Test("live removal permission requires durable intent and exact identity; failed persistence cannot grant")
     func removalPermission() throws {
         var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())

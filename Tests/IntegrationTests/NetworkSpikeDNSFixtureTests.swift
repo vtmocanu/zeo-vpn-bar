@@ -74,7 +74,7 @@ struct NetworkSpikeDNSFixtureTests {
         let q = try NetworkSpikeDNS.question(query())
         #expect(NetworkSpikeDNS.response(to: q, mode: .silent, nonce: nonce, zone: .a, server: .first) == nil)
         let unsupported = try answer(65)
-        #expect(readWord(unsupported, 2) == 0x8104 && readWord(unsupported, 6) == 0)
+        #expect(readWord(unsupported, 2) == 0x8500 && readWord(unsupported, 6) == 0 && readWord(unsupported, 8) == 1)
     }
 
     @Test("nonce and domain boundaries reject another run and suffix lookalikes")
@@ -85,8 +85,7 @@ struct NetworkSpikeDNSFixtureTests {
             #expect(NetworkSpikeDNS.response(to: q, mode: .positive, nonce: nonce, zone: .a, server: .first) == nil)
         }
         let nested = try NetworkSpikeDNS.question(query(domain: nonce.label.uppercased() + ".probe.LAB.A.TEST"))
-        #expect(nested.matches(nonce: nonce, zone: .a) && nested.matches(nonce: nonce, zone: .nestedA))
-        #expect(!nested.matches(nonce: nonce, zone: .nestedB))
+        #expect(nested.matches(nonce: nonce, zone: .a))
         #expect(throws: NetworkSpikeDNSError.nonce) { try NetworkSpikeNonce(hex: "0123456789abcdeg") }
     }
 
@@ -271,7 +270,7 @@ struct NetworkSpikeDNSFixtureTests {
         }
         #expect(!counts.invalidatesCase)
         #expect(NetworkSpikePacketIgnore.allCases.allSatisfy { counts.ignored[$0] == 1 })
-        for reason in [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented] {
+        for reason in [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented, .dnsQuestion, .transport] {
             var targeted = NetworkSpikeFixtureCounts()
             try targeted.account(NetworkSpikePacketObservation(result: .ignored(reason), targetsFixture: true))
             #expect(targeted.criticalFixtureRejects == 1 && targeted.invalidatesCase)
@@ -299,6 +298,17 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(badHeader.targetsFixture && badHeader.result == .ignored(.ipHeader))
         b = Array(packet(ipv6: ipv6)); b[ipv6 ? 43 : 23] ^= 1
         #expect(!fixture().observe(Data(b)).targetsFixture)
+    }
+
+    @Test("embedded dot octets do not forge domain or control label boundaries")
+    func embeddedDot() {
+        let owner = "n1122334455667788"
+        let bytes = Data([0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            + Data([17]) + Data(nonce.label.utf8)
+            + Data([UInt8(("probe." + owner + ".a.test").utf8.count)]) + Data(("probe." + owner + ".a.test").utf8)
+            + Data([0, 0, 1, 0, 1])
+        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: false, dns: bytes), link: .loop,
+            nonce: nonce, matchDomains: [owner + ".a.test"]) == .otherUDP)
     }
 
     @Test("interleaved matched, control and other questions keep independent counts")

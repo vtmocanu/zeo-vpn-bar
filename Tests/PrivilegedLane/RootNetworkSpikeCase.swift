@@ -15,21 +15,40 @@ func networkSpikeNonce() throws -> NetworkSpikeNonce {
 }
 
 enum RootNetworkSpikeRead {
-    static func output(_ path: String, _ arguments: [String], allowFailure: Bool = false) throws -> String {
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: path); process.arguments = arguments; process.environment = [:]
-        process.standardInput = FileHandle.nullDevice; process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-        try process.run(); try pipe.fileHandleForWriting.close()
-        defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
-        let descriptor = pipe.fileHandleForReading.fileDescriptor
-        guard fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0 else { throw RootNetworkSpikeFailure.worker }
+    static func output(_ path: String, _ arguments: [String], allowFailure: Bool = false, maximumBytes: Int = 1_048_576) throws -> String {
+        guard ["/usr/bin/sw_vers", "/usr/sbin/scutil", "/usr/sbin/netstat", "/sbin/route"].contains(path) else { throw RootNetworkSpikeFailure.worker }
+        let executable = try LaneFiles.openExecutable(path, invokingUID: 0); Darwin.close(executable)
+        var descriptors: [Int32] = [-1, -1]
+        guard pipe(&descriptors) == 0 else { throw RootNetworkSpikeFailure.worker }
+        defer { descriptors.forEach { if $0 >= 0 { Darwin.close($0) } } }
+        for fd in descriptors { guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else { throw RootNetworkSpikeFailure.worker } }
+        guard fcntl(descriptors[0], F_SETFL, O_NONBLOCK) == 0 else { throw RootNetworkSpikeFailure.worker }
+        var actions: posix_spawn_file_actions_t?, attributes: posix_spawnattr_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { throw RootNetworkSpikeFailure.worker }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        guard posix_spawnattr_init(&attributes) == 0 else { throw RootNetworkSpikeFailure.worker }
+        defer { posix_spawnattr_destroy(&attributes) }
+        var mask = sigset_t(), defaults = sigset_t()
+        sigemptyset(&mask); sigfillset(&defaults); sigdelset(&defaults, SIGKILL); sigdelset(&defaults, SIGSTOP)
+        guard posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
+              posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+              posix_spawn_file_actions_adddup2(&actions, descriptors[1], STDOUT_FILENO) == 0,
+              posix_spawnattr_setsigmask(&attributes, &mask) == 0,
+              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0 else { throw RootNetworkSpikeFailure.worker }
+        let strings = ([path] + arguments).map { strdup($0) }
+        defer { strings.forEach { free($0) } }
+        var argv = strings + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil], pid: pid_t = 0
+        guard posix_spawn(&pid, path, &actions, &attributes, &argv, &environment) == 0 else { throw RootNetworkSpikeFailure.worker }
+        let child = LaneChild(pid: pid)
+        defer { _ = try? child.stop(grace: .milliseconds(250)) }
+        Darwin.close(descriptors[1]); descriptors[1] = -1
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        var bytes = Data(), buffer = [UInt8](repeating: 0, count: 16_384)
-        var eof = false
+        var bytes = Data(), buffer = [UInt8](repeating: 0, count: 16_384), eof = false
         while ContinuousClock.now < deadline {
-            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            let count = Darwin.read(descriptors[0], &buffer, buffer.count)
             if count > 0 {
-                guard bytes.count + count <= 1_048_576 else { throw RootNetworkSpikeFailure.worker }
+                guard bytes.count + count <= maximumBytes else { throw RootNetworkSpikeFailure.worker }
                 bytes.append(contentsOf: buffer.prefix(count)); continue
             }
             if count == 0 { eof = true; break }
@@ -38,9 +57,8 @@ enum RootNetworkSpikeRead {
             Thread.sleep(forTimeInterval: 0.01)
         }
         guard eof else { throw RootNetworkSpikeFailure.worker }
-        while process.isRunning && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        guard !process.isRunning, process.terminationReason == .exit,
-              allowFailure || process.terminationStatus == 0 else { throw RootNetworkSpikeFailure.worker }
+        while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        guard let outcome = try child.poll(), allowFailure || outcome.exitStatus == 0 else { throw RootNetworkSpikeFailure.worker }
         return String(decoding: bytes, as: UTF8.self)
     }
     static func build() throws -> NetworkSpikeBuild {
@@ -59,6 +77,8 @@ private final class RootNetworkSpikeCaseContext {
     var stores: [RootNetworkSpikeStore] = []
     var prerequisitesMet = true
     var lastLookupValid = false
+    var captureCovered = false
+    var lastControlValid = false
     init(_ request: NetworkSpikeCaseRequest, channel: RootNetworkSpikeWorkerChannel) throws {
         self.request = request; self.channel = channel; build = try RootNetworkSpikeRead.build()
         guard InvokingIdentity.accountMatches(uid: request.uid, gid: request.gid) else { throw GuardFailure.invokingIdentity }
@@ -133,7 +153,7 @@ private final class RootNetworkSpikeCaseContext {
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
         let (outcome, elapsed) = try rootNetworkSpikeLookup(request: lookup,
-            identity: .init(uid: request.uid, gid: request.gid), capture: capture, service: services.first, seconds: seconds, monitor: {
+            identity: .init(uid: request.uid, gid: request.gid), capture: capture, seconds: seconds, monitor: {
                 let current = try RootNetworkSpikeBaseline.capture(nonce: self.channel.nonce)
                 if current.primaryIdentity != protected.primaryIdentity {
                     try self.emit(.primaryChanged, method: .dynamicStore, variant: variant)
@@ -144,34 +164,26 @@ private final class RootNetworkSpikeCaseContext {
                     throw RootNetworkSpikeFailure.baseline
                 }
             })
-        try capture.sample()
+        let settle = ContinuousClock.now.advanced(by: .milliseconds(500))
+        while ContinuousClock.now < settle { try capture.sample(); Thread.sleep(forTimeInterval: 0.01) }
         var fixture = NetworkSpikeFixtureCounts()
         for (index, service) in services.enumerated() { fixture = try fixture.adding(service.snapshot().delta(from: before[index])) }
         let counts = try capture.counts(ownedTunnelTCPSYNs: fixture.tcpSYNs)
         let evidence = try NetworkSpikeLookupEvidence(method: request.method, outcome: outcome,
             fixtureReceiptCount: fixture.udpQueries, matchedPhysicalCount: counts.matchedPhysicalUDPQueries)
-        let observation: NetworkSpikeObservation
-        switch outcome {
-        case .firstAnswer: observation = fixture.udpQueries > 0 ? .firstResolver : .positiveAnswer
-        case .secondAnswer: observation = fixture.udpQueries > 0 ? .secondResolver : .positiveAnswer
-        case .negativeAnswer: observation = .negativeAnswer
-        case .noSuchHost: observation = .noSuchHost
-        case .serverFailure: observation = .serverFailure
-        case .temporaryFailure: observation = .temporaryFailure
-        case .otherFailure: observation = .otherFailure
-        case .otherAnswer: observation = .positiveAnswer
-        case .deadline: observation = fixture.tcpSYNs > 0 ? .tcpAttempt : .timeout
-        default: observation = .noAnswer
-        }
+        let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: fixture.tcpSYNs)
+        let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
+            matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
+            captureCovered: captureCovered, requiresCoverage: request.caseID.measurement == .unreachableServers && variant != .physicalControl)
         let record = try NetworkSpikeRecord(caseID: request.caseID, method: request.method, confidence: .measured,
-            disposition: !prerequisitesMet || ([NetworkSpikeLookupOutcome.firstAnswer, .secondAnswer].contains(outcome) && fixture.udpQueries == 0) ? .inconclusive : .observed,
-            observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
+            disposition: disposition, observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
             capture: counts, fixture: fixture, lookup: evidence, variant: variant)
+        lastControlValid = counts.controlPhysicalUDPQueries > 0 && !counts.invalidatesCase
         lastLookupValid = record.disposition == .observed
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
         if request.caseID == .udpTruncation, fixture.tcpSYNs > 0 {
-            try NetworkSpikeWorkerMessage.record(.init(caseID: request.caseID, method: .routingSocket, confidence: .measured,
-                observation: .tcpAttempt, macOSBuild: build, elapsedMilliseconds: elapsed, capture: counts, fixture: fixture,
+            try NetworkSpikeWorkerMessage.record(.init(caseID: request.caseID, method: request.method, confidence: .measured,
+                disposition: prerequisitesMet && captureCovered ? .observed : .inconclusive, observation: .tcpAttempt, macOSBuild: build, elapsedMilliseconds: elapsed, capture: counts, fixture: fixture,
                 variant: variant)).frame().write(to: 3)
         }
         return evidence
@@ -193,10 +205,25 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         let replaced = try writer.replace(previous: original.0, old: original.1, value: .dns(.init(order: 100)), channel: channel)
         owner.close()
         guard let observer = SCDynamicStoreCreate(nil, "spike-lifetime-reader" as CFString, nil, nil) else { throw RootNetworkSpikeFailure.worker }
-        Thread.sleep(forTimeInterval: 0.2)
-        let state = RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: replaced.1, session: observer)
+        func waitForRemoval() -> NetworkSpikeResourceState {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            var state: NetworkSpikeResourceState = .unavailable
+            repeat {
+                state = RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: replaced.1, session: observer)
+                if state != .matches { return state }; Thread.sleep(forTimeInterval: 0.05)
+            } while ContinuousClock.now < deadline
+            return state
+        }
+        let state = waitForRemoval()
+        /* checked below */
         guard state == .absent || state == .matches else { throw RootNetworkSpikeFailure.worker }
         try c.emit(state == .absent ? .keyRemoved : .keyPersisted)
+        if id == .otherSessionReplacement {
+            writer.close()
+            let afterWriter = waitForRemoval()
+            guard afterWriter == .absent || afterWriter == .matches else { throw RootNetworkSpikeFailure.worker }
+            try c.emit(afterWriter == .absent ? .keyRemoved : .keyPersisted, variant: .writerClosed)
+        }
         return
     }
     if id == .normalDetach {
@@ -209,8 +236,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         for (prefix, variant) in [(NetworkSpikeRoutePrefix.firstServer, NetworkSpikeVariant.ipv4Host), (.firstNetwork, .ipv4Network), (.ipv6Server, .ipv6Host), (.ipv6Network, .ipv6Network)] {
             let route = try NetworkSpikeRouteIdentity(prefix: prefix, interface: interface)
             let state = RootNetworkSpikeRoutes.observe(route)
-            try c.emit(state == .absent ? .routePurged : state == .matches ? .routeRemained : .routeObservationUnavailable,
-                variant: variant, disposition: state == .changed || state == .unavailable ? .inconclusive : .observed)
+            let result = NetworkSpikeInterpretation.detach(state: state, interfaceGone: RootNetworkSpikeFeth.observe(interface) == .absent)
+            try c.emit(result.0, variant: variant, disposition: result.1)
         }
         return
     }
@@ -220,7 +247,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     let interface = try c.tunnel(mode: modes[id] ?? .positive)
     let store = try c.store()
     Thread.sleep(forTimeInterval: 0.2)
-    let routesBefore = try LaneRoutes.capture(interface: interface.name)
+    let routesBefore = NetworkSpikeInterpretation.publicationRows(try LaneRoutes.capture(interface: interface.name), interface: interface.name)
     let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
     if id != .dnsOnlyOnline && id != .dnsOnlyOffline {
         _ = try store.add(slot: 0, value: .ipv4(interface: interface, host: .first), channel: channel)
@@ -228,9 +255,15 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     let match: NetworkSpikeDNSMatch = id == .emptyMatchDefault ? .emptyDefault : id == .unmatchedDefault ? .omitted : .base
     let config = try NetworkSpikeDNSConfiguration(server: id == .serverUnreachable ? .second : .first,
         match: match, order: match == .base ? 20_000 : 1, search: id == .emptySearch ? .empty : .omitted)
+    var unreachableRoutes: [(UInt32, NetworkSpikeRouteIdentity)] = []
     if id == .serverUnreachable {
-        _ = try RootNetworkSpikeRoutes.add(.init(prefix: .secondServer, interface: interface), channel: channel)
-        _ = try RootNetworkSpikeRoutes.add(.init(prefix: .ipv6SecondServer, interface: interface), channel: channel)
+        let v4 = try NetworkSpikeRouteIdentity(prefix: .secondServer, interface: interface)
+        let v6 = try NetworkSpikeRouteIdentity(prefix: .ipv6SecondServer, interface: interface)
+        unreachableRoutes = [(try RootNetworkSpikeRoutes.add(v4, channel: channel), v4), (try RootNetworkSpikeRoutes.add(v6, channel: channel), v6)]
+    }
+    if id.measurement == .unreachableServers {
+        _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
+        c.captureCovered = c.lastControlValid
     }
     var primary = try store.add(slot: 0, value: .dns(config), channel: channel)
     try c.publication(config)
@@ -247,7 +280,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     try c.emit(current.primaryIdentity == baseline.primaryIdentity ? .primaryUnchanged : .primaryChanged, method: .dynamicStore)
     try c.emit(current.defaultRoutes == baseline.defaultRoutes ? .defaultRouteUnchanged : .defaultRouteChanged, method: .routingSocket)
     guard current.primaryIdentity == baseline.primaryIdentity, current.defaultRoutes == baseline.defaultRoutes else { throw RootNetworkSpikeFailure.baseline }
-    try c.emit(try LaneRoutes.capture(interface: interface.name) == routesBefore ? .routesUnchanged : .routesChanged, method: .routingSocket)
+    try c.emit(NetworkSpikeInterpretation.publicationRows(try LaneRoutes.capture(interface: interface.name), interface: interface.name) == routesBefore ? .routesUnchanged : .routesChanged, method: .routingSocket)
     if id == .dnsInterfaceScope {
         _ = try c.lookup(variant: .interfaceOmitted)
         let scoped = try NetworkSpikeDNSConfiguration(interface: interface)
@@ -267,11 +300,11 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
             Thread.sleep(forTimeInterval: 0.3)
             _ = try c.lookup(.nested, variant: .moreSpecific, query: query)
         } else {
-            let other = try secondary.add(slot: 1, value: .dns(.init(server: .second, match: id == .nestedDomains ? .nested : .base, order: 10_000)), channel: channel)
+            let other = try secondary.add(slot: 1, value: .dns(id == .nestedDomains ? NetworkSpikeSelectionPlan.nested() : NetworkSpikeSelectionPlan.equal(reversed: false)), channel: channel)
             Thread.sleep(forTimeInterval: 0.3)
             _ = try c.lookup(id == .nestedDomains ? .nested : .base)
             if id == .equalDomainOrder {
-                _ = try secondary.replace(previous: other.0, old: other.1, value: .dns(.init(server: .second, order: 30_000)), channel: channel)
+                _ = try secondary.replace(previous: other.0, old: other.1, value: .dns(NetworkSpikeSelectionPlan.equal(reversed: true)), channel: channel)
                 Thread.sleep(forTimeInterval: 0.3)
                 _ = try c.lookup(variant: .reversed)
             }
@@ -292,7 +325,14 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         // Retry the same name without a cache flush, then an unrelated control.
         if id.measurement == .unreachableServers {
             _ = try c.lookup(variant: .repeatCached, query: query)
-            _ = try c.lookup(.unmatched, seconds: 5)
+            if id == .serverUnreachable {
+                for (sequence, route) in unreachableRoutes {
+                    try channel.remove(sequence: sequence, resource: .route(route)) {
+                        guard RootNetworkSpikeRoutes.remove(route), RootNetworkSpikeRoutes.observe(route) == .absent else { throw RootNetworkSpikeFailure.worker }
+                    }
+                }
+                _ = try c.lookup(variant: .withoutServerRoute)
+            }
         }
     }
 }

@@ -32,7 +32,7 @@ supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
-malformed IP header or fragment addressed to the fixture makes the case
+malformed IP header, fragment, DNS question or transport rejection addressed to the fixture makes the case
 inconclusive, so a parser rejection cannot establish that no query arrived.
 
 The supervisor persists an ownership manifest before granting a mutation and
@@ -52,7 +52,7 @@ checks do not establish any macOS routing or resolver result.
 
 Lookup evidence is paired per lookup window: the API outcome, fixture UDP
 receipt count and matched physical UDP count travel together. An outcome alone
-is not evidence of public-DNS use. Physical UDP counts distinguish questions
+is not evidence of public-DNS use. Physical UDP counts compare wire label arrays and distinguish questions
 under the case's actual match domains, the explicit unmatched control, and
 other traffic. Only matched questions support a leak observation. Interleaved
 control traffic cannot contribute to that count. A physical port-53 SYN remains
@@ -104,15 +104,24 @@ first and second fixture answers; host/network route variants distinguish both
 address families. The fake-LAN case verifies its own assigned address and
 mask before interpreting global and scoped route selection. A rejected address
 makes that interpretation inconclusive. Each lookup pairs its own counter deltas, rather than totals
-from preceding lookups. Positive receipt controls precede the unreachable,
+from preceding lookups. An unmatched physical control runs first for measurement 2 and requires at
+least one captured control UDP query. Failure with no fixture receipt and no
+matched physical packet is inconclusive, even after that control succeeds.
+The user must confirm disabling Private Relay/encrypted DNS and other VPN or
+point-to-point egress; port-53 capture cannot establish their behavior.
+Positive receipt controls precede the unreachable,
 silent, failure, negative and truncation tests. A failed receipt control makes subsequent
 interpretations inconclusive. No cache flush occurs. The
+nested resolver has worse SearchOrder and SupplementalMatchOrders than the
+base resolver, separating specificity from order. The equal-domain reversal
+changes only SupplementalMatchOrders, with SearchOrder fixed. The
 negative-cache case seeds and repeats an owned parent-domain negative before
 installing a more-specific positive resolver for the same name. If the seed
 and receipt-free repeat do not establish a cached negative, the installation
 interpretation is inconclusive.
 
-The online matrix runs measurements 1-7 first. Measurements 2-4 include
+The online matrix runs measurements 1-7 first, after a keypress confirming
+the plain-DNS preflight. Measurements 2-4 include
 retries, so the slowest matrix can take roughly two hours; typical timing is
 not established until the user run. Every API window has a 60-second harness
 deadline, positive receipt controls have 10 seconds and unrelated controls
@@ -177,9 +186,48 @@ compared after switching to online networking. Whole-process-group termination i
 automatic cleanup guarantee.
 
 Every ordinary case verifies helper-marked routes, own store keys, default
-routes, primary identity, active egress set and the full resolver-configuration
+routes, primary identity, default-route interfaces and the full resolver-configuration
 digest against its pre-case baseline. Final online verification repeats that
 comparison. Baseline digests and private manifests retain no foreign addresses
 or service names in the public report. The successful session ends with
 `owned-state-and-resolver-baseline-restored`; any other exit requires reading
 the reported failure and, where needed, running the printed guarded recovery.
+
+
+The baseline interface projection includes only interfaces carrying default
+routes. Capture still uses the broader conservative active egress set; its
+interface-set changes still invalidate observations. Full resolver digest
+comparison remains intentionally strict to detect unintended resolver changes.
+Post-offline restoration waits up to 30 seconds of polling plus bounded read
+completion. Route-publication attribution compares only tunnel-interface and
+default rows, avoiding unrelated neighbour churn.
+
+Temporary-store lifetime waits up to five seconds for removal after closing
+the creator. The different-session case also closes the writer and reports
+again, distinguishing writer ownership from permanence. Detach observations
+are inconclusive if the interface still exists after its five-second wait.
+Shutdown rejects new mutation intents, drains replies to EOF where cooperative,
+and reaps before cleanup. Lookup counters include a 500-millisecond settle
+window after completion. DNS NODATA and NOTFOUND remain separate where the API
+exposes them; res_query NO_DATA maps to noAnswer. Positive fixture replies for
+other question types are authoritative NOERROR/NODATA with SOA.
+
+Netstat and other read-only system tools use owned native children with a
+five-second read/exit deadline, followed by bounded termination and reaping.
+Dscacheutil is itself the managed desktop lookup child, rather than a child of
+the lookup client. The API deadline therefore terminates the actual tool and
+cannot leave an intermediate client's dscacheutil process behind. Each tool
+inherits only its explicit output channel, empty environment and fixed argv.
+
+
+If only foreign resolver configuration differs after the offline restore,
+the lane reports resolverBaselineChanged after checking all run manifests,
+spike keys/routes, default routes, primary identity and default interfaces.
+A lingering nonce resolver is still spike state and is a hard failure.
+The prompt offers r to retry restoration once, then continue with flagged
+results if only the foreign difference persists; s skips remaining cases;
+any other answer stops. Remaining records carry resolverBaselineChanged,
+including skips, to retain this transition history. If the original full
+baseline still differs at the end, the run reports inconclusive and exits 69,
+keeps the manifests and never claims successful full restoration. A key/route
+or other protected-baseline difference stops with recovery instructions.

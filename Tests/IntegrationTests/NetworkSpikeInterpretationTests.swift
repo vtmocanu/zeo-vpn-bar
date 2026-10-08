@@ -1,0 +1,76 @@
+import Foundation
+import Darwin
+import PrivilegedLaneProtocol
+import Testing
+
+struct NetworkSpikeInterpretationTests {
+    @Test("a visible control cannot turn an invisible failed query into routing evidence")
+    func blindCapture() {
+        for outcome in [NetworkSpikeLookupOutcome.noSuchHost, .temporaryFailure, .serverFailure, .negativeAnswer, .noAnswer, .otherFailure, .deadline] {
+            #expect(NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: 0, matched: 0,
+                prerequisites: true, captureCovered: true, requiresCoverage: true) == .inconclusive)
+        }
+        #expect(NetworkSpikeInterpretation.disposition(outcome: .firstAnswer, receipts: 1, matched: 0,
+            prerequisites: true, captureCovered: false, requiresCoverage: true) == .inconclusive)
+        #expect(NetworkSpikeInterpretation.disposition(outcome: .serverFailure, receipts: 1, matched: 0,
+            prerequisites: true, captureCovered: true, requiresCoverage: true) == .observed)
+        #expect(NetworkSpikeInterpretation.disposition(outcome: .noSuchHost, receipts: 0, matched: 1,
+            prerequisites: true, captureCovered: true, requiresCoverage: true) == .observed)
+    }
+    @Test("specificity opposes order and tie reversal changes only supplemental match order")
+    func unconfoundedSelection() throws {
+        let nonce = try NetworkSpikeNonce(hex: "0123456789abcdef")
+        let base = try NetworkSpikeDNSConfiguration()
+        let nested = try NetworkSpikeSelectionPlan.nested()
+        #expect(nested.order > base.order && nested.matchOrder > base.matchOrder)
+        #expect(nested.domain(nonce: nonce) == "lab." + base.domain(nonce: nonce))
+        var first = try NetworkSpikeSelectionPlan.equal(reversed: false).dictionary(nonce: nonce)
+        var reversed = try NetworkSpikeSelectionPlan.equal(reversed: true).dictionary(nonce: nonce)
+        #expect((first["SupplementalMatchOrders"] as? [UInt32]) == [10_000])
+        #expect((reversed["SupplementalMatchOrders"] as? [UInt32]) == [30_000])
+        first.removeValue(forKey: "SupplementalMatchOrders"); reversed.removeValue(forKey: "SupplementalMatchOrders")
+        #expect(try JSONSerialization.data(withJSONObject: first, options: .sortedKeys) == JSONSerialization.data(withJSONObject: reversed, options: .sortedKeys))
+    }
+    @Test("an interface that remains invalidates detach even if its exact route is absent")
+    func detach() {
+        let live = NetworkSpikeInterpretation.detach(state: .absent, interfaceGone: false)
+        #expect(live.0 == .routeObservationUnavailable && live.1 == .inconclusive)
+        let gone = NetworkSpikeInterpretation.detach(state: .absent, interfaceGone: true)
+        #expect(gone.0 == .routePurged && gone.1 == .observed)
+    }
+    @Test("interface absence requires ENXIO; lookup errors cannot authorize cleanup")
+    func interfaceErrors() {
+        #expect(NetworkSpikeInterpretation.interfaceState(index: 0, error: ENXIO, expected: 8) == .absent)
+        for error in [Int32(0), EIO, ENOMEM] {
+            #expect(NetworkSpikeInterpretation.interfaceState(index: 0, error: error, expected: 8) == .unavailable)
+        }
+        #expect(NetworkSpikeInterpretation.interfaceState(index: 9, error: 0, expected: 8) == .changed)
+    }
+    @Test("direct dscacheutil outcomes distinguish empty success and child failure")
+    func cacheOutput() {
+        #expect(NetworkSpikeInterpretation.dscacheutil(output: Data(), success: true) == .noAnswer)
+        #expect(NetworkSpikeInterpretation.dscacheutil(output: Data(), success: false) == .otherFailure)
+        #expect(NetworkSpikeInterpretation.dscacheutil(output: Data("ip_address: 198.51.100.80".utf8), success: true) == .firstAnswer)
+    }
+
+    @Test("foreign resolver continuation never accepts changed protected state")
+    func baselineDifference() throws {
+        let a = try NetworkSpikeDigest(String(repeating: "a", count: 64))
+        let b = try NetworkSpikeDigest(String(repeating: "b", count: 64))
+        let baseline = try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: a)
+        let foreign = try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: b)
+        #expect(NetworkSpikeInterpretation.baselineDifference(current: foreign, expected: baseline, ownedStateAbsent: true, nonceResolverAbsent: true) == .foreignResolverOnly)
+        #expect(NetworkSpikeInterpretation.baselineDifference(current: foreign, expected: baseline, ownedStateAbsent: false, nonceResolverAbsent: true) == .protectedStateChanged)
+        #expect(NetworkSpikeInterpretation.baselineDifference(current: foreign, expected: baseline, ownedStateAbsent: true, nonceResolverAbsent: false) == .protectedStateChanged)
+        let routeChanged = try NetworkSpikeBaseline(markedRoutes: b, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: b)
+        #expect(NetworkSpikeInterpretation.baselineDifference(current: routeChanged, expected: baseline, ownedStateAbsent: true, nonceResolverAbsent: true) == .protectedStateChanged)
+    }
+
+    @Test("publication route attribution excludes foreign neighbour churn but retains defaults and tunnel rows")
+    func routeProjection() {
+        let before: Set<String> = ["default 192.0.2.1 UG en0", "198.51.100.53 link#8 UH utun256", "192.0.2.3 link#2 UHL en0"]
+        let after = before.subtracting(["192.0.2.3 link#2 UHL en0"]).union(["192.0.2.4 link#2 UHL en0"])
+        #expect(NetworkSpikeInterpretation.publicationRows(before, interface: "utun256") == NetworkSpikeInterpretation.publicationRows(after, interface: "utun256"))
+        #expect(NetworkSpikeInterpretation.publicationRows(before, interface: "utun256").count == 2)
+    }
+}

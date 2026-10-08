@@ -42,20 +42,28 @@ public enum NetworkSpikeSupervisorPhase: Equatable, Sendable {
 public struct NetworkSpikeSupervisorProtocol {
     public private(set) var phase: NetworkSpikeSupervisorPhase = .awaitingHello
     public private(set) var ledger: NetworkSpikeMutationLedger
-    public private(set) var lastBaseline: NetworkSpikeBaseline?
+    public private(set) var shuttingDown = false
+
+    public mutating func beginShutdown() { shuttingDown = true }
 
     public init(manifest: NetworkSpikeManifest) { ledger = .init(manifest) }
 
     public mutating func receive(
         _ message: NetworkSpikeWorkerMessage, save: (NetworkSpikeManifest) throws -> Void
     ) throws -> NetworkSpikeWorkerMessage? {
+        if shuttingDown {
+            switch message {
+            case .willMutate, .willReplace, .willConfigure, .willRemove, .pair:
+                return .finish
+            default: break
+            }
+        }
         switch (phase, message) {
         case (.awaitingHello, .hello(let nonce)):
             guard nonce == ledger.manifest.nonce else { throw NetworkSpikeOwnershipError.targetChanged }
             phase = .ready
             return nil
-        case (.ready, .baseline(let baseline)):
-            lastBaseline = baseline
+        case (.ready, .baseline):
             return nil
         case (.ready, .record), (.ready, .caseFinished): return nil
         case (.ready, .willRemove(let sequence, let resource)):

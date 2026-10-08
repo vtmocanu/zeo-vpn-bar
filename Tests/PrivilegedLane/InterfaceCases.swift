@@ -292,34 +292,9 @@ enum LaneRoutes {
     }
 
     static func capture(interface: String?) throws -> Set<String> {
-        let process = Process()
-        let output = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-        process.arguments = ["-rn"]
-        process.environment = [:]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        defer {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
-        var bytes = Data()
-        while true {
-            let chunk = try output.fileHandleForReading.read(upToCount: 65_536) ?? Data()
-            if chunk.isEmpty { break }
-            guard bytes.count + chunk.count <= 4 * 1_024 * 1_024 else {
-                process.terminate()
-                process.waitUntilExit()
-                throw InterfaceCaseFailure.routeDump
-            }
-            bytes.append(chunk)
-        }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0, let dump = String(data: bytes, encoding: .utf8) else { throw InterfaceCaseFailure.routeDump }
+        let dump: String
+        do { dump = try RootNetworkSpikeRead.output("/usr/sbin/netstat", ["-rn"], maximumBytes: 4 * 1_024 * 1_024) }
+        catch { throw InterfaceCaseFailure.routeDump }
         let headers = dump.split(separator: "\n").map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }) }
             .filter { $0.first == "Destination" }
         guard !headers.isEmpty, headers.allSatisfy({ Array($0.prefix(4)) == ["Destination", "Gateway", "Flags", "Netif"] }) else {

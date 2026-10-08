@@ -5,7 +5,7 @@ public enum NetworkSpikeDNSMode: String, Codable, CaseIterable, Sendable {
 }
 
 public enum NetworkSpikeDNSZone: String, Codable, CaseIterable, Sendable {
-    case a = "a.test", nestedA = "lab.a.test", b = "b.test", nestedB = "lab.b.test"
+    case a = "a.test"
 }
 
 public enum NetworkSpikeDNSServer: String, Codable, Sendable {
@@ -132,7 +132,7 @@ public enum NetworkSpikeDNS {
             } else if question.type == 6 {
                 answer = soa(zone: zone)
             } else {
-                flags = 0x8004 | (question.flags & 0x0110)
+                authority = soa(zone: zone)
             }
         case .negative:
             flags |= 0x0403

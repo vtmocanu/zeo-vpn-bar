@@ -19,13 +19,18 @@ final class RootNetworkSpikeWorkerChannel {
         guard let parent = POSIXEngineProcesses().inspect(getppid()), parent.realUID == 0, parent.effectiveUID == 0,
               parent.executablePath == installed.directory + "/ZeoVPNPrivilegedLane" else { throw GuardFailure.invokingIdentity }
         try LaneMessage.configureSocket(3, timeoutSeconds: 30)
-        guard case .hello(let nonce) = try Self.read(deadline: .now.advanced(by: .seconds(15))) else {
+        guard case .hello(let nonce) = try Self.permission(deadline: .now.advanced(by: .seconds(15))) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         self.nonce = nonce
         try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: 3)
     }
 
+    private static func permission(deadline: ContinuousClock.Instant) throws -> NetworkSpikeWorkerMessage {
+        let message = try read(deadline: deadline)
+        if message == .finish { throw RootRunFailure.interrupted }
+        return message
+    }
     @discardableResult
     func mutate(_ resource: NetworkSpikeResource, replacing previous: UInt32? = nil,
                 operation: () throws -> NetworkSpikeResource) throws -> UInt32 {
@@ -34,13 +39,13 @@ final class RootNetworkSpikeWorkerChannel {
         let intent = previous.map { NetworkSpikeWorkerMessage.willReplace(sequence: next, previous: $0, resource: resource) }
             ?? .willMutate(sequence: next, resource: resource)
         try intent.frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: next) else {
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: next) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         let applied = try operation()
         guard resource.sameTarget(as: applied) else { throw RootNetworkSpikeFailure.protocolViolation }
         try NetworkSpikeWorkerMessage.applied(sequence: next, resource: applied).frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: next) else {
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: next) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         sequence = next
@@ -49,22 +54,22 @@ final class RootNetworkSpikeWorkerChannel {
 
     func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         try operation()
         try NetworkSpikeWorkerMessage.configured(sequence: sequence, resource: resource).frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else {
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
     }
 
     func remove(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willRemove(sequence: sequence, resource: resource).frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
         try operation()
         try NetworkSpikeWorkerMessage.removed(sequence: sequence, resource: resource).frame().write(to: 3)
-        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
     }
 
     static func read(deadline: ContinuousClock.Instant) throws -> NetworkSpikeWorkerMessage {
@@ -78,7 +83,11 @@ func runRootNetworkSpikeWorker() throws {
     while true {
         switch try RootNetworkSpikeWorkerChannel.read(deadline: deadline) {
         case .runCase(let request):
-            try rootNetworkSpikeCase(request, channel: channel)
+            do { try rootNetworkSpikeCase(request, channel: channel) }
+            catch RootRunFailure.interrupted {
+                try NetworkSpikeWorkerMessage.finished.frame().write(to: 3)
+                _ = shutdown(3, SHUT_WR); return
+            }
             try NetworkSpikeWorkerMessage.caseFinished.frame().write(to: 3)
         case .baselineRequest:
             let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)

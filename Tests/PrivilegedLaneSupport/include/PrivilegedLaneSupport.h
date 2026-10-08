@@ -60,10 +60,12 @@ int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char 
 int zeovpn_lane_capture_drops(struct zeovpn_lane_capture *capture, unsigned long long *count);
 void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 /* Desktop-only system API query, closed outcome IDs 0...8. */
+int zeovpn_lane_dns_failure_outcome(int error);
 int zeovpn_lane_network_lookup(const char *name, int method);
 /* Pure DNS answer classification; no network access. */
 int zeovpn_lane_dns_reply_outcome(const unsigned char *bytes, size_t count);
 pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_t gid, int channel);
+pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output);
 int zeovpn_lane_root_parent(int descriptor);
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);
 #endif

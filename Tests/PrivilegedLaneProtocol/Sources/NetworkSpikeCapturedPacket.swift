@@ -85,7 +85,9 @@ public enum NetworkSpikeCapturedPacket {
         while true {
             guard cursor < dnsEnd else { return .uninspectable }
             let length = Int(b[cursor]); cursor += 1
-            if length == 0 { break }
+            if length == 0 {
+                guard cursor - question <= 255 else { return .uninspectable }; break
+            }
             guard length <= 63, cursor + length <= dnsEnd, cursor - question <= 255 else { return .uninspectable }
             let label = b[cursor..<(cursor + length)].map { (65...90).contains($0) ? $0 + 32 : $0 }
             guard label.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { return .otherUDP }
@@ -93,11 +95,12 @@ public enum NetworkSpikeCapturedPacket {
         }
         guard cursor + 4 <= dnsEnd else { return .uninspectable }
         guard labels.first == nonce.label else { return .otherUDP }
-        let hostname = labels.joined(separator: ".")
-        // Control is explicit even when a default resolver matches the root.
-        if hostname == nonce.label + ".unmatched.a.test" { return .controlUDP }
+        // Compare wire labels, never joined text: a dot octet within a
+        // label must not forge a DNS domain boundary.
+        if labels == [nonce.label, "unmatched", "a", "test"] { return .controlUDP }
         return matchDomains.contains(where: { domain in
-            domain.isEmpty || hostname == domain || hostname.hasSuffix("." + domain)
+            let suffix = domain.lowercased().split(separator: ".").map(String.init)
+            return suffix.isEmpty || (labels.count >= suffix.count && labels.suffix(suffix.count).elementsEqual(suffix))
         }) ? .matchedUDP : .otherUDP
     }
 }

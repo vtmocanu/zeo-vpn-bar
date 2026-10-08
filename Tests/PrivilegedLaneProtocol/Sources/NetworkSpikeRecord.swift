@@ -41,7 +41,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case addressAssigned, addressRejected
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
     case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, constraintDisqualification
-    case userSkipped, captureInvalid, fixtureInvalid
+    case resolverBaselineChanged
+    case userSkipped
 }
 
 public enum NetworkSpikeValidationError: Error, Equatable {
@@ -139,13 +140,14 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
     public let capture: NetworkSpikeCaptureCounts
     public let fixture: NetworkSpikeFixtureCounts
     public let lookup: NetworkSpikeLookupEvidence?
+    public let resolverBaselineChanged: Bool
     public let variant: NetworkSpikeVariant
 
     public init(
         caseID: NetworkSpikeCase, method: NetworkSpikeMethod,
         confidence: NetworkSpikeConfidence, disposition: NetworkSpikeDisposition = .observed,
         observation: NetworkSpikeObservation, macOSBuild: NetworkSpikeBuild,
-        elapsedMilliseconds: UInt32, capture: NetworkSpikeCaptureCounts, fixture: NetworkSpikeFixtureCounts = .init(), lookup: NetworkSpikeLookupEvidence? = nil, variant: NetworkSpikeVariant = .primary
+        elapsedMilliseconds: UInt32, capture: NetworkSpikeCaptureCounts, fixture: NetworkSpikeFixtureCounts = .init(), lookup: NetworkSpikeLookupEvidence? = nil, variant: NetworkSpikeVariant = .primary, resolverBaselineChanged: Bool = false
     ) throws {
         guard elapsedMilliseconds <= 600_000 else { throw NetworkSpikeValidationError.duration }
         if disposition == .notRun {
@@ -169,12 +171,13 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
         self.capture = capture
         self.fixture = fixture
         self.lookup = lookup
+        self.resolverBaselineChanged = resolverBaselineChanged
         self.variant = variant
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, caseID, measurement, method, confidence, disposition, observation
-        case macOSBuild, elapsedMilliseconds, capture, fixture, lookup, variant
+        case macOSBuild, elapsedMilliseconds, capture, fixture, lookup, variant, resolverBaselineChanged
     }
 
     public init(from decoder: any Decoder) throws {
@@ -191,7 +194,8 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
             capture: c.decode(NetworkSpikeCaptureCounts.self, forKey: .capture),
             fixture: c.decode(NetworkSpikeFixtureCounts.self, forKey: .fixture),
             lookup: c.decodeIfPresent(NetworkSpikeLookupEvidence.self, forKey: .lookup),
-            variant: c.decode(NetworkSpikeVariant.self, forKey: .variant)
+            variant: c.decode(NetworkSpikeVariant.self, forKey: .variant),
+            resolverBaselineChanged: c.decodeIfPresent(Bool.self, forKey: .resolverBaselineChanged) ?? false
         )
         guard try c.decode(NetworkSpikeMeasurement.self, forKey: .measurement) == measurement else {
             throw NetworkSpikeValidationError.measurementMismatch
