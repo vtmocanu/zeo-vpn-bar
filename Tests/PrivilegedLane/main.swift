@@ -21,6 +21,7 @@ enum LaneRole: String {
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
     case networkSpikeWorker = "--network-spike-worker"
+    case networkSpikeClient = "--network-spike-client"
     case liveTemplate = "--live-template"
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
@@ -422,6 +423,7 @@ do {
     if role.requiresRoot { try disableLaneCoreDumps() }
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
     if role == .networkSpikeWorker { try runRootNetworkSpikeWorker(); exit(0) }
+    if role == .networkSpikeClient { try runNetworkSpikeLookupClient(); exit(0) }
     if role == .liveTemplate {
         guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }
         try LiveConfiguration.writeTemplate(CommandLine.arguments[2])

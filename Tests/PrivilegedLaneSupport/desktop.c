@@ -91,6 +91,10 @@ pid_t zeovpn_lane_spawn_root_network_spike(const char *path, int channel) {
     return spawn_desktop(path, 0, 0, channel, "ZeoVPNPrivilegedLane", "--network-spike-worker", 1);
 }
 
+pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_t gid, int channel) {
+    return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--network-spike-client", 0);
+}
+
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel) {
     return spawn_desktop(path, uid, gid, channel, "ZeoVPNPrivilegedLane", "--live-agent", 0);
 }
