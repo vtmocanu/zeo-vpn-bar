@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a started 2026-10-08)
+- **Status:** In Progress (M1a: spike harness implemented and approved at `4514819`; root measurement run pending)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -235,7 +235,16 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-M1a in progress on `feature/prd-4-split-routing-and-scoped-dns`. PRD #5 waits for this PRD to merge.
+M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`, not pushed). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
+
+Next, in order:
+
+1. User root session: `task app:build`, `task privileged:network-spike:build`, `task privileged:network-spike:command`, then the printed staging and `--network-spike` lines in one terminal (preflight, offline and default-DNS prompts; worst case about two hours).
+2. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
+3. Two deferred harness nits: treat an `unchanged` baseline difference after the settle deadline as restored; document that the routed `serverUnreachable` leg is expected to match `serverSilent`.
+4. Tick M1a, then start M1b.
+
+PRD #5 waits for this PRD to merge.
 
 ## Open questions
 

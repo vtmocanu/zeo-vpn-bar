@@ -67,4 +67,12 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   - Measurement 8: `OverridePrimary` not executed under the no-primary-change constraint; disqualification labelled inferred.
   - PRD wording for tunnel route purge changed to pending measurement 6 (`3f5e2bd`).
 
+- **2026-10-08 A2 G3 revisions (lead + worker agreed; approved at `4514819`):**
+  - Measurement 2: the unmatched physical control runs first and must be seen on a physical interface; a non-positive outcome with zero fixture receipts and zero matched physical count is inconclusive; a plain-DNS preflight asks the user to disable Private Relay, encrypted-DNS profiles and other VPN egress.
+  - Measurement 3: the nested resolver gets the worse order so specificity and order oppose; a variant varies only `SupplementalMatchOrders`.
+  - Baseline: the full resolver digest is kept; baseline interface identity is projected to default-route interfaces (capture coverage unchanged); 30 s post-offline settle. In any phase, owned residue (manifest entry not absent, a spike server address, owned utun token or nonce in `scutil --dns`) or a protected-field change is a hard failure with recovery; a foreign-only resolver difference emits a session-level `resolverBaselineChanged`, prompts retry/skip/stop, ends inconclusive with exit 69 and keeps manifests.
+  - Read-only tools run as allowlisted `posix_spawn` children with a 5 s bound in their own process group; `dscacheutil` is the direct desktop child.
+  - Gates: G3 reviews at `67ec7fc` (REVISE 16), `4eacb8b` (REVISE 3), `4514819` (APPROVE: reviewer, auditor, `task gate` EXIT=0, 1291 tests).
+  - Paused 2026-10-08 by the user before the root run. Deferred nits: `unchanged` after the settle deadline counts as restored; doc note that routed `serverUnreachable` should match `serverSilent`.
+
 ## Reports
