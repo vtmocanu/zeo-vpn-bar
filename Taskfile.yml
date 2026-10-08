@@ -187,6 +187,11 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
+  privileged:network-spike:self-test:
+    desc: Test the pure network measurement records and packet fixture without root
+    cmds:
+      - swift test --filter NetworkSpike
+
   privileged:command:
     desc: Print the absolute built-product sudo command (never executes sudo)
     cmds:

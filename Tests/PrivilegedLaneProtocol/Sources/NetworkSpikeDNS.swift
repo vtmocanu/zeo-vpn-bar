@@ -1,0 +1,155 @@
+import Foundation
+
+public enum NetworkSpikeDNSMode: String, Codable, CaseIterable, Sendable {
+    case positive, negative, serverFailure, silent, truncated
+}
+
+public enum NetworkSpikeDNSZone: String, Codable, CaseIterable, Sendable {
+    case a = "a.test", nestedA = "lab.a.test", b = "b.test", nestedB = "lab.b.test"
+}
+
+public enum NetworkSpikeDNSServer: String, Codable, Sendable {
+    case first, second
+
+    public var ipv4: [UInt8] { self == .first ? [198, 51, 100, 53] : [203, 0, 113, 53] }
+    public var ipv6: [UInt8] { [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [self == .first ? 0x53 : 0x54] }
+    var answerIPv4: [UInt8] { self == .first ? [198, 51, 100, 80] : [203, 0, 113, 80] }
+    var answerIPv6: [UInt8] { [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [self == .first ? 0x80 : 0x81] }
+}
+
+public struct NetworkSpikeNonce: Equatable, Sendable {
+    public let label: String
+
+    /// A generated 64-bit hexadecimal token, prefixed to avoid numeric labels.
+    public init(hex: String) throws {
+        guard hex.utf8.count == 16,
+              hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw NetworkSpikeDNSError.nonce
+        }
+        label = "n" + hex
+    }
+}
+
+public enum NetworkSpikeDNSError: Error, Equatable {
+    case nonce, size, header, question, compression, label, trailing, opt
+}
+
+public struct NetworkSpikeDNSQuestion: Equatable, Sendable {
+    public let id: UInt16
+    public let flags: UInt16
+    public let labels: [String]
+    public let type: UInt16
+    public let questionBytes: Data
+
+    public func matches(nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone) -> Bool {
+        let suffix = zone.rawValue.split(separator: ".").map(String.init)
+        return labels.first == nonce.label && labels.count > suffix.count && labels.suffix(suffix.count).elementsEqual(suffix)
+    }
+}
+
+/// Pure DNS wire fixture. Questions must be uncompressed, have one IN
+/// question, and optionally one valid EDNS(0) OPT. No system resolver or
+/// sockets are accessed. Responses are authoritative and bounded to 512 bytes.
+public enum NetworkSpikeDNS {
+    public static let maximumBytes = 512
+
+    public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion {
+        let b = [UInt8](data)
+        guard b.count <= maximumBytes else { throw NetworkSpikeDNSError.size }
+        guard b.count >= 12 else { throw NetworkSpikeDNSError.header }
+        let flags = word(b, 2)
+        guard flags & ~UInt16(0x0130) == 0, word(b, 4) == 1, word(b, 6) == 0,
+              word(b, 8) == 0, word(b, 10) <= 1 else { throw NetworkSpikeDNSError.header }
+        var offset = 12
+        var labels: [String] = []
+        while true {
+            guard offset < b.count else { throw NetworkSpikeDNSError.question }
+            let length = Int(b[offset]); offset += 1
+            if length & 0xc0 == 0xc0 { throw NetworkSpikeDNSError.compression }
+            guard length <= 63 else { throw NetworkSpikeDNSError.label }
+            if length == 0 { break }
+            guard length <= b.count - offset else { throw NetworkSpikeDNSError.question }
+            let label = Array(b[offset..<offset + length])
+            guard label.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 }),
+                  label.first != 45, label.last != 45 else { throw NetworkSpikeDNSError.label }
+            labels.append(String(decoding: label, as: UTF8.self).lowercased())
+            offset += length
+            guard offset - 12 < 255 else { throw NetworkSpikeDNSError.size }
+        }
+        guard !labels.isEmpty, offset - 12 <= 255, b.count - offset >= 4,
+              word(b, offset + 2) == 1 else { throw NetworkSpikeDNSError.question }
+        let type = word(b, offset)
+        offset += 4
+        let questionEnd = offset
+        if word(b, 10) == 1 {
+            guard b.count - offset >= 11, b[offset] == 0, word(b, offset + 1) == 41,
+                  word(b, offset + 3) >= 512, b[offset + 5] == 0, b[offset + 6] == 0 else {
+                throw NetworkSpikeDNSError.opt
+            }
+            let length = Int(word(b, offset + 9))
+            offset += 11
+            guard length == b.count - offset else { throw NetworkSpikeDNSError.opt }
+            let end = offset + length
+            while offset < end {
+                guard end - offset >= 4 else { throw NetworkSpikeDNSError.opt }
+                let optionLength = Int(word(b, offset + 2))
+                offset += 4
+                guard optionLength <= end - offset else { throw NetworkSpikeDNSError.opt }
+                offset += optionLength
+            }
+        }
+        guard offset == b.count else { throw NetworkSpikeDNSError.trailing }
+        return NetworkSpikeDNSQuestion(id: word(b, 0), flags: flags, labels: labels, type: type,
+            questionBytes: Data(b[12..<questionEnd]))
+    }
+
+    public static func response(
+        to question: NetworkSpikeDNSQuestion, mode: NetworkSpikeDNSMode,
+        nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone, server: NetworkSpikeDNSServer
+    ) -> Data? {
+        guard question.matches(nonce: nonce, zone: zone), mode != .silent else { return nil }
+        var flags: UInt16 = 0x8000 | (question.flags & 0x0110)
+        var answer: [UInt8] = []
+        var authority: [UInt8] = []
+        switch mode {
+        case .positive:
+            flags |= 0x0400
+            if question.type == 1 || question.type == 28 {
+                let address = question.type == 1 ? server.answerIPv4 : server.answerIPv6
+                answer = [0xc0, 0x0c] + bytes(question.type) + bytes(1) + longBytes(60)
+                    + bytes(UInt16(address.count)) + address
+            } else if question.type == 6 {
+                answer = soa(zone: zone)
+            } else {
+                flags = 0x8004 | (question.flags & 0x0110)
+            }
+        case .negative:
+            flags |= 0x0403
+            authority = soa(zone: zone)
+        case .serverFailure: flags |= 2
+        case .truncated: flags |= 0x0200
+        case .silent: return nil
+        }
+        let header = bytes(question.id) + bytes(flags) + bytes(1)
+            + bytes(answer.isEmpty ? 0 : 1) + bytes(authority.isEmpty ? 0 : 1) + bytes(0)
+        let result = Data(header) + question.questionBytes + Data(answer + authority)
+        return result.count <= maximumBytes ? result : nil
+    }
+
+    private static func soa(zone: NetworkSpikeDNSZone) -> [UInt8] {
+        let name = zone.rawValue
+        let rdata = dnsName("ns." + name) + dnsName("hostmaster." + name)
+            + [UInt32(1), 60, 60, 120, 60].flatMap(longBytes)
+        return dnsName(name) + bytes(6) + bytes(1) + longBytes(60) + bytes(UInt16(rdata.count)) + rdata
+    }
+
+    private static func dnsName(_ name: String) -> [UInt8] {
+        name.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0]
+    }
+
+    static func word(_ b: [UInt8], _ offset: Int) -> UInt16 { UInt16(b[offset]) << 8 | UInt16(b[offset + 1]) }
+    static func bytes(_ value: UInt16) -> [UInt8] { [UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)] }
+    private static func longBytes(_ value: UInt32) -> [UInt8] {
+        [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) }
+    }
+}

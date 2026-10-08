@@ -1,0 +1,176 @@
+import Foundation
+
+public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
+    case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
+    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver
+}
+
+public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
+    case dnsOnlyOnline, dnsWithIPv4Online, dnsOnlyOffline, dnsWithIPv4Offline
+    case serverPositive, serverSilent, serverFailure, serverNegative, serverUnreachable, udpTruncation
+    case implicitSearch, emptySearch, dnsInterfaceScope, nestedDomains, equalDomainOrder
+    case cachedNegative, sameSessionReplacement, otherSessionReplacement
+    case normalDetach, helperKill, equalLANPrefix, emptyMatchDefault, unmatchedDefault, overridePrimary
+
+    public var measurement: NetworkSpikeMeasurement {
+        switch self {
+        case .dnsOnlyOnline, .dnsWithIPv4Online, .dnsOnlyOffline, .dnsWithIPv4Offline: .resolverEntities
+        case .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation: .unreachableServers
+        case .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder: .resolverSelection
+        case .cachedNegative: .negativeCache
+        case .sameSessionReplacement, .otherSessionReplacement: .temporaryStoreLifetime
+        case .normalDetach, .helperKill: .interfaceRoutePurge
+        case .equalLANPrefix: .equalLANPrefix
+        case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
+        }
+    }
+}
+
+public enum NetworkSpikeMethod: String, Codable, Sendable {
+    case getaddrinfo, dscacheutil, multiResolver, bindBypass
+    case dynamicStore, resolverConfiguration, routingSocket, helperKill, fakeLAN, sourceInspection
+}
+
+public enum NetworkSpikeConfidence: String, Codable, Sendable { case measured, inferred }
+public enum NetworkSpikeDisposition: String, Codable, Sendable { case observed, inconclusive, notRun }
+public enum NetworkSpikeObservation: String, Codable, Sendable {
+    case positiveAnswer, negativeAnswer, serverFailure, timeout, tcpAttempt
+    case resolverPresent, resolverAbsent, searchDomainPresent, searchDomainAbsent
+    case firstResolver, secondResolver, keyRemoved, keyPersisted
+    case routePurged, routeRemained, connectedRoutePresent, connectedRouteAbsent
+    case primaryUnchanged, primaryChanged, defaultRouteChanged, constraintDisqualification
+    case userSkipped, captureInvalid, fixtureInvalid
+}
+
+public enum NetworkSpikeValidationError: Error, Equatable {
+    case build, count, duration, schema, notRunObservation, measurementMismatch
+}
+
+/// OS build grammar only; caller descriptions and machine names cannot enter
+/// the public result through this field. Decoding applies the same validation.
+public struct NetworkSpikeBuild: Codable, Equatable, Sendable {
+    public let value: String
+
+    public init(_ value: String) throws {
+        guard value.utf8.count <= 11,
+              let range = value.range(of: "^[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?$", options: .regularExpression),
+              range == value.startIndex..<value.endIndex else { throw NetworkSpikeValidationError.build }
+        self.value = value
+    }
+
+    public init(from decoder: any Decoder) throws {
+        try self.init(decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
+/// Physical TCP SYNs cannot be attributed to a query without reassembly.
+/// They invalidate a case, rather than proving a DNS leak. Counters never
+/// contain packet bytes, names, endpoint addresses or interface identifiers.
+public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
+    public static let maximumCount: UInt32 = 1_000_000
+    public let matchedPhysicalUDPQueries: UInt32
+    public let physicalTCPSYNs: UInt32
+    public let ownedTunnelTCPSYNs: UInt32
+    public let droppedPackets: UInt32
+    public let interfaceSetChanged: Bool
+
+    public var invalidatesCase: Bool {
+        physicalTCPSYNs != 0 || droppedPackets != 0 || interfaceSetChanged
+    }
+
+    public init(
+        matchedPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
+        ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0,
+        interfaceSetChanged: Bool = false
+    ) throws {
+        guard [matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets]
+            .allSatisfy({ $0 <= Self.maximumCount }) else { throw NetworkSpikeValidationError.count }
+        self.matchedPhysicalUDPQueries = matchedPhysicalUDPQueries
+        self.physicalTCPSYNs = physicalTCPSYNs
+        self.ownedTunnelTCPSYNs = ownedTunnelTCPSYNs
+        self.droppedPackets = droppedPackets
+        self.interfaceSetChanged = interfaceSetChanged
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, interfaceSetChanged
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            matchedPhysicalUDPQueries: c.decode(UInt32.self, forKey: .matchedPhysicalUDPQueries),
+            physicalTCPSYNs: c.decode(UInt32.self, forKey: .physicalTCPSYNs),
+            ownedTunnelTCPSYNs: c.decode(UInt32.self, forKey: .ownedTunnelTCPSYNs),
+            droppedPackets: c.decode(UInt32.self, forKey: .droppedPackets),
+            interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged)
+        )
+    }
+}
+
+/// One sanitized observation, not a verdict about all callers or an entire
+/// measurement. The BIND bypass control always retains its separate method.
+public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let caseID: NetworkSpikeCase
+    public let measurement: NetworkSpikeMeasurement
+    public let method: NetworkSpikeMethod
+    public let confidence: NetworkSpikeConfidence
+    public let disposition: NetworkSpikeDisposition
+    public let observation: NetworkSpikeObservation
+    public let macOSBuild: NetworkSpikeBuild
+    public let elapsedMilliseconds: UInt32
+    public let capture: NetworkSpikeCaptureCounts
+
+    public init(
+        caseID: NetworkSpikeCase, method: NetworkSpikeMethod,
+        confidence: NetworkSpikeConfidence, disposition: NetworkSpikeDisposition = .observed,
+        observation: NetworkSpikeObservation, macOSBuild: NetworkSpikeBuild,
+        elapsedMilliseconds: UInt32, capture: NetworkSpikeCaptureCounts
+    ) throws {
+        guard elapsedMilliseconds <= 600_000 else { throw NetworkSpikeValidationError.duration }
+        if disposition == .notRun {
+            guard observation == .userSkipped || observation == .constraintDisqualification else {
+                throw NetworkSpikeValidationError.notRunObservation
+            }
+        }
+        schemaVersion = 1
+        self.caseID = caseID
+        measurement = caseID.measurement
+        self.method = method
+        self.confidence = confidence
+        self.disposition = disposition == .observed && capture.invalidatesCase ? .inconclusive : disposition
+        self.observation = observation
+        self.macOSBuild = macOSBuild
+        self.elapsedMilliseconds = elapsedMilliseconds
+        self.capture = capture
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, caseID, measurement, method, confidence, disposition, observation
+        case macOSBuild, elapsedMilliseconds, capture
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(Int.self, forKey: .schemaVersion) == 1 else { throw NetworkSpikeValidationError.schema }
+        try self.init(
+            caseID: c.decode(NetworkSpikeCase.self, forKey: .caseID),
+            method: c.decode(NetworkSpikeMethod.self, forKey: .method),
+            confidence: c.decode(NetworkSpikeConfidence.self, forKey: .confidence),
+            disposition: c.decode(NetworkSpikeDisposition.self, forKey: .disposition),
+            observation: c.decode(NetworkSpikeObservation.self, forKey: .observation),
+            macOSBuild: c.decode(NetworkSpikeBuild.self, forKey: .macOSBuild),
+            elapsedMilliseconds: c.decode(UInt32.self, forKey: .elapsedMilliseconds),
+            capture: c.decode(NetworkSpikeCaptureCounts.self, forKey: .capture)
+        )
+        guard try c.decode(NetworkSpikeMeasurement.self, forKey: .measurement) == measurement else {
+            throw NetworkSpikeValidationError.measurementMismatch
+        }
+    }
+}

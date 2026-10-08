@@ -1,0 +1,264 @@
+import Foundation
+import PrivilegedLaneProtocol
+import Testing
+
+struct NetworkSpikeDNSFixtureTests {
+    private let nonce = try! NetworkSpikeNonce(hex: "0123456789abcdef")
+
+    private func word(_ value: UInt16) -> [UInt8] { [UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)] }
+    private func readWord(_ b: [UInt8], _ at: Int) -> UInt16 { UInt16(b[at]) * 256 + UInt16(b[at + 1]) }
+    private func readLong(_ b: [UInt8], _ at: Int) -> UInt32 { b[at..<at + 4].reduce(0) { $0 * 256 + UInt32($1) } }
+    private func name(_ text: String) -> [UInt8] {
+        text.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0]
+    }
+    private func query(_ type: UInt16 = 1, domain: String? = nil) -> Data {
+        Data([0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+            + name(domain ?? nonce.label + ".probe.a.test") + word(type) + word(1))
+    }
+    private func answer(_ type: UInt16 = 1, mode: NetworkSpikeDNSMode = .positive, server: NetworkSpikeDNSServer = .first) throws -> [UInt8] {
+        let q = try NetworkSpikeDNS.question(query(type))
+        return Array(try #require(NetworkSpikeDNS.response(to: q, mode: mode, nonce: nonce, zone: .a, server: server)))
+    }
+
+    @Test("A and AAAA responses echo ID and question and carry distinguishable documentation answers")
+    func positiveAnswers() throws {
+        for type in [UInt16(1), 28] {
+            for server in [NetworkSpikeDNSServer.first, .second] {
+                let b = try answer(type, server: server)
+                let q = try NetworkSpikeDNS.question(query(type))
+                #expect(readWord(b, 0) == 0x1234)
+                #expect(readWord(b, 2) == 0x8500)
+                #expect(readWord(b, 4) == 1 && readWord(b, 6) == 1 && readWord(b, 8) == 0 && readWord(b, 10) == 0)
+                #expect(Data(b[12..<12 + q.questionBytes.count]) == q.questionBytes)
+                let rr = 12 + q.questionBytes.count
+                #expect(Array(b[rr..<rr + 2]) == [0xc0, 0x0c])
+                #expect(readWord(b, rr + 2) == type && readWord(b, rr + 4) == 1)
+                #expect(readLong(b, rr + 6) == 60)
+                #expect(readWord(b, rr + 10) == (type == 1 ? 4 : 16))
+                let expected: [UInt8] = type == 1
+                    ? (server == .first ? [198, 51, 100, 80] : [203, 0, 113, 80])
+                    : [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [server == .first ? 0x80 : 0x81]
+                #expect(Array(b[(rr + 12)...]) == expected)
+            }
+        }
+    }
+
+    @Test("NXDOMAIN includes an authoritative SOA with nonzero negative TTL; SOA query has an answer")
+    func negativeSOA() throws {
+        for (type, mode) in [(UInt16(1), NetworkSpikeDNSMode.negative), (UInt16(6), .positive)] {
+            let b = try answer(type, mode: mode)
+            #expect(readWord(b, 2) == (mode == .negative ? 0x8503 : 0x8500))
+            #expect(readWord(b, 6) == (mode == .negative ? 0 : 1))
+            #expect(readWord(b, 8) == (mode == .negative ? 1 : 0))
+            let rr = 12 + (try NetworkSpikeDNS.question(query(type))).questionBytes.count
+            let owner = name("a.test")
+            #expect(Array(b[rr..<rr + owner.count]) == owner)
+            let fields = rr + owner.count
+            #expect(readWord(b, fields) == 6 && readWord(b, fields + 2) == 1)
+            #expect(readLong(b, fields + 4) == 60)
+            let rdata = name("ns.a.test") + name("hostmaster.a.test")
+                + [0, 0, 0, 1, 0, 0, 0, 60, 0, 0, 0, 60, 0, 0, 0, 120, 0, 0, 0, 60]
+            #expect(Int(readWord(b, fields + 8)) == rdata.count)
+            #expect(Array(b[(fields + 10)...]) == rdata)
+        }
+    }
+
+    @Test("SERVFAIL and truncation return only the question; silence never manufactures a reply")
+    func failureModes() throws {
+        for (mode, flags) in [(NetworkSpikeDNSMode.serverFailure, UInt16(0x8102)), (.truncated, 0x8300)] {
+            let b = try answer(mode: mode)
+            #expect(readWord(b, 2) == flags)
+            #expect(readWord(b, 6) == 0 && readWord(b, 8) == 0 && readWord(b, 10) == 0)
+            #expect(b.count == query().count)
+        }
+        let q = try NetworkSpikeDNS.question(query())
+        #expect(NetworkSpikeDNS.response(to: q, mode: .silent, nonce: nonce, zone: .a, server: .first) == nil)
+        let unsupported = try answer(65)
+        #expect(readWord(unsupported, 2) == 0x8104 && readWord(unsupported, 6) == 0)
+    }
+
+    @Test("nonce and domain boundaries reject another run and suffix lookalikes")
+    func nonceBoundaries() throws {
+        for domain in ["n0000000000000000.probe.a.test", nonce.label + ".probe.ba.test", nonce.label + ".probe.b.test"] {
+            let q = try NetworkSpikeDNS.question(query(domain: domain))
+            #expect(!q.matches(nonce: nonce, zone: .a))
+            #expect(NetworkSpikeDNS.response(to: q, mode: .positive, nonce: nonce, zone: .a, server: .first) == nil)
+        }
+        let nested = try NetworkSpikeDNS.question(query(domain: nonce.label.uppercased() + ".probe.LAB.A.TEST"))
+        #expect(nested.matches(nonce: nonce, zone: .a) && nested.matches(nonce: nonce, zone: .nestedA))
+        #expect(!nested.matches(nonce: nonce, zone: .nestedB))
+        #expect(throws: NetworkSpikeDNSError.nonce) { try NetworkSpikeNonce(hex: "0123456789abcdeg") }
+    }
+
+    @Test("truncated questions, pointers, multiple questions and trailing bytes are rejected")
+    func malformedQuestions() throws {
+        let valid = query()
+        for length in 0..<valid.count {
+            #expect(throws: (any Error).self) { try NetworkSpikeDNS.question(Data(valid.prefix(length))) }
+        }
+        var compression = Array(valid); compression[12] = 0xc0
+        #expect(throws: NetworkSpikeDNSError.compression) { try NetworkSpikeDNS.question(Data(compression)) }
+        var longLabel = Array(valid); longLabel[12] = 64
+        #expect(throws: NetworkSpikeDNSError.label) { try NetworkSpikeDNS.question(Data(longLabel)) }
+        var multiple = Array(valid); multiple[5] = 2
+        #expect(throws: NetworkSpikeDNSError.header) { try NetworkSpikeDNS.question(Data(multiple)) }
+        var response = Array(valid); response[2] |= 0x80
+        #expect(throws: NetworkSpikeDNSError.header) { try NetworkSpikeDNS.question(Data(response)) }
+        var wrongClass = Array(valid); wrongClass[wrongClass.count - 1] = 3
+        #expect(throws: NetworkSpikeDNSError.question) { try NetworkSpikeDNS.question(Data(wrongClass)) }
+        #expect(throws: NetworkSpikeDNSError.trailing) { try NetworkSpikeDNS.question(valid + Data([0])) }
+        #expect(throws: NetworkSpikeDNSError.size) { try NetworkSpikeDNS.question(Data(repeating: 0, count: 513)) }
+        let oversizedName = Array(repeating: String(repeating: "a", count: 63), count: 4).joined(separator: ".")
+        #expect(throws: NetworkSpikeDNSError.size) { try NetworkSpikeDNS.question(query(domain: oversizedName)) }
+    }
+
+    @Test("EDNS options are bounded and do not get copied into fixture answers")
+    func edns() throws {
+        var b = Array(query()); b[11] = 1
+        b += [0, 0, 41, 4, 0, 0, 0, 0x80, 0, 0, 4, 0, 12, 0, 0]
+        let q = try NetworkSpikeDNS.question(Data(b))
+        let result = try #require(NetworkSpikeDNS.response(to: q, mode: .positive, nonce: nonce, zone: .a, server: .first))
+        #expect(readWord(Array(result), 10) == 0)
+        for length in query().count..<b.count {
+            #expect(throws: (any Error).self) { try NetworkSpikeDNS.question(Data(b.prefix(length))) }
+        }
+        b[b.count - 1] = 1
+        #expect(throws: NetworkSpikeDNSError.opt) { try NetworkSpikeDNS.question(Data(b)) }
+    }
+
+    private func checksum(_ bytes: [UInt8]) -> UInt16 {
+        // Independent wire check: pad, sum big-endian words, fold carries.
+        let padded = bytes + (bytes.count.isMultiple(of: 2) ? [] : [0])
+        var total = stride(from: 0, to: padded.count, by: 2).reduce(UInt32(0)) {
+            $0 + UInt32(readWord(padded, $1))
+        }
+        while total > 0xffff { total = (total & 0xffff) + (total >> 16) }
+        return UInt16(0xffff - total)
+    }
+
+    private func pseudo(_ source: [UInt8], _ destination: [UInt8], _ proto: UInt8, _ length: Int, _ ipv6: Bool) -> [UInt8] {
+        source + destination + (ipv6 ? [0, 0] + word(UInt16(length)) + [0, 0, 0, proto] : [0, proto] + word(UInt16(length)))
+    }
+
+    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil) -> Data {
+        let source: [UInt8] = ipv6 ? [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x10] : [192, 0, 2, 10]
+        let destination = ipv6 ? NetworkSpikeDNSServer.first.ipv6 : NetworkSpikeDNSServer.first.ipv4
+        var transport: [UInt8]
+        let proto: UInt8 = tcp ? 6 : 17
+        if tcp {
+            transport = word(40_000) + word(53) + [0, 0, 0, 1, 0, 0, 0, 0, 0x50, tcpFlags, 0x10, 0, 0, 0, 0, 0]
+        } else {
+            let body = Array(dns ?? query())
+            transport = word(40_000) + word(53) + word(UInt16(8 + body.count)) + [0, 0] + body
+        }
+        let checksumOffset = tcp ? 16 : 6
+        let sum = checksum(pseudo(source, destination, proto, transport.count, ipv6) + transport)
+        transport.replaceSubrange(checksumOffset..<checksumOffset + 2, with: word(sum == 0 ? 0xffff : sum))
+        if ipv6 {
+            return Data([0, 0, 0, 30, 0x60, 0, 0, 0] + word(UInt16(transport.count)) + [proto, 64] + source + destination + transport)
+        }
+        var header: [UInt8] = [0x45, 0] + word(UInt16(20 + transport.count)) + [0, 0, 0x40, 0, 64, proto, 0, 0] + source + destination
+        header.replaceSubrange(10..<12, with: word(checksum(header)))
+        return Data([0, 0, 0, 2] + header + transport)
+    }
+
+    private func fixture(_ mode: NetworkSpikeDNSMode = .positive) -> NetworkSpikeTunnelDNS {
+        .init(nonce: nonce, zone: .a, server: .first, mode: mode)
+    }
+
+    @Test("IPv4 and IPv6 utun replies swap endpoints and have valid IP/UDP checksums", arguments: [false, true])
+    func tunnelReplies(ipv6: Bool) throws {
+        let request = packet(ipv6: ipv6)
+        guard case let .udpQuery(type, reply) = fixture().receive(request) else {
+            Issue.record("valid DNS request was refused"); return
+        }
+        #expect(type == 1)
+        let response = Array(try #require(reply))
+        let requestBytes = Array(request)
+        #expect(response.prefix(4).elementsEqual(requestBytes.prefix(4)))
+        let ip = Array(response.dropFirst(4))
+        let source = ipv6 ? Array(ip[8..<24]) : Array(ip[12..<16])
+        let destination = ipv6 ? Array(ip[24..<40]) : Array(ip[16..<20])
+        #expect(source == (ipv6 ? NetworkSpikeDNSServer.first.ipv6 : NetworkSpikeDNSServer.first.ipv4))
+        #expect(destination == (ipv6 ? Array(requestBytes[12..<28]) : Array(requestBytes[16..<20])))
+        let offset = ipv6 ? 40 : 20
+        let udp = Array(ip[offset...])
+        #expect(readWord(udp, 0) == 53 && readWord(udp, 2) == 40_000)
+        #expect(Int(readWord(udp, 4)) == udp.count && readWord(udp, 6) != 0)
+        #expect(checksum(pseudo(source, destination, 17, udp.count, ipv6) + udp) == 0)
+        if ipv6 { #expect(Int(readWord(ip, 4)) == udp.count) }
+        else { #expect(Int(readWord(ip, 2)) == ip.count && checksum(Array(ip.prefix(20))) == 0) }
+        #expect(readWord(udp, 8) == 0x1234 && readWord(udp, 10) == 0x8500)
+    }
+
+    @Test("TCP SYN including ECN is counted without a response; ACK and SYN-ACK are ignored", arguments: [false, true])
+    func tcpObservation(ipv6: Bool) {
+        #expect(fixture().receive(packet(ipv6: ipv6, tcp: true)) == .tcpSYN)
+        #expect(fixture().receive(packet(ipv6: ipv6, tcp: true, tcpFlags: 0xc2)) == .tcpSYN)
+        for flags in [UInt8(0x10), 0x12, 0x06, 0x03] {
+            #expect(fixture().receive(packet(ipv6: ipv6, tcp: true, tcpFlags: flags)) == .ignored(.transport))
+        }
+    }
+
+    @Test("every truncated IP packet is refused and corrupted transport is not answered", arguments: [false, true])
+    func packetBounds(ipv6: Bool) {
+        let valid = packet(ipv6: ipv6)
+        for length in 0..<valid.count {
+            guard case .ignored = fixture().receive(Data(valid.prefix(length))) else {
+                Issue.record("truncated packet accepted"); return
+            }
+        }
+        var b = Array(valid); b[b.count - 1] ^= 1
+        #expect(fixture().receive(Data(b)) == .ignored(.checksum))
+        b = Array(valid); b[3] = 255
+        #expect(fixture().receive(Data(b)) == .ignored(.family))
+        b = Array(valid); b[ipv6 ? 43 : 23] ^= 1
+        if !ipv6 { b.replaceSubrange(14..<16, with: [0, 0]); b.replaceSubrange(14..<16, with: word(checksum(Array(b[4..<24])))) }
+        #expect(fixture().receive(Data(b)) == .ignored(.destination))
+        #expect(fixture().receive(Data(repeating: 0, count: 2_049)) == .ignored(.size))
+    }
+
+    @Test("fragmented packets are not reassembled, IPv6 zero checksums are refused, IPv4 allows zero")
+    func fragmentAndChecksumPolicy() {
+        var b = Array(packet(ipv6: false)); b[10] |= 0x20
+        b.replaceSubrange(14..<16, with: [0, 0]); b.replaceSubrange(14..<16, with: word(checksum(Array(b[4..<24]))))
+        #expect(fixture().receive(Data(b)) == .ignored(.fragmented))
+        b = Array(packet(ipv6: true)); b[10] = 44
+        #expect(fixture().receive(Data(b)) == .ignored(.fragmented))
+        b = Array(packet(ipv6: true)); b.replaceSubrange(50..<52, with: [0, 0])
+        #expect(fixture().receive(Data(b)) == .ignored(.checksum))
+        b = Array(packet(ipv6: false)); b.replaceSubrange(30..<32, with: [0, 0])
+        guard case .udpQuery = fixture().receive(Data(b)) else { Issue.record("IPv4 optional UDP checksum refused"); return }
+    }
+
+    @Test("silent UDP and unrelated names generate no tunnel response")
+    func silentAndUnrelated() {
+        #expect(fixture(.silent).receive(packet(ipv6: false)) == .udpQuery(type: 1, response: nil))
+        #expect(fixture().receive(packet(ipv6: true, dns: query(domain: "foreign.test"))) == .ignored(.unrelated))
+    }
+
+    @Test("transport lengths, TCP header bounds and malformed DNS are independently refused", arguments: [false, true])
+    func transportValidation(ipv6: Bool) {
+        let offset = ipv6 ? 44 : 24
+        var b = Array(packet(ipv6: ipv6)); b[offset + 5] ^= 1
+        #expect(fixture().receive(Data(b)) == .ignored(.transport))
+        b = Array(packet(ipv6: ipv6, tcp: true)); b[offset + 12] = 0x40
+        #expect(fixture().receive(Data(b)) == .ignored(.transport))
+        b = Array(packet(ipv6: ipv6, tcp: true)); b[offset + 12] = 0xf0
+        #expect(fixture().receive(Data(b)) == .ignored(.transport))
+        b = Array(packet(ipv6: ipv6, tcp: true)); b[offset + 16] ^= 1
+        #expect(fixture().receive(Data(b)) == .ignored(.checksum))
+        var malformed = Array(query()); malformed[12] = 0xc0
+        #expect(fixture().receive(packet(ipv6: ipv6, dns: Data(malformed))) == .ignored(.dnsQuestion))
+    }
+
+    @Test("maximum legal matching question produces a bounded reply; oversized names fail")
+    func maximumName() throws {
+        let domain = nonce.label + "." + Array(repeating: String(repeating: "a", count: 63), count: 3).joined(separator: ".") + ".a.test"
+        let q = try NetworkSpikeDNS.question(query(domain: domain))
+        let response = try #require(NetworkSpikeDNS.response(to: q, mode: .negative, nonce: nonce, zone: .a, server: .first))
+        #expect(response.count <= NetworkSpikeDNS.maximumBytes)
+        let withExtraLabel = String(repeating: "b", count: 63) + "." + domain
+        #expect(throws: NetworkSpikeDNSError.size) { try NetworkSpikeDNS.question(query(domain: withExtraLabel)) }
+    }
+}
