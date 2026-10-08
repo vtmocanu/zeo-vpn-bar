@@ -1,0 +1,62 @@
+# Brief: PRD #4 M1a, measurement spike
+
+- **Base:** `main` @ `0e21274`, plus the lead's PRD split commit on this branch.
+- **Branch / worktree:** `feature/prd-4-split-routing-and-scoped-dns` in `../zeo-vpn-bar-prd-4`. The worker writes only here. Nobody works in the `main` worktree.
+- **Roles:** worker = Codex buddy (harness design, code, tests, result write-up). Steerer and reviewer = lead Claude (verdicts, `task` gates outside any sandbox, builds handed to the user, PRD edits, independent review arrangement, merge). User = runs the root session, any packet capture, and accepts brief local network disruption.
+- **Decision authority (user, standing):** lead and worker decide design jointly; a decision stands only when both agree and is recorded here as an amendment. On disagreement the lead returns both positions to the user. The lead stops for the user before merging into `main` or pushing.
+- **User request (2026-10-08, verbatim):** "yes, split M1 and go with buddy, buddy does the heavy lifting, u steer/review".
+
+## Goal
+
+Answer measurements 1-8 in `prds/4-split-routing-and-scoped-dns.md` ("Measured in M1a's spike") on this Mac (macOS 26.x) with one reproducible root-lane session, so M1b can freeze the resolver, journal v3 and recovery contracts. Deliverables:
+
+1. A spike harness in the privileged lane (test code, never shipped in the app or helper), driven by a `task` target, that performs each measurement and prints a sanitized, structured result per measurement.
+2. Baseline capture and restore: helper-marked routes (`RTF_PROTO1`) and the spike's own `State:` keys are compared before and after; the session ends at baseline even on failure or interrupt.
+3. A results write-up the lead folds into the PRD's External facts, with method, macOS build, result and confidence (measured or inferred) per item, and the decisions each result confirms or contradicts.
+
+M1a does not implement the planner, applier, journal v3, protocol v3 or any product code path.
+
+## Current state (pointers)
+
+- Privileged lane: `Tests/PrivilegedLane`, `Tests/PrivilegedLaneSupport`, `Tests/PrivilegedLaneProtocol`, `Tests/PrivilegedGatewayFixtures`; `Scripts/build-privileged-lane.sh`, `Scripts/print-privileged-lane-command.sh`, `Scripts/check-privileged-lane.sh`; `Taskfile.yml` `privileged:*` targets (including `privileged:route-stability`).
+- Tunnel interface creation and host address: `Sources/ZeoVPNHelper/**` (`interface.c`), PRD #3 M9 A20 (scoped route refused on an address-less utun).
+- Source-scan rules: `RepositorySourceScanTests`. The spike's route and dynamic-store writes live in lane test code only; if the scan needs an allowance, propose it at G1.
+
+## Design questions (answer at G1, measured or inferred labelled)
+
+1. Harness shape: a new mode of the existing lane executable or a separate spike executable? How it gets a tunnel interface with an address it owns (reuse the helper's utun code or the lane's), and how it answers DNS on that tunnel (needed for 2, 3, 4 and the later `network-resolver-silent` case).
+2. For each measurement 1-8: exact steps, observation method (`scutil --dns`, `dscacheutil`/`getaddrinfo`, `res_query`, `netstat -rn`, routing-socket dump, packet capture), expected result if the PRD's decision holds, and what result would contradict it.
+3. Measurement 2 needs a capture on the physical interface. Who runs it (a second user terminal with an exact `tcpdump` filter the lane prints, or the lane itself), and how the result is recorded without capturing unrelated traffic.
+4. Measurements 6 and 7 (helper kill, LAN equal to a tunnel prefix): can a fake Ethernet pair (`feth`) or a loopback alias simulate the LAN without touching the real primary interface? If the real interface must change, state the exact disruption and its restore step.
+5. Measurement 8 (PRD #5): which candidates can be tried without changing the default route or primary service, and how the harness proves both stayed unchanged.
+6. Interrupt and crash safety: what the harness leaves if it is killed at each step, and the exact manual cleanup it prints.
+7. Which existing scripts, checks and CI jobs need to learn the new target; nothing root runs in `task gate`.
+
+## Rules
+
+- Private organization names, private hosts, credentials, usernames, certificate pins, Team IDs, local absolute paths never enter a tracked file, commit message, fixture or quoted report. Use documentation prefixes (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`) and `.test` domains only.
+- Never modify `Setup:` keys, `State:/Network/Global/*`, `/etc/resolv.conf`, any physical service's DNS, or any route or key the harness did not create. Foreign state is observed only.
+- Take ideas from other projects, never code; never name them in anything tracked.
+- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Avoid em dashes in commit messages and user-facing docs.
+- Every command lives in `Taskfile.yml`; name targets. Inside the Codex sandbox use `swift build|test --disable-sandbox`; the lead runs `task` targets outside any sandbox (`.claude/agent-team.md` "Codex worker sandbox").
+- Freeze what the user runs: once the lead hands a lane build to the user, the worker builds only in a scratch path until the lead says the run finished.
+
+## Check-in protocol (steer and execute)
+
+- Blocking `ask` to the lead at each gate:
+  - **Brief review:** `APPROVE` or `REVISE: N items` on this brief.
+  - **G0 sandbox:** writes to this worktree and each writable root, `git update-ref`, a commit (explicit paths), loopback bind, one filtered `swift test --disable-sandbox`, `swift build --disable-sandbox` of the lane products. Report each result. If the worktree is not writable, send the exact relaunch command (`.claude/agent-team.md` "Codex worker sandbox") for the user.
+  - **G1 plan:** answers to the design questions, file list, tests, the user's step list for the root session (with expected disruption), proposed amendments. No code before APPROVE (scratch probes fine).
+  - **G2 each slice:** SHAs, scoped results with exit codes, what's next.
+  - **G3 run readiness:** harness at a named SHA, lead-run `task gate` EXIT=0, the exact user command list. The lead hands it to the user.
+  - **G4 results:** sanitized results per measurement, decisions confirmed or contradicted, proposed PRD amendments. The lead edits the PRD.
+- Routine check-ins about every 20 minutes of active work via non-blocking `dispatch`, led by `M1a: NN%` (inferred), then current slice, done SHAs, next, blockers. Each restates the task, its constraints and the last approved SHA.
+- Every verdict names the SHA it reviewed. The worker's own review never counts as independent review.
+- The worker never pushes, merges, edits PRDs or edits this brief except by appending under "Reports".
+
+## Amendments
+
+(none yet)
+
+## Reports

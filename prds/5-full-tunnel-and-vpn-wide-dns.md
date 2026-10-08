@@ -4,7 +4,7 @@
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** Medium
 - **Status:** Draft; blocked by PRD #4 (review rounds 1 and 2 folded in: buddy and architect)
-- **Depends on:** PRD #4 (policy, planner, network actor, applier, protection routes, journal v3, monitor) and its M1 measurement of the default-resolver mechanism. Do not start until PRD #4 has merged.
+- **Depends on:** PRD #4 (policy, planner, network actor, applier, protection routes, journal v3, monitor) and its M1a measurement of the default-resolver mechanism. Do not start until PRD #4 has merged.
 
 ## Summary
 
@@ -45,7 +45,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Physical next hop | Obtained from the kernel route for each destination before the half-defaults are installed and kept independent of them on re-point |
 | Gateways and system resolvers | PRD #4 protection routes for every live gateway and every off-link system resolver while a routing holder exists |
 | Pushed default route | In a profile with `routingScope: all`, a pushed `0.0.0.0/0` or `::/0` is satisfied by the half-defaults; in a split profile it stays skipped |
-| VPN-wide DNS | The holder's resolver entry becomes the default resolver using the mechanism PRD #4's M1 measured; other profiles' supplemental entries keep precedence for their domains. **Open until that measurement is recorded** |
+| VPN-wide DNS | The holder's resolver entry becomes the default resolver using the mechanism PRD #4's M1a measured; other profiles' supplemental entries keep precedence for their domains. **Open until that measurement is recorded** |
 | DNS holder while the tunnel is down | **Open** (see Open questions) |
 
 ## Decision log
@@ -90,7 +90,7 @@ M2 depends on M1 for the frozen policy and protocol only; if PRD #4's measuremen
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| No resolver mechanism leaves routing unchanged | DNS switch cannot ship as specified | Measured in PRD #4 M1; decision before this PRD starts |
+| No resolver mechanism leaves routing unchanged | DNS switch cannot ship as specified | Measured in PRD #4 M1a; decision before this PRD starts |
 | Roam while a holder exists | Gateway traffic loops into the tunnel | Re-point physical-path routes from a lookup independent of the half-defaults |
 | A new profile's auth runner reaches its gateway through the holder's tunnel | Authentication depends on the holder's network | Documented; protection route added once the lease starts its engine |
 | Off-link system resolvers go through the holder's tunnel | System DNS breaks | Protection routes for system resolvers |
@@ -98,7 +98,7 @@ M2 depends on M1 for the frozen policy and protocol only; if PRD #4's measuremen
 
 ## Where to pick up
 
-After PRD #4 merges and its M1 measurement is recorded, run `/prd-start 5`.
+After PRD #4 merges and its M1a measurement is recorded, run `/prd-start 5`.
 
 ## Open questions
 

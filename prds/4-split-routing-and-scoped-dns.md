@@ -3,9 +3,9 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** Draft (review rounds 1 and 2 folded in: buddy and architect)
+- **Status:** In Progress (M1a started 2026-10-08)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
-- **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1's measurement spike also settles PRD #5's resolver mechanism.
+- **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
 ## Summary
 
@@ -59,7 +59,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Default policy | Pushed include routes and pushed domains (split domains plus the default domain) through pushed servers; no search domains |
 | Policy location | The engine-neutral `networkPolicyExtension` slot, with its own extension schema version. The profile schema stays 1: an older app already refuses a non-null extension (`ProfilesCodec`), and never rewrites the primary file |
 | Tunnel routes | Unscoped interface routes: gateway is the tunnel's link-level address, flags `RTF_UP`, `RTF_STATIC`, `RTF_PROTO1`; no `RTF_GATEWAY`, no `RTF_IFSCOPE`; installed only after host addresses |
-| Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (confirmed by the M1 measurement). Live ownership is held in memory |
+| Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (confirmed by the M1a measurement). Live ownership is held in memory |
 | Protection host routes | Owned host routes on the physical path for every live gateway and every system resolver covered by any installed route; journaled; shared by reference count across leases; re-pointed with `RTM_CHANGE`. The next hop (gateway, interface, scope, on-link flag) comes from the **underlying route**: the longest-prefix match in a bounded kernel route dump after removing every helper-owned route (tunnel, protection and, in PRD #5, half-default, reject and physical-exclude routes) and every route on a helper tunnel interface, so a stale protection route is never its own source. An existing foreign host route for the destination is reused without ownership or mutation. With no usable underlying route, the covering route is skipped (`unprotectable`) instead of installed |
 | System resolver limit | The planner considers the first 8 system resolvers from `State:/Network/Global/DNS`; any route that would cover a system resolver beyond the 8th, or one that cannot be protected, is skipped (`unprotectable`), so a covered system resolver is never left unprotected |
 | Excludes | Prefix subtraction in the pure planner (include minus exclude) |
@@ -70,7 +70,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Local network | Any prefix equal to or inside a connected subnet of an up, running, non-loopback, non-point-to-point interface (bridges included, link-local ignored) is skipped |
 | Profile overlap | Identical prefix or match domain: the earlier-connected owner keeps it and later profiles skip it. When the owner releases it (disconnect or engine exit), remaining leases take it over in connection order. Transport reconnects keep ownership. Nested prefixes and domains are allowed (most specific wins) and shown as informational |
 | DNS server reachability | Decided on the effective global plan: longest-prefix selection across every lease's routes, protection routes and foreign routes, after excludes and LAN. A server is usable only when its effective route is this profile's tunnel, either through an installed route or through a tunnel host route this lease adds when no more specific foreign, protection or other-lease route exists. A server that is excluded, on a local network, equal to a system resolver, or effectively routed elsewhere (for example inside another profile's nested prefix) is unusable. Identical DNS host routes requested by two leases follow the ownership rule. A resolver entry is installed only with at least one usable server; otherwise the domains are skipped `serversUnreachable` |
-| Resolver | One entry per lease under an opaque per-lease key below `State:/Network/Service/`, written with `SCDynamicStoreAddTemporaryValue` from one long-lived store session; no profile names. The exact entities and members are fixed by the M1 measurements |
+| Resolver | One entry per lease under an opaque per-lease key below `State:/Network/Service/`, written with `SCDynamicStoreAddTemporaryValue` from one long-lived store session; no profile names. The exact entities and members are fixed by the M1a measurements |
 | Foreign state | Never modified. Overlaps with foreign resolver entries or routes are reported in diagnostics. An existing route for a planned prefix (`EEXIST`) is skipped, never replaced |
 | Health | App-side probe; Degraded is a connection detail, not a lifecycle state; never removes state |
 | Failure | A failure to install the resolver entry or a non-conflict route error rolls back the attempt's network state and ends it with `networkApplyFailed` |
@@ -94,6 +94,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-10-07 | Measurements first | Results change the journal record and PRD #5's feasibility | M1 starts with a root-lane spike | Lead, architect review |
 | 2026-10-07 | Reconnect needs no gateway re-resolution check | `TunnelSession.swift` installs `openconnect_override_getaddrinfo` returning the pinned numeric address | Regression test only | Lead, buddy and architect |
 | 2026-10-07 | Review round 2: DNS usability on the effective global plan; underlying-route selection ignores every helper route; ambiguous `intent` records and changed resolver values are left and reported; helper-wide 2,048-route cap restored; special ranges subtracted from enclosing prefixes; startup removes protection routes only after runners are reaped; attempt-scoped cancellation | Closes nested-prefix misrouting, stale next-hop reuse, unproven deletions, unbounded aggregate work and a startup routing loop | Planner, applier, journal and recovery contracts | Lead and buddy |
+| 2026-10-08 | Split M1 into M1a (measurement spike) and M1b (contracts and one profile's routes) | Measurements can amend the contracts; a docs-and-harness PR before the implementation PR keeps both reviewable | M1b blocked by M1a; M2 blocked by M1b | User |
 | 2026-10-07 | Never remove routes or keys the helper cannot prove it created | Ownership-scoped cleanup (PRD #3, 2026-09-26) | Foreign stale state is reported | User (PRD #3) |
 
 ## Modules and seams
@@ -150,7 +151,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 
 ### Wire (PrivilegedIPC, codec, HelperClient)
 
-- Protocol v3: `engine.start` gains `networkPolicy`. Budget at the policy maximum (64 + 64 IPv6 prefixes, 32 + 8 maximal domains, 3 servers): about 16.5 KB and under 220 nodes. With PRD #3's `engine.start` content (about 47 KB at its maximum) the total is about 63 KB of the 65,536-byte frame and under 260 nodes. M1's golden test pins the maximal request; if the measured margin is under 2 KB, M1 lowers `dns.extraDomains` to 16 and records it.
+- Protocol v3: `engine.start` gains `networkPolicy`. Budget at the policy maximum (64 + 64 IPv6 prefixes, 32 + 8 maximal domains, 3 servers): about 16.5 KB and under 220 nodes. With PRD #3's `engine.start` content (about 47 KB at its maximum) the total is about 63 KB of the 65,536-byte frame and under 260 nodes. M1b's golden test pins the maximal request; if the measured margin is under 2 KB, M1b lowers `dns.extraDomains` to 16 and records it.
 - `engine.status` gains `network`: `{ state: pending | applied | partial | failed, installedRouteCount, protectionRouteCount, resolver: { servers ≤ 3, matchDomainCount, searchDomainCount } | null, skipped ≤ 32 of { item, reason }, skippedOverflow }`. Budget: under 140 nodes and 10 KB, within the 1,024-node limit alongside PRD #3's 360-node metadata and diagnostics. Golden test at the maximum.
 - New failure causes: `networkApplyFailed`, `networkPolicyTooLarge`.
 
@@ -181,7 +182,7 @@ Resolved:
 - The OpenConnect runner resolves the gateway only through `openconnect_override_getaddrinfo` with the pinned numeric address (`TunnelSession.swift`), so reconnects never resolve the hostname.
 - The common OpenConnect connect script on macOS writes `State:/Network/Service/<tunnel>/DNS` and `.../IPv4` and, in split mode, `SupplementalMatchDomains`; in other modes it also edits the primary service's DNS, which this PRD does not do.
 
-Measured in M1's spike (one root-lane session), results recorded here before M1's contracts freeze:
+Measured in M1a's spike (one root-lane session), results recorded here before M1b's contracts freeze:
 
 1. Whether a `DNS` entity alone produces a supplemental resolver, or a minimal `IPv4` entity is required. If required, it carries no `Router` and no `OverridePrimary`, is journaled and removed with the DNS entity, and the spike confirms IPMonitor adds no route for it and never makes it primary, including with no physical network.
 2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected: no query leaves through the physical interface.
@@ -207,8 +208,9 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 
 | # | Milestone | Blocked by | Acceptance |
 |---|---|---|---|
-| M1 | [ ] **Spike, contracts and one profile's routes.** Measurements 1-8 recorded; contracts frozen (full `NetworkPolicy` value and grammar, plan and skip reasons, `engine.status.network`, failure causes, health detail, journal v3, protocol v3, source-scan rule); network actor; routing-socket client; single-profile plan (pushed includes, broad and special-range rules, LAN precedence, family checks, protection routes for its own gateway and every covered system resolver, with underlying-route selection); journal and startup recovery; details view shows applied and skipped routes; docs | none | Spike results in this PRD; one profile's routes apply and are removed on disconnect and helper kill (`network-apply-remove`, `network-crash-recovery`); maximal wire goldens; v2 helper refused; `task gate` passes |
-| M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1 | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
+| M1a | [ ] **Measurement spike.** A root-lane spike harness (documentation prefixes, `.test` domains, marker-filtered baselines) runs measurements 1-8; results recorded under External facts; every contradicted decision amended in the decision table and log before M1b | none | Results 1-8 recorded with method and macOS version; routes and `scutil --dns` back to baseline after the session; `task gate` passes |
+| M1b | [ ] **Contracts and one profile's routes.** Contracts frozen (full `NetworkPolicy` value and grammar, plan and skip reasons, `engine.status.network`, failure causes, health detail, journal v3, protocol v3, source-scan rule); network actor; routing-socket client; single-profile plan (pushed includes, broad and special-range rules, LAN precedence, family checks, protection routes for its own gateway and every covered system resolver, with underlying-route selection); journal and startup recovery; details view shows applied and skipped routes; docs | M1a | One profile's routes apply and are removed on disconnect and helper kill (`network-apply-remove`, `network-crash-recovery`); maximal wire goldens; v2 helper refused; `task gate` passes |
+| M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1b | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
 | M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep and configd-restart re-add; match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains); `scutil --dns` returns to baseline after disconnect and helper kill; no query for a matched name leaves the physical interface while the resolver is installed |
 | M4 | [ ] **Editable network policy.** Persistence, validation, editor section, import and export carry the policy; downgrade refusal for unknown extension versions | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
@@ -221,7 +223,7 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Supplemental resolver falls back to public DNS while its servers are unreachable | Failure mode 2 returns | Measured first (M1); decision amended before freeze |
+| Supplemental resolver falls back to public DNS while its servers are unreachable | Failure mode 2 returns | Measured first (M1a); decision amended before freeze |
 | A `DNS` entity alone is ignored | Domains do not resolve | Measured first; minimal journaled `IPv4` entity if required |
 | Another VPN client or forwarder owns the same domain or prefix | Unpredictable resolution | Reported (M7); never modified; `EEXIST` skips |
 | A split route covers another profile's gateway or a system resolver | Reconnect or all DNS breaks | Protection host routes over the global plan (M2) |
@@ -233,8 +235,8 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-Start M1 with `/prd-start 4`. PRD #5 waits for this PRD to merge.
+M1a in progress on `feature/prd-4-split-routing-and-scoped-dns`. PRD #5 waits for this PRD to merge.
 
 ## Open questions
 
-None blocking. M1's measurements may amend the resolver decisions; the lead and buddy record any amendment.
+None blocking. M1a's measurements may amend the resolver decisions; the lead and buddy record any amendment.
