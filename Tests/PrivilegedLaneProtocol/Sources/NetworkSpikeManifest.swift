@@ -40,7 +40,7 @@ public struct NetworkSpikeInterfaceIdentity: Codable, Equatable, Sendable {
 }
 
 public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
-    case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network
+    case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network, ipv6SecondServer
     public var destination: String {
         switch self {
         case .firstServer: "198.51.100.53"
@@ -50,17 +50,24 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .lanNetwork: "192.0.2.0"
         case .ipv6Server: "2001:db8::53"
         case .ipv6Network: "2001:db8::"
+        case .ipv6SecondServer: "2001:db8::54"
         }
     }
     public var prefixLength: UInt8 {
         switch self {
         case .firstServer, .secondServer: 32
         case .firstNetwork, .secondNetwork, .lanNetwork: 24
-        case .ipv6Server: 128
+        case .ipv6Server, .ipv6SecondServer: 128
         case .ipv6Network: 64
         }
     }
-    public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network }
+    public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network || self == .ipv6SecondServer }
+    public var nativeID: Int32 {
+        switch self {
+        case .firstServer: 0; case .secondServer: 1; case .firstNetwork: 2; case .secondNetwork: 3
+        case .lanNetwork: 4; case .ipv6Server: 5; case .ipv6Network: 6; case .ipv6SecondServer: 7
+        }
+    }
 }
 
 /// Closed documentation interface routes only: link gateway is this interface,
@@ -152,11 +159,15 @@ public struct NetworkSpikeBaseline: Codable, Equatable, Sendable {
     }
 }
 
-public enum NetworkSpikeMutationPhase: String, Codable, Sendable { case intent, applied, removalIntent, removed }
+public enum NetworkSpikeMutationPhase: String, Codable, Sendable { case intent, applied, removalIntent, removed, superseded }
 public struct NetworkSpikeManifestEntry: Codable, Equatable, Sendable {
     public let sequence: UInt32
     public let resource: NetworkSpikeResource
     public let phase: NetworkSpikeMutationPhase
+    public let supersedes: UInt32?
+    init(sequence: UInt32, resource: NetworkSpikeResource, phase: NetworkSpikeMutationPhase, supersedes: UInt32? = nil) {
+        self.sequence = sequence; self.resource = resource; self.phase = phase; self.supersedes = supersedes
+    }
 }
 
 public struct NetworkSpikeManifest: Codable, Equatable, Sendable {
@@ -174,8 +185,16 @@ public struct NetworkSpikeManifest: Codable, Equatable, Sendable {
             guard (entry.phase != .applied && entry.phase != .removalIntent) || entry.resource.appliedIdentityKnown else {
                 throw NetworkSpikeOwnershipError.transition
             }
-            if entry.phase != .removed {
-                guard !entries[..<offset].contains(where: { $0.phase != .removed && $0.resource.sameTarget(as: entry.resource) }) else {
+            if let supersedes = entry.supersedes {
+                guard supersedes < entry.sequence, let previous = entries[..<offset].first(where: { $0.sequence == supersedes }),
+                      previous.resource.sameTarget(as: entry.resource),
+                      previous.phase == .applied || previous.phase == .superseded else { throw NetworkSpikeOwnershipError.transition }
+                guard case .store = entry.resource else { throw NetworkSpikeOwnershipError.transition }
+            }
+            if entry.phase != .removed && entry.phase != .superseded {
+                guard !entries[..<offset].contains(where: {
+                    $0.phase != .removed && $0.phase != .superseded && $0.sequence != entry.supersedes && $0.resource.sameTarget(as: entry.resource)
+                }) else {
                     throw NetworkSpikeOwnershipError.duplicate
                 }
             }
@@ -226,7 +245,9 @@ public enum NetworkSpikeCleanup {
         return .remove
     }
     public static func orderedEntries(_ manifest: NetworkSpikeManifest) -> [NetworkSpikeManifestEntry] {
-        manifest.entries.filter { $0.phase != .removed }.sorted {
+        manifest.entries.filter { entry in
+            entry.phase != .removed && entry.phase != .superseded && !manifest.entries.contains(where: { $0.supersedes == entry.sequence })
+        }.sorted {
             if $0.resource.cleanupOrder != $1.resource.cleanupOrder { return $0.resource.cleanupOrder < $1.resource.cleanupOrder }
             return $0.sequence > $1.sequence
         }
@@ -258,6 +279,26 @@ public struct NetworkSpikeMutationLedger {
         // cannot change between the durable intent and the acknowledged write.
         if case .interface = resource {} else if entry.resource != resource { throw NetworkSpikeOwnershipError.targetChanged }
         try replace(sequence: sequence, resource: resource, phase: .applied, save: save)
+    }
+
+    public mutating func prepareReplacement(previous: UInt32, resource: NetworkSpikeResource,
+                                           save: (NetworkSpikeManifest) throws -> Void) throws -> UInt32 {
+        guard let original = manifest.entries.first(where: { $0.sequence == previous }), original.phase == .applied,
+              original.resource.sameTarget(as: resource), case .store = resource else { throw NetworkSpikeOwnershipError.transition }
+        let sequence = UInt32(manifest.entries.count + 1)
+        let entry = NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: .intent, supersedes: previous)
+        let next = try NetworkSpikeManifest(nonce: manifest.nonce, baseline: manifest.baseline, entries: manifest.entries + [entry])
+        try save(next); manifest = next; return sequence
+    }
+
+    /// An interface is still the same created object after address/peer/MTU
+    /// configuration. Persist its ownership before each such mutation; it
+    /// cannot be re-created, renamed or changed to another index by this path.
+    public func authorizeInterfaceConfiguration(sequence: UInt32, resource: NetworkSpikeResource,
+                                               save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .applied,
+              entry.resource == resource, case .interface = resource else { throw NetworkSpikeOwnershipError.transition }
+        try save(manifest)
     }
 
     public mutating func removed(sequence: UInt32, state: NetworkSpikeResourceState, save: (NetworkSpikeManifest) throws -> Void) throws {
@@ -310,7 +351,16 @@ public struct NetworkSpikeMutationLedger {
 
     private mutating func replace(sequence: UInt32, resource: NetworkSpikeResource, phase: NetworkSpikeMutationPhase,
                                   save: (NetworkSpikeManifest) throws -> Void) throws {
-        let entries = manifest.entries.map { $0.sequence == sequence ? NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: phase) : $0 }
+        let replacing = manifest.entries.first(where: { $0.sequence == sequence })?.supersedes
+        let entries = manifest.entries.map { entry in
+            if entry.sequence == sequence {
+                return NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: phase, supersedes: entry.supersedes)
+            }
+            if (phase == .applied || phase == .removed), entry.sequence == replacing {
+                return NetworkSpikeManifestEntry(sequence: entry.sequence, resource: entry.resource, phase: .superseded, supersedes: entry.supersedes)
+            }
+            return entry
+        }
         let next = try NetworkSpikeManifest(nonce: manifest.nonce, baseline: manifest.baseline, entries: entries)
         try save(next)
         manifest = next

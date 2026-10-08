@@ -26,10 +26,14 @@ final class RootNetworkSpikeWorkerChannel {
         try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: 3)
     }
 
-    func mutate(_ resource: NetworkSpikeResource, operation: () throws -> NetworkSpikeResource) throws {
+    @discardableResult
+    func mutate(_ resource: NetworkSpikeResource, replacing previous: UInt32? = nil,
+                operation: () throws -> NetworkSpikeResource) throws -> UInt32 {
         guard sequence < NetworkSpikeManifest.maximumEntries else { throw RootNetworkSpikeFailure.protocolViolation }
         let next = sequence + 1
-        try NetworkSpikeWorkerMessage.willMutate(sequence: next, resource: resource).frame().write(to: 3)
+        let intent = previous.map { NetworkSpikeWorkerMessage.willReplace(sequence: next, previous: $0, resource: resource) }
+            ?? .willMutate(sequence: next, resource: resource)
+        try intent.frame().write(to: 3)
         guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: next) else {
             throw RootNetworkSpikeFailure.protocolViolation
         }
@@ -40,6 +44,19 @@ final class RootNetworkSpikeWorkerChannel {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         sequence = next
+        return next
+    }
+
+    func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
+        try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)
+        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {
+            throw RootNetworkSpikeFailure.protocolViolation
+        }
+        try operation()
+        try NetworkSpikeWorkerMessage.configured(sequence: sequence, resource: resource).frame().write(to: 3)
+        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else {
+            throw RootNetworkSpikeFailure.protocolViolation
+        }
     }
 
     static func read(deadline: ContinuousClock.Instant) throws -> NetworkSpikeWorkerMessage {

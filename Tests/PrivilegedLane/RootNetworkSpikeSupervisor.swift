@@ -13,6 +13,7 @@ final class RootNetworkSpikeSupervisor {
     private let descriptor: Int32
     private var state: NetworkSpikeSupervisorProtocol
     private var closed = false
+    private var peerTool: LaneChild?
     private(set) var workerOutcome: LaneChildOutcome?
     var departedCleanly: Bool {
         closed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
@@ -51,6 +52,7 @@ final class RootNetworkSpikeSupervisor {
     }
 
     deinit {
+        if let peerTool { _ = try? peerTool.stop(grace: .seconds(2)) }
         if !closed { _ = try? child.stop() }
         Darwin.close(descriptor)
     }
@@ -59,6 +61,11 @@ final class RootNetworkSpikeSupervisor {
         guard !closed else { throw RootNetworkSpikeFailure.worker }
         let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(30))))
         if let reply = try state.receive(message, save: file.save) { try reply.frame().write(to: descriptor) }
+        if case .pair(_, _, let first, let second) = message {
+            try RootNetworkSpikeFeth.performPair(first: first, second: second, retain: { peerTool = $0 })
+            guard let reply = try state.receive(.paired, save: file.save) else { throw RootNetworkSpikeFailure.protocolViolation }
+            try reply.frame().write(to: descriptor)
+        }
         return message
     }
 
@@ -78,10 +85,19 @@ final class RootNetworkSpikeSupervisor {
     }
 
     func stop() throws {
+        if let peerTool {
+            _ = try peerTool.stop(grace: .seconds(2))
+            guard try peerTool.poll() != nil else { throw RootNetworkSpikeFailure.worker }
+            self.peerTool = nil
+        }
         if closed { return }
         if let outcome = try child.poll() {
             workerOutcome = outcome; closed = true; return
         }
+        // Let a bounded in-flight syscall finish and persist its outcome
+        // before asking the child to exit on a cooperative interruption.
+        if case .awaitingApplied = state.phase { _ = try? receive() }
+        if case .awaitingConfigured = state.phase { _ = try? receive() }
         if state.phase == .ready {
             do {
                 try NetworkSpikeWorkerMessage.finish.frame().write(to: descriptor)

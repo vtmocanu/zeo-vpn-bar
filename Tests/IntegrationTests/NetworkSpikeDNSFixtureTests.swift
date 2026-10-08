@@ -300,4 +300,60 @@ struct NetworkSpikeDNSFixtureTests {
         b = Array(packet(ipv6: ipv6)); b[ipv6 ? 43 : 23] ^= 1
         #expect(!fixture().observe(Data(b)).targetsFixture)
     }
+
+    @Test("physical capture matches nonce queries and treats every destination-53 SYN as ambiguous", arguments: [false, true])
+    func physicalCapture(ipv6: Bool) {
+        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6), link: .loop, nonce: nonce) == .matchedUDP)
+        let null = Data([ipv6 ? UInt8(30) : 2, 0, 0, 0]) + packet(ipv6: ipv6).dropFirst(4)
+        #expect(NetworkSpikeCapturedPacket.classify(null, link: .null, nonce: nonce) == .matchedUDP)
+        #expect(NetworkSpikeCapturedPacket.classify(Data(packet(ipv6: ipv6).dropFirst(4)), link: .raw, nonce: nonce) == .matchedUDP)
+        for flags in [UInt8(2), 0x12, 0xc2] {
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, tcp: true, tcpFlags: flags), link: .loop, nonce: nonce) == .tcpSYN)
+        }
+        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, tcp: true, tcpFlags: 0x10), link: .loop, nonce: nonce) == .unrelated)
+        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, dns: query(domain: "foreign.test")), link: .loop, nonce: nonce) == .unrelated)
+        // Physical checksum offload may leave invalid checksums at capture.
+        // Attribution still follows the query nonce, not a checksum verdict.
+        var offloaded = Array(packet(ipv6: ipv6)); offloaded[ipv6 ? 50 : 30] ^= 1
+        #expect(NetworkSpikeCapturedPacket.classify(Data(offloaded), link: .loop, nonce: nonce) == .matchedUDP)
+    }
+
+    @Test("Ethernet and bounded VLAN headers locate the same question", arguments: [false, true])
+    func ethernetCapture(ipv6: Bool) {
+        let ip = Array(packet(ipv6: ipv6).dropFirst(4))
+        let etherType: [UInt8] = ipv6 ? [0x86, 0xdd] : [0x08, 0]
+        for tags in 0...2 {
+            var header = [UInt8](repeating: 0, count: 12)
+            if tags == 0 { header += etherType }
+            else {
+                header += [0x81, 0]
+                for tag in 0..<tags { header += [0, UInt8(tag)] + (tag == tags - 1 ? etherType : [0x81, 0]) }
+            }
+            #expect(NetworkSpikeCapturedPacket.classify(Data(header + ip), link: .ethernet, nonce: nonce) == .matchedUDP)
+        }
+        #expect(NetworkSpikeCapturedPacket.classify(Data(repeating: 0, count: 13), link: .ethernet, nonce: nonce) == .uninspectable)
+    }
+
+    @Test("truncated EDNS tails cannot hide a readable nonce; fragmented capture invalidates quality")
+    func captureTruncationAndFragments() throws {
+        var dns = Array(query()); dns[11] = 1
+        dns += [0, 0, 41, 16, 0, 0, 0, 0, 0] + word(1504) + word(12) + word(1500) + Array(repeating: 0, count: 1500)
+        let large = packet(ipv6: false, dns: Data(dns))
+        #expect(NetworkSpikeCapturedPacket.classify(Data(large.prefix(100)), link: .loop, nonce: nonce) == .matchedUDP)
+        #expect(NetworkSpikeCapturedPacket.classify(Data(large.prefix(55)), link: .loop, nonce: nonce) == .uninspectable)
+        var fragmented = Array(packet(ipv6: false)); fragmented[10] |= 0x20
+        #expect(NetworkSpikeCapturedPacket.classify(Data(fragmented), link: .loop, nonce: nonce) == .uninspectable)
+        let counts = try NetworkSpikeCaptureCounts(uninspectablePackets: 1)
+        #expect(counts.invalidatesCase)
+    }
+
+    @Test("bounded IPv6 extension headers are traversed without reassembly")
+    func captureExtensions() {
+        var b = Array(packet(ipv6: true)); b[10] = 0
+        b.replaceSubrange(8..<10, with: word(readWord(b, 8) + 8))
+        b.insert(contentsOf: [17, 0, 0, 0, 0, 0, 0, 0], at: 44)
+        #expect(NetworkSpikeCapturedPacket.classify(Data(b), link: .loop, nonce: nonce) == .matchedUDP)
+        b[45] = 255
+        #expect(NetworkSpikeCapturedPacket.classify(Data(b), link: .loop, nonce: nonce) == .uninspectable)
+    }
 }

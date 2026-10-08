@@ -1,0 +1,83 @@
+#if DEBUG
+import Darwin
+import Foundation
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
+
+/// One case's memory-only capture. Samples are reduced immediately; no raw
+/// frame, endpoint or interface name is included in its returned counters.
+final class RootNetworkSpikeCapture {
+    private let nonce: NetworkSpikeNonce
+    private let excluded: Set<String>
+    private let interfaces: Set<String>
+    private var handles: [OpaquePointer] = []
+    private var initialDrops: UInt64 = 0
+    private var matched: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
+
+    init(nonce: NetworkSpikeNonce, excluding ownedInterfaces: Set<String> = []) throws {
+        guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+        self.nonce = nonce; excluded = ownedInterfaces
+        interfaces = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
+        do {
+            for interface in interfaces.sorted() {
+                guard let handle = zeovpn_lane_capture_open(interface) else { throw RootNetworkSpikeFailure.worker }
+                handles.append(handle)
+            }
+            initialDrops = try drops()
+        } catch { close(); throw error }
+    }
+    deinit { close() }
+
+    func sample() throws {
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        for handle in handles {
+            for _ in 0..<256 {
+                var count = 0
+                var link: Int32 = 0
+                let result = zeovpn_lane_capture_next(handle, &buffer, buffer.count, &count, &link)
+                if result == 0 { break }
+                guard result == 1, count >= 0, count <= buffer.count, let link = NetworkSpikeCaptureLink(rawValue: link) else {
+                    throw RootNetworkSpikeFailure.worker
+                }
+                switch NetworkSpikeCapturedPacket.classify(Data(buffer.prefix(count)), link: link, nonce: nonce) {
+                case .matchedUDP: try increment(&matched)
+                case .tcpSYN: try increment(&syns)
+                case .uninspectable: try increment(&uninspectable)
+                case .unrelated: break
+                }
+            }
+        }
+    }
+
+    func counts(ownedTunnelTCPSYNs: UInt32 = 0) throws -> NetworkSpikeCaptureCounts {
+        try sample()
+        let dropped = try drops()
+        guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {
+            throw RootNetworkSpikeFailure.worker
+        }
+        let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
+        return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, physicalTCPSYNs: syns,
+            ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
+            uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces)
+    }
+
+    func close() {
+        for handle in handles { zeovpn_lane_capture_close(handle) }
+        handles.removeAll()
+    }
+    private func drops() throws -> UInt64 {
+        var total: UInt64 = 0
+        for handle in handles {
+            var count: UInt64 = 0
+            guard zeovpn_lane_capture_drops(handle, &count) == 0 else { throw RootNetworkSpikeFailure.worker }
+            let (next, overflow) = total.addingReportingOverflow(count)
+            guard !overflow else { throw RootNetworkSpikeFailure.worker }; total = next
+        }
+        return total
+    }
+    private func increment(_ count: inout UInt32) throws {
+        guard count < NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+        count += 1
+    }
+}
+#endif

@@ -27,7 +27,7 @@ let package = Package(
         .package(path: "Tests/PrivilegedLaneProtocol"),
     ],
     targets: [
-        .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport"),
+        .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport", linkerSettings: [.linkedLibrary("pcap")]),
         .executableTarget(
             name: "ZeoVPNPrivilegedLane",
             dependencies: [

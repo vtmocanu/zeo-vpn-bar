@@ -25,6 +25,12 @@ than establishing a leak. Capture drops and physical-interface changes also
 invalidate the case. The BIND resolver bypass control has its own method and
 does not establish behavior of the macOS multi-resolver APIs.
 
+Capture uses an outgoing `port 53` filter on each selected interface, with
+bounded snapshots inspected in memory. UDP queries are recognized by their
+nonce label. Ethernet, two VLAN tags and bounded IPv6 extension headers are
+supported; unsupported or incomplete packet headers make the case
+inconclusive. Packet data is never written to a file.
+
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
 malformed IP header or fragment addressed to the fixture makes the case
 inconclusive, so a parser rejection cannot establish that no query arrived.
@@ -36,8 +42,9 @@ ambiguous after a crash and are preserved if a matching resource exists.
 Observation failure is never treated as absence. Cleanup removes resolver
 entries before routes and fake interfaces, after the worker is reaped.
 
-The root worker handshake, baseline capture and durable manifest plumbing are
-built but have not been run as root. Case dispatch, concrete route/store/fake
-interface operations, in-memory capture and interactive measurement commands
-are pending subsequent slices. These pure tests do not establish any macOS
-routing or resolver measurement result.
+The root worker handshake, baseline capture, durable manifest, route/store/fake
+interface adapters, UDP responder and in-memory capture are built but have
+not been run as root. The supervisor owns and reaps the fixed system peer
+tool before cleanup, so it cannot outlive a failed worker. Lookup clients,
+case dispatch and interactive measurement commands are pending subsequent
+slices. These checks do not establish any macOS routing or resolver result.

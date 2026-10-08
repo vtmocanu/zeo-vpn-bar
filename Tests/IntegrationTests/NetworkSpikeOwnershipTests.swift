@@ -221,4 +221,83 @@ struct NetworkSpikeOwnershipTests {
         #expect(try NetworkSpikeStoreIdentity(slot: 0, entity: .dns, valueDigest: digest()).key(nonce: nonce)
             == "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike.n0123456789abcdef.0/DNS")
     }
+
+    @Test("pending store replacements hide the old digest from cleanup until an outcome is durable")
+    func replacementIntent() throws {
+        var ledger = try applied(store())
+        let changed = try NetworkSpikeResource.store(.init(slot: 0, entity: .dns, valueDigest: digest("b")))
+        let sequence = try ledger.prepareReplacement(previous: 1, resource: changed, save: { _ in })
+        #expect(sequence == 2 && ledger.manifest.entries[0].phase == .applied)
+        #expect(NetworkSpikeCleanup.orderedEntries(ledger.manifest).map(\.sequence) == [2])
+        var calls = 0
+        let results = ledger.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in })
+        #expect(results.count == 1 && results[0].outcome == .preservedIntent && calls == 0)
+        #expect(throws: SaveError.failed) { try ledger.applied(sequence: 2, resource: changed, save: { _ in throw SaveError.failed }) }
+        #expect(ledger.manifest.entries[1].phase == .intent)
+        try ledger.applied(sequence: 2, resource: changed, save: { _ in })
+        #expect(ledger.manifest.entries[0].phase == .superseded && ledger.manifest.entries[1].phase == .applied)
+        #expect(try NetworkSpikeManifest.decode(ledger.manifest.encoded()) == ledger.manifest)
+        try ledger.removed(sequence: 2, state: .absent, save: { _ in })
+        #expect(try ledger.prepare(store(), save: { _ in }) == 3)
+    }
+
+    @Test("owned interface configuration requires exact applied identity and persistence before permission")
+    func configureIdentity() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        _ = try state.receive(.willMutate(sequence: 1, resource: fake()), save: { _ in })
+        _ = try state.receive(.applied(sequence: 1, resource: fake(index: 8)), save: { _ in })
+        #expect(throws: SaveError.failed) {
+            try state.receive(.willConfigure(sequence: 1, resource: fake(index: 8)), save: { _ in throw SaveError.failed })
+        }
+        #expect(state.phase == .ready)
+        #expect(throws: NetworkSpikeOwnershipError.transition) {
+            try state.receive(.willConfigure(sequence: 1, resource: fake(index: 9)), save: { _ in })
+        }
+        #expect(try state.receive(.willConfigure(sequence: 1, resource: fake(index: 8)), save: { _ in }) == .grant(sequence: 1))
+        #expect(state.phase == .awaitingConfigured(1))
+        #expect(try state.receive(.configured(sequence: 1, resource: fake(index: 8)), save: { _ in }) == .acknowledged(sequence: 1))
+        #expect(state.phase == .ready)
+    }
+
+    @Test("pairing requires two applied fake-interface identities and acknowledges only after the parent operation")
+    func pairPermission() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        let first = try NetworkSpikeInterfaceIdentity(kind: .fakeEthernet, unit: 4_096, index: 8)
+        let second = try NetworkSpikeInterfaceIdentity(kind: .fakeEthernet, unit: 4_097, index: 9)
+        for (sequence, identity) in [(UInt32(1), first), (2, second)] {
+            _ = try state.receive(.willMutate(sequence: sequence, resource: .interface(identity)), save: { _ in })
+            _ = try state.receive(.applied(sequence: sequence, resource: .interface(identity)), save: { _ in })
+        }
+        var saves = 0
+        let request = NetworkSpikeWorkerMessage.pair(firstSequence: 1, secondSequence: 2, first: first, second: second)
+        #expect(try NetworkSpikeWorkerMessage.decode(request.frame()) == request)
+        #expect(try state.receive(request, save: { _ in saves += 1 }) == nil)
+        #expect(saves == 2 && state.phase == .awaitingPair)
+        #expect(try state.receive(.paired, save: { _ in }) == .paired)
+        #expect(state.phase == .ready)
+    }
+
+    @Test("store values express only owned DNS and minimal tunnel IPv4 entities")
+    func storeValues() throws {
+        let configuration = try NetworkSpikeDNSConfiguration(match: .nested, search: .empty)
+        let dns = configuration.dictionary(nonce: nonce)
+        #expect(dns["SupplementalMatchDomains"] as? [String] == ["lab.n0123456789abcdef.a.test"])
+        #expect(dns["SearchDomains"] as? [String] == [])
+        #expect(dns["ServerAddresses"] as? [String] == ["198.51.100.53"])
+        #expect(dns["InterfaceName"] == nil && dns["Router"] == nil && dns["OverridePrimary"] == nil)
+        let empty = try NetworkSpikeDNSConfiguration(match: .emptyDefault, order: 1).dictionary(nonce: nonce)
+        #expect(empty["SupplementalMatchDomains"] as? [String] == [""])
+        let omitted = try NetworkSpikeDNSConfiguration(match: .omitted, order: 1).dictionary(nonce: nonce)
+        #expect(omitted["SupplementalMatchDomains"] == nil)
+        let interface = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 256, index: 7)
+        let ipv4 = try NetworkSpikeStoreValue.ipv4(interface: interface, host: .first).dictionary(nonce: nonce)
+        #expect(Set(ipv4.keys) == Set(["InterfaceName", "Addresses", "SubnetMasks"]))
+        #expect(ipv4["Addresses"] as? [String] == ["192.0.2.10"])
+        #expect(throws: NetworkSpikeOwnershipError.bounds) { try NetworkSpikeDNSConfiguration(order: 0) }
+        #expect(throws: NetworkSpikeOwnershipError.bounds) {
+            try NetworkSpikeDNSConfiguration(interface: .init(kind: .fakeEthernet, unit: 4_096, index: 8))
+        }
+    }
 }

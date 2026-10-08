@@ -1,6 +1,8 @@
 #ifndef ZEO_VPN_PRIVILEGED_LANE_SUPPORT_H
 #define ZEO_VPN_PRIVILEGED_LANE_SUPPORT_H
 #include <sys/types.h>
+#include <stddef.h>
+#include <net/route.h>
 
 /* Desktop-user test seam only. No identity change and no privilege grant.
  * The caller verifies the executable using RunnerTrust before sending secrets.
@@ -43,6 +45,19 @@ int zeovpn_lane_wait_readable(int descriptor, int milliseconds);
 pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel);
 /* Fixed network-spike worker role, same root/AS-safe descriptor policy. */
 pid_t zeovpn_lane_spawn_root_network_spike(const char *path, int channel);
+/* Root-only spike primitives, closed documentation-prefix IDs 0...7. */
+int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
+/* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
+int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
+int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
+int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
+int zeovpn_lane_feth_address(unsigned unit, unsigned index);
+pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
+struct zeovpn_lane_capture;
+struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
+int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link);
+int zeovpn_lane_capture_drops(struct zeovpn_lane_capture *capture, unsigned long long *count);
+void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 int zeovpn_lane_root_parent(int descriptor);
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);
 #endif

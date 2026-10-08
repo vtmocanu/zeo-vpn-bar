@@ -48,7 +48,7 @@ struct NetworkSpikeRecordTests {
             "disposition", "observation", "macOSBuild", "elapsedMilliseconds", "capture", "fixture"]))
         let counts = try #require(object["capture"] as? [String: Any])
         #expect(Set(counts.keys) == Set(["matchedPhysicalUDPQueries", "physicalTCPSYNs", "ownedTunnelTCPSYNs",
-            "droppedPackets", "interfaceSetChanged"]))
+            "droppedPackets", "uninspectablePackets", "interfaceSetChanged"]))
         #expect(object["method"] as? String == "bindBypass")
         #expect(object["caseID"] as? String == "serverSilent")
     }

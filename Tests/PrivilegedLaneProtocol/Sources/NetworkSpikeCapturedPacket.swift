@@ -1,0 +1,89 @@
+import Foundation
+
+public enum NetworkSpikeCaptureLink: Int32, Sendable { case null = 0, ethernet = 1, raw = 12, loop = 108 }
+public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUDP, tcpSYN, unrelated, uninspectable }
+
+/// Physical capture reducer. No checksums are trusted at NIC offload points.
+/// Only the uncompressed first question label is needed to recognize a UDP
+/// query, so a truncated EDNS tail cannot hide its nonce. TCP is SYN-only.
+public enum NetworkSpikeCapturedPacket {
+    public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce) -> NetworkSpikeCaptureObservation {
+        guard frame.count <= 2_048 else { return .uninspectable }
+        let b = Array(frame)
+        var offset: Int
+        var expectedVersion: UInt8?
+        switch link {
+        case .raw: offset = 0
+        case .null, .loop:
+            guard b.count >= 4 else { return .uninspectable }
+            let tag: UInt32 = link == .null
+                ? UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
+                : UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
+            guard tag == 2 || tag == 30 else { return .uninspectable }
+            expectedVersion = tag == 2 ? 4 : 6
+            offset = 4
+        case .ethernet:
+            guard b.count >= 14 else { return .uninspectable }
+            var type = NetworkSpikeDNS.word(b, 12)
+            offset = 14
+            var tags = 0
+            while type == 0x8100 || type == 0x88a8 {
+                guard tags < 2, b.count - offset >= 4 else { return .uninspectable }
+                type = NetworkSpikeDNS.word(b, offset + 2); offset += 4; tags += 1
+            }
+            guard type == 0x0800 || type == 0x86dd else { return .unrelated }
+            expectedVersion = type == 0x0800 ? 4 : 6
+        }
+        guard offset < b.count else { return .uninspectable }
+        let version = b[offset] >> 4
+        guard expectedVersion == nil || expectedVersion == version else { return .uninspectable }
+        var proto: UInt8
+        let declaredEnd: Int
+        if version == 4 {
+            guard b.count - offset >= 20 else { return .uninspectable }
+            let length = Int(b[offset] & 15) * 4
+            let total = Int(NetworkSpikeDNS.word(b, offset + 2))
+            guard length >= 20, total >= length, length <= b.count - offset else { return .uninspectable }
+            guard NetworkSpikeDNS.word(b, offset + 6) & 0x3fff == 0 else { return .uninspectable }
+            proto = b[offset + 9]; declaredEnd = offset + total; offset += length
+        } else if version == 6 {
+            guard b.count - offset >= 40 else { return .uninspectable }
+            declaredEnd = offset + 40 + Int(NetworkSpikeDNS.word(b, offset + 4))
+            proto = b[offset + 6]; offset += 40
+            var headers = 0
+            while [UInt8(0), 43, 44, 60].contains(proto) {
+                guard headers < 4, b.count - offset >= 8, declaredEnd - offset >= 8 else { return .uninspectable }
+                let length: Int
+                if proto == 44 {
+                    guard NetworkSpikeDNS.word(b, offset + 2) & 0xfff9 == 0 else { return .uninspectable }
+                    length = 8
+                } else { length = (Int(b[offset + 1]) + 1) * 8 }
+                guard length <= b.count - offset, length <= declaredEnd - offset else { return .uninspectable }
+                proto = b[offset]; offset += length; headers += 1
+            }
+        } else { return .uninspectable }
+        guard proto == 6 || proto == 17 else { return .unrelated }
+        let availableEnd = min(b.count, declaredEnd)
+        guard availableEnd - offset >= 4 else { return .uninspectable }
+        guard NetworkSpikeDNS.word(b, offset + 2) == 53 else { return .unrelated }
+        if proto == 6 {
+            guard availableEnd - offset >= 20, b[offset + 12] >> 4 >= 5 else { return .uninspectable }
+            return b[offset + 13] & 2 != 0 ? .tcpSYN : .unrelated
+        }
+        guard availableEnd - offset >= 8 else { return .uninspectable }
+        let udpLength = Int(NetworkSpikeDNS.word(b, offset + 4))
+        guard udpLength >= 8 + 12, udpLength <= declaredEnd - offset else { return .uninspectable }
+        offset += 8
+        let dnsEnd = min(availableEnd, offset + udpLength - 8)
+        guard dnsEnd - offset >= 12 else { return .uninspectable }
+        guard NetworkSpikeDNS.word(b, offset + 2) & 0xf800 == 0,
+              NetworkSpikeDNS.word(b, offset + 4) == 1 else { return .unrelated }
+        let question = offset + 12
+        guard question < dnsEnd else { return .uninspectable }
+        let label = Array(nonce.label.utf8)
+        guard b[question] == label.count else { return .unrelated }
+        guard dnsEnd - question >= 1 + label.count else { return .uninspectable }
+        let candidate = b[(question + 1)..<(question + 1 + label.count)].map { (65...90).contains($0) ? $0 + 32 : $0 }
+        return candidate == label ? .matchedUDP : .unrelated
+    }
+}

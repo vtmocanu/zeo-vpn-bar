@@ -1,0 +1,193 @@
+#include "PrivilegedLaneSupport.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/route.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <time.h>
+#include <unistd.h>
+
+static size_t padded(size_t n) { return n ? (n + 3) & ~(size_t)3 : 4; }
+struct target { int family, width, offset, bits; unsigned char address[16], mask[16]; };
+
+static int target_for(int id, struct target *t) {
+    static const char *const addresses[] = {"198.51.100.53", "203.0.113.53", "198.51.100.0", "203.0.113.0", "192.0.2.0", "2001:db8::53", "2001:db8::", "2001:db8::54"};
+    static const int lengths[] = {32, 32, 24, 24, 24, 128, 64, 128};
+    if (id < 0 || id > 7) { errno = EINVAL; return -1; }
+    memset(t, 0, sizeof(*t));
+    t->family = id < 5 ? AF_INET : AF_INET6;
+    t->width = id < 5 ? 4 : 16;
+    t->offset = id < 5 ? (int)offsetof(struct sockaddr_in, sin_addr) : (int)offsetof(struct sockaddr_in6, sin6_addr);
+    t->bits = lengths[id];
+    if (inet_pton(t->family, addresses[id], t->address) != 1) { errno = EINVAL; return -1; }
+    for (int i = 0; i < t->bits; ++i) t->mask[i / 8] |= (unsigned char)(0x80 >> (i % 8));
+    return 0;
+}
+
+static int root_target(const char *name, unsigned index, int id, struct target *t) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (!name || strnlen(name, IFNAMSIZ) >= IFNAMSIZ || strncmp(name, "utun", 4) || index == 0 || index > USHRT_MAX) {
+        errno = EINVAL; return -1;
+    }
+    unsigned unit = 0;
+    const char *p = name + 4;
+    if (!*p) { errno = EINVAL; return -1; }
+    for (; *p; ++p) {
+        if (*p < '0' || *p > '9' || unit > 383) { errno = EINVAL; return -1; }
+        unit = unit * 10 + (unsigned)(*p - '0');
+    }
+    if (unit < 256 || unit > 383) { errno = EINVAL; return -1; }
+    unsigned current = if_nametoindex(name);
+    if (current && current != index) { errno = EACCES; return -1; }
+    char indexed[IFNAMSIZ];
+    if (if_indextoname(index, indexed) && strcmp(indexed, name)) { errno = EACCES; return -1; }
+    return target_for(id, t);
+}
+
+static int addresses(const unsigned char *row, size_t count, const struct rt_msghdr *h, const struct sockaddr **out) {
+    size_t offset = sizeof(*h);
+    memset(out, 0, RTAX_MAX * sizeof(*out));
+    for (int i = 0; i < RTAX_MAX; ++i) {
+        if (!(h->rtm_addrs & (1 << i))) continue;
+        if (count - offset < 2) return -1;
+        const struct sockaddr *sa = (const struct sockaddr *)(row + offset);
+        size_t step = padded(sa->sa_len);
+        if (step > count - offset || (sa->sa_len != 0 && sa->sa_len < 2)) return -1;
+        out[i] = sa; offset += step;
+    }
+    return 0;
+}
+
+static int same_prefix(const struct rt_msghdr *h, const struct sockaddr **sa, const struct target *t) {
+    const struct sockaddr *dst = sa[RTAX_DST];
+    if (!dst || dst->sa_family != t->family || dst->sa_len < t->offset + t->width) return 0;
+    if (memcmp((const unsigned char *)dst + t->offset, t->address, t->width)) return 0;
+    unsigned char mask[16] = {0};
+    if (h->rtm_flags & RTF_HOST) memset(mask, 0xff, t->width);
+    else if (sa[RTAX_NETMASK]) {
+        int count = (int)sa[RTAX_NETMASK]->sa_len - t->offset;
+        if (count > t->width) count = t->width;
+        if (count > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + t->offset, (size_t)count);
+    }
+    return !memcmp(mask, t->mask, t->width);
+}
+
+/* Pure dump parser, also exercised with synthetic records as desktop user. */
+int zeovpn_lane_spike_route_snapshot(const unsigned char *dump, size_t count, unsigned index, int id) {
+    struct target t;
+    if (target_for(id, &t)) return -1;
+    if ((!dump && count) || !index || index > USHRT_MAX || count > 4 * 1024 * 1024) { errno = EINVAL; return -1; }
+    int result = 0, code = 0;
+    size_t offset = 0;
+    unsigned rows = 0;
+    while (offset < count) {
+        struct rt_msghdr h;
+        if (++rows > 32768 || count - offset < sizeof(h)) { code = EOVERFLOW; result = -1; goto done; }
+        memcpy(&h, dump + offset, sizeof(h));
+        if (h.rtm_version != RTM_VERSION || h.rtm_msglen < sizeof(h) || h.rtm_msglen > count - offset) {
+            code = EPROTO; result = -1; goto done;
+        }
+        const struct sockaddr *sa[RTAX_MAX];
+        if (addresses(dump + offset, h.rtm_msglen, &h, sa)) { code = EPROTO; result = -1; goto done; }
+        if (same_prefix(&h, sa, &t)) {
+            unsigned wanted = RTF_UP | RTF_STATIC | RTF_PROTO1 | (t.bits == t.width * 8 ? RTF_HOST : 0);
+            unsigned semantic = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE
+                | RTF_REJECT | RTF_BLACKHOLE | RTF_DYNAMIC | RTF_MODIFIED | RTF_LOCAL;
+            const struct sockaddr *gateway = sa[RTAX_GATEWAY];
+            int owned = h.rtm_index == index && ((unsigned)h.rtm_flags & semantic) == wanted
+                && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
+                && ((const struct sockaddr_dl *)gateway)->sdl_index == index;
+            if (owned) result = 1;
+            else if (result != 1) result = 2;
+        }
+        offset += h.rtm_msglen;
+    }
+done:
+    errno = code; return result;
+}
+
+/* 0 absent, 1 exact owned fields, 2 another exact prefix, -1 unavailable.
+ * PROTO1 alone never authorizes deletion: Swift requires an applied manifest. */
+int zeovpn_lane_spike_route_state(const char *name, unsigned index, int id) {
+    struct target t;
+    if (root_target(name, index, id, &t)) return -1;
+    int mib[] = {CTL_NET, PF_ROUTE, 0, t.family, NET_RT_DUMP, 0};
+    size_t count = 0;
+    if (sysctl(mib, 6, 0, &count, 0, 0)) return -1;
+    if (count > 4 * 1024 * 1024) { errno = EOVERFLOW; return -1; }
+    if (count == 0) return 0;
+    unsigned char *dump = malloc(count);
+    if (!dump) return -1;
+    int result, code;
+    if (sysctl(mib, 6, dump, &count, 0, 0)) { code = errno; result = -1; }
+    else { result = zeovpn_lane_spike_route_snapshot(dump, count, index, id); code = errno; }
+    free(dump); errno = code; return result;
+}
+
+static long long milliseconds(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
+    return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int add) {
+    struct target t;
+    if (root_target(name, index, id, &t)) return -1;
+    if (add != 0 && add != 1) { errno = EINVAL; return -1; }
+    int state = zeovpn_lane_spike_route_state(name, index, id);
+    if (state < 0) return -1;
+    if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
+    if (add && if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    unsigned char packet[512] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
+    h.rtm_index = (unsigned short)index;
+    h.rtm_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | (t.bits == t.width * 8 ? RTF_HOST : 0);
+    h.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFP;
+    /* One operation per fresh socket; callers serialize root mutations. */
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    unsigned char dst[sizeof(struct sockaddr_in6)] = {0}, mask[sizeof(struct sockaddr_in6)] = {0};
+    size_t length = t.family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+    dst[0] = mask[0] = (unsigned char)length; dst[1] = mask[1] = (unsigned char)t.family;
+    memcpy(dst + t.offset, t.address, t.width); memcpy(mask + t.offset, t.mask, t.width);
+    struct sockaddr_dl link = { .sdl_len = sizeof(link), .sdl_family = AF_LINK, .sdl_index = (unsigned short)index };
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, dst, length); offset += padded(length);
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    memcpy(packet + offset, mask, length); offset += padded(length);
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = socket(PF_ROUTE, SOCK_RAW, t.family);
+    if (fd < 0) return -1;
+    int code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    long long started = milliseconds();
+    if (started < 0) { code = errno; goto close_fd; }
+    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
+    for (unsigned replies = 0; replies < 64; ++replies) {
+        long long now = milliseconds();
+        if (now < 0 || now - started >= 1000) { code = ETIMEDOUT; goto close_fd; }
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        int result = poll(&ready, 1, (int)(1000 - (now - started)));
+        if (result < 0 && errno == EINTR) { --replies; continue; }
+        if (result <= 0) { code = result == 0 ? ETIMEDOUT : errno; goto close_fd; }
+        unsigned char response[2048];
+        ssize_t n = read(fd, response, sizeof(response));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) { --replies; continue; }
+        if (n < (ssize_t)sizeof(struct rt_msghdr)) { code = EPROTO; goto close_fd; }
+        struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
+        if (reply.rtm_pid != h.rtm_pid || reply.rtm_seq != h.rtm_seq) continue;
+        if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != n || reply.rtm_type != h.rtm_type) { code = EPROTO; goto close_fd; }
+        code = reply.rtm_errno; goto close_fd;
+    }
+    code = EOVERFLOW;
+close_fd:
+    close(fd); errno = code; return code ? -1 : 0;
+}

@@ -1,0 +1,66 @@
+import Foundation
+
+public enum NetworkSpikeDNSMatch: Sendable { case base, nested, emptyDefault, omitted }
+public enum NetworkSpikeSearch: Sendable { case omitted, empty, matchedDomain }
+public enum NetworkSpikeDNSFamily: Sendable { case ipv4, ipv6 }
+public enum NetworkSpikeHost: Sendable {
+    case first, second
+    public var ipv4: String { self == .first ? "192.0.2.10" : "192.0.2.11" }
+    public var ipv6: String { self == .first ? "2001:db8::10" : "2001:db8::11" }
+}
+
+public struct NetworkSpikeDNSConfiguration: Sendable {
+    public let server: NetworkSpikeDNSServer
+    public let family: NetworkSpikeDNSFamily
+    public let match: NetworkSpikeDNSMatch
+    public let order: UInt32
+    public let search: NetworkSpikeSearch
+    public let interface: NetworkSpikeInterfaceIdentity?
+
+    public init(server: NetworkSpikeDNSServer = .first, family: NetworkSpikeDNSFamily = .ipv4,
+                match: NetworkSpikeDNSMatch = .base, order: UInt32 = 20_000,
+                search: NetworkSpikeSearch = .omitted, interface: NetworkSpikeInterfaceIdentity? = nil) throws {
+        guard order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0) else {
+            throw NetworkSpikeOwnershipError.bounds
+        }
+        self.server = server; self.family = family; self.match = match; self.order = order; self.search = search; self.interface = interface
+    }
+
+    public func domain(nonce: NetworkSpikeNonce) -> String {
+        (match == .nested ? "lab." : "") + nonce.label + ".a.test"
+    }
+
+    public func dictionary(nonce: NetworkSpikeNonce) -> [String: Any] {
+        let address = family == .ipv4 ? server.ipv4.map(String.init).joined(separator: ".")
+            : (server == .first ? "2001:db8::53" : "2001:db8::54")
+        var value: [String: Any] = ["ServerAddresses": [address], "SearchOrder": order]
+        if match != .omitted {
+            value["SupplementalMatchDomains"] = [match == .emptyDefault ? "" : domain(nonce: nonce)]
+            value["SupplementalMatchOrders"] = [order]
+        }
+        switch search {
+        case .omitted: break
+        case .empty: value["SearchDomains"] = [String]()
+        case .matchedDomain: value["SearchDomains"] = [domain(nonce: nonce)]
+        }
+        if let interface { value["InterfaceName"] = interface.name }
+        return value
+    }
+}
+
+public enum NetworkSpikeStoreValue: Sendable {
+    case dns(NetworkSpikeDNSConfiguration)
+    case ipv4(interface: NetworkSpikeInterfaceIdentity, host: NetworkSpikeHost)
+    public var entity: NetworkSpikeStoreEntity {
+        switch self { case .dns: .dns; case .ipv4: .ipv4 }
+    }
+    public func dictionary(nonce: NetworkSpikeNonce) throws -> [String: Any] {
+        switch self {
+        case .dns(let configuration): return configuration.dictionary(nonce: nonce)
+        case .ipv4(let interface, let host):
+            guard interface.kind == .tunnel, interface.index != 0 else { throw NetworkSpikeOwnershipError.interface }
+            // No Router or OverridePrimary can be expressed by this value.
+            return ["InterfaceName": interface.name, "Addresses": [host.ipv4], "SubnetMasks": ["255.255.255.255"]]
+        }
+    }
+}

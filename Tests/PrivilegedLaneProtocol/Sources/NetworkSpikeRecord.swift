@@ -77,28 +77,30 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public let physicalTCPSYNs: UInt32
     public let ownedTunnelTCPSYNs: UInt32
     public let droppedPackets: UInt32
+    public let uninspectablePackets: UInt32
     public let interfaceSetChanged: Bool
 
     public var invalidatesCase: Bool {
-        physicalTCPSYNs != 0 || droppedPackets != 0 || interfaceSetChanged
+        physicalTCPSYNs != 0 || droppedPackets != 0 || uninspectablePackets != 0 || interfaceSetChanged
     }
 
     public init(
         matchedPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
-        ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0,
+        ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0, uninspectablePackets: UInt32 = 0,
         interfaceSetChanged: Bool = false
     ) throws {
-        guard [matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets]
+        guard [matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
             .allSatisfy({ $0 <= Self.maximumCount }) else { throw NetworkSpikeValidationError.count }
         self.matchedPhysicalUDPQueries = matchedPhysicalUDPQueries
         self.physicalTCPSYNs = physicalTCPSYNs
         self.ownedTunnelTCPSYNs = ownedTunnelTCPSYNs
         self.droppedPackets = droppedPackets
+        self.uninspectablePackets = uninspectablePackets
         self.interfaceSetChanged = interfaceSetChanged
     }
 
     private enum CodingKeys: String, CodingKey {
-        case matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, interfaceSetChanged
+        case matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
     }
 
     public init(from decoder: any Decoder) throws {
@@ -108,6 +110,7 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
             physicalTCPSYNs: c.decode(UInt32.self, forKey: .physicalTCPSYNs),
             ownedTunnelTCPSYNs: c.decode(UInt32.self, forKey: .ownedTunnelTCPSYNs),
             droppedPackets: c.decode(UInt32.self, forKey: .droppedPackets),
+            uninspectablePackets: c.decode(UInt32.self, forKey: .uninspectablePackets),
             interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged)
         )
     }

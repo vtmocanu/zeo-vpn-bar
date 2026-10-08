@@ -5,6 +5,11 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case baselineRequest
     case baseline(NetworkSpikeBaseline)
     case willMutate(sequence: UInt32, resource: NetworkSpikeResource)
+    case willReplace(sequence: UInt32, previous: UInt32, resource: NetworkSpikeResource)
+    case willConfigure(sequence: UInt32, resource: NetworkSpikeResource)
+    case configured(sequence: UInt32, resource: NetworkSpikeResource)
+    case pair(firstSequence: UInt32, secondSequence: UInt32, first: NetworkSpikeInterfaceIdentity, second: NetworkSpikeInterfaceIdentity)
+    case paired
     case grant(sequence: UInt32)
     case applied(sequence: UInt32, resource: NetworkSpikeResource)
     case acknowledged(sequence: UInt32)
@@ -23,7 +28,7 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
 }
 
 public enum NetworkSpikeSupervisorPhase: Equatable, Sendable {
-    case awaitingHello, ready, awaitingApplied(UInt32), finished
+    case awaitingHello, ready, awaitingApplied(UInt32), awaitingConfigured(UInt32), awaitingPair, finished
 }
 
 /// One serial parent/worker conversation. The worker cannot get a mutation
@@ -52,6 +57,31 @@ public struct NetworkSpikeSupervisorProtocol {
             _ = try ledger.prepare(resource, save: save)
             phase = .awaitingApplied(sequence)
             return .grant(sequence: sequence)
+        case (.ready, .willReplace(let sequence, let previous, let resource)):
+            guard sequence == UInt32(ledger.manifest.entries.count + 1) else { throw NetworkSpikeOwnershipError.sequence }
+            _ = try ledger.prepareReplacement(previous: previous, resource: resource, save: save)
+            phase = .awaitingApplied(sequence)
+            return .grant(sequence: sequence)
+        case (.ready, .willConfigure(let sequence, let resource)):
+            try ledger.authorizeInterfaceConfiguration(sequence: sequence, resource: resource, save: save)
+            phase = .awaitingConfigured(sequence)
+            return .grant(sequence: sequence)
+        case (.awaitingConfigured(let expected), .configured(let sequence, let resource)):
+            guard sequence == expected else { throw NetworkSpikeOwnershipError.sequence }
+            try ledger.authorizeInterfaceConfiguration(sequence: sequence, resource: resource, save: save)
+            phase = .ready
+            return .acknowledged(sequence: sequence)
+        case (.ready, .pair(let firstSequence, let secondSequence, let first, let second)):
+            guard first.kind == .fakeEthernet, second.kind == .fakeEthernet, first.unit != second.unit else {
+                throw NetworkSpikeOwnershipError.transition
+            }
+            try ledger.authorizeInterfaceConfiguration(sequence: firstSequence, resource: .interface(first), save: save)
+            try ledger.authorizeInterfaceConfiguration(sequence: secondSequence, resource: .interface(second), save: save)
+            phase = .awaitingPair
+            return nil
+        case (.awaitingPair, .paired):
+            phase = .ready
+            return .paired
         case (.awaitingApplied(let expected), .applied(let sequence, let resource)):
             guard sequence == expected else { throw NetworkSpikeOwnershipError.sequence }
             try ledger.applied(sequence: sequence, resource: resource, save: save)
