@@ -1,0 +1,113 @@
+#if DEBUG
+import Darwin
+import Foundation
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
+
+/// Root plumbing only; no measurement is dispatched by this slice. The
+/// future case runner retains this object through its final baseline check.
+final class RootNetworkSpikeSupervisor {
+    private let lock: RootLaneLock
+    private let file: RootNetworkSpikeManifestFile
+    private let child: LaneChild
+    private let descriptor: Int32
+    private var state: NetworkSpikeSupervisorProtocol
+    private var closed = false
+    private(set) var workerOutcome: LaneChildOutcome?
+    var departedCleanly: Bool {
+        closed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
+    }
+
+    init(nonce: NetworkSpikeNonce, source: String) throws {
+        guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+        let lock = try RootLaneLock()
+        let baseline = try RootNetworkSpikeBaseline.capture(nonce: nonce)
+        guard baseline.ownedStoreKeyCount == 0 else { throw RootNetworkSpikeFailure.baseline }
+        let manifest = try NetworkSpikeManifest(nonce: nonce, baseline: baseline)
+        let file = try RootNetworkSpikeManifestFile(nonce: nonce, create: true)
+        try file.save(manifest)
+        let executable = try LaneFiles.openExecutable(source, invokingUID: 0)
+        Darwin.close(executable)
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
+        do {
+            try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 30) }
+            let pid = source.withCString { zeovpn_lane_spawn_root_network_spike($0, pair[1]) }
+            guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
+            let child = LaneChild(pid: pid)
+            Darwin.close(pair[1]); pair[1] = -1
+            var state = NetworkSpikeSupervisorProtocol(manifest: manifest)
+            do {
+                try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
+                let reply = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(15))))
+                _ = try state.receive(reply, save: file.save)
+                guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
+            } catch { _ = try? child.stop(); throw error }
+            self.lock = lock; self.file = file; self.child = child; descriptor = pair[0]; self.state = state
+        } catch {
+            pair.forEach { if $0 >= 0 { Darwin.close($0) } }
+            throw error
+        }
+    }
+
+    deinit {
+        if !closed { _ = try? child.stop() }
+        Darwin.close(descriptor)
+    }
+
+    func receive() throws -> NetworkSpikeWorkerMessage {
+        guard !closed else { throw RootNetworkSpikeFailure.worker }
+        let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(30))))
+        if let reply = try state.receive(message, save: file.save) { try reply.frame().write(to: descriptor) }
+        return message
+    }
+
+    func verifyBaseline() throws {
+        guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
+        try NetworkSpikeWorkerMessage.baselineRequest.frame().write(to: descriptor)
+        guard case .baseline(let current) = try receive(), current == state.ledger.manifest.baseline else {
+            throw RootNetworkSpikeFailure.baseline
+        }
+    }
+
+    func verifyRestored() throws {
+        guard closed else { throw RootNetworkSpikeFailure.worker }
+        guard try RootNetworkSpikeBaseline.capture(nonce: file.nonce) == state.ledger.manifest.baseline else {
+            throw RootNetworkSpikeFailure.baseline
+        }
+    }
+
+    func stop() throws {
+        if closed { return }
+        if let outcome = try child.poll() {
+            workerOutcome = outcome; closed = true; return
+        }
+        if state.phase == .ready {
+            do {
+                try NetworkSpikeWorkerMessage.finish.frame().write(to: descriptor)
+                guard try receive() == .finished else { throw RootNetworkSpikeFailure.protocolViolation }
+            } catch {
+                // A broken channel is a failed case, but cannot prevent
+                // reaping the worker and cleaning its verified resources.
+            }
+        }
+        if state.phase == .finished {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        let outcome = try child.stop()
+        guard try child.poll() != nil else { throw RootNetworkSpikeFailure.worker }
+        closed = true
+        workerOutcome = outcome
+    }
+
+    /// Reload the durable manifest even if an earlier save threw after rename.
+    /// A still-running worker prevents any cleanup callback from being called.
+    func cleanup(observe: (NetworkSpikeResource) -> NetworkSpikeResourceState,
+                 remove: (NetworkSpikeResource) -> Bool) throws -> [NetworkSpikeCleanupResult] {
+        try stop()
+        var ledger = NetworkSpikeMutationLedger(try file.load())
+        return ledger.cleanup(observe: observe, remove: remove, save: file.save)
+    }
+}
+#endif

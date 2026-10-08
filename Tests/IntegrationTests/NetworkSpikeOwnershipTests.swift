@@ -1,0 +1,224 @@
+import Foundation
+import PrivilegedLaneProtocol
+import Testing
+
+struct NetworkSpikeOwnershipTests {
+    private enum SaveError: Error { case failed }
+    private let nonce = try! NetworkSpikeNonce(hex: "0123456789abcdef")
+    private func digest(_ character: Character = "a") throws -> NetworkSpikeDigest { try .init(String(repeating: String(character), count: 64)) }
+    private func baseline(keys: UInt32 = 0) throws -> NetworkSpikeBaseline {
+        try .init(markedRoutes: digest(), defaultRoutes: digest("b"), primaryIdentity: digest("c"), physicalInterfaces: digest("d"), ownedStoreKeyCount: keys)
+    }
+    private func manifest(keys: UInt32 = 0) throws -> NetworkSpikeManifest { try .init(nonce: nonce, baseline: baseline(keys: keys)) }
+    private func store(_ slot: UInt8 = 0) throws -> NetworkSpikeResource {
+        try .store(.init(slot: slot, entity: .dns, valueDigest: digest()))
+    }
+    private func fake(index: UInt32 = 0) throws -> NetworkSpikeResource {
+        try .interface(.init(kind: .fakeEthernet, unit: 4_096, index: index))
+    }
+    private func route() throws -> NetworkSpikeResource {
+        try .route(.init(prefix: .firstNetwork, interface: .init(kind: .tunnel, unit: 256, index: 7)))
+    }
+    private func applied(_ resource: NetworkSpikeResource) throws -> NetworkSpikeMutationLedger {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        let sequence = try ledger.prepare(resource, save: { _ in })
+        try ledger.applied(sequence: sequence, resource: resource, save: { _ in })
+        return ledger
+    }
+
+    @Test("root worker frames round trip and refuse wrong frame kinds and invalid identities")
+    func framing() throws {
+        let messages: [NetworkSpikeWorkerMessage] = [.hello(nonce), .baselineRequest, .baseline(try baseline()),
+            .willMutate(sequence: 1, resource: try store()), .grant(sequence: 1),
+            .applied(sequence: 1, resource: try store()), .acknowledged(sequence: 1), .finish, .finished]
+        for message in messages {
+            #expect(try NetworkSpikeWorkerMessage.decode(LaneMessage.decode(message.frame().encoded())) == message)
+        }
+        #expect(throws: LaneMessageError.unknownKind) { try NetworkSpikeWorkerMessage.decode(.init(kind: .progress)) }
+        #expect(throws: NetworkSpikeOwnershipError.interface) { try NetworkSpikeInterfaceIdentity(kind: .fakeEthernet, unit: 256) }
+        #expect(throws: NetworkSpikeOwnershipError.interface) { try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 255) }
+        #expect(throws: NetworkSpikeOwnershipError.route) {
+            try NetworkSpikeRouteIdentity(prefix: .firstServer, interface: .init(kind: .tunnel, unit: 256))
+        }
+        #expect(throws: NetworkSpikeOwnershipError.route) {
+            try NetworkSpikeRouteIdentity(prefix: .firstServer, interface: .init(kind: .fakeEthernet, unit: 4_096, index: 7))
+        }
+        #expect(throws: NetworkSpikeOwnershipError.storeSlot) { try NetworkSpikeStoreIdentity(slot: 8, entity: .dns, valueDigest: digest()) }
+        #expect(throws: NetworkSpikeOwnershipError.digest) { try NetworkSpikeDigest("host.test") }
+    }
+
+    @Test("no mutation grant before hello or durable intent; failed saves leave the protocol unchanged")
+    func durableGrant() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        let resource = try store()
+        #expect(throws: NetworkSpikeOwnershipError.transition) {
+            try state.receive(.willMutate(sequence: 1, resource: resource), save: { _ in })
+        }
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) {
+            try state.receive(.hello(.init(hex: "0000000000000000")), save: { _ in })
+        }
+        #expect(state.phase == .awaitingHello)
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        #expect(throws: SaveError.failed) {
+            try state.receive(.willMutate(sequence: 1, resource: resource), save: { _ in throw SaveError.failed })
+        }
+        #expect(state.phase == .ready && state.ledger.manifest.entries.isEmpty)
+        var persisted: NetworkSpikeManifest?
+        let grant = try state.receive(.willMutate(sequence: 1, resource: resource), save: { persisted = $0 })
+        #expect(grant == .grant(sequence: 1))
+        #expect(persisted?.entries.first?.phase == .intent)
+        #expect(state.phase == .awaitingApplied(1))
+        #expect(throws: NetworkSpikeOwnershipError.transition) {
+            try state.receive(.willMutate(sequence: 2, resource: store(1)), save: { _ in })
+        }
+    }
+
+    @Test("no applied acknowledgement until persistence; an altered store digest cannot be adopted")
+    func appliedAcknowledgement() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        _ = try state.receive(.willMutate(sequence: 1, resource: store()), save: { _ in })
+        #expect(throws: SaveError.failed) {
+            try state.receive(.applied(sequence: 1, resource: store()), save: { _ in throw SaveError.failed })
+        }
+        #expect(state.phase == .awaitingApplied(1) && state.ledger.manifest.entries[0].phase == .intent)
+        let changed = try NetworkSpikeResource.store(.init(slot: 0, entity: .dns, valueDigest: digest("b")))
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) {
+            try state.receive(.applied(sequence: 1, resource: changed), save: { _ in })
+        }
+        #expect(throws: NetworkSpikeOwnershipError.sequence) {
+            try state.receive(.applied(sequence: 2, resource: store()), save: { _ in })
+        }
+        #expect(try state.receive(.applied(sequence: 1, resource: store()), save: { _ in }) == .acknowledged(sequence: 1))
+        #expect(state.phase == .ready && state.ledger.manifest.entries[0].phase == .applied)
+    }
+
+    @Test("interface creation adopts only its new index and requires it for applied ownership")
+    func interfaceIdentity() throws {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        let sequence = try ledger.prepare(fake(), save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) { try ledger.applied(sequence: sequence, resource: fake(), save: { _ in }) }
+        let other = try NetworkSpikeResource.interface(.init(kind: .fakeEthernet, unit: 4_097, index: 8))
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) { try ledger.applied(sequence: sequence, resource: other, save: { _ in }) }
+        try ledger.applied(sequence: sequence, resource: fake(index: 8), save: { _ in })
+        #expect(ledger.manifest.entries[0].resource == (try fake(index: 8)))
+    }
+
+    @Test("crash before creation versus after creation preserves every ambiguous live intent")
+    func uncertainIntent() throws {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        _ = try ledger.prepare(store(), save: { _ in })
+        var removalCalls = 0
+        let preserved = ledger.cleanup(observe: { _ in .matches }, remove: { _ in removalCalls += 1; return true }, save: { _ in })
+        #expect(preserved.first?.outcome == .preservedIntent && removalCalls == 0)
+        #expect(ledger.manifest.entries[0].phase == .intent)
+        let absent = ledger.cleanup(observe: { _ in .absent }, remove: { _ in removalCalls += 1; return true }, save: { _ in })
+        #expect(absent.first?.outcome == .alreadyAbsent && removalCalls == 0)
+        #expect(ledger.manifest.entries[0].phase == .removed)
+    }
+
+    @Test("changed state and failed observation are preserved; absence permits idempotent cleanup")
+    func foreignAndUnavailable() throws {
+        for (observation, expected) in [(NetworkSpikeResourceState.changed, NetworkSpikeCleanupOutcome.preservedChanged),
+                                        (.unavailable, .preservedUnavailable), (.absent, .alreadyAbsent)] {
+            var ledger = try applied(store())
+            var removalCalls = 0
+            let result = ledger.cleanup(observe: { _ in observation }, remove: { _ in removalCalls += 1; return true }, save: { _ in })
+            #expect(result.first?.outcome == expected && removalCalls == 0)
+            if observation == .absent {
+                #expect(ledger.cleanup(observe: { _ in .absent }, remove: { _ in false }, save: { _ in }).isEmpty)
+            }
+        }
+    }
+
+    @Test("cleanup persists removal intent before deletion and records only verified disappearance")
+    func removalOrder() throws {
+        var ledger = try applied(store())
+        var events: [String] = []
+        var current = NetworkSpikeResourceState.matches
+        let result = ledger.cleanup(observe: { _ in current }, remove: { _ in
+            events.append("delete"); current = .absent; return true
+        }, save: { events.append($0.entries[0].phase.rawValue) })
+        #expect(events == ["removalIntent", "delete", "removed"])
+        #expect(result.first?.outcome == .removed)
+        #expect(ledger.manifest.entries[0].phase == .removed)
+    }
+
+    @Test("failed removal-intent persistence cannot delete; failed completion cannot authorize a replacement")
+    func removalCrashPoints() throws {
+        var ledger = try applied(store())
+        var calls = 0
+        let before = ledger.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in throw SaveError.failed })
+        #expect(before.first?.outcome == .persistenceFailed && calls == 0)
+        #expect(ledger.manifest.entries[0].phase == .applied)
+        var state = NetworkSpikeResourceState.matches
+        let after = ledger.cleanup(observe: { _ in state }, remove: { _ in calls += 1; state = .absent; return true }, save: {
+            if $0.entries[0].phase == .removed { throw SaveError.failed }
+        })
+        #expect(after.first?.outcome == .persistenceFailed && calls == 1)
+        #expect(ledger.manifest.entries[0].phase == .removalIntent)
+        // A replacement with equal fields is still ambiguous after this crash.
+        let replacement = ledger.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in })
+        #expect(replacement.first?.outcome == .preservedIntent && calls == 1)
+    }
+
+    @Test("takeover during manifest persistence is rechecked before deleting")
+    func takeoverDuringSave() throws {
+        var ledger = try applied(store())
+        var current = NetworkSpikeResourceState.matches
+        var calls = 0
+        let result = ledger.cleanup(observe: { _ in current }, remove: { _ in calls += 1; return true }, save: { _ in current = .changed })
+        #expect(result.first?.outcome == .removalFailed && calls == 0)
+    }
+
+    @Test("store keys precede routes and fake interfaces; live tunnel descriptors are never forcibly removed")
+    func cleanupResources() throws {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        for resource in [try fake(index: 8), try route(), try store()] {
+            let sequence = try ledger.prepare(resource, save: { _ in })
+            try ledger.applied(sequence: sequence, resource: resource, save: { _ in })
+        }
+        #expect(NetworkSpikeCleanup.orderedEntries(ledger.manifest).map(\.sequence) == [3, 2, 1])
+        let tunnel = try NetworkSpikeResource.interface(.init(kind: .tunnel, unit: 256, index: 7))
+        var tunnelLedger = try applied(tunnel)
+        var calls = 0
+        let result = tunnelLedger.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in })
+        #expect(result.first?.outcome == .preservedTunnelDescriptor && calls == 0)
+    }
+
+    @Test("manifest bounds and decoding enforce sequence, phase, schema and identity validation")
+    func manifestValidation() throws {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        _ = try ledger.prepare(fake(), save: { _ in })
+        let bytes = try ledger.manifest.encoded()
+        #expect(try NetworkSpikeManifest.decode(bytes) == ledger.manifest)
+        #expect(throws: NetworkSpikeOwnershipError.bounds) { try NetworkSpikeManifest.decode(Data(repeating: 0, count: 65_537)) }
+        var object = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        object["schemaVersion"] = 2
+        #expect(throws: NetworkSpikeOwnershipError.schema) { try NetworkSpikeManifest.decode(JSONSerialization.data(withJSONObject: object)) }
+        object["schemaVersion"] = 1
+        var entries = try #require(object["entries"] as? [[String: Any]])
+        entries[0]["phase"] = "applied"; object["entries"] = entries
+        #expect(throws: NetworkSpikeOwnershipError.transition) { try NetworkSpikeManifest.decode(JSONSerialization.data(withJSONObject: object)) }
+        entries[0]["phase"] = "intent"; entries[0]["sequence"] = 2; object["entries"] = entries
+        #expect(throws: NetworkSpikeOwnershipError.sequence) { try NetworkSpikeManifest.decode(JSONSerialization.data(withJSONObject: object)) }
+        var full = NetworkSpikeMutationLedger(try manifest())
+        for unit in UInt16(256)...383 { _ = try full.prepare(.interface(.init(kind: .tunnel, unit: unit)), save: { _ in }) }
+        #expect(try full.manifest.encoded().count < NetworkSpikeManifest.maximumBytes)
+        #expect(throws: NetworkSpikeOwnershipError.bounds) { try full.prepare(store(), save: { _ in }) }
+    }
+
+    @Test("preexisting keys prevent mutation; active targets cannot be duplicated, removed targets can be reused")
+    func collisions() throws {
+        var occupied = NetworkSpikeMutationLedger(try manifest(keys: 1))
+        #expect(throws: NetworkSpikeOwnershipError.baseline) { try occupied.prepare(store(), save: { _ in }) }
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        let sequence = try ledger.prepare(store(), save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { try ledger.prepare(store(), save: { _ in }) }
+        #expect(throws: NetworkSpikeOwnershipError.transition) { try ledger.removed(sequence: sequence, state: .changed, save: { _ in }) }
+        try ledger.removed(sequence: sequence, state: .absent, save: { _ in })
+        #expect(try ledger.prepare(store(), save: { _ in }) == 2)
+        #expect(try NetworkSpikeStoreIdentity(slot: 0, entity: .dns, valueDigest: digest()).key(nonce: nonce)
+            == "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike.n0123456789abcdef.0/DNS")
+    }
+}

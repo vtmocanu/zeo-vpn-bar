@@ -20,12 +20,13 @@ enum LaneRole: String {
     case survivor = "--survivor"
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
+    case networkSpikeWorker = "--network-spike-worker"
     case liveTemplate = "--live-template"
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
 
-    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver }
+    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker }
 }
 
 enum GuardFailure: String, Error {
@@ -272,13 +273,20 @@ func selfTest() async throws {
     try refuses(.rootRequired) { try RootPreflight.check() }
     try refuses(.rootRequired) { _ = try RootLaneLock() }
     try refuses(.rootRequired) { _ = try RootResources() }
+    try refuses(.rootRequired) { _ = try RootNetworkSpikeWorkerChannel() }
+    try refuses(.rootRequired) {
+        _ = try RootNetworkSpikeManifestFile(nonce: NetworkSpikeNonce(hex: "0123456789abcdef"), create: true)
+    }
+    guard zeovpn_lane_spawn_root_network_spike("/fixture/lane", -1) == -1, errno == EPERM else {
+        throw LaneMessageError.ioFailure
+    }
     try refuses(.rootRequired) { _ = try RootLaneFiles(identity: InvokingIdentity(uid: getuid(), gid: getgid())) }
     try refuses(.rootRequired) { try rootInterfaceCases() }
     do {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
-    for role in [LaneRole.rootCases, .live, .helperKillDriver] {
+    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
     for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
@@ -413,6 +421,7 @@ do {
     }
     if role.requiresRoot { try disableLaneCoreDumps() }
     if role == .helperKillDriver { try runRootHelperDriver(); exit(0) }
+    if role == .networkSpikeWorker { try runRootNetworkSpikeWorker(); exit(0) }
     if role == .liveTemplate {
         guard CommandLine.arguments.count == 3 else { throw LiveConfigurationFailure.location }
         try LiveConfiguration.writeTemplate(CommandLine.arguments[2])

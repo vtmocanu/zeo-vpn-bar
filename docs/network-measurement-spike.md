@@ -22,6 +22,19 @@ than establishing a leak. Capture drops and physical-interface changes also
 invalidate the case. The BIND resolver bypass control has its own method and
 does not establish behavior of the macOS multi-resolver APIs.
 
-The root orchestration, in-memory capture, guarded cleanup and interactive
-measurement commands are pending subsequent spike slices. These pure tests
-do not establish any macOS routing or resolver measurement result.
+Each case also reports every tunnel-packet rejection reason. A bad checksum,
+malformed IP header or fragment addressed to the fixture makes the case
+inconclusive, so a parser rejection cannot establish that no query arrived.
+
+The supervisor persists an ownership manifest before granting a mutation and
+before deleting an owned resource. Applied entries carry the created interface
+identity or exact route/value identity. Pending additions and removals remain
+ambiguous after a crash and are preserved if a matching resource exists.
+Observation failure is never treated as absence. Cleanup removes resolver
+entries before routes and fake interfaces, after the worker is reaped.
+
+The root worker handshake, baseline capture and durable manifest plumbing are
+built but have not been run as root. Case dispatch, concrete route/store/fake
+interface operations, in-memory capture and interactive measurement commands
+are pending subsequent slices. These pure tests do not establish any macOS
+routing or resolver measurement result.

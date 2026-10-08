@@ -45,7 +45,7 @@ struct NetworkSpikeRecordTests {
         #expect(try JSONDecoder().decode(NetworkSpikeRecord.self, from: encoded) == value)
         let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(Set(object.keys) == Set(["schemaVersion", "caseID", "measurement", "method", "confidence",
-            "disposition", "observation", "macOSBuild", "elapsedMilliseconds", "capture"]))
+            "disposition", "observation", "macOSBuild", "elapsedMilliseconds", "capture", "fixture"]))
         let counts = try #require(object["capture"] as? [String: Any])
         #expect(Set(counts.keys) == Set(["matchedPhysicalUDPQueries", "physicalTCPSYNs", "ownedTunnelTCPSYNs",
             "droppedPackets", "interfaceSetChanged"]))

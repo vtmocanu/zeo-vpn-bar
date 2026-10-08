@@ -1,7 +1,74 @@
 import Foundation
 
-public enum NetworkSpikePacketIgnore: String, Equatable, Sendable {
+public enum NetworkSpikePacketIgnore: String, Codable, CaseIterable, Hashable, Sendable {
     case size, family, ipHeader, checksum, fragmented, transport, destination, dnsQuestion, unrelated
+}
+
+public struct NetworkSpikePacketObservation: Equatable, Sendable {
+    public let result: NetworkSpikeTunnelDNSResult
+    public let targetsFixture: Bool
+    public init(result: NetworkSpikeTunnelDNSResult, targetsFixture: Bool) {
+        self.result = result; self.targetsFixture = targetsFixture
+    }
+}
+
+/// Count every rejection without retaining any packet payload. Critical
+/// rejections matter only when the fixed destination address was readable
+/// and matched the fixture, so unrelated utun traffic cannot invalidate it.
+public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
+    public private(set) var ignored: [NetworkSpikePacketIgnore: UInt32] = Dictionary(
+        uniqueKeysWithValues: NetworkSpikePacketIgnore.allCases.map { ($0, 0) })
+    public private(set) var criticalFixtureRejects: UInt32 = 0
+    public private(set) var udpQueries: UInt32 = 0
+    public private(set) var tcpSYNs: UInt32 = 0
+    public var invalidatesCase: Bool { criticalFixtureRejects != 0 }
+
+    public init() {}
+
+    public mutating func account(_ observation: NetworkSpikePacketObservation) throws {
+        func increment(_ value: UInt32) throws -> UInt32 {
+            guard value < NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+            return value + 1
+        }
+        var next = self
+        switch observation.result {
+        case .ignored(let reason):
+            next.ignored[reason] = try increment(next.ignored[reason] ?? 0)
+            if observation.targetsFixture && [.checksum, .ipHeader, .fragmented].contains(reason) {
+                next.criticalFixtureRejects = try increment(next.criticalFixtureRejects)
+            }
+        case .udpQuery: next.udpQueries = try increment(next.udpQueries)
+        case .tcpSYN: next.tcpSYNs = try increment(next.tcpSYNs)
+        }
+        self = next
+    }
+
+    private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = try c.decode([String: UInt32].self, forKey: .ignored)
+        for (key, value) in raw {
+            guard let reason = NetworkSpikePacketIgnore(rawValue: key), value <= NetworkSpikeCaptureCounts.maximumCount else {
+                throw NetworkSpikeValidationError.count
+            }
+            ignored[reason] = value
+        }
+        criticalFixtureRejects = try c.decode(UInt32.self, forKey: .criticalFixtureRejects)
+        udpQueries = try c.decode(UInt32.self, forKey: .udpQueries)
+        tcpSYNs = try c.decode(UInt32.self, forKey: .tcpSYNs)
+        let criticalTotal = [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented].reduce(UInt32(0)) { $0 + (ignored[$1] ?? 0) }
+        guard [criticalFixtureRejects, udpQueries, tcpSYNs].allSatisfy({ $0 <= NetworkSpikeCaptureCounts.maximumCount }),
+              criticalFixtureRejects <= criticalTotal else { throw NetworkSpikeValidationError.count }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        // Emit zeroes too, so every ignore reason is visible in a case report.
+        try c.encode(Dictionary(uniqueKeysWithValues: NetworkSpikePacketIgnore.allCases.map { ($0.rawValue, ignored[$0] ?? 0) }), forKey: .ignored)
+        try c.encode(criticalFixtureRejects, forKey: .criticalFixtureRejects)
+        try c.encode(udpQueries, forKey: .udpQueries)
+        try c.encode(tcpSYNs, forKey: .tcpSYNs)
+    }
 }
 
 public enum NetworkSpikeTunnelDNSResult: Equatable, Sendable {
@@ -26,6 +93,19 @@ public struct NetworkSpikeTunnelDNS: Sendable {
         self.zone = zone
         self.server = server
         self.mode = mode
+    }
+
+    public func observe(_ packet: Data) -> NetworkSpikePacketObservation {
+        // Destination recognition is separate from checksum/header validation.
+        // A bad checksum on a real fixture packet must never look like silence.
+        let prefix = Array(packet.prefix(44))
+        let targets: Bool
+        if prefix.count >= 24, prefix.prefix(4).elementsEqual([0, 0, 0, 2]) {
+            targets = Array(prefix[20..<24]) == server.ipv4
+        } else if prefix.count >= 44, prefix.prefix(4).elementsEqual([0, 0, 0, 30]) {
+            targets = Array(prefix[28..<44]) == server.ipv6
+        } else { targets = false }
+        return NetworkSpikePacketObservation(result: receive(packet), targetsFixture: targets)
     }
 
     public func receive(_ packet: Data) -> NetworkSpikeTunnelDNSResult {

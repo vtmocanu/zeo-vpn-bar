@@ -261,4 +261,43 @@ struct NetworkSpikeDNSFixtureTests {
         let withExtraLabel = String(repeating: "b", count: 63) + "." + domain
         #expect(throws: NetworkSpikeDNSError.size) { try NetworkSpikeDNS.question(query(domain: withExtraLabel)) }
     }
+
+    @Test("every ignored reason is counted; critical fixture rejections invalidate a case")
+    func rejectionAccounting() throws {
+        var counts = NetworkSpikeFixtureCounts()
+        for reason in NetworkSpikePacketIgnore.allCases {
+            let observation = NetworkSpikePacketObservation(result: .ignored(reason), targetsFixture: false)
+            try counts.account(observation)
+        }
+        #expect(!counts.invalidatesCase)
+        #expect(NetworkSpikePacketIgnore.allCases.allSatisfy { counts.ignored[$0] == 1 })
+        for reason in [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented] {
+            var targeted = NetworkSpikeFixtureCounts()
+            try targeted.account(NetworkSpikePacketObservation(result: .ignored(reason), targetsFixture: true))
+            #expect(targeted.criticalFixtureRejects == 1 && targeted.invalidatesCase)
+            let report = try NetworkSpikeRecord(caseID: .serverSilent, method: .getaddrinfo, confidence: .measured,
+                observation: .timeout, macOSBuild: .init("25G229"), elapsedMilliseconds: 100,
+                capture: .init(), fixture: targeted)
+            #expect(report.disposition == .inconclusive)
+            #expect(try JSONDecoder().decode(NetworkSpikeRecord.self, from: JSONEncoder().encode(report)) == report)
+        }
+        try counts.account(fixture().observe(packet(ipv6: false)))
+        try counts.account(fixture().observe(packet(ipv6: true, tcp: true)))
+        #expect(counts.udpQueries == 1 && counts.tcpSYNs == 1)
+        let object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(counts)) as? [String: Any])
+        let ignored = try #require(object["ignored"] as? [String: Any])
+        #expect(Set(ignored.keys) == Set(NetworkSpikePacketIgnore.allCases.map(\.rawValue)))
+    }
+
+    @Test("destination recognition survives malformed IP headers and bad checksums", arguments: [false, true])
+    func rejectsCannotMasqueradeAsSilence(ipv6: Bool) {
+        var b = Array(packet(ipv6: ipv6)); b[b.count - 1] ^= 1
+        let corrupt = fixture().observe(Data(b))
+        #expect(corrupt.targetsFixture && corrupt.result == .ignored(.checksum))
+        b = Array(packet(ipv6: ipv6)); b[4] = 0
+        let badHeader = fixture().observe(Data(b))
+        #expect(badHeader.targetsFixture && badHeader.result == .ignored(.ipHeader))
+        b = Array(packet(ipv6: ipv6)); b[ipv6 ? 43 : 23] ^= 1
+        #expect(!fixture().observe(Data(b)).targetsFixture)
+    }
 }

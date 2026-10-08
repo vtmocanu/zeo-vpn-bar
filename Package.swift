@@ -36,7 +36,8 @@ let package = Package(
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
-            path: "Tests/PrivilegedLane"
+            path: "Tests/PrivilegedLane",
+            linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),
         .executableTarget(
             name: "ZeoVPNAccessibilityLane",

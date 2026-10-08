@@ -1,0 +1,318 @@
+import Foundation
+
+public enum NetworkSpikeOwnershipError: Error, Equatable {
+    case digest, interface, route, storeSlot, schema, bounds, sequence, baseline, transition, duplicate, targetChanged
+}
+
+public struct NetworkSpikeDigest: Codable, Equatable, Hashable, Sendable {
+    public let hex: String
+    public init(_ hex: String) throws {
+        guard hex.utf8.count == 64, hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw NetworkSpikeOwnershipError.digest
+        }
+        self.hex = hex
+    }
+    public init(from decoder: any Decoder) throws { try self.init(decoder.singleValueContainer().decode(String.self)) }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer(); try c.encode(hex)
+    }
+}
+
+public enum NetworkSpikeInterfaceKind: String, Codable, Sendable { case tunnel, fakeEthernet }
+public struct NetworkSpikeInterfaceIdentity: Codable, Equatable, Sendable {
+    public let kind: NetworkSpikeInterfaceKind
+    public let unit: UInt16
+    /// Zero means the interface creation outcome is still unknown.
+    public let index: UInt32
+    public var name: String { (kind == .tunnel ? "utun" : "feth") + String(unit) }
+    public init(kind: NetworkSpikeInterfaceKind, unit: UInt16, index: UInt32 = 0) throws {
+        guard (kind == .tunnel ? 256...383 : 4_096...4_223).contains(Int(unit)), index <= 65_535 else {
+            throw NetworkSpikeOwnershipError.interface
+        }
+        self.kind = kind; self.unit = unit; self.index = index
+    }
+    private enum CodingKeys: String, CodingKey { case kind, unit, index }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(kind: c.decode(NetworkSpikeInterfaceKind.self, forKey: .kind),
+            unit: c.decode(UInt16.self, forKey: .unit), index: c.decode(UInt32.self, forKey: .index))
+    }
+}
+
+public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
+    case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network
+    public var destination: String {
+        switch self {
+        case .firstServer: "198.51.100.53"
+        case .secondServer: "203.0.113.53"
+        case .firstNetwork: "198.51.100.0"
+        case .secondNetwork: "203.0.113.0"
+        case .lanNetwork: "192.0.2.0"
+        case .ipv6Server: "2001:db8::53"
+        case .ipv6Network: "2001:db8::"
+        }
+    }
+    public var prefixLength: UInt8 {
+        switch self {
+        case .firstServer, .secondServer: 32
+        case .firstNetwork, .secondNetwork, .lanNetwork: 24
+        case .ipv6Server: 128
+        case .ipv6Network: 64
+        }
+    }
+    public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network }
+}
+
+/// Closed documentation interface routes only: link gateway is this interface,
+/// no gateway/default/scoped route can be expressed by the spike manifest.
+public struct NetworkSpikeRouteIdentity: Codable, Equatable, Sendable {
+    public let prefix: NetworkSpikeRoutePrefix
+    public let interface: NetworkSpikeInterfaceIdentity
+    public var flags: UInt32 {
+        // RTF_UP | RTF_STATIC | RTF_PROTO1, and RTF_HOST for /32 or /128.
+        0x8801 | ((prefix.prefixLength == 32 || prefix.prefixLength == 128) ? 4 : 0)
+    }
+    public init(prefix: NetworkSpikeRoutePrefix, interface: NetworkSpikeInterfaceIdentity) throws {
+        guard interface.kind == .tunnel, interface.index != 0 else { throw NetworkSpikeOwnershipError.route }
+        self.prefix = prefix; self.interface = interface
+    }
+    private enum CodingKeys: String, CodingKey { case prefix, interface }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(prefix: c.decode(NetworkSpikeRoutePrefix.self, forKey: .prefix),
+            interface: c.decode(NetworkSpikeInterfaceIdentity.self, forKey: .interface))
+    }
+}
+
+public enum NetworkSpikeStoreEntity: String, Codable, Sendable { case dns = "DNS", ipv4 = "IPv4" }
+public struct NetworkSpikeStoreIdentity: Codable, Equatable, Sendable {
+    public let slot: UInt8
+    public let entity: NetworkSpikeStoreEntity
+    public let valueDigest: NetworkSpikeDigest
+    public init(slot: UInt8, entity: NetworkSpikeStoreEntity, valueDigest: NetworkSpikeDigest) throws {
+        guard slot < 8 else { throw NetworkSpikeOwnershipError.storeSlot }
+        self.slot = slot; self.entity = entity; self.valueDigest = valueDigest
+    }
+    public func key(nonce: NetworkSpikeNonce) -> String {
+        Self.prefix(nonce: nonce) + String(slot) + "/" + entity.rawValue
+    }
+    public static func prefix(nonce: NetworkSpikeNonce) -> String {
+        "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike." + nonce.label + "."
+    }
+    private enum CodingKeys: String, CodingKey { case slot, entity, valueDigest }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(slot: c.decode(UInt8.self, forKey: .slot), entity: c.decode(NetworkSpikeStoreEntity.self, forKey: .entity),
+            valueDigest: c.decode(NetworkSpikeDigest.self, forKey: .valueDigest))
+    }
+}
+
+public enum NetworkSpikeResource: Codable, Equatable, Sendable {
+    case interface(NetworkSpikeInterfaceIdentity)
+    case route(NetworkSpikeRouteIdentity)
+    case store(NetworkSpikeStoreIdentity)
+
+    public func sameTarget(as other: Self) -> Bool {
+        switch (self, other) {
+        case (.interface(let a), .interface(let b)): a.kind == b.kind && a.unit == b.unit
+        case (.route(let a), .route(let b)): a.prefix == b.prefix && a.interface == b.interface
+        case (.store(let a), .store(let b)): a.slot == b.slot && a.entity == b.entity
+        default: false
+        }
+    }
+    var cleanupOrder: Int {
+        switch self { case .store: 0; case .route: 1; case .interface: 2 }
+    }
+    var appliedIdentityKnown: Bool {
+        if case .interface(let value) = self { return value.index != 0 }
+        return true
+    }
+}
+
+public struct NetworkSpikeBaseline: Codable, Equatable, Sendable {
+    public let markedRoutes: NetworkSpikeDigest
+    public let defaultRoutes: NetworkSpikeDigest
+    public let primaryIdentity: NetworkSpikeDigest
+    public let physicalInterfaces: NetworkSpikeDigest
+    public let ownedStoreKeyCount: UInt32
+    public init(markedRoutes: NetworkSpikeDigest, defaultRoutes: NetworkSpikeDigest, primaryIdentity: NetworkSpikeDigest,
+                physicalInterfaces: NetworkSpikeDigest, ownedStoreKeyCount: UInt32) throws {
+        guard ownedStoreKeyCount <= 128 else { throw NetworkSpikeOwnershipError.bounds }
+        self.markedRoutes = markedRoutes; self.defaultRoutes = defaultRoutes; self.primaryIdentity = primaryIdentity
+        self.physicalInterfaces = physicalInterfaces; self.ownedStoreKeyCount = ownedStoreKeyCount
+    }
+    private enum CodingKeys: String, CodingKey { case markedRoutes, defaultRoutes, primaryIdentity, physicalInterfaces, ownedStoreKeyCount }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(markedRoutes: c.decode(NetworkSpikeDigest.self, forKey: .markedRoutes),
+            defaultRoutes: c.decode(NetworkSpikeDigest.self, forKey: .defaultRoutes),
+            primaryIdentity: c.decode(NetworkSpikeDigest.self, forKey: .primaryIdentity),
+            physicalInterfaces: c.decode(NetworkSpikeDigest.self, forKey: .physicalInterfaces),
+            ownedStoreKeyCount: c.decode(UInt32.self, forKey: .ownedStoreKeyCount))
+    }
+}
+
+public enum NetworkSpikeMutationPhase: String, Codable, Sendable { case intent, applied, removalIntent, removed }
+public struct NetworkSpikeManifestEntry: Codable, Equatable, Sendable {
+    public let sequence: UInt32
+    public let resource: NetworkSpikeResource
+    public let phase: NetworkSpikeMutationPhase
+}
+
+public struct NetworkSpikeManifest: Codable, Equatable, Sendable {
+    public static let maximumBytes = 65_536
+    public static let maximumEntries = 128
+    public let schemaVersion: Int
+    public let nonce: NetworkSpikeNonce
+    public let baseline: NetworkSpikeBaseline
+    public let entries: [NetworkSpikeManifestEntry]
+
+    public init(nonce: NetworkSpikeNonce, baseline: NetworkSpikeBaseline, entries: [NetworkSpikeManifestEntry] = []) throws {
+        guard entries.count <= Self.maximumEntries else { throw NetworkSpikeOwnershipError.bounds }
+        for (offset, entry) in entries.enumerated() {
+            guard entry.sequence == UInt32(offset + 1) else { throw NetworkSpikeOwnershipError.sequence }
+            guard (entry.phase != .applied && entry.phase != .removalIntent) || entry.resource.appliedIdentityKnown else {
+                throw NetworkSpikeOwnershipError.transition
+            }
+            if entry.phase != .removed {
+                guard !entries[..<offset].contains(where: { $0.phase != .removed && $0.resource.sameTarget(as: entry.resource) }) else {
+                    throw NetworkSpikeOwnershipError.duplicate
+                }
+            }
+        }
+        schemaVersion = 1; self.nonce = nonce; self.baseline = baseline; self.entries = entries
+    }
+    public func encoded() throws -> Data {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(self)
+        guard data.count <= Self.maximumBytes else { throw NetworkSpikeOwnershipError.bounds }
+        return data
+    }
+    public static func decode(_ data: Data) throws -> Self {
+        guard data.count <= maximumBytes else { throw NetworkSpikeOwnershipError.bounds }
+        return try JSONDecoder().decode(Self.self, from: data)
+    }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, nonce, baseline, entries }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(Int.self, forKey: .schemaVersion) == 1 else { throw NetworkSpikeOwnershipError.schema }
+        try self.init(nonce: c.decode(NetworkSpikeNonce.self, forKey: .nonce), baseline: c.decode(NetworkSpikeBaseline.self, forKey: .baseline),
+            entries: c.decode([NetworkSpikeManifestEntry].self, forKey: .entries))
+    }
+}
+
+public enum NetworkSpikeResourceState: Equatable, Sendable { case absent, matches, changed, unavailable }
+public enum NetworkSpikeCleanupDecision: Equatable, Sendable {
+    case alreadyAbsent, remove, preserveIntent, preserveChanged, preserveUnavailable, preserveTunnelDescriptor
+}
+
+public enum NetworkSpikeCleanupOutcome: String, Codable, Equatable, Sendable {
+    case removed, alreadyAbsent, preservedIntent, preservedChanged, preservedUnavailable, preservedTunnelDescriptor
+    case removalFailed, persistenceFailed
+}
+
+public struct NetworkSpikeCleanupResult: Equatable, Sendable {
+    public let sequence: UInt32
+    public let outcome: NetworkSpikeCleanupOutcome
+}
+
+public enum NetworkSpikeCleanup {
+    public static func decision(entry: NetworkSpikeManifestEntry, state: NetworkSpikeResourceState) -> NetworkSpikeCleanupDecision {
+        if state == .absent { return .alreadyAbsent }
+        if state == .unavailable { return .preserveUnavailable }
+        if entry.phase != .applied { return .preserveIntent }
+        if state == .changed { return .preserveChanged }
+        if case .interface(let value) = entry.resource, value.kind == .tunnel { return .preserveTunnelDescriptor }
+        return .remove
+    }
+    public static func orderedEntries(_ manifest: NetworkSpikeManifest) -> [NetworkSpikeManifestEntry] {
+        manifest.entries.filter { $0.phase != .removed }.sorted {
+            if $0.resource.cleanupOrder != $1.resource.cleanupOrder { return $0.resource.cleanupOrder < $1.resource.cleanupOrder }
+            return $0.sequence > $1.sequence
+        }
+    }
+}
+
+/// The save closure must finish durable persistence before a mutation grant
+/// is returned. Failed persistence leaves the in-memory ledger unchanged.
+public struct NetworkSpikeMutationLedger {
+    public private(set) var manifest: NetworkSpikeManifest
+    public init(_ manifest: NetworkSpikeManifest) { self.manifest = manifest }
+
+    public mutating func prepare(_ resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws -> UInt32 {
+        guard manifest.baseline.ownedStoreKeyCount == 0 else { throw NetworkSpikeOwnershipError.baseline }
+        let sequence = UInt32(manifest.entries.count + 1)
+        let entry = NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: .intent)
+        let next = try NetworkSpikeManifest(nonce: manifest.nonce, baseline: manifest.baseline, entries: manifest.entries + [entry])
+        try save(next)
+        manifest = next
+        return sequence
+    }
+
+    public mutating func applied(sequence: UInt32, resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .intent else {
+            throw NetworkSpikeOwnershipError.transition
+        }
+        guard entry.resource.sameTarget(as: resource), resource.appliedIdentityKnown else { throw NetworkSpikeOwnershipError.targetChanged }
+        // Only interface creation discovers an index. A route/value digest
+        // cannot change between the durable intent and the acknowledged write.
+        if case .interface = resource {} else if entry.resource != resource { throw NetworkSpikeOwnershipError.targetChanged }
+        try replace(sequence: sequence, resource: resource, phase: .applied, save: save)
+    }
+
+    public mutating func removed(sequence: UInt32, state: NetworkSpikeResourceState, save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard state == .absent, let entry = manifest.entries.first(where: { $0.sequence == sequence }) else {
+            throw NetworkSpikeOwnershipError.transition
+        }
+        try replace(sequence: sequence, resource: entry.resource, phase: .removed, save: save)
+    }
+
+    public mutating func prepareRemoval(sequence: UInt32, save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .applied else {
+            throw NetworkSpikeOwnershipError.transition
+        }
+        try replace(sequence: sequence, resource: entry.resource, phase: .removalIntent, save: save)
+    }
+
+    /// Call only after the worker is reaped. Observation failure is never
+    /// absence. Every deletion is preceded by durable removal intent; an
+    /// interrupted delete cannot authorize removal of a later replacement.
+    public mutating func cleanup(
+        observe: (NetworkSpikeResource) -> NetworkSpikeResourceState,
+        remove: (NetworkSpikeResource) -> Bool,
+        save: (NetworkSpikeManifest) throws -> Void
+    ) -> [NetworkSpikeCleanupResult] {
+        var results: [NetworkSpikeCleanupResult] = []
+        for entry in NetworkSpikeCleanup.orderedEntries(manifest) {
+            let decision = NetworkSpikeCleanup.decision(entry: entry, state: observe(entry.resource))
+            let outcome: NetworkSpikeCleanupOutcome
+            switch decision {
+            case .alreadyAbsent:
+                do { try removed(sequence: entry.sequence, state: .absent, save: save); outcome = .alreadyAbsent }
+                catch { outcome = .persistenceFailed }
+            case .remove:
+                do {
+                    try prepareRemoval(sequence: entry.sequence, save: save)
+                    if observe(entry.resource) == .matches, remove(entry.resource), observe(entry.resource) == .absent {
+                        try removed(sequence: entry.sequence, state: .absent, save: save)
+                        outcome = .removed
+                    } else { outcome = .removalFailed }
+                } catch { outcome = .persistenceFailed }
+            case .preserveIntent: outcome = .preservedIntent
+            case .preserveChanged: outcome = .preservedChanged
+            case .preserveUnavailable: outcome = .preservedUnavailable
+            case .preserveTunnelDescriptor: outcome = .preservedTunnelDescriptor
+            }
+            results.append(NetworkSpikeCleanupResult(sequence: entry.sequence, outcome: outcome))
+        }
+        return results
+    }
+
+    private mutating func replace(sequence: UInt32, resource: NetworkSpikeResource, phase: NetworkSpikeMutationPhase,
+                                  save: (NetworkSpikeManifest) throws -> Void) throws {
+        let entries = manifest.entries.map { $0.sequence == sequence ? NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: phase) : $0 }
+        let next = try NetworkSpikeManifest(nonce: manifest.nonce, baseline: manifest.baseline, entries: entries)
+        try save(next)
+        manifest = next
+    }
+}

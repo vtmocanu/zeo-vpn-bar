@@ -17,7 +17,7 @@ public enum NetworkSpikeDNSServer: String, Codable, Sendable {
     var answerIPv6: [UInt8] { [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [self == .first ? 0x80 : 0x81] }
 }
 
-public struct NetworkSpikeNonce: Equatable, Sendable {
+public struct NetworkSpikeNonce: Codable, Equatable, Sendable {
     public let label: String
 
     /// A generated 64-bit hexadecimal token, prefixed to avoid numeric labels.
@@ -27,6 +27,17 @@ public struct NetworkSpikeNonce: Equatable, Sendable {
             throw NetworkSpikeDNSError.nonce
         }
         label = "n" + hex
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let label = try decoder.singleValueContainer().decode(String.self)
+        guard label.first == "n" else { throw NetworkSpikeDNSError.nonce }
+        try self.init(hex: String(label.dropFirst()))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(label)
     }
 }
 
