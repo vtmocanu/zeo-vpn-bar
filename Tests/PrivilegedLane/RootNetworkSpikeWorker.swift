@@ -59,6 +59,14 @@ final class RootNetworkSpikeWorkerChannel {
         }
     }
 
+    func remove(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
+        try NetworkSpikeWorkerMessage.willRemove(sequence: sequence, resource: resource).frame().write(to: 3)
+        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
+        try operation()
+        try NetworkSpikeWorkerMessage.removed(sequence: sequence, resource: resource).frame().write(to: 3)
+        guard try Self.read(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
+    }
+
     static func read(deadline: ContinuousClock.Instant) throws -> NetworkSpikeWorkerMessage {
         try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: 3, deadline: deadline))
     }
@@ -69,6 +77,9 @@ func runRootNetworkSpikeWorker() throws {
     let deadline = ContinuousClock.now.advanced(by: .seconds(600))
     while true {
         switch try RootNetworkSpikeWorkerChannel.read(deadline: deadline) {
+        case .runCase(let request):
+            try rootNetworkSpikeCase(request, channel: channel)
+            try NetworkSpikeWorkerMessage.caseFinished.frame().write(to: 3)
         case .baselineRequest:
             let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
             try NetworkSpikeWorkerMessage.baseline(baseline).frame().write(to: 3)

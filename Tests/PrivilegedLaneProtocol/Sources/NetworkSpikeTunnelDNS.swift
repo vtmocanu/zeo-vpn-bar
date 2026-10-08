@@ -43,6 +43,29 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         self = next
     }
 
+    public func delta(from before: Self) throws -> Self {
+        func subtract(_ after: UInt32, _ old: UInt32) throws -> UInt32 {
+            guard after >= old else { throw NetworkSpikeValidationError.count }; return after - old
+        }
+        var result = Self()
+        for reason in NetworkSpikePacketIgnore.allCases { result.ignored[reason] = try subtract(ignored[reason] ?? 0, before.ignored[reason] ?? 0) }
+        result.udpQueries = try subtract(udpQueries, before.udpQueries)
+        result.tcpSYNs = try subtract(tcpSYNs, before.tcpSYNs)
+        result.criticalFixtureRejects = try subtract(criticalFixtureRejects, before.criticalFixtureRejects)
+        return result
+    }
+    public func adding(_ other: Self) throws -> Self {
+        func sum(_ a: UInt32, _ b: UInt32) throws -> UInt32 {
+            guard UInt64(a) + UInt64(b) <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }; return a + b
+        }
+        var result = self
+        for reason in NetworkSpikePacketIgnore.allCases { result.ignored[reason] = try sum(ignored[reason] ?? 0, other.ignored[reason] ?? 0) }
+        result.udpQueries = try sum(udpQueries, other.udpQueries)
+        result.tcpSYNs = try sum(tcpSYNs, other.tcpSYNs)
+        result.criticalFixtureRejects = try sum(criticalFixtureRejects, other.criticalFixtureRejects)
+        return result
+    }
+
     private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

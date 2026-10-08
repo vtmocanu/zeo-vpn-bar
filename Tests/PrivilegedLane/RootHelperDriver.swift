@@ -43,7 +43,7 @@ func runRootHelperDriver() throws {
             guard error == nil, let reply else { throw LaneMessageError.ioFailure }
             try LaneMessage(kind: .helperReply, body: reply).write(to: 3)
         case .setup:
-            guard request.body == Data("snapshot".utf8), runtime.channels.startCount == 1,
+            guard [Data("snapshot".utf8), Data("network-spike-addresses".utf8)].contains(request.body), runtime.channels.startCount == 1,
                   runtime.processes.launched.count == 1, let launch = runtime.processes.launched.first,
                   let process = runtime.processes.inspect(launch.pid), process.realUID == launch.uid,
                   process.effectiveUID == launch.uid, process.executablePath == launch.path,
@@ -55,6 +55,7 @@ func runRootHelperDriver() throws {
                   engine.process == process.identity, engine.engineUID == launch.uid else { throw RootJourneyFailure.runnerIdentity }
             let snapshot = RootDriverSnapshot(p: launch.pid, u: launch.uid, s: process.identity.startSeconds,
                 m: process.identity.startMicroseconds, t: engine.interfaceUnit, l: lease.leaseID.rawValue)
+            if request.body == Data("network-spike-addresses".utf8) { try resources.configureNetworkSpikeInterface(snapshot) }
             try LaneMessage(kind: .progress, body: JSONEncoder().encode(snapshot)).write(to: 3)
         default: throw LaneMessageError.unknownKind
         }

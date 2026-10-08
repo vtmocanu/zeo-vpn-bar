@@ -50,4 +50,13 @@ else
     [[ "$result" == 77 && "$output" == *'"reason":"rootRequired"'* ]] \
         || fail 'The non-root refusal did not report the expected reason and exit code.'
 fi
+for role in --network-spike --network-spike-worker --network-spike-verify --network-spike-cleanup; do
+    if output="$("$lane" "$role")"; then
+        fail "Non-root spike role accepted: $role"
+    else
+        result=$?
+        [[ "$result" == 77 && "$output" == *'"reason":"rootRequired"'* ]] \
+            || fail "Unexpected spike role refusal: $role"
+    fi
+done
 printf '%s\n' 'PASS: lane self-tests, non-root refusal, and root/UI/crypto linkage controls'

@@ -141,21 +141,24 @@ public struct NetworkSpikeBaseline: Codable, Equatable, Sendable {
     public let defaultRoutes: NetworkSpikeDigest
     public let primaryIdentity: NetworkSpikeDigest
     public let physicalInterfaces: NetworkSpikeDigest
+    public let resolverConfiguration: NetworkSpikeDigest
     public let ownedStoreKeyCount: UInt32
     public init(markedRoutes: NetworkSpikeDigest, defaultRoutes: NetworkSpikeDigest, primaryIdentity: NetworkSpikeDigest,
-                physicalInterfaces: NetworkSpikeDigest, ownedStoreKeyCount: UInt32) throws {
+                physicalInterfaces: NetworkSpikeDigest, ownedStoreKeyCount: UInt32, resolverConfiguration: NetworkSpikeDigest? = nil) throws {
         guard ownedStoreKeyCount <= 128 else { throw NetworkSpikeOwnershipError.bounds }
         self.markedRoutes = markedRoutes; self.defaultRoutes = defaultRoutes; self.primaryIdentity = primaryIdentity
+        self.resolverConfiguration = resolverConfiguration ?? primaryIdentity
         self.physicalInterfaces = physicalInterfaces; self.ownedStoreKeyCount = ownedStoreKeyCount
     }
-    private enum CodingKeys: String, CodingKey { case markedRoutes, defaultRoutes, primaryIdentity, physicalInterfaces, ownedStoreKeyCount }
+    private enum CodingKeys: String, CodingKey { case markedRoutes, defaultRoutes, primaryIdentity, physicalInterfaces, ownedStoreKeyCount, resolverConfiguration }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(markedRoutes: c.decode(NetworkSpikeDigest.self, forKey: .markedRoutes),
             defaultRoutes: c.decode(NetworkSpikeDigest.self, forKey: .defaultRoutes),
             primaryIdentity: c.decode(NetworkSpikeDigest.self, forKey: .primaryIdentity),
             physicalInterfaces: c.decode(NetworkSpikeDigest.self, forKey: .physicalInterfaces),
-            ownedStoreKeyCount: c.decode(UInt32.self, forKey: .ownedStoreKeyCount))
+            ownedStoreKeyCount: c.decode(UInt32.self, forKey: .ownedStoreKeyCount),
+            resolverConfiguration: c.decode(NetworkSpikeDigest.self, forKey: .resolverConfiguration))
     }
 }
 

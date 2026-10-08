@@ -72,6 +72,9 @@ final class RootDriverConnection: @unchecked Sendable {
     func snapshot() throws -> RootDriverSnapshot {
         try RootDriverSnapshot.decode(exchange(LaneMessage(kind: .setup, body: Data("snapshot".utf8)), replyKind: .progress))
     }
+    func networkSpikeAddresses() throws -> RootDriverSnapshot {
+        try RootDriverSnapshot.decode(exchange(LaneMessage(kind: .setup, body: Data("network-spike-addresses".utf8)), replyKind: .progress))
+    }
     func invalidate() { lock.withLock { failed = true; _ = shutdown(descriptor, SHUT_RDWR) } }
 }
 

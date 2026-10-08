@@ -260,6 +260,31 @@ struct NetworkSpikeOwnershipTests {
         #expect(state.phase == .ready)
     }
 
+    @Test("live removal permission requires durable intent and exact identity; failed persistence cannot grant")
+    func removalPermission() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        let resource = try store()
+        _ = try state.receive(.willMutate(sequence: 1, resource: resource), save: { _ in })
+        _ = try state.receive(.applied(sequence: 1, resource: resource), save: { _ in })
+        #expect(throws: SaveError.failed) {
+            try state.receive(.willRemove(sequence: 1, resource: resource), save: { _ in throw SaveError.failed })
+        }
+        #expect(state.phase == .ready && state.ledger.manifest.entries[0].phase == .applied)
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) {
+            try state.receive(.willRemove(sequence: 1, resource: fake(index: 8)), save: { _ in })
+        }
+        var persisted: NetworkSpikeManifest?
+        #expect(try state.receive(.willRemove(sequence: 1, resource: resource), save: { persisted = $0 }) == .grant(sequence: 1))
+        #expect(persisted?.entries[0].phase == .removalIntent && state.phase == .awaitingRemoval(1))
+        #expect(throws: SaveError.failed) {
+            try state.receive(.removed(sequence: 1, resource: resource), save: { _ in throw SaveError.failed })
+        }
+        #expect(state.phase == .awaitingRemoval(1))
+        #expect(try state.receive(.removed(sequence: 1, resource: resource), save: { _ in }) == .acknowledged(sequence: 1))
+        #expect(state.phase == .ready && state.ledger.manifest.entries[0].phase == .removed)
+    }
+
     @Test("pairing requires two applied fake-interface identities and acknowledges only after the parent operation")
     func pairPermission() throws {
         var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())

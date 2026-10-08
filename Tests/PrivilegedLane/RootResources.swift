@@ -81,6 +81,12 @@ final class RootResources: @unchecked Sendable {
 
     var interfaceNames: [String] { lock.withLock { interfaces.map { $0.name.rawValue } } }
 
+    func configureNetworkSpikeInterface(_ snapshot: RootDriverSnapshot) throws {
+        guard let interface = lock.withLock({ interfaces.first { $0.name.rawValue == snapshot.interface } }),
+              if_nametoindex(snapshot.interface) != 0 else { throw RootResourceFailure.interfaceRemains }
+        try interface.applyHostAddresses(ipv4: .init(rawValue: "192.0.2.10"), ipv6: .init(rawValue: "2001:db8::10"), mtu: 1500)
+    }
+
     func record(_ interface: any TunnelInterface) {
         lock.withLock { precondition(!cleaned); interfaces.append(interface) }
     }

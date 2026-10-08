@@ -12,7 +12,9 @@ import VPNCore
 enum HelperKillFailure: String, Error { case snapshot, survived, retainedFile, recovery }
 
 func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
-                        owner: RootResources, cancellation: LaneCancellation) throws {
+                        owner: RootResources, cancellation: LaneCancellation,
+                        networkBeforeKill: ((RootDriverSnapshot, RootDriverConnection) throws -> Void)? = nil,
+                        networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil) throws {
     try RootPreflight.check()
     let identity = try RunnerVerifier.installed()
     guard let pins = RunnerIdentityRegistry.installed,
@@ -158,6 +160,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         snapshot = value
         try identity.verifyRunningProcess(value.p)
         guard if_nametoindex(value.interface) != 0 else { throw HelperKillFailure.snapshot }
+        try networkBeforeKill?(value, remote)
         let before = try readOwnedLaneJournal(files.path)
         guard let lease = before.leases.first(where: { $0.leaseID.rawValue == value.l }),
               lease.engine?.process == value.identity, lease.engine?.engineUID == value.u else { throw HelperKillFailure.retainedFile }
@@ -179,6 +182,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
             throw HelperKillFailure.survived
         }
         resources.engineReaped(pid: value.p)
+        try networkAfterKill?(value)
         let crashed = try readOwnedLaneJournal(files.path)
         guard crashed.leases.first(where: { $0.leaseID.rawValue == value.l })?.engine?.process == value.identity else { throw HelperKillFailure.retainedFile }
         try requireRetainedFile()

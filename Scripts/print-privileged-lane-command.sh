@@ -10,8 +10,10 @@ if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
     if [[ $# == 3 ]]; then slots="$3"; fi
     [[ "$slots" == A || "$slots" == B || "$slots" == AB ]] \
         || { echo 'Slots must be A (GlobalProtect), B (AnyConnect) or AB (both).' >&2; exit 64; }
+elif [[ $# == 1 && "$1" == --network-spike ]]; then
+    role=--network-spike
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--live /absolute/outside-repository/config.json [A|B|AB]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike | --live /absolute/outside-repository/config.json [A|B|AB]]' >&2
     exit 64
 fi
 

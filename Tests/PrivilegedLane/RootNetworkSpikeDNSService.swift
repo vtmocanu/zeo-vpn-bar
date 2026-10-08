@@ -34,6 +34,11 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             fixture = NetworkSpikeTunnelDNS(nonce: fixture.nonce, zone: fixture.zone, server: fixture.server, mode: mode)
         }
     }
+    func setQuery(_ nonce: NetworkSpikeNonce) {
+        lock.withLock {
+            fixture = NetworkSpikeTunnelDNS(nonce: nonce, zone: fixture.zone, server: fixture.server, mode: fixture.mode)
+        }
+    }
     func snapshot() throws -> NetworkSpikeFixtureCounts {
         try lock.withLock {
             guard !failed else { throw RootNetworkSpikeFailure.worker }; return counts

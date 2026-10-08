@@ -61,6 +61,25 @@ enum RootNetworkSpikeFeth {
         return outcome
     }
 
+    static func hasLANAddress(_ identity: NetworkSpikeInterfaceIdentity) throws -> Bool {
+        guard identity.kind == .fakeEthernet, if_nametoindex(identity.name) == identity.index else { throw RootNetworkSpikeFailure.worker }
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { throw RootNetworkSpikeFailure.worker }
+        defer { if let list { freeifaddrs(list) } }
+        var cursor = list
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            guard String(cString: entry.pointee.ifa_name) == identity.name,
+                  let address = entry.pointee.ifa_addr, let mask = entry.pointee.ifa_netmask,
+                  Int32(address.pointee.sa_family) == AF_INET, Int32(mask.pointee.sa_family) == AF_INET else { continue }
+            let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            let netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            if withUnsafeBytes(of: value, { Array($0) }) == [192, 0, 2, 20],
+               withUnsafeBytes(of: netmask, { Array($0) }) == [255, 255, 255, 0] { return true }
+        }
+        return false
+    }
+
     static func observe(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeResourceState {
         let current = if_nametoindex(identity.name)
         if current == 0 { return .absent }

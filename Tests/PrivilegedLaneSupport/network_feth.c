@@ -52,6 +52,18 @@ int zeovpn_lane_feth_address(unsigned unit, unsigned index) {
     int code = errno; close(fd); errno = code; return result;
 }
 
+int zeovpn_lane_feth_up(unsigned unit, unsigned index) {
+    char name[IFNAMSIZ] = {0};
+    if (named(unit, name)) return -1;
+    if (!index || if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    struct ifreq request = {0}; memcpy(request.ifr_name, name, strlen(name) + 1);
+    int result = ioctl(fd, SIOCGIFFLAGS, &request);
+    if (!result) { request.ifr_flags |= IFF_UP; result = ioctl(fd, SIOCSIFFLAGS, &request); }
+    int code = errno; close(fd); errno = code; return result;
+}
+
 /* Fixed system peer command, no shell, PATH, environment or inherited lane
  * descriptors. The parent owns and reaps the PID with LaneChild. */
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index) {

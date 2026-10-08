@@ -51,6 +51,7 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
 int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
+int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;

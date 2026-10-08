@@ -9,6 +9,7 @@ struct NetworkSpikeNativeGuardTests {
         #expect(zeovpn_lane_spike_route_state("utun256", 7, 0) == -1 && errno == EPERM)
         #expect(zeovpn_lane_spike_route_write("utun256", 7, 0, 1) == -1 && errno == EPERM)
         #expect(zeovpn_lane_feth_clone(4_096, 1, 0) == -1 && errno == EPERM)
+        #expect(zeovpn_lane_feth_up(4096, 8) == -1)
         #expect(zeovpn_lane_feth_address(4_096, 7) == -1 && errno == EPERM)
         #expect(zeovpn_lane_spawn_feth_peer(4_096, 7, 4_097, 8) == -1 && errno == EPERM)
         #expect(zeovpn_lane_capture_open("en0") == nil && errno == EPERM)

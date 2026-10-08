@@ -4,8 +4,7 @@ import Foundation
 import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 
-/// Root plumbing only; no measurement is dispatched by this slice. The
-/// future case runner retains this object through its final baseline check.
+/// Serial case supervision, with ownership retained through baseline restoration.
 final class RootNetworkSpikeSupervisor {
     private let lock: RootLaneLock
     private let file: RootNetworkSpikeManifestFile
@@ -19,9 +18,9 @@ final class RootNetworkSpikeSupervisor {
         closed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
     }
 
-    init(nonce: NetworkSpikeNonce, source: String) throws {
+    init(nonce: NetworkSpikeNonce, source: String, invocation: RootLaneLock? = nil) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
-        let lock = try RootLaneLock()
+        let lock = try invocation ?? RootLaneLock()
         let baseline = try RootNetworkSpikeBaseline.capture(nonce: nonce)
         guard baseline.ownedStoreKeyCount == 0 else { throw RootNetworkSpikeFailure.baseline }
         let manifest = try NetworkSpikeManifest(nonce: nonce, baseline: baseline)
@@ -57,9 +56,9 @@ final class RootNetworkSpikeSupervisor {
         Darwin.close(descriptor)
     }
 
-    func receive() throws -> NetworkSpikeWorkerMessage {
+    func receive(seconds: Int = 30) throws -> NetworkSpikeWorkerMessage {
         guard !closed else { throw RootNetworkSpikeFailure.worker }
-        let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(30))))
+        let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(seconds))))
         if let reply = try state.receive(message, save: file.save) { try reply.frame().write(to: descriptor) }
         if case .pair(_, _, let first, let second) = message {
             try RootNetworkSpikeFeth.performPair(first: first, second: second, retain: { peerTool = $0 })
@@ -67,6 +66,27 @@ final class RootNetworkSpikeSupervisor {
             try reply.frame().write(to: descriptor)
         }
         return message
+    }
+
+    func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
+        guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
+        try NetworkSpikeWorkerMessage.runCase(request).frame().write(to: descriptor)
+        while true {
+            while true {
+                if cancellation.isRequested { throw RootRunFailure.interrupted }
+                var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&input, 1, 100)
+                if ready < 0 && errno == EINTR { continue }
+                guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
+                if ready > 0 { break }
+                if try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
+            }
+            let message = try receive(seconds: 2)
+            if case .record(let record) = message {
+                guard record.caseID == request.caseID else { throw RootNetworkSpikeFailure.protocolViolation }
+                try report(record)
+            } else if message == .caseFinished { return }
+        }
     }
 
     func verifyBaseline() throws {
@@ -79,9 +99,11 @@ final class RootNetworkSpikeSupervisor {
 
     func verifyRestored() throws {
         guard closed else { throw RootNetworkSpikeFailure.worker }
-        guard try RootNetworkSpikeBaseline.capture(nonce: file.nonce) == state.ledger.manifest.baseline else {
-            throw RootNetworkSpikeFailure.baseline
+        for _ in 0..<50 {
+            if try RootNetworkSpikeBaseline.capture(nonce: file.nonce) == state.ledger.manifest.baseline { return }
+            Thread.sleep(forTimeInterval: 0.1)
         }
+        throw RootNetworkSpikeFailure.baseline
     }
 
     func stop() throws {
@@ -98,6 +120,7 @@ final class RootNetworkSpikeSupervisor {
         // before asking the child to exit on a cooperative interruption.
         if case .awaitingApplied = state.phase { _ = try? receive() }
         if case .awaitingConfigured = state.phase { _ = try? receive() }
+        if case .awaitingRemoval = state.phase { _ = try? receive() }
         if state.phase == .ready {
             do {
                 try NetworkSpikeWorkerMessage.finish.frame().write(to: descriptor)

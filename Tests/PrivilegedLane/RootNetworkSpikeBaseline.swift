@@ -38,7 +38,8 @@ enum RootNetworkSpikeBaseline {
         return try NetworkSpikeBaseline(
             markedRoutes: digest(marked.sorted()), defaultRoutes: digest(defaults.sorted()),
             primaryIdentity: digest(primary), physicalInterfaces: digest(physical.sorted()),
-            ownedStoreKeyCount: UInt32(keys.count)
+            ownedStoreKeyCount: UInt32(keys.count),
+            resolverConfiguration: digest([try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"])])
         )
     }
 

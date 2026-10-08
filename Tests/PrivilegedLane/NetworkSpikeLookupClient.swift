@@ -64,7 +64,7 @@ func runNetworkSpikeLookupClient() throws {
 
 func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: InvokingIdentity,
                             capture: RootNetworkSpikeCapture?, service: RootNetworkSpikeDNSService?,
-                            stopOnSYN: Bool = false, seconds: Int = 60) throws -> (NetworkSpikeLookupOutcome, UInt32) {
+                            seconds: Int = 60, monitor: () throws -> Void = {}) throws -> (NetworkSpikeLookupOutcome, UInt32) {
     guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
     guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw RootNetworkSpikeFailure.worker }
@@ -80,9 +80,12 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
     Darwin.close(pair[1]); pair[1] = -1
     try LaneMessage(kind: .setup, body: JSONEncoder().encode(request)).write(to: pair[0])
     let start = ContinuousClock.now, deadline = start.advanced(by: .seconds(seconds))
+    var nextMonitor = start
     while ContinuousClock.now < deadline {
         try capture?.sample()
-        if stopOnSYN, let service, try service.snapshot().tcpSYNs > 0 { break }
+        if ContinuousClock.now >= nextMonitor {
+            try monitor(); nextMonitor = ContinuousClock.now.advanced(by: .milliseconds(250))
+        }
         var input = pollfd(fd: pair[0], events: Int16(POLLIN), revents: 0)
         let ready = poll(&input, 1, 50)
         if ready < 0 && errno == EINTR { continue }
@@ -91,6 +94,8 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
             let frame = try LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(2)))
             guard frame.kind == .progress else { throw RootNetworkSpikeFailure.protocolViolation }
             let reply = try JSONDecoder().decode(NetworkSpikeLookupReply.self, from: frame.body)
+            guard request.method.lookupOutcomes.contains(reply.outcome) else { throw RootNetworkSpikeFailure.protocolViolation }
+            try monitor()
             let elapsed = start.duration(to: .now).components
             return (reply.outcome, UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
         }

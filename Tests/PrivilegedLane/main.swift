@@ -20,6 +20,9 @@ enum LaneRole: String {
     case survivor = "--survivor"
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
+    case networkSpike = "--network-spike"
+    case networkSpikeVerify = "--network-spike-verify"
+    case networkSpikeCleanup = "--network-spike-cleanup"
     case networkSpikeWorker = "--network-spike-worker"
     case networkSpikeClient = "--network-spike-client"
     case liveTemplate = "--live-template"
@@ -27,7 +30,7 @@ enum LaneRole: String {
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
 
-    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker }
+    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup }
 }
 
 enum GuardFailure: String, Error {
@@ -287,7 +290,7 @@ func selfTest() async throws {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
-    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker] {
+    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
     for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
@@ -448,6 +451,23 @@ do {
     if role == .selfTest {
         guard CommandLine.arguments.count == 2 else { report("entry", "fail", "invalid-arguments"); exit(64) }
         try await selfTest(); exit(0)
+    }
+    if role == .networkSpike || role == .networkSpikeVerify || role == .networkSpikeCleanup {
+        guard CommandLine.arguments.count == (role == .networkSpike ? 2 : 3) else { exit(64) }
+        rootCancellation = try RootCancellationScope(); await rootCancellation?.start()
+        let products = try RootInstalledProducts()
+        // Keep the trusted staged executables for subsequent recovery/verify.
+        // The handoff prints an exact explicit-path removal command.
+        let environment = ProcessInfo.processInfo.environment
+        let identity = try InvokingIdentity.validate(uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches)
+        try executableIsSafe(for: identity.uid)
+        if role == .networkSpike {
+            guard let cancellation = rootCancellation?.cancellation else { throw GuardFailure.signalHandlers }
+            try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation)
+        } else {
+            try networkSpikeRecoveryCommand(nonce: .init(hex: CommandLine.arguments[2]), cleanup: role == .networkSpikeCleanup)
+        }
+        finishLane(0)
     }
     if role.requiresRoot {
         rootCancellation = try RootCancellationScope()

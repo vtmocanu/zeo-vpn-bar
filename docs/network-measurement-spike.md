@@ -42,12 +42,13 @@ ambiguous after a crash and are preserved if a matching resource exists.
 Observation failure is never treated as absence. Cleanup removes resolver
 entries before routes and fake interfaces, after the worker is reaped.
 
-The root worker handshake, baseline capture, durable manifest, route/store/fake
-interface adapters, UDP responder and in-memory capture are built but have
-not been run as root. The supervisor owns and reaps the fixed system peer
-tool before cleanup, so it cannot outlive a failed worker. Lookup clients are
-built and guarded. Case dispatch and interactive measurement commands are pending subsequent
-slices. These checks do not establish any macOS routing or resolver result.
+The worker handshake, baseline capture, durable manifest, route/store/fake
+interface adapters, UDP responder, capture, lookup clients, case dispatch and
+interactive commands are implemented. They have not been run as root. The
+supervisor owns and reaps the fixed system peer tool before cleanup. Helper
+kill extends the existing parent-owned driver fixture, with attested interface
+address configuration and a separate durable route ledger. These desktop
+checks do not establish any macOS routing or resolver result.
 
 Lookup evidence is paired per lookup window: the API outcome, fixture UDP
 receipt count and matched physical UDP count travel together. An outcome alone
@@ -72,3 +73,113 @@ The adapters have these reachable outcomes (each also permits the harness
 SERVFAIL, so its h_errno reduction produces noSuchHost or temporaryFailure,
 not the raw DNS reply's negativeAnswer or serverFailure. The bypass control
 never establishes behavior of the system resolver APIs.
+
+
+The lead approves a named commit and runs `task gate` before handing the build
+to the user. Build as the desktop user, then print the root commands:
+
+```sh
+task app:build
+task privileged:network-spike:build
+task privileged:network-spike:command
+```
+
+The last target prints staging commands and the `--network-spike` invocation;
+it never executes sudo. Existing lane preflight requires no registered or
+live installed helper, no occupied reserved engine identity, and no overlap
+with the two fixture host addresses. Prepare that through the existing lane
+workflow before running; the spike does not disable the installed helper.
+The spike build signs only the test lane without
+entitlements. The root run verifies that signature and refuses any entitlement
+grant. It never modifies the installed helper, app or physical DNS settings.
+Use the same terminal for staging and execution so its `lane_bin` variable
+still identifies the exact staged directory. The staged binaries remain after
+the run for recovery and verification; the command target prints explicit
+file-removal and empty-directory-removal commands for the user to run after
+verification. Root manifests remain as private recovery records.
+
+Each case/API uses a disposable worker and fresh owner nonce. Query nonces
+are fresh except deliberate cached-name retries. Selection reports distinguish
+first and second fixture answers; host/network route variants distinguish both
+address families. The fake-LAN case verifies its own assigned address and
+mask before interpreting global and scoped route selection. A rejected address
+makes that interpretation inconclusive. Each lookup pairs its own counter deltas, rather than totals
+from preceding lookups. Positive receipt controls precede the unreachable,
+silent, failure, negative and truncation tests. A failed receipt control makes subsequent
+interpretations inconclusive. No cache flush occurs. The
+negative-cache case seeds and repeats an owned parent-domain negative before
+installing a more-specific positive resolver for the same name. If the seed
+and receipt-free repeat do not establish a cached negative, the installation
+interpretation is inconclusive.
+
+The online matrix runs measurements 1-7 first. Measurements 2-4 include
+retries, so the slowest matrix can take roughly two hours; typical timing is
+not established until the user run. Every API window has a 60-second harness
+deadline, positive receipt controls have 10 seconds and unrelated controls
+have five seconds. A deadline is reported as inconclusive. Truncation also
+emits a separate observed TCP-attempt record when an owned-tunnel SYN arrives,
+subject to capture quality, without claiming a completed TCP exchange.
+
+The offline prompt says:
+
+> Offline phase: disable all physical networking yourself before choosing r.
+> Enter r then Return to run (up to eight 60-second lookup windows), or s then
+> Return to skip. The lane will not change physical interfaces.
+
+The lane checks that its conservative active egress-interface set is empty.
+After offline cases and cleanup it asks:
+
+> Offline cases finished and their owned state was cleaned. Restore physical
+> networking now. Enter r then Return only after restoration; any other answer
+> stops the session.
+
+The original online baseline must return before default-DNS testing. For each
+candidate (`emptyMatchDefault`, `unmatchedDefault`) the prompt says:
+
+> Default-DNS candidate [case]: this temporarily offers an owned resolver for
+> unrelated names. Up to four five-second API windows plus publication/cleanup
+> time (about 30 seconds). Enter r then Return to run, or s then Return to skip.
+
+Each default candidate has separate workers and cleanup between its four API
+windows. Primary identity and default routes are polled during lookups,
+approximately every 250 milliseconds, and checked before and after resolver
+publication. A detected change stops the case and triggers cleanup. Read-only
+system commands have a five-second bound; process scheduling and command
+completion can extend a window beyond its lookup deadline. Offline and default
+prompts are skippable and emit notRun records. OverridePrimary is never
+executed and its constraint disqualification is labelled inferred.
+
+Before each mutation-bearing case, the lane prints exact recovery commands:
+
+```sh
+sudo "$lane_bin/ZeoVPNPrivilegedLane" --network-spike-cleanup <nonce-hex16>
+sudo "$lane_bin/ZeoVPNPrivilegedLane" --network-spike-verify <nonce-hex16>
+```
+
+The same commands can be printed without execution:
+
+```sh
+task privileged:network-spike:cleanup-command NONCE=<nonce-hex16>
+task privileged:network-spike:verify-command NONCE=<nonce-hex16>
+```
+
+The invocation lock spans the entire session, including prompts; workers and
+the helper-kill case share it. Recovery holds that lock and refuses another
+active root lane.
+It removes only verified applied entries; uncertain additions/removals,
+changed values or identities, observation failures and live tunnel descriptors
+are preserved and reported. A preserved entry requires review, not a broad
+route/key/interface deletion. For per-case verification, keep physical networking in that case's pre-case
+online/offline phase. After recovering and verifying affected offline cases,
+restore physical networking manually and run the overall online-baseline
+verify command printed at session start. An offline case baseline cannot be
+compared after switching to online networking. Whole-process-group termination is outside the
+automatic cleanup guarantee.
+
+Every ordinary case verifies helper-marked routes, own store keys, default
+routes, primary identity, active egress set and the full resolver-configuration
+digest against its pre-case baseline. Final online verification repeats that
+comparison. Baseline digests and private manifests retain no foreign addresses
+or service names in the public report. The successful session ends with
+`owned-state-and-resolver-baseline-restored`; any other exit requires reading
+the reported failure and, where needed, running the printed guarded recovery.

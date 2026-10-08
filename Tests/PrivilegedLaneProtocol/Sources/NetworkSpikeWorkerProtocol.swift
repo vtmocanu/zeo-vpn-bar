@@ -2,6 +2,11 @@ import Foundation
 
 public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case hello(NetworkSpikeNonce)
+    case runCase(NetworkSpikeCaseRequest)
+    case record(NetworkSpikeRecord)
+    case caseFinished
+    case willRemove(sequence: UInt32, resource: NetworkSpikeResource)
+    case removed(sequence: UInt32, resource: NetworkSpikeResource)
     case baselineRequest
     case baseline(NetworkSpikeBaseline)
     case willMutate(sequence: UInt32, resource: NetworkSpikeResource)
@@ -28,7 +33,7 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
 }
 
 public enum NetworkSpikeSupervisorPhase: Equatable, Sendable {
-    case awaitingHello, ready, awaitingApplied(UInt32), awaitingConfigured(UInt32), awaitingPair, finished
+    case awaitingHello, ready, awaitingApplied(UInt32), awaitingConfigured(UInt32), awaitingPair, awaitingRemoval(UInt32), finished
 }
 
 /// One serial parent/worker conversation. The worker cannot get a mutation
@@ -52,6 +57,21 @@ public struct NetworkSpikeSupervisorProtocol {
         case (.ready, .baseline(let baseline)):
             lastBaseline = baseline
             return nil
+        case (.ready, .record), (.ready, .caseFinished): return nil
+        case (.ready, .willRemove(let sequence, let resource)):
+            guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
+                throw NetworkSpikeOwnershipError.targetChanged
+            }
+            try ledger.prepareRemoval(sequence: sequence, save: save)
+            phase = .awaitingRemoval(sequence)
+            return .grant(sequence: sequence)
+        case (.awaitingRemoval(let expected), .removed(let sequence, let resource)):
+            guard sequence == expected, ledger.manifest.entries.first(where: { $0.sequence == sequence })?.resource == resource else {
+                throw NetworkSpikeOwnershipError.targetChanged
+            }
+            try ledger.removed(sequence: sequence, state: .absent, save: save)
+            phase = .ready
+            return .acknowledged(sequence: sequence)
         case (.ready, .willMutate(let sequence, let resource)):
             guard sequence == UInt32(ledger.manifest.entries.count + 1) else { throw NetworkSpikeOwnershipError.sequence }
             _ = try ledger.prepare(resource, save: save)

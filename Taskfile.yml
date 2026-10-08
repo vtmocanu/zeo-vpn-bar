@@ -187,6 +187,31 @@ tasks:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
 
+  privileged:network-spike:build:
+    desc: Build and sign the entitlement-free test spike as the desktop user
+    cmds:
+      - task: deps:openconnect
+      - Scripts/build-network-measurement-spike.sh
+
+  privileged:network-spike:command:
+    desc: Print user-owned staging, run, recovery and removal commands without executing sudo
+    cmds:
+      - Scripts/print-network-measurement-spike-command.sh
+
+  privileged:network-spike:verify-command:
+    desc: Print the verify command for the nonce printed by the root lane
+    requires:
+      vars: [NONCE]
+    cmds:
+      - Scripts/print-network-measurement-spike-recovery.sh verify {{.NONCE | shellQuote}}
+
+  privileged:network-spike:cleanup-command:
+    desc: Print guarded cleanup for the nonce printed by the root lane
+    requires:
+      vars: [NONCE]
+    cmds:
+      - Scripts/print-network-measurement-spike-recovery.sh cleanup {{.NONCE | shellQuote}}
+
   privileged:network-spike:self-test:
     desc: Test the pure network measurement records and packet fixture without root
     cmds:
