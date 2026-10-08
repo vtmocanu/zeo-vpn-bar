@@ -67,7 +67,6 @@ tasks:
       - task: build
       - task: build:release
       - task: test
-      - task: privileged:network-spike:self-test
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc

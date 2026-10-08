@@ -10,6 +10,9 @@ The pure fixture tests run without root:
 task privileged:network-spike:self-test
 ```
 
+`task test` already runs these suites as part of the complete unit tests.
+`task gate` includes `task test`, so it also covers them without a second run.
+
 The fixture accepts DNS questions for a generated nonce under `.test` domains
 on documentation server addresses. It answers UDP with positive A, AAAA or
 SOA records, authoritative NXDOMAIN with a negative-cache SOA, SERVFAIL, silence,
