@@ -301,6 +301,19 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(!fixture().observe(Data(b)).targetsFixture)
     }
 
+    @Test("interleaved matched, control and other questions keep independent counts")
+    func interleavedPhysicalQuestions() {
+        let domain = "n1122334455667788.a.test"
+        let names = [nonce.label + ".probe." + domain, nonce.label + ".unmatched.a.test",
+                     nonce.label + ".probe.foreign.test", nonce.label + ".probe." + domain,
+                     nonce.label + ".unmatched.a.test", nonce.label + ".probe." + domain + ".foreign.test"]
+        let observations = names.map {
+            NetworkSpikeCapturedPacket.classify(packet(ipv6: false, dns: query(domain: $0)),
+                link: .loop, nonce: nonce, matchDomains: [domain])
+        }
+        #expect(observations == [.matchedUDP, .controlUDP, .otherUDP, .matchedUDP, .controlUDP, .otherUDP])
+    }
+
     @Test("physical capture matches nonce queries and treats every destination-53 SYN as ambiguous", arguments: [false, true])
     func physicalCapture(ipv6: Bool) {
         #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6), link: .loop, nonce: nonce) == .matchedUDP)
@@ -311,7 +324,7 @@ struct NetworkSpikeDNSFixtureTests {
             #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, tcp: true, tcpFlags: flags), link: .loop, nonce: nonce) == .tcpSYN)
         }
         #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, tcp: true, tcpFlags: 0x10), link: .loop, nonce: nonce) == .unrelated)
-        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, dns: query(domain: "foreign.test")), link: .loop, nonce: nonce) == .unrelated)
+        #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, dns: query(domain: "foreign.test")), link: .loop, nonce: nonce) == .otherUDP)
         // Physical checksum offload may leave invalid checksums at capture.
         // Attribution still follows the query nonce, not a checksum verdict.
         var offloaded = Array(packet(ipv6: ipv6)); offloaded[ipv6 ? 50 : 30] ^= 1

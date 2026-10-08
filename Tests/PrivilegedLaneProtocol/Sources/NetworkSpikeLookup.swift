@@ -1,7 +1,7 @@
 import Foundation
 
 public enum NetworkSpikeLookupName: String, Codable, Sendable { case base, nested, unmatched, short }
-public enum NetworkSpikeLookupOutcome: String, Codable, Sendable {
+public enum NetworkSpikeLookupOutcome: String, Codable, CaseIterable, Sendable {
     case firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, serverFailure, negativeAnswer, noAnswer, otherFailure, deadline
 }
 public struct NetworkSpikeLookupRequest: Codable, Sendable {
@@ -31,4 +31,46 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
 public struct NetworkSpikeLookupReply: Codable, Sendable {
     public let outcome: NetworkSpikeLookupOutcome
     public init(_ outcome: NetworkSpikeLookupOutcome) { self.outcome = outcome }
+}
+
+extension NetworkSpikeMethod {
+    /// Reachable adapter outcomes, including the independent harness deadline.
+    public var lookupOutcomes: Set<NetworkSpikeLookupOutcome> {
+        switch self {
+        case .getaddrinfo:
+            [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost, .temporaryFailure, .otherFailure, .deadline]
+        case .dscacheutil:
+            [.firstAnswer, .secondAnswer, .otherAnswer, .noAnswer, .otherFailure, .deadline]
+        case .multiResolver:
+            Set(NetworkSpikeLookupOutcome.allCases)
+        case .bindBypass:
+            [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost, .temporaryFailure, .noAnswer, .otherFailure, .deadline]
+        default: []
+        }
+    }
+}
+
+/// Evidence from one lookup window. Outcomes alone never establish routing.
+public struct NetworkSpikeLookupEvidence: Codable, Equatable, Sendable {
+    public let method: NetworkSpikeMethod
+    public let outcome: NetworkSpikeLookupOutcome
+    public let fixtureReceiptCount: UInt32
+    public let matchedPhysicalCount: UInt32
+
+    public init(method: NetworkSpikeMethod, outcome: NetworkSpikeLookupOutcome,
+                fixtureReceiptCount: UInt32, matchedPhysicalCount: UInt32) throws {
+        guard method.lookupOutcomes.contains(outcome) else { throw NetworkSpikeValidationError.schema }
+        guard fixtureReceiptCount <= NetworkSpikeCaptureCounts.maximumCount,
+              matchedPhysicalCount <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+        self.method = method; self.outcome = outcome
+        self.fixtureReceiptCount = fixtureReceiptCount; self.matchedPhysicalCount = matchedPhysicalCount
+    }
+    private enum CodingKeys: String, CodingKey { case method, outcome, fixtureReceiptCount, matchedPhysicalCount }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(method: c.decode(NetworkSpikeMethod.self, forKey: .method),
+            outcome: c.decode(NetworkSpikeLookupOutcome.self, forKey: .outcome),
+            fixtureReceiptCount: c.decode(UInt32.self, forKey: .fixtureReceiptCount),
+            matchedPhysicalCount: c.decode(UInt32.self, forKey: .matchedPhysicalCount))
+    }
 }

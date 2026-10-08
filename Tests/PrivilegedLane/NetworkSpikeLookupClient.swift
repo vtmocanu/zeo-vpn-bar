@@ -49,7 +49,7 @@ func runNetworkSpikeLookupClient() throws {
         if process.terminationReason != .exit || process.terminationStatus != 0 { outcome = .otherFailure }
         else if text.contains("198.51.100.80") || text.contains("2001:db8::80") { outcome = .firstAnswer }
         else if text.contains("203.0.113.80") || text.contains("2001:db8::81") { outcome = .secondAnswer }
-        else if data.isEmpty { outcome = .noSuchHost }
+        else if data.isEmpty { outcome = .noAnswer }
         else { outcome = .otherAnswer }
     } else {
         let mode: Int32 = request.method == .getaddrinfo ? 0 : request.method == .multiResolver ? 1 : 2

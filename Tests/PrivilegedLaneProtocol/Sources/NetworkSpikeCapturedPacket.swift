@@ -1,13 +1,13 @@
 import Foundation
 
 public enum NetworkSpikeCaptureLink: Int32, Sendable { case null = 0, ethernet = 1, raw = 12, loop = 108 }
-public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUDP, tcpSYN, unrelated, uninspectable }
+public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUDP, controlUDP, otherUDP, tcpSYN, unrelated, uninspectable }
 
 /// Physical capture reducer. No checksums are trusted at NIC offload points.
-/// Only the uncompressed first question label is needed to recognize a UDP
-/// query, so a truncated EDNS tail cannot hide its nonce. TCP is SYN-only.
+/// The entire uncompressed question is classified; an EDNS tail is unnecessary.
+/// Match domains use label boundaries. TCP is SYN-only.
 public enum NetworkSpikeCapturedPacket {
-    public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce) -> NetworkSpikeCaptureObservation {
+    public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce, matchDomains: [String] = ["a.test"]) -> NetworkSpikeCaptureObservation {
         guard frame.count <= 2_048 else { return .uninspectable }
         let b = Array(frame)
         var offset: Int
@@ -80,10 +80,24 @@ public enum NetworkSpikeCapturedPacket {
               NetworkSpikeDNS.word(b, offset + 4) == 1 else { return .unrelated }
         let question = offset + 12
         guard question < dnsEnd else { return .uninspectable }
-        let label = Array(nonce.label.utf8)
-        guard b[question] == label.count else { return .unrelated }
-        guard dnsEnd - question >= 1 + label.count else { return .uninspectable }
-        let candidate = b[(question + 1)..<(question + 1 + label.count)].map { (65...90).contains($0) ? $0 + 32 : $0 }
-        return candidate == label ? .matchedUDP : .unrelated
+        var cursor = question
+        var labels: [String] = []
+        while true {
+            guard cursor < dnsEnd else { return .uninspectable }
+            let length = Int(b[cursor]); cursor += 1
+            if length == 0 { break }
+            guard length <= 63, cursor + length <= dnsEnd, cursor - question <= 255 else { return .uninspectable }
+            let label = b[cursor..<(cursor + length)].map { (65...90).contains($0) ? $0 + 32 : $0 }
+            guard label.allSatisfy({ $0 >= 33 && $0 <= 126 }) else { return .otherUDP }
+            labels.append(String(decoding: label, as: UTF8.self)); cursor += length
+        }
+        guard cursor + 4 <= dnsEnd else { return .uninspectable }
+        guard labels.first == nonce.label else { return .otherUDP }
+        let hostname = labels.joined(separator: ".")
+        // Control is explicit even when a default resolver matches the root.
+        if hostname == nonce.label + ".unmatched.a.test" { return .controlUDP }
+        return matchDomains.contains(where: { domain in
+            domain.isEmpty || hostname == domain || hostname.hasSuffix("." + domain)
+        }) ? .matchedUDP : .otherUDP
     }
 }

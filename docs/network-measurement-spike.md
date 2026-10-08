@@ -27,7 +27,7 @@ does not establish behavior of the macOS multi-resolver APIs.
 
 Capture uses an outgoing `port 53` filter on each selected interface, with
 bounded snapshots inspected in memory. UDP queries are recognized by their
-nonce label. Ethernet, two VLAN tags and bounded IPv6 extension headers are
+nonce label and full question against the case match domains. Ethernet, two VLAN tags and bounded IPv6 extension headers are
 supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
@@ -45,6 +45,30 @@ entries before routes and fake interfaces, after the worker is reaped.
 The root worker handshake, baseline capture, durable manifest, route/store/fake
 interface adapters, UDP responder and in-memory capture are built but have
 not been run as root. The supervisor owns and reaps the fixed system peer
-tool before cleanup, so it cannot outlive a failed worker. Lookup clients,
-case dispatch and interactive measurement commands are pending subsequent
+tool before cleanup, so it cannot outlive a failed worker. Lookup clients are
+built and guarded. Case dispatch and interactive measurement commands are pending subsequent
 slices. These checks do not establish any macOS routing or resolver result.
+
+Lookup evidence is paired per lookup window: the API outcome, fixture UDP
+receipt count and matched physical UDP count travel together. An outcome alone
+is not evidence of public-DNS use. Physical UDP counts distinguish questions
+under the case's actual match domains, the explicit unmatched control, and
+other traffic. Only matched questions support a leak observation. Interleaved
+control traffic cannot contribute to that count. A physical port-53 SYN remains
+ambiguous and makes the case inconclusive.
+
+The adapters have these reachable outcomes (each also permits the harness
+`deadline`, which is inconclusive and distinct from API `temporaryFailure`):
+
+| API | Reachable adapter outcomes |
+| --- | --- |
+| getaddrinfo | firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, otherFailure |
+| dscacheutil | firstAnswer, secondAnswer, otherAnswer, noAnswer, otherFailure |
+| multi-resolver | firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, serverFailure, negativeAnswer, noAnswer, otherFailure |
+| res_query bypass | firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, noAnswer, otherFailure |
+
+`getaddrinfo`'s EAI_NONAME conflates NXDOMAIN and no-data. Empty successful
+`dscacheutil` output means noAnswer. `res_query` returns failure for NXDOMAIN and
+SERVFAIL, so its h_errno reduction produces noSuchHost or temporaryFailure,
+not the raw DNS reply's negativeAnswer or serverFailure. The bypass control
+never establishes behavior of the system resolver APIs.

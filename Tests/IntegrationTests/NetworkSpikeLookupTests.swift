@@ -21,6 +21,27 @@ struct NetworkSpikeLookupTests {
         }
     }
 
+    @Test("API reachable outcomes and paired evidence reject impossible interpretations")
+    func reachableOutcomes() throws {
+        #expect(NetworkSpikeMethod.getaddrinfo.lookupOutcomes == [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost, .temporaryFailure, .otherFailure, .deadline])
+        #expect(NetworkSpikeMethod.dscacheutil.lookupOutcomes == [.firstAnswer, .secondAnswer, .otherAnswer, .noAnswer, .otherFailure, .deadline])
+        #expect(NetworkSpikeMethod.multiResolver.lookupOutcomes == Set(NetworkSpikeLookupOutcome.allCases))
+        #expect(NetworkSpikeMethod.bindBypass.lookupOutcomes == [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost, .temporaryFailure, .noAnswer, .otherFailure, .deadline])
+        #expect(throws: NetworkSpikeValidationError.schema) {
+            try NetworkSpikeLookupEvidence(method: .bindBypass, outcome: .negativeAnswer, fixtureReceiptCount: 1, matchedPhysicalCount: 0)
+        }
+        let evidence = try NetworkSpikeLookupEvidence(method: .getaddrinfo, outcome: .deadline, fixtureReceiptCount: 0, matchedPhysicalCount: 0)
+        let record = try NetworkSpikeRecord(caseID: .serverSilent, method: .getaddrinfo, confidence: .measured,
+            observation: .timeout, macOSBuild: .init("25G229"), elapsedMilliseconds: 60_000, capture: .init(), lookup: evidence)
+        #expect(record.disposition == .inconclusive)
+        #expect(try JSONDecoder().decode(NetworkSpikeRecord.self, from: JSONEncoder().encode(record)) == record)
+        #expect(throws: NetworkSpikeValidationError.schema) {
+            try NetworkSpikeRecord(caseID: .serverSilent, method: .getaddrinfo, confidence: .measured,
+                observation: .timeout, macOSBuild: .init("25G229"), elapsedMilliseconds: 1,
+                capture: .init(matchedPhysicalUDPQueries: 1), lookup: evidence)
+        }
+    }
+
     @Test("native answer reduction reports only documentation answers and fixed DNS outcomes")
     func answerReduction() throws {
         let queryBytes = Data([0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 17])

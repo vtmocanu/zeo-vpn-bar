@@ -8,15 +8,16 @@ import PrivilegedLaneSupport
 /// frame, endpoint or interface name is included in its returned counters.
 final class RootNetworkSpikeCapture {
     private let nonce: NetworkSpikeNonce
+    private let matchDomains: [String]
     private let excluded: Set<String>
     private let interfaces: Set<String>
     private var handles: [OpaquePointer] = []
     private var initialDrops: UInt64 = 0
-    private var matched: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
+    private var matched: UInt32 = 0, controls: UInt32 = 0, other: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
 
-    init(nonce: NetworkSpikeNonce, excluding ownedInterfaces: Set<String> = []) throws {
+    init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = []) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
-        self.nonce = nonce; excluded = ownedInterfaces
+        self.nonce = nonce; self.matchDomains = matchDomains; excluded = ownedInterfaces
         interfaces = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
         do {
             for interface in interfaces.sorted() {
@@ -39,8 +40,10 @@ final class RootNetworkSpikeCapture {
                 guard result == 1, count >= 0, count <= buffer.count, let link = NetworkSpikeCaptureLink(rawValue: link) else {
                     throw RootNetworkSpikeFailure.worker
                 }
-                switch NetworkSpikeCapturedPacket.classify(Data(buffer.prefix(count)), link: link, nonce: nonce) {
+                switch NetworkSpikeCapturedPacket.classify(Data(buffer.prefix(count)), link: link, nonce: nonce, matchDomains: matchDomains) {
                 case .matchedUDP: try increment(&matched)
+                case .controlUDP: try increment(&controls)
+                case .otherUDP: try increment(&other)
                 case .tcpSYN: try increment(&syns)
                 case .uninspectable: try increment(&uninspectable)
                 case .unrelated: break
@@ -56,7 +59,7 @@ final class RootNetworkSpikeCapture {
             throw RootNetworkSpikeFailure.worker
         }
         let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
-        return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, physicalTCPSYNs: syns,
+        return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
             ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
             uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces)
     }

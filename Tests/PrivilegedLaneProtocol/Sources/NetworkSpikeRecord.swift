@@ -74,6 +74,8 @@ public struct NetworkSpikeBuild: Codable, Equatable, Sendable {
 public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public static let maximumCount: UInt32 = 1_000_000
     public let matchedPhysicalUDPQueries: UInt32
+    public let controlPhysicalUDPQueries: UInt32
+    public let otherPhysicalUDPQueries: UInt32
     public let physicalTCPSYNs: UInt32
     public let ownedTunnelTCPSYNs: UInt32
     public let droppedPackets: UInt32
@@ -85,13 +87,15 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     }
 
     public init(
-        matchedPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
+        matchedPhysicalUDPQueries: UInt32 = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
         ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0, uninspectablePackets: UInt32 = 0,
         interfaceSetChanged: Bool = false
     ) throws {
-        guard [matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
+        guard [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
             .allSatisfy({ $0 <= Self.maximumCount }) else { throw NetworkSpikeValidationError.count }
         self.matchedPhysicalUDPQueries = matchedPhysicalUDPQueries
+        self.controlPhysicalUDPQueries = controlPhysicalUDPQueries
+        self.otherPhysicalUDPQueries = otherPhysicalUDPQueries
         self.physicalTCPSYNs = physicalTCPSYNs
         self.ownedTunnelTCPSYNs = ownedTunnelTCPSYNs
         self.droppedPackets = droppedPackets
@@ -100,13 +104,15 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case matchedPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
+        case matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             matchedPhysicalUDPQueries: c.decode(UInt32.self, forKey: .matchedPhysicalUDPQueries),
+            controlPhysicalUDPQueries: c.decode(UInt32.self, forKey: .controlPhysicalUDPQueries),
+            otherPhysicalUDPQueries: c.decode(UInt32.self, forKey: .otherPhysicalUDPQueries),
             physicalTCPSYNs: c.decode(UInt32.self, forKey: .physicalTCPSYNs),
             ownedTunnelTCPSYNs: c.decode(UInt32.self, forKey: .ownedTunnelTCPSYNs),
             droppedPackets: c.decode(UInt32.self, forKey: .droppedPackets),
@@ -130,12 +136,13 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
     public let elapsedMilliseconds: UInt32
     public let capture: NetworkSpikeCaptureCounts
     public let fixture: NetworkSpikeFixtureCounts
+    public let lookup: NetworkSpikeLookupEvidence?
 
     public init(
         caseID: NetworkSpikeCase, method: NetworkSpikeMethod,
         confidence: NetworkSpikeConfidence, disposition: NetworkSpikeDisposition = .observed,
         observation: NetworkSpikeObservation, macOSBuild: NetworkSpikeBuild,
-        elapsedMilliseconds: UInt32, capture: NetworkSpikeCaptureCounts, fixture: NetworkSpikeFixtureCounts = .init()
+        elapsedMilliseconds: UInt32, capture: NetworkSpikeCaptureCounts, fixture: NetworkSpikeFixtureCounts = .init(), lookup: NetworkSpikeLookupEvidence? = nil
     ) throws {
         guard elapsedMilliseconds <= 600_000 else { throw NetworkSpikeValidationError.duration }
         if disposition == .notRun {
@@ -143,22 +150,27 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
                 throw NetworkSpikeValidationError.notRunObservation
             }
         }
+        if let lookup {
+            guard lookup.method == method, lookup.fixtureReceiptCount == fixture.udpQueries,
+                  lookup.matchedPhysicalCount == capture.matchedPhysicalUDPQueries else { throw NetworkSpikeValidationError.schema }
+        }
         schemaVersion = 1
         self.caseID = caseID
         measurement = caseID.measurement
         self.method = method
         self.confidence = confidence
-        self.disposition = disposition == .observed && (capture.invalidatesCase || fixture.invalidatesCase) ? .inconclusive : disposition
+        self.disposition = disposition == .observed && (capture.invalidatesCase || fixture.invalidatesCase || lookup?.outcome == .deadline) ? .inconclusive : disposition
         self.observation = observation
         self.macOSBuild = macOSBuild
         self.elapsedMilliseconds = elapsedMilliseconds
         self.capture = capture
         self.fixture = fixture
+        self.lookup = lookup
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, caseID, measurement, method, confidence, disposition, observation
-        case macOSBuild, elapsedMilliseconds, capture, fixture
+        case macOSBuild, elapsedMilliseconds, capture, fixture, lookup
     }
 
     public init(from decoder: any Decoder) throws {
@@ -173,7 +185,8 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
             macOSBuild: c.decode(NetworkSpikeBuild.self, forKey: .macOSBuild),
             elapsedMilliseconds: c.decode(UInt32.self, forKey: .elapsedMilliseconds),
             capture: c.decode(NetworkSpikeCaptureCounts.self, forKey: .capture),
-            fixture: c.decode(NetworkSpikeFixtureCounts.self, forKey: .fixture)
+            fixture: c.decode(NetworkSpikeFixtureCounts.self, forKey: .fixture),
+            lookup: c.decodeIfPresent(NetworkSpikeLookupEvidence.self, forKey: .lookup)
         )
         guard try c.decode(NetworkSpikeMeasurement.self, forKey: .measurement) == measurement else {
             throw NetworkSpikeValidationError.measurementMismatch
