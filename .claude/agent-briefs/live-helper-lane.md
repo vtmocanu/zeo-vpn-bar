@@ -40,6 +40,7 @@
 - Trust checks are never relaxed: no ad hoc signing in this lane, no weakened code requirements, no new trust path. A lane failure is a finding, routed through an amendment.
 - Take ideas from other projects, never code; never name them in anything tracked.
 - Stage by explicit path, including PRD progress updates. This project rule takes precedence over generic progress-skill instructions to stage everything (user confirmed 2026-10-15). No `git add -A` or `git add .`. No amends or force-pushes after a SHA is sent for review.
+- Local commits and builds within approved scope need no additional permission (user instruction, 2026-10-15). This does not authorize merge, push, installation, helper/service changes, Keychain changes, or disruption of a working VPN.
 - Avoid em dashes in commit messages and user-facing docs.
 - Docs describe only implemented, verified behaviour.
 - Every command lives in `Taskfile.yml`; name targets. Inside the Codex sandbox use `swift build|test --disable-sandbox`; the lead runs `task` targets outside any sandbox (`.claude/agent-team.md` "Codex worker sandbox").
