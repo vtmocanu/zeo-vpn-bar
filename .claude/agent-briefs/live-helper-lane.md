@@ -39,7 +39,7 @@
 - Private organization names, private hosts, credentials, usernames, certificate pins, Team IDs, local absolute paths never enter a tracked file, commit message, fixture, screenshot or quoted report. Use `Work VPN`, `Profile A`, `vpn.example.com`.
 - Trust checks are never relaxed: no ad hoc signing in this lane, no weakened code requirements, no new trust path. A lane failure is a finding, routed through an amendment.
 - Take ideas from other projects, never code; never name them in anything tracked.
-- Stage by explicit path. No `git add -A`. No amends or force-pushes after a SHA is sent for review.
+- Stage by explicit path, including PRD progress updates. This project rule takes precedence over generic progress-skill instructions to stage everything (user confirmed 2026-10-15). No `git add -A` or `git add .`. No amends or force-pushes after a SHA is sent for review.
 - Avoid em dashes in commit messages and user-facing docs.
 - Docs describe only implemented, verified behaviour.
 - Every command lives in `Taskfile.yml`; name targets. Inside the Codex sandbox use `swift build|test --disable-sandbox`; the lead runs `task` targets outside any sandbox (`.claude/agent-team.md` "Codex worker sandbox").
@@ -84,6 +84,8 @@
   - Open live verification (paused by the user): rebuild at the merged SHA, Remove Helper then re-register, concurrent GlobalProtect plus AnyConnect, Remember save, deny/replace/unregister with leases, crash, dedicated account, macOS 14.
 
 ## Reports
+
+- **2026-10-15 concurrent signed-app acceptance:** build `947be7c`, run `live-20261015-03`, passed frozen build and separate reverify on macOS 26.7. Old helper removal and application exit preceded replacement; the installed copy matched the frozen bundle and passed strict signature verification. User observed paused, selected Resume Helper, then reported ready. GlobalProtect and AnyConnect client-certificate profiles ran concurrently through the app under distinct reserved UIDs and interfaces. Removing GlobalProtect preserved the certificate runner PID and interface; final disconnect left no runner or interface numbered 256 or above. Helper PID was unchanged with no recorded exit. Evidence and limitations are in `docs/live-helper-verification.md` and PRD #1 "Concurrent signed-app run". This supersedes the concurrency deferral in A2/A3, not the unexecuted credential, approval-UX, negative, macOS 14 or distribution checks. PRD #3 remains open for its macOS 14 checks.
 
 - **2026-10-07 N1/N2 control correction:** independently reproduced both gaps: the existing builder suite passed with fresh-archive validation removed and with the frozen-source verifier executed. Added archive attribute tampering specifically during reverify and physical verifier-execution-path assertions for both build and reverify. Both shell-valid mutants now fail at their named controls. The previous review report's mutation claim is narrowed to tested guards, with these missing cases stated explicitly. Docs identify the working-tree builder/checker as trusted tooling. Missing artifact receipts now have a separate diagnostic; relative find patterns support literal glob characters in the root path, covered by a positive snapshot control. This delta changes scripts/docs only, not application/helper runtime behavior; affected controls replace another full gate for this delta, as agreed with the lead. No live products or service state were changed.
 

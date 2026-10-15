@@ -26,6 +26,32 @@ at 256 or above and no runner remained. Concurrent GlobalProtect plus AnyConnect
 was deferred by the user. Keychain save, negative/dedicated-account controls,
 macOS 14 and distribution acceptance are not established by this run.
 
+## Concurrent signed-app result (2026-10-15)
+
+On macOS 26.7, Apple Development build
+`947be7cd6893cd31cb56fa90e0f769696985175c`, run `live-20261015-03`, passed
+`app:build-live` and separate `app:verify-live`. The old helper was removed
+through the app before replacement; launchd confirmed it was absent and the app
+was quit. The installed replacement matched the frozen bundle and passed strict
+signature verification. After registration, the UI showed paused; the user
+selected Resume Helper and reported ready. The approval-required/Check Again
+and banner transitions were not captured in this run.
+
+The user connected GlobalProtect and then an AnyConnect client-certificate
+profile from the app. Both runners were direct children of the helper, using
+reserved UIDs 34000 and 34001, with separate UP/RUNNING interfaces `utun256`
+(MTU 1326) and `utun257` (MTU 1303), each with an IPv4 address. Disconnecting
+GlobalProtect removed its runner and interface while the certificate profile
+retained the same runner PID and active interface. Disconnecting the certificate
+profile left no runner and no interface numbered 256 or above. The helper kept
+the same PID throughout, with no recorded exit.
+
+This establishes concurrent tunnel lifecycle and sequential independent teardown,
+not internal DNS/routes or application reachability, reverse disconnect order,
+Remember/Forget or locked-Keychain behavior. Dedicated-account negative controls,
+macOS 14 and distribution acceptance remain unverified. The earlier October 7
+concurrency deferral is historical, not the current concurrency status.
+
 ## Build a frozen app
 
 Run signing on the host outside an agent sandbox, with the pinned Task binary

@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". Still open before closing: the remaining live daemon cases (deny, replace, unregister with leases, crash), a dedicated test account, macOS 14, and the concurrent two-profile run)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed. Still open before closing: the remaining live daemon cases (deny, replace and stale registration, unregister with leases, crash), a dedicated test account, and macOS 14)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -480,7 +480,18 @@ Build: `task app:build-live` at `cc4d3d4` (run `lh3`), verified by `task app:ver
 - Pass: Data Protection keychain read from the signed app without a provisioning profile (no `-34018`). Saving with Remember is not yet measured.
 - Pass: one AnyConnect profile with a client certificate connected from the app: `utun256` up with the pushed MTU and a `/32` address, the runner ran as reserved UID 34000 under the helper; after disconnect no `utun` at 256 or above and no runner remained.
 - Found: register reports an error while approval is pending, and approval is not refreshed without app activation (LH4, fixed at `743e712` and `0bd037b`; host rerun pending); a wrong passphrase or password is still reported as sign-in rejected (PRD #3 follow-up).
-- Open: concurrent two-profile run (GlobalProtect with a second factor plus AnyConnect), deny, replace and stale registration, unregister with no, active and stale leases, daemon crash, a dedicated test account, macOS 14.
+- Open at that run: concurrent two-profile run (GlobalProtect with a second factor plus AnyConnect), deny, replace and stale registration, unregister with no, active and stale leases, daemon crash, a dedicated test account, macOS 14.
+
+#### Concurrent signed-app run (2026-10-15, macOS 26.7, Apple Development)
+
+Build `947be7cd6893cd31cb56fa90e0f769696985175c`, run `live-20261015-03`: `task app:build-live` and separate `task app:verify-live` passed. The installed bundle matched the frozen build and passed strict signature verification. The user removed the previous helper and quit the app before replacement; launchd confirmed the old service was absent. After installing the new build, the helper ran, the UI showed paused, and the user selected Resume Helper and reported ready.
+
+- Pass: the user connected GlobalProtect and then the AnyConnect client-certificate profile concurrently from the app. Two runners were direct children of the same helper with distinct reserved UIDs 34000 and 34001. `utun256` and `utun257` were UP/RUNNING, each with an IPv4 address; MTUs were 1326 and 1303 respectively.
+- Pass: disconnecting GlobalProtect removed its runner and `utun256`; the certificate profile retained the same runner PID, UID 34001, and active `utun257`.
+- Pass: disconnecting the certificate profile left no runner and no tunnel interface numbered 256 or above. The helper retained the same PID throughout and launchd recorded no exit.
+- Not measured: reverse disconnect order, internal DNS or routed application reachability, Remember/Forget, locked Keychain, the approval-required/Check Again/banner regression, negative/dedicated-account controls, macOS 14, or distribution acceptance. This run does not close those items or the PRD.
+
+Remaining live daemon matrix:
 
 - Register, approve, deny, query, replace, and unregister the launch daemon
 - Verify both public requirement setters against the registered daemon
