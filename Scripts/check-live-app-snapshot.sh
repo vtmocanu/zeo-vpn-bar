@@ -59,6 +59,19 @@ check_tree() {
         [[ ! -L "$tree/$path" ]] || fail 'build-output directory is a symlink'
         [[ ! -e "$tree/$path" || -d "$tree/$path" ]] || fail 'build-output path is not a directory'
     done
+    # xcodebuild creates this exact directory chain inside the project bundle.
+    # Only the directories themselves are allowed: any file, symlink or other
+    # directory inside them remains an unexpected source entry.
+    for path in \
+        ZeoVPNBar.xcodeproj/project.xcworkspace \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm \
+        ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration; do
+        [[ ! -L "$tree/$path" ]] || fail 'generated project directory is a symlink'
+        [[ -e "$tree/$path" ]] || continue
+        [[ -d "$tree/$path" ]] || fail 'generated project path is not a directory'
+        printf '%s\n' "$path" >>"$temporary/expected"
+    done
     # Relative patterns keep literal glob characters in the root pathname out
     # of find's pattern language.
     (cd "$tree" && find . \( -path './.build' -o -path './.swiftpm' -o -path './.deps' \) -prune -o -print0) >"$temporary/actual-entries" \

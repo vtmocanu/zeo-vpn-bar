@@ -10,9 +10,11 @@ mkdir "$repo"
 git init -q "$repo"
 git -C "$repo" config core.fsmonitor false
 printf 'reviewed\n' >"$repo/file"
+mkdir "$repo/ZeoVPNBar.xcodeproj"
+printf '// project\n' >"$repo/ZeoVPNBar.xcodeproj/project.pbxproj"
 printf '#!/bin/bash\nexit 0\n' >"$repo/executable"
 chmod +x "$repo/executable"
-git -C "$repo" add -- file executable
+git -C "$repo" add -- file executable ZeoVPNBar.xcodeproj/project.pbxproj
 git -C "$repo" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Snapshot controls'
 sha="$(git -C "$repo" rev-parse HEAD)"
 fresh() { mkdir "$tree"; git -C "$repo" archive "$sha" | tar -x -C "$tree"; }
@@ -39,6 +41,27 @@ fresh
 mkdir "$tree/.build" "$tree/.swiftpm" "$tree/.deps"
 printf 'declared output\n' >"$tree/.build/generated"
 "$checker" --tree "$repo" "$sha" "$tree"
+rm -rf "$tree"
+# xcodebuild leaves this exact empty, world-writable directory chain behind.
+workspace=ZeoVPNBar.xcodeproj/project.xcworkspace
+generated="$workspace/xcshareddata/swiftpm/configuration"
+fresh_generated() { fresh; mkdir -p "$tree/$generated"; chmod 777 "$tree/$workspace" "$tree/$workspace/xcshareddata" "$tree/$workspace/xcshareddata/swiftpm" "$tree/$generated"; }
+fresh_generated
+"$checker" --tree "$repo" "$sha" "$tree"
+rm -rf "$tree"
+fresh; mkdir "$tree/$workspace"; "$checker" --tree "$repo" "$sha" "$tree"; rm -rf "$tree"
+fresh_generated; printf 'injected\n' >"$tree/$generated/injected"; expect_rejected 'unexpected source entry'
+fresh_generated; printf 'injected\n' >"$tree/$workspace/contents.xcworkspacedata"; expect_rejected 'unexpected source entry'
+fresh_generated; mkdir "$tree/$generated/nested"; expect_rejected 'unexpected source entry'
+fresh_generated; mkdir "$tree/$workspace/xcuserdata"; expect_rejected 'unexpected source entry'
+fresh_generated; ln -s "$repo/file" "$tree/$generated/linked"; expect_rejected 'unexpected source entry'
+fresh; mkdir -p "$tree/Other.xcodeproj/project.xcworkspace"; expect_rejected 'unexpected source entry'
+fresh; mkdir -p "$temporary/outside"; ln -s "$temporary/outside" "$tree/$workspace"
+expect_rejected 'generated project directory is a symlink'
+fresh; mkdir -p "$tree/$workspace/xcshareddata/swiftpm"; ln -s "$temporary/outside" "$tree/$generated"
+expect_rejected 'generated project directory is a symlink'
+fresh; printf 'not a directory\n' >"$tree/$workspace"; expect_rejected 'generated project path is not a directory'
+fresh
 glob_tree="$temporary/tree[literal]*?"
 mv "$tree" "$glob_tree"
 "$checker" --tree "$repo" "$sha" "$glob_tree"
@@ -71,4 +94,4 @@ git -C "$repo" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fi
 sha="$(git -C "$repo" rev-parse HEAD)"
 fresh
 expect_rejected 'unsupported tracked object'
-printf '%s\n' 'Snapshot content, mode, extras, symlink and signing-copy controls passed.'
+printf '%s\n' 'Snapshot content, mode, extras, generated-project, symlink and signing-copy controls passed.'

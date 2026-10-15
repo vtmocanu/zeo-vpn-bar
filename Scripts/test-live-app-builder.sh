@@ -12,6 +12,8 @@ printf 'Configurations/LocalSigning.xcconfig\n.build/\n' >"$fixture/.gitignore"
 printf 'reviewed\n' >"$fixture/snapshot-control"
 printf '$Format:H$\n' >"$fixture/format-control"
 printf '// fixture\n' >"$fixture/Configurations/Integration.xcconfig"
+mkdir "$fixture/ZeoVPNBar.xcodeproj"
+printf '// fixture project\n' >"$fixture/ZeoVPNBar.xcodeproj/project.pbxproj"
 printf '#!/bin/bash\nexit 0\n' >"$fixture/Scripts/build-openconnect.sh"
 cat >"$fixture/Scripts/verify-signed-artifacts.sh" <<'STUB'
 #!/bin/bash
@@ -29,10 +31,16 @@ if [[ " $* " == *'DisableManifestSandbox'* || " $* " == *'DisablePluginExecution
     exit 1
 fi
 while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == -derivedDataPath ]]; then
-        mkdir -p "$2/Build/Products/Integration/ZeoVPNBar.app"
-        break
-    fi
+    case "$1" in
+        -project)
+            # Mirror the empty, world-writable chain real xcodebuild creates.
+            generated="$2/project.xcworkspace/xcshareddata/swiftpm/configuration"
+            mkdir -p "$generated"
+            chmod 777 "$2/project.xcworkspace" "$2/project.xcworkspace/xcshareddata" \
+                "$2/project.xcworkspace/xcshareddata/swiftpm" "$generated"
+            ;;
+        -derivedDataPath) mkdir -p "$2/Build/Products/Integration/ZeoVPNBar.app" ;;
+    esac
     shift
 done
 printf 'stub build\n'
@@ -52,7 +60,7 @@ STUB
 chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild" "$temp_dir/tools/codesign" "$temp_dir/tools/cp"
 git init -q "$fixture"
 git -C "$fixture" config core.fsmonitor false
-git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/verify-signed-artifacts.sh
+git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/verify-signed-artifacts.sh
 git -C "$fixture" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -qm 'Reviewed builder fixture'
 ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"

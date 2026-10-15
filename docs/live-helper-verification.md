@@ -45,7 +45,10 @@ The builder archives that commit into
 and checks every tracked file's raw Git blob hash and executable bit before
 and after building into that run's `DerivedData`. No tracked symlinks or
 submodules are supported. Source extras are rejected except the validated
-local signing file and declared `.build`, `.swiftpm` and `.deps` output trees.
+local signing file, declared `.build`, `.swiftpm` and `.deps` output trees,
+and the exact empty directory chain xcodebuild creates at
+`ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration`.
+Any file, symlink or other directory inside that chain is still rejected.
 Archive attribute transformations fail the Git-object check. It refuses to overwrite a run.
 Choose a new run name to retry a failed build. The app is
 `DerivedData/Build/Products/Integration/ZeoVPNBar.app` within the run directory.
