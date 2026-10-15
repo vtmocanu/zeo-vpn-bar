@@ -83,9 +83,9 @@ A disposable universal app built with a seven-day Mac Development profile passed
 signature/profile and exact three-key entitlement inspection without debug
 entitlements or base-entitlement injection. It was not run and did not test
 Keychain access. Repository checks also passed read-only inspection of that
-existing disposable artifact. The production signed build, launch and successful
-Remember/Retry Save with persistence across relaunch remain final acceptance
-steps; this change does not claim those results.
+existing disposable artifact. At that stage, the production signed build, launch
+and successful Remember/Retry Save with persistence across relaunch remained
+final acceptance steps; the probe did not establish those results.
 
 The first production provisioning build stopped before any validation script:
 Xcode rejected an Xcode-managed profile with Manual signing and an explicit
@@ -97,7 +97,56 @@ sandbox when only the parent directory was declared; declaring the exact file
 allowed the full profile validation path to pass with identity enumeration
 skipped. No signing, Keychain item access or runtime persistence was exercised
 by that sandbox check. A fresh production signed build and real persistence
-acceptance are still required.
+acceptance were still required at that stage; the later result follows.
+
+## Provisioned login credential lifecycle (2026-10-15)
+
+Keychain changes were merged into the routing and DNS branch at
+`7782a1386079b8cf484ca752a66dabbcd182af90`. Future work uses the combined
+`feature/prd-4-split-routing-and-scoped-dns` worktree, `../zeo-vpn-bar-prd-4`,
+not the earlier live-helper worktree. This is not a merge to `main` or a push.
+
+The combined source gate passed (exit 0): 1,292 tests in 153 suites, both
+normally and with ThreadSanitizer, including the DNS fixture. No sanitizer
+reports occurred; the existing known issue at `ConcurrencyTests.swift:191`
+remained. On macOS 26.7, the real frozen Apple Development signed app at
+`7782a13`, run `live-20261015-06`, passed build and separate reverification.
+Gated removal of the old helper and app exit were observed before replacement.
+The installed copy matched the frozen bundle (`diff -qr`), passed
+`codesign --verify --deep --strict`, and launched.
+
+Live credential acceptance is **user-reported UI lifecycle evidence**, not an
+independent Keychain item query or numeric OSStatus measurement. Neither was
+queried for this acceptance:
+
+1. After instructions to use Install Helper, approve if needed, Resume if
+   paused, and connect GlobalProtect with Remember, the user reported "says
+   saved in keychain". This does not separately measure each approval UI step.
+2. After instructions to disconnect, quit and reopen the app, then reconnect
+   (Duo allowed), the user reported "worked": no VPN login-password prompt
+   appeared in the fresh app session.
+3. After instructions to disconnect, select Forget Login password, quit and
+   reopen, then Connect expecting the login prompt and cancel, the user
+   reported "forget also worked".
+
+This accepts the observed save, retrieval across app relaunch, and Forget
+journey for **one GlobalProtect login credential only**. The provisioned app
+resolves that observed journey after the historical `947be7c`/`5823319`
+`-34018` failure; it does not establish every credential scenario. Certificate-
+passphrase saving, locked Keychain access, saved-value replacement/update,
+failure injection and Retry Save recovery remain unverified live. Other OS
+versions and distribution acceptance are not established. Earlier concurrency
+evidence remains scoped to its own build; reverse disconnect order and the
+remaining negative/dedicated-account controls are still open.
+
+The seven-day provisioning profile expires **2026-10-22T10:27:29Z** and must be
+renewed for further valid signed verification. Follow the
+[profile renewal procedure](../Configurations/README.md); do not silently change
+the expected profile. Helper and runner privileges are unchanged.
+
+PRD #4's harness is approved, but root measurement is **PENDING**. The passing
+DNS fixture is not live DNS acceptance. Production scoped DNS and route
+application are not implemented, and this result does not close PRD #1, #3 or #4.
 
 ## Build a frozen app
 
@@ -211,10 +260,12 @@ An unhealthy helper that cannot complete cleanup requires a separate decision.
    OSStatus. `-34018` identifies missing entitlements. A missing item or a
    credential prompt does not prove Keychain writes work.
 
-If either capability fails, stop dependent work. Options include measuring a
-free-team Mac provisioning profile and its expiry, paid Developer Program
-signing/provisioning and notarization, or stopping the lane. Provisioning would
-change the current empty-entitlement contract and requires an agreed plan.
+If either capability fails, stop dependent work. The app-only Integration
+provisioning contract above is now implemented; the earlier empty-app-entitlement
+contract is historical for this lane. Profile renewal must retain the agreed
+app-only scope and expiry checks. Any further signing or provisioning change
+requires an agreed plan; paid Developer Program signing and notarization remain
+separate distribution work.
 Never substitute file-based Keychain storage, ad hoc daemon signing, broader
 peer requirements or a different daemon installation mechanism.
 

@@ -2,7 +2,7 @@
 
 - **Issue:** [#1](https://github.com/vtmocanu/zeo-vpn-bar/issues/1)
 - **Priority:** High
-- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed. Still open before closing: the remaining live daemon cases (deny, replace and stale registration, unregister with leases, crash), a dedicated test account, and macOS 14)
+- **Status:** In Progress (M1 through M3, M6 and M7 complete; M4, M5, M8 and M9 complete in their CI and documentation scope. 2026-10-07: the local live helper lane ran for the first time on an Apple Development signed build: registration, approval, launch, trusted app-helper round trip and one live tunnel passed; see "Live helper lane results". 2026-10-15: concurrent profiles from the signed app and sequential independent teardown passed; the later provisioned combined build has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential, not the full credential matrix (see the linked evidence below). Still open before closing: the remaining live daemon cases (deny, replace and stale registration, unregister with leases, crash), a dedicated test account, and macOS 14)
 - **Target:** Foundation release after 0.0.1
 
 ## Summary
@@ -491,6 +491,20 @@ Build `947be7cd6893cd31cb56fa90e0f769696985175c`, run `live-20261015-03`: `task 
 - Pass: disconnecting the certificate profile left no runner and no tunnel interface numbered 256 or above. The helper retained the same PID throughout and launchd recorded no exit.
 - Not measured: reverse disconnect order, internal DNS or routed application reachability, Remember/Forget, locked Keychain, the approval-required/Check Again/banner regression, negative/dedicated-account controls, macOS 14, or distribution acceptance. This run does not close those items or the PRD.
 
+#### Provisioned credential follow-up (2026-10-15)
+
+The combined routing/DNS branch at `7782a13` includes the Keychain changes.
+Its provisioned signed app, run `live-20261015-06`, has user-reported UI lifecycle
+acceptance for one GlobalProtect login credential: Remember, retrieval without a
+VPN login-password prompt after quit/reopen, and Forget with the expected login
+prompt after another quit/reopen. No independent Keychain item query or OSStatus
+was queried. See the canonical [dated evidence and remaining gaps](../docs/live-helper-verification.md#provisioned-login-credential-lifecycle-2026-10-15),
+including the passing source gate and frozen/installed checks, profile expiry
+and renewal requirement. This supersedes the earlier pending save/Forget claim
+only for that journey, not certificate-passphrase saving, locked access,
+replacement/update or failure/retry recovery. It does not close this PRD.
+PRD #4 root measurement remains pending; production DNS/routes are not implemented.
+
 Remaining live daemon matrix:
 
 - Register, approve, deny, query, replace, and unregister the launch daemon
@@ -525,7 +539,7 @@ CI means the jobs in `.github/workflows/test.yml`, run locally on macOS 26 with 
 | Crash recovery | CI, in process | Pass | Journal and manifest restart tests; the "helper restart" test swaps the router in process and is not a process crash. A real daemon crash and crash-artifact leakage: live daemon lane, blocked |
 | Cleanup and gated unregister orchestration | CI | Pass | Removal actor, UI and runtime gate tests, end to end over the real client, router and coordinator; the must-not-compile check for forged unregister evidence |
 | Platform-side `requirePermission` inside the live unregister, and `SMAppService` unregister with no, active or stale leases | Live daemon | Blocked | CI compiles the live lane (`live-xpc-build`) but runs it nowhere |
-| Signed build flags, requirement parser, bilateral XPC fixture, real Keychain, two fake lifecycles in a signed build | Apple Development | Blocked | 0 valid signing identities; no non-daemon XPC fixture; a `#if DEBUG` fake cannot reach a signed build. 2026-10-07: signed build flags, the live bilateral XPC round trip and a real keychain read passed in the live helper lane (see "Live helper lane results"); keychain save and the fake lifecycles remain open |
+| Signed build flags, requirement parser, bilateral XPC fixture, real Keychain, two fake lifecycles in a signed build | Apple Development | Blocked | Originally blocked with 0 valid signing identities; no non-daemon XPC fixture exists and a `#if DEBUG` fake cannot reach a signed build. 2026-10-07: signed build flags, the live bilateral XPC round trip and a real keychain read passed. 2026-10-15: the provisioned app at `7782a13` has user-reported save/relaunch retrieval/Forget acceptance for one GlobalProtect login credential; see [dated evidence and remaining gaps](../docs/live-helper-verification.md#provisioned-login-credential-lifecycle-2026-10-15). The remaining credential matrix and fake lifecycles stay open |
 
 Recorded residuals: a second app instance is not prevented. `HelperRemoval.live(client:)` over a caller-written transport, and an alias of `HelperRemoval`, are confined by source scans, not by the type system. Many suites keep a 5-second wall-clock wait that can flake under a process stall. No single test composes the app model, the runtime gate and the real helper stack; the two halves are each covered.
 
