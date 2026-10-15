@@ -87,6 +87,18 @@ existing disposable artifact. The production signed build, launch and successful
 Remember/Retry Save with persistence across relaunch remain final acceptance
 steps; this change does not claim those results.
 
+The first production provisioning build stopped before any validation script:
+Xcode rejected an Xcode-managed profile with Manual signing and an explicit
+profile selector. The disposable probe had used Automatic signing, so its success
+did not validate that Manual combination. The corrected app-only Automatic
+contract below retains the expected-profile byte assertion. A separate read-only
+check reproduced a signing-file access denial under Xcode's generated script
+sandbox when only the parent directory was declared; declaring the exact file
+allowed the full profile validation path to pass with identity enumeration
+skipped. No signing, Keychain item access or runtime persistence was exercised
+by that sandbox check. A fresh production signed build and real persistence
+acceptance are still required.
+
 ## Build a frozen app
 
 Run signing on the host outside an agent sandbox, with the pinned Task binary
@@ -119,11 +131,18 @@ The local signing copy allows only blank lines, `//` comments, exactly one
 `DEVELOPMENT_TEAM =` assignment with a canonical ten-character value and exactly
 one UUID-valued `ZEO_APP_PROVISIONING_PROFILE =` assignment. Includes, other
 settings, duplicate assignments and symlinked signing paths are rejected.
-Validation examines the copy used by the build. The UUID selects only the app's
-Integration profile in Xcode's standard cache; it never selects a helper or runner
-profile. See [Signing configurations](../Configurations/README.md) for supported
-manual acquisition, profile applicability checks and renewal. Host builds keep
-Xcode's manifest and plugin sandboxes enabled.
+Validation examines the copy used by the build. The UUID asserts the expected
+app profile in Xcode's standard cache, not an explicit Xcode signing selection.
+Only the app Integration target uses Automatic signing; its explicit and legacy
+profile selectors are empty. The helper and runner retain Manual Integration
+settings without profiles. The builder permits no provisioning-update or device-
+registration flags and fails if the embedded profile differs from the frozen
+expected bytes; it never silently updates the local UUID. See
+[Signing configurations](../Configurations/README.md) for supported manual
+acquisition, profile applicability checks and renewal. Host builds keep Xcode's
+manifest, plugin and build-script sandboxes enabled. The app validation phase
+declares the exact local signing file as an Integration input; declaring only
+its parent directory does not grant child-file access in Xcode's script policy.
 
 Reverification checks the frozen source again and executes a fresh Git archive's
 verifier only after checking that archive against the reviewed tree. A receipt

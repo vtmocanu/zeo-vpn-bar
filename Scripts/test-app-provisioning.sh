@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 umask 077
 temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-profile-controls.XXXXXX")"
+temporary="$(cd "$temporary" && pwd -P)"
 trap 'rm -rf "$temporary"' EXIT
 fail() { printf 'app provisioning control failed: %s\n' "$1" >&2; exit 1; }
 source "$root/Scripts/app-integration-provisioning.sh"
@@ -174,4 +175,23 @@ expect_failure 'UUID differs from selector' verify_frozen
 printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temporary/local.xcconfig"
 printf 'ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >>"$temporary/local.xcconfig"
 expect_failure 'invalid local signing grammar' verify_frozen
-printf '%s\n' 'App provisioning applicability, integrity/trust seams, certificate, entitlement, cache and frozen-dispatch controls passed.'
+# Xcode-generated script policies grant declared inputs literally, including
+# directories. A parent input is not permission to read its child signing file.
+# Use a narrow host sandbox control, without signing or private profile data.
+mkdir "$temporary/sandbox-signing"
+sandbox_signing="$temporary/sandbox-signing/LocalSigning.xcconfig"
+printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$sandbox_signing"
+cat >"$temporary/signing.sb" <<'SANDBOX'
+(version 1)
+(allow default)
+(deny file-read* (subpath (param "SIGNING_ROOT")))
+(allow file-read* (literal (param "SIGNING_ROOT")))
+(allow file-read* (literal (param "SIGNING_INPUT")))
+SANDBOX
+expect_failure 'live snapshot failed:' /usr/bin/sandbox-exec -f "$temporary/signing.sb" \
+    -D "SIGNING_ROOT=$temporary/sandbox-signing" -D "SIGNING_INPUT=$temporary/sandbox-signing" \
+    "$root/Scripts/check-live-app-snapshot.sh" --check-signing "$sandbox_signing"
+/usr/bin/sandbox-exec -f "$temporary/signing.sb" \
+    -D "SIGNING_ROOT=$temporary/sandbox-signing" -D "SIGNING_INPUT=$sandbox_signing" \
+    "$root/Scripts/check-live-app-snapshot.sh" --check-signing "$sandbox_signing"
+printf '%s\n' 'App provisioning applicability, integrity/trust seams, certificate, entitlement, cache, frozen-dispatch and signing-input sandbox controls passed.'

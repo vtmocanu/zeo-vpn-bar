@@ -33,6 +33,12 @@ cat >"$temp_dir/tools/xcodebuild" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 [[ " $* " == *' OTHER_SWIFT_FLAGS=$(inherited) -DZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION '* ]]
+for argument in "$@"; do
+    case "$argument" in
+        -allowProvisioningUpdates|-allowProvisioningDeviceRegistration)
+            printf 'production build enabled provisioning changes\n' >&2; exit 1 ;;
+    esac
+done
 if [[ " $* " == *'DisableManifestSandbox'* || " $* " == *'DisablePluginExecutionSandbox'* ]]; then
     printf 'host lane disabled a package sandbox\n' >&2
     exit 1

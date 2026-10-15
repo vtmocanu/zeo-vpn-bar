@@ -360,7 +360,7 @@
 				"$(SRCROOT)/Scripts/app-integration-provisioning.sh",
 				"$(SRCROOT)/Scripts/check-live-app-snapshot.sh",
 				"$(SRCROOT)/Resources/ZeoVPNBarApp-Integration.entitlements",
-				"$(SRCROOT)/Configurations",
+				"$(ZEO_APP_SIGNING_INPUT)",
 				"$(ZEO_APP_PROFILE_INPUT)",
 			);
 			name = "Validate App Signing Configuration";
@@ -526,6 +526,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
 				ZEO_APP_PROFILE_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
+				ZEO_APP_SIGNING_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
@@ -544,8 +545,11 @@
 			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "Resources/ZeoVPNBarApp-Integration.entitlements";
-				PROVISIONING_PROFILE_SPECIFIER = "$(ZEO_APP_PROVISIONING_PROFILE)";
+				CODE_SIGN_STYLE = Automatic;
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				PROVISIONING_PROFILE = "";
 				ZEO_APP_PROFILE_INPUT = "$(HOME)/Library/Developer/Xcode/UserData/Provisioning Profiles/$(ZEO_APP_PROVISIONING_PROFILE).provisionprofile";
+				ZEO_APP_SIGNING_INPUT = "$(SRCROOT)/Configurations/LocalSigning.xcconfig";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
@@ -565,6 +569,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
 				ZEO_APP_PROFILE_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
+				ZEO_APP_SIGNING_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";

@@ -23,7 +23,6 @@ team_id="${DEVELOPMENT_TEAM:-}"
 
 require_value CODE_SIGNING_ALLOWED YES
 require_value CODE_SIGNING_REQUIRED YES
-require_value CODE_SIGN_STYLE Manual
 require_value CODE_SIGN_IDENTITY 'Apple Development'
 require_value CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION NO
 require_value CODE_SIGN_INJECT_BASE_ENTITLEMENTS NO
@@ -49,13 +48,16 @@ source "${SRCROOT:?SRCROOT is required}/Scripts/app-integration-provisioning.sh"
 case "${PRODUCT_BUNDLE_IDENTIFIER:-}" in
     io.github.vtmocanu.zeo-vpn-bar)
         expected_entitlements='Resources/ZeoVPNBarApp-Integration.entitlements'
-        [[ -n "${ZEO_APP_PROVISIONING_PROFILE:-}" && "${PROVISIONING_PROFILE_SPECIFIER:-}" == "$ZEO_APP_PROVISIONING_PROFILE" ]] \
-            || fail 'app profile selector differs from the app-local setting'
-        [[ -z "${PROVISIONING_PROFILE:-}" ]] || fail 'legacy provisioning selector must be empty'
+        require_value CODE_SIGN_STYLE Automatic
+        [[ "${ZEO_APP_PROVISIONING_PROFILE:-}" =~ ^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$ ]] \
+            || fail 'expected app provisioning profile must be a UUID'
+        [[ -z "${PROVISIONING_PROFILE_SPECIFIER:-}${PROVISIONING_PROFILE:-}" ]] \
+            || fail 'automatic app signing must not use explicit provisioning selectors'
         app_profile_identifier='$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)'
         ;;
     io.github.vtmocanu.zeo-vpn-bar.helper)
         expected_entitlements='Resources/ZeoVPNHelperDaemon.entitlements'
+        require_value CODE_SIGN_STYLE Manual
         [[ -z "${PROVISIONING_PROFILE_SPECIFIER:-}${PROVISIONING_PROFILE:-}" ]] \
             || fail 'helper must not select a provisioning profile'
         ;;
