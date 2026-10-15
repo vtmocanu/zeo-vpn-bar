@@ -35,8 +35,14 @@ validate_target() {
         -target "$target" \
         -configuration Integration \
         -showBuildSettings \
-        DEVELOPMENT_TEAM="$fixture_team_id")"
+        DEVELOPMENT_TEAM="$fixture_team_id" ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555)"
 
+    [[ "$(setting_value "$settings" ENABLE_USER_SCRIPT_SANDBOXING)" == YES ]] \
+        || fail "$target disables script sandboxing"
+    if [[ "$target" == ZeoVPNBarApp ]]; then
+        [[ "$(setting_value "$settings" ZEO_APP_SIGNING_INPUT)" == "$root/Configurations/LocalSigning.xcconfig" ]] \
+            || fail 'app Integration must declare the exact local signing file as an input'
+    fi
     env \
         CONFIGURATION="$(setting_value "$settings" CONFIGURATION)" \
         DEVELOPMENT_TEAM="$(setting_value "$settings" DEVELOPMENT_TEAM)" \
@@ -53,6 +59,10 @@ validate_target() {
         SWIFT_ACTIVE_COMPILATION_CONDITIONS="$(setting_value "$settings" SWIFT_ACTIVE_COMPILATION_CONDITIONS)" \
         PRODUCT_BUNDLE_IDENTIFIER="$(setting_value "$settings" PRODUCT_BUNDLE_IDENTIFIER)" \
         CODE_SIGN_ENTITLEMENTS="$(setting_value "$settings" CODE_SIGN_ENTITLEMENTS)" \
+        PROVISIONING_PROFILE_SPECIFIER="$(setting_value "$settings" PROVISIONING_PROFILE_SPECIFIER)" \
+        PROVISIONING_PROFILE="$(setting_value "$settings" PROVISIONING_PROFILE)" \
+        ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555 \
+        ZEO_SKIP_APP_PROFILE_CHECK=YES \
         SRCROOT="$(setting_value "$settings" SRCROOT)" \
         ZEO_SKIP_SIGNING_IDENTITY_CHECK=YES \
         "$validator"
@@ -64,6 +74,10 @@ validate_target() {
         -target "$target" \
         -configuration Release \
         -showBuildSettings)"
+    [[ "$(setting_value "$release_settings" CODE_SIGN_STYLE)" != Automatic ]] \
+        || fail "$target Release configuration enables automatic signing"
+    [[ "$(setting_value "$release_settings" CODE_SIGNING_ALLOWED)" == NO ]] \
+        || fail "$target Release configuration enables signing"
     release_conditions=" $(setting_value "$release_settings" SWIFT_ACTIVE_COMPILATION_CONDITIONS) "
     [[ "$release_conditions" != *' ZEO_FAKE_HELPER_TRANSPORT '* ]] \
         || fail "$target Release configuration enables fake helper transport"
@@ -75,6 +89,15 @@ validate_target() {
 
 validate_target ZeoVPNBarApp
 validate_target ZeoVPNHelperDaemon
+app_phases="$(plutil -extract objects.T10000000000000000000001.buildPhases json -o - "$project/project.pbxproj")"
+grep -F P1000000000000000000000B <<<"$app_phases" >/dev/null \
+    || fail 'app target does not run its signing validator'
+app_signing_input="$(plutil -extract objects.P1000000000000000000000B.inputPaths.4 raw -o - "$project/project.pbxproj")"
+[[ "$app_signing_input" == '$(ZEO_APP_SIGNING_INPUT)' ]] \
+    || fail 'app validation phase must use its exact signing-file input'
+app_validator_script="$(plutil -extract objects.P1000000000000000000000B.shellScript raw -o - "$project/project.pbxproj")"
+[[ "$app_validator_script" == '"$SRCROOT/Scripts/validate-signing-configuration.sh"' ]] \
+    || fail 'app signing validation phase has an unexpected command'
 
 # The runner target never signs its own product: the helper target signs a copy
 # (Scripts/generate-runner-identity.sh sign), so the copy the app embeds and the
@@ -85,7 +108,11 @@ for configuration in Development Integration Release; do
         -target OpenConnectRunner \
         -configuration "$configuration" \
         -showBuildSettings \
-        DEVELOPMENT_TEAM="$fixture_team_id")"
+        DEVELOPMENT_TEAM="$fixture_team_id" ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555)"
+    [[ "$(setting_value "$runner_settings" CODE_SIGN_STYLE)" != Automatic ]] \
+        || fail "OpenConnectRunner $configuration configuration enables automatic signing"
+    [[ -z "$(setting_value "$runner_settings" PROVISIONING_PROFILE_SPECIFIER)$(setting_value "$runner_settings" PROVISIONING_PROFILE)" ]] \
+        || fail "OpenConnectRunner $configuration configuration selects an app profile"
     [[ "$(setting_value "$runner_settings" CODE_SIGNING_ALLOWED)" == 'NO' ]] \
         || fail "OpenConnectRunner $configuration configuration signs its own product"
     # Copy-phase stripping stays off, so no copy phase can rewrite the signed
@@ -96,7 +123,17 @@ for configuration in Development Integration Release; do
         -target ZeoVPNBarApp \
         -configuration "$configuration" \
         -showBuildSettings \
-        DEVELOPMENT_TEAM="$fixture_team_id")"
+        DEVELOPMENT_TEAM="$fixture_team_id" ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555)"
+    if [[ "$configuration" != Integration ]]; then
+        [[ "$(setting_value "$app_settings" ZEO_APP_SIGNING_INPUT)" == "$root/Resources/ZeoVPNBarApp.entitlements" ]] \
+            || fail "ZeoVPNBarApp $configuration requires private signing input"
+        [[ "$(setting_value "$app_settings" CODE_SIGN_STYLE)" != Automatic ]] \
+            || fail "ZeoVPNBarApp $configuration configuration enables automatic signing"
+        [[ -z "$(setting_value "$app_settings" PROVISIONING_PROFILE_SPECIFIER)$(setting_value "$app_settings" PROVISIONING_PROFILE)" ]] \
+            || fail "ZeoVPNBarApp $configuration configuration selects a profile"
+        [[ "$(setting_value "$app_settings" CODE_SIGN_ENTITLEMENTS)" == Resources/ZeoVPNBarApp.entitlements ]] \
+            || fail "ZeoVPNBarApp $configuration changed unsigned entitlements"
+    fi
     [[ "$(setting_value "$app_settings" COPY_PHASE_STRIP)" == 'NO' ]] \
         || fail "ZeoVPNBarApp $configuration configuration strips copied binaries"
 done

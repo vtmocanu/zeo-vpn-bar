@@ -63,6 +63,18 @@ verify_effective_entitlements() {
         entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$binary" 2>/dev/null)" \
             || fail "$binary entitlement inspection failed"
         verify_entitlements_data "$binary" "$entitlements"
+        if [[ "$binary" == "$app" ]]; then
+            check_app_entitlements "$entitlements" "$app_team" "$provisioning_temporary"
+            codesign -d --arch "$arch" --extract-certificates="$provisioning_temporary/app-leaf-" "$binary" >/dev/null 2>&1 \
+                || fail 'app signing leaf extraction failed'
+            app_profile_allows_certificate "$provisioning_temporary/app-leaf-0" "$provisioning_temporary" \
+                || fail 'actual app signing leaf is not authorized by the profile'
+        elif [[ "$binary" == "$helper" && -n "$entitlements" ]]; then
+            [[ "$(printf '%s' "$entitlements" | plutil -convert json -o - -)" == '{}' ]] \
+                || fail 'helper effective entitlements must remain empty'
+        elif [[ "$binary" == "$runner" ]]; then
+            [[ -z "$entitlements" ]] || fail 'runner must have no entitlement blob'
+        fi
     done
 }
 
@@ -145,8 +157,8 @@ fi
 require_signing_order() {
     local bundle="$1"
     local nested="$2"
-    codesign --verify --strict "$nested" 2>/dev/null || fail "$nested does not verify"
-    codesign --verify --strict "$bundle" 2>/dev/null \
+    codesign --verify --strict --all-architectures "$nested" 2>/dev/null || fail "$nested does not verify"
+    codesign --verify --strict --all-architectures "$bundle" 2>/dev/null \
         || fail "$bundle does not verify; nested code was signed after the bundle or modified"
 }
 
@@ -157,22 +169,29 @@ if [[ "${1:-}" == '--check-signing-order' ]]; then
     exit 0
 fi
 
-live_log=''
+live_log=''; selected_profile=''; signing_config=''
 if [[ "${1:-}" == '--live' ]]; then
-    [[ "$#" -eq 3 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG'
+    [[ "$#" -eq 5 ]] || fail 'usage: verify-signed-artifacts.sh --live APP BUILD_LOG FROZEN_PROFILE SIGNING_CONFIG'
     app="$2"
     live_log="$3"
+    selected_profile="$4"
+    signing_config="$5"
 else
-    app="${1:?usage: verify-signed-artifacts.sh /path/to/ZeoVPNBar.app}"
+    [[ "$#" -eq 1 ]] || fail 'usage: verify-signed-artifacts.sh APP'
+    app="$1"
 fi
+umask 077
+provisioning_temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-app-profile.XXXXXX")"
+trap 'rm -rf "$provisioning_temporary"' EXIT
+source "$script_dir/app-integration-provisioning.sh"
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 
 [[ -d "$app" ]] || fail 'app bundle is missing'
 [[ -x "$helper" ]] || fail 'embedded helper is missing'
 [[ -x "$runner" ]] || fail 'embedded runner is missing'
-codesign --verify --strict "$app"
-codesign --verify --strict "$helper"
+codesign --verify --strict --all-architectures "$app"
+codesign --verify --strict --all-architectures "$helper"
 require_signing_order "$app" "$runner"
 
 app_details="$(signature_details "$app")"
@@ -191,7 +210,41 @@ helper_team="$(team_identifier "$helper_details")"
 [[ "$helper_team" == "$app_team" ]] || fail 'app and helper Team IDs differ'
 [[ "$(team_identifier "$runner_details")" == "$app_team" ]] || fail 'app and runner Team IDs differ'
 
+for binary in "$app" "$helper" "$runner"; do
+    for arch in arm64 x86_64; do
+        details="$(codesign -dv --verbose=4 --arch "$arch" "$binary" 2>&1)" \
+            || fail 'per-architecture signature inspection failed'
+        [[ "$(team_identifier "$details")" == "$app_team" ]] || fail 'per-architecture signer team differs'
+        [[ "$details" != *'Signature=adhoc'* && "$details" == *'flags='*'runtime'* \
+            && "$details" == *'Authority=Apple Development:'* ]] \
+            || fail 'per-architecture signature is not hardened Apple Development'
+    done
+done
 "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
+embedded_profile="$app/Contents/embedded.provisionprofile"
+if [[ -n "$selected_profile" ]]; then
+    "$script_dir/check-live-app-snapshot.sh" --check-signing "$signing_config"
+    expected_team=''; profile_uuid=''
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%//*}"
+        if [[ "$line" =~ ^[[:space:]]*DEVELOPMENT_TEAM[[:space:]]*=[[:space:]]*([A-Z0-9]{10})[[:space:]]*$ ]]; then
+            expected_team="${BASH_REMATCH[1]}"
+        elif [[ "$line" =~ ^[[:space:]]*ZEO_APP_PROVISIONING_PROFILE[[:space:]]*=[[:space:]]*([A-Fa-f0-9-]+)[[:space:]]*$ ]]; then
+            profile_uuid="${BASH_REMATCH[1]}"
+        fi
+    done <"$signing_config"
+    [[ "$expected_team" == "$app_team" ]] || fail 'app signer differs from frozen configured team'
+    [[ -f "$embedded_profile" && ! -L "$embedded_profile" ]] || fail 'embedded app profile is missing or unsafe'
+    cmp -s "$selected_profile" "$embedded_profile" || fail 'embedded app profile differs from frozen selected profile'
+else
+    [[ -f "$embedded_profile" && ! -L "$embedded_profile" ]] || fail 'embedded app profile is missing or unsafe'
+    security cms -D -i "$embedded_profile" -o "$provisioning_temporary/selection.plist" >/dev/null 2>&1 \
+        || fail 'app provisioning CMS decode failed'
+    profile_uuid="$(plutil -extract UUID raw -o - "$provisioning_temporary/selection.plist" 2>/dev/null)" \
+        || fail 'app provisioning UUID is missing'
+    selected_profile="$embedded_profile"
+fi
+check_app_profile "$selected_profile" "$app_team" "$profile_uuid" "$provisioning_temporary"
 verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"

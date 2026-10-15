@@ -341,7 +341,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - dead code: none (gap)
 - coverage: none (gap)
 - signed fixture: Apple Development may validate requirements, flags, entitlements, and future non-daemon XPC only; no debugger attachment
-- live daemon integration: explicit signed local task; registration, trusted health, Keychain read/query and one AnyConnect tunnel/teardown measured; concurrent profiles, Remember and remaining negative/dedicated-account controls untested; distribution notarization separate, never substitute ad hoc signing
+- live daemon integration: explicit signed local task; registration, trusted health, Keychain read/query, concurrent GlobalProtect/AnyConnect tunnels and sequential independent teardown measured. Remember failed with `-34018`; app-only provisioning is approved and under implementation. Successful persistence/Forget, reverse disconnect order and remaining negative/dedicated-account controls stay unverified. See `docs/live-helper-verification.md`; distribution notarization is separate, never substitute ad hoc signing
 - pre-commit: none (gap) in the tracked repository
 - long-running: `task gate` (~16 min measured), `task test:private-content-scanner` (about 2-4 min, load-dependent)
 

@@ -214,14 +214,14 @@ struct CredentialJourneyAcceptanceTests {
         let attemptID = try #require(await rig.connectAnswering(profile.id, remember: [slots[0]]))
         rig.backend.setWriteFailure(-25_293)
         #expect(await rig.signIn(profile.id, attemptID))
-        #expect(rig.state(profile.id) == .connectedWithPersistenceWarning(attemptID, slots: [slots[0]]))
+        #expect(rig.state(profile.id) == .connectedWithPersistenceWarning(attemptID, slots: [slots[0]: -25_293]))
         #expect(RuntimeText.state(rig.state(profile.id)!) == "Connected, credential not saved")
-        #expect(await accEventually { rig.model.slotDisplay(profile.id, slots[0]) == .state(.persistenceWarning) })
+        #expect(await accEventually { rig.model.slotDisplay(profile.id, slots[0]) == .persistenceWarning(status: -25_293) })
         #expect(rig.model.connectControl(for: profile) == .disconnect)
 
         // A retry that fails again keeps the warning.
         await rig.model.retryCredentialSave(profile.id)
-        #expect(rig.state(profile.id) == .connectedWithPersistenceWarning(attemptID, slots: [slots[0]]))
+        #expect(rig.state(profile.id) == .connectedWithPersistenceWarning(attemptID, slots: [slots[0]: -25_293]))
 
         rig.backend.setWriteFailure(nil)
         await rig.model.retryCredentialSave(profile.id)

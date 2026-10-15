@@ -1,3 +1,6 @@
 // Copy to LocalSigning.xcconfig only on an approved integration-test Mac.
-// Allow only blank lines, // comments, and this single Team assignment.
+// Allow only blank lines, // comments, and exactly these two assignments.
+// Replace both neutral examples locally. The UUID asserts the expected cached
+// profile; it does not set an explicit Xcode Automatic signing selector.
 DEVELOPMENT_TEAM = ABCDE12345
+ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555

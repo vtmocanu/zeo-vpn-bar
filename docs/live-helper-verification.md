@@ -26,6 +26,79 @@ at 256 or above and no runner remained. Concurrent GlobalProtect plus AnyConnect
 was deferred by the user. Keychain save, negative/dedicated-account controls,
 macOS 14 and distribution acceptance are not established by this run.
 
+## Concurrent signed-app result (2026-10-15)
+
+On macOS 26.7, Apple Development build
+`947be7cd6893cd31cb56fa90e0f769696985175c`, run `live-20261015-03`, passed
+`app:build-live` and separate `app:verify-live`. The old helper was removed
+through the app before replacement; launchd confirmed it was absent and the app
+was quit. The installed replacement matched the frozen bundle and passed strict
+signature verification. After registration, the UI showed paused; the user
+selected Resume Helper and reported ready. The approval-required/Check Again
+and banner transitions were not captured in this run.
+
+The user connected GlobalProtect and then an AnyConnect client-certificate
+profile from the app. Both runners were direct children of the helper, using
+reserved UIDs 34000 and 34001, with separate UP/RUNNING interfaces `utun256`
+(MTU 1326) and `utun257` (MTU 1303), each with an IPv4 address. Disconnecting
+GlobalProtect removed its runner and interface while the certificate profile
+retained the same runner PID and active interface. Disconnecting the certificate
+profile left no runner and no interface numbered 256 or above. The helper kept
+the same PID throughout, with no recorded exit.
+
+This establishes concurrent tunnel lifecycle and sequential independent teardown,
+not internal DNS/routes or application reachability, reverse disconnect order,
+successful credential persistence, Forget or locked-Keychain behavior. Dedicated-account negative controls,
+macOS 14 and distribution acceptance remain unverified. The earlier October 7
+concurrency deferral is historical, not the current concurrency status.
+
+### Remember login failure and diagnostic follow-up
+
+In build `947be7c`, the user reported that Remember login connected the tunnel
+but showed "Connected, credential not saved". Retry Save left the warning,
+and restarting the app prompted for login again. The failing Keychain status
+was not captured, so the storage failure's root cause remains unproven.
+
+The diagnostic follow-up preserves the latest numeric save failure status for
+each affected credential slot in the current runtime attempt. Slot text uses
+the existing fixed Keychain messages or numeric fallback; it adds no raw error,
+query, secret, secret length or identifier. A failed Retry Save updates that
+slot's status; successful retry clears it, and disconnect discards the warning
+and unsaved candidate. The connection remains nonfatal and a previously saved
+value remains unchanged on save failure. No Keychain backend, query, signing,
+entitlement or accessibility setting changes. In-memory regression tests cover
+this diagnostic path.
+
+On 2026-10-15, the replacement diagnostic build `5823319` (run
+`live-20261015-04`) passed frozen build and separate reverification, then the
+installed copy matched the frozen bundle and passed strict signature
+verification. After installation, the user's credential-row screenshot showed
+a save failure with status `-34018` (`errSecMissingEntitlement`). This validates
+the live diagnostic and establishes an entitlement failure in the persistence
+path, not successful saving or Forget. The exact failing Security operation
+(existence query, add or update) was not captured. The earlier read/query result
+does not establish write authorization. The approved remedy is supported app-only
+Integration provisioning, not a Keychain backend downgrade or trust relaxation.
+A disposable universal app built with a seven-day Mac Development profile passed
+signature/profile and exact three-key entitlement inspection without debug
+entitlements or base-entitlement injection. It was not run and did not test
+Keychain access. Repository checks also passed read-only inspection of that
+existing disposable artifact. The production signed build, launch and successful
+Remember/Retry Save with persistence across relaunch remain final acceptance
+steps; this change does not claim those results.
+
+The first production provisioning build stopped before any validation script:
+Xcode rejected an Xcode-managed profile with Manual signing and an explicit
+profile selector. The disposable probe had used Automatic signing, so its success
+did not validate that Manual combination. The corrected app-only Automatic
+contract below retains the expected-profile byte assertion. A separate read-only
+check reproduced a signing-file access denial under Xcode's generated script
+sandbox when only the parent directory was declared; declaring the exact file
+allowed the full profile validation path to pass with identity enumeration
+skipped. No signing, Keychain item access or runtime persistence was exercised
+by that sandbox check. A fresh production signed build and real persistence
+acceptance are still required.
+
 ## Build a frozen app
 
 Run signing on the host outside an agent sandbox, with the pinned Task binary
@@ -45,22 +118,42 @@ The builder archives that commit into
 and checks every tracked file's raw Git blob hash and executable bit before
 and after building into that run's `DerivedData`. No tracked symlinks or
 submodules are supported. Source extras are rejected except the validated
-local signing file and declared `.build`, `.swiftpm` and `.deps` output trees.
+local signing file, declared `.build`, `.swiftpm` and `.deps` output trees,
+and the exact empty directory chain xcodebuild creates at
+`ZeoVPNBar.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration`.
+Any file, symlink or other directory inside that chain is still rejected.
 Archive attribute transformations fail the Git-object check. It refuses to overwrite a run.
 Choose a new run name to retry a failed build. The app is
 `DerivedData/Build/Products/Integration/ZeoVPNBar.app` within the run directory.
 No task installs the app or registers its helper.
 
-The local signing copy allows only blank lines, `//` comments and exactly one
-`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value. Includes,
-other settings, duplicate assignments and symlinked signing paths are rejected.
-Validation examines the copy used by the build. Host builds keep Xcode's
-manifest and plugin sandboxes enabled.
+The local signing copy allows only blank lines, `//` comments, exactly one
+`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value and exactly
+one UUID-valued `ZEO_APP_PROVISIONING_PROFILE =` assignment. Includes, other
+settings, duplicate assignments and symlinked signing paths are rejected.
+Validation examines the copy used by the build. The UUID asserts the expected
+app profile in Xcode's standard cache, not an explicit Xcode signing selection.
+Only the app Integration target uses Automatic signing; its explicit and legacy
+profile selectors are empty. The helper and runner retain Manual Integration
+settings without profiles. The builder permits no provisioning-update or device-
+registration flags and fails if the embedded profile differs from the frozen
+expected bytes; it never silently updates the local UUID. See
+[Signing configurations](../Configurations/README.md) for supported manual
+acquisition, profile applicability checks and renewal. Host builds keep Xcode's
+manifest, plugin and build-script sandboxes enabled. The app validation phase
+declares the exact local signing file as an Integration input; declaring only
+its parent directory does not grant child-file access in Xcode's script policy.
 
 Reverification checks the frozen source again and executes a fresh Git archive's
 verifier only after checking that archive against the reviewed tree. A receipt
-binds the signing-copy digest and each app/helper/runner architecture's CDHash;
-reverification must match it. These owner-only receipts detect drift; they are
+binds the signing-copy digest, frozen selected and embedded profile SHA-256
+digests, and each app/helper/runner architecture's CDHash; reverification must
+match it. The selected profile is copied owner-only to `app.provisionprofile`
+inside the run directory, outside the attested source tree. The embedded profile
+must match that copy byte for byte. Reverification uses the frozen profile, not
+the original cache, and rechecks expiry, current-device applicability and actual
+signer authorization. Cache renewal or removal does not change an existing run;
+expiry still invalidates its verification. These owner-only receipts detect drift; they are
 not external authentication against the same user who owns the run directory.
 The builder and tree checker run from the working tree's `Scripts` directory
 and are trusted tooling; this check does not authenticate those tools.

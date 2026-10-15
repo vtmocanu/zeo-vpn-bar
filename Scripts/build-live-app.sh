@@ -28,8 +28,8 @@ verify_run() {
     mkdir "$temporary/reviewed" || return 1
     git -C "$root" archive "$sha" | tar -x -C "$temporary/reviewed" || return 1
     "$snapshot" --tree "$root" "$sha" "$temporary/reviewed" || return 1
-    "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" || return 1
-    "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" >"$temporary/seal.txt" || return 1
+    "$temporary/reviewed/Scripts/verify-signed-artifacts.sh" --live "$app" "$log" "$output/app.provisionprofile" "$source/Configurations/LocalSigning.xcconfig" || return 1
+    "$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" >"$temporary/seal.txt" || return 1
     cmp -s "$output/artifact-seal.txt" "$temporary/seal.txt" || fail 'built artifact or signing copy differs from its receipt'
 }
 
@@ -58,6 +58,7 @@ git -C "$root" archive "$sha" | tar -x -C "$source"
 "$snapshot" --tree "$root" "$sha" "$source"
 [[ -x "$source/Scripts/verify-signed-artifacts.sh" ]] || fail 'reviewed commit lacks the signed verifier'
 "$snapshot" --copy-signing "$signing" "$source/Configurations/LocalSigning.xcconfig"
+"$snapshot" --copy-profile "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile"
 "$snapshot" --tree "$root" "$sha" "$source"
 printf '%s\n' "$sha" >"$output/source-sha"
 
@@ -77,7 +78,7 @@ if ! xcodebuild \
     fail 'signed build failed; inspect the private build.log in this run'
 fi
 "$snapshot" --tree "$root" "$sha" "$source"
-"$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" >"$output/artifact-seal.txt"
+"$snapshot" --seal "$app" "$source/Configurations/LocalSigning.xcconfig" "$output/app.provisionprofile" >"$output/artifact-seal.txt"
 verify_run >"$output/verification.log" 2>&1 \
     || fail 'live artifact verification failed; inspect the private verification.log in this run'
 printf 'Verified frozen live app at %s (run %s). No install or registration performed.\n' "$sha" "$run"
