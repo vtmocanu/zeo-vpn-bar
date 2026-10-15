@@ -67,7 +67,19 @@ slot's status; successful retry clears it, and disconnect discards the warning
 and unsaved candidate. The connection remains nonfatal and a previously saved
 value remains unchanged on save failure. No Keychain backend, query, signing,
 entitlement or accessibility setting changes. In-memory regression tests cover
-this diagnostic path; no replacement signed app or live save has verified it.
+this diagnostic path.
+
+On 2026-10-15, the replacement diagnostic build `5823319` (run
+`live-20261015-04`) passed frozen build and separate reverification, then the
+installed copy matched the frozen bundle and passed strict signature
+verification. After installation, the user's credential-row screenshot showed
+a save failure with status `-34018` (`errSecMissingEntitlement`). This validates
+the live diagnostic and establishes an entitlement failure in the persistence
+path, not successful saving or Forget. The exact failing Security operation
+(existence query, add or update) was not captured. A supported signing and
+provisioning remedy remains under investigation; the earlier read/query result
+does not establish write authorization. No backend downgrade or trust relaxation
+has been made.
 
 ## Build a frozen app
 
