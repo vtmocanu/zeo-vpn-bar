@@ -109,9 +109,17 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   issue. Repository/privacy/security checks, debug/release/live-XPC builds,
   unsigned staging app build and bundle controls passed. Compiler warnings
   remain in existing source/test paths; no unrelated cleanup was performed.
+- Committed as `0c7e95b0d5bba108666feab32554008c67a19933`. Subsequent
+  `privileged:self-test` and `privileged:network-spike:build` passed EXIT=0;
+  strict signature verification passed. The selected `store-lifetime,detach`
+  staging/run/recovery commands printed successfully; none was executed.
 - No root session, packet capture, live VPN/network mutation, installed-app or
-  helper operation occurred. Root measurements remain pending. Commit and
-  named-commit lane rebuild/desktop controls are the final handoff steps.
+  helper operation occurred. Root measurements remain pending. User paused on
+  2026-10-15 and plans a fresh session on 2026-10-16. No unattended run or VPN
+  interruption is authorized. Read the PRD's dated checkpoint, verify artifacts
+  and recheck live prerequisites before an explicitly approved downtime window.
+  Resume with the suggested `store-lifetime,detach` batch, preserving verified
+  cleanup and fresh baselines between subsequent VPN work. No push/main merge.
 
 ### 2026-10-15 independent-review correction, desktop checks passed
 

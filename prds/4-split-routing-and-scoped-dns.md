@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a: selectable spike batches desktop-validated; root measurements pending)
+- **Status:** Paused by user on 2026-10-15 (M1a: selectable spike batches desktop-validated at `0c7e95b`; root measurements pending; fresh-session resume planned for 2026-10-16)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -241,10 +241,34 @@ Non-root preparation on 2026-10-15 addressed the two deferred nits: genuine sett
 
 Selectable batches were added on 2026-10-15 so VPN work can resume between independently restored runs. The final restored focused run passed 73 tests / 8 suites plus desktop CLI, real-printer and named-Task controls. Actual dispatch mutations compiled and failed their intended regression guards before restoration. Independent final review and static security audit found no remaining findings. The lead's full gate passed 1,300 tests / 153 suites normally and under ThreadSanitizer, with the existing intentional AsyncGate known issue. This validates desktop harness behavior only; root measurements remain pending.
 
+### Paused checkpoint: 2026-10-15
+
+- User deferred all root measurements, planning to resume in a fresh session on
+  2026-10-16. This is a handoff, not a scheduled task or permission to interrupt
+  a working VPN. No root run, packet capture or live network/helper/app change
+  occurred during batching work.
+- Validated harness commit: `0c7e95b0d5bba108666feab32554008c67a19933` on
+  `feature/prd-4-split-routing-and-scoped-dns`, in `../zeo-vpn-bar-prd-4`.
+  Later documentation-only checkpoint commits do not supersede this harness
+  evidence. Nothing was pushed or merged into `main`.
+- After that commit, `task privileged:self-test` and
+  `task privileged:network-spike:build` both passed; strict signature verification
+  passed. The printer validated `store-lifetime,detach` and emitted the exact
+  three cases (`sameSessionReplacement`, `otherSessionReplacement`,
+  `normalDetach`) and staging/recovery instructions, without executing sudo.
+- Suggested first batch: `store-lifetime,detach`, which has no API lookup timeout
+  loops. Actual duration is not measured. Use
+  `task privileged:network-spike:command BATCHES=store-lifetime,detach` to print
+  its commands. Do not omit `BATCHES` accidentally: omission selects the full matrix.
+- All 8 milestone checkboxes remain open. Harness implementation and desktop
+  validation do not establish measurements 1-8. M1b and M2-M7 remain pending;
+  production split-route/scoped-DNS application is not implemented. Live user
+  acceptance remains separate from desktop harness evidence.
+
 Next, in order:
 
-1. Rebuild the harness at the committed candidate with `task privileged:network-spike:build`, then print the staging/run commands with `task privileged:network-spike:command`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app.
-2. Schedule user-operated root runs and satisfy the documented no-helper/no-VPN/plain-DNS prerequisites for each run. Select smaller batches with `task privileged:network-spike:command BATCHES=silent` (see `docs/network-measurement-spike.md` for all fixed IDs), or omit the selector for the complete matrix. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. No root run has occurred.
+1. In the existing PRD worktree, read this checkpoint, `.claude/agent-briefs/prd-4-m1a.md` and `docs/network-measurement-spike.md`; verify branch, HEAD, working-tree changes and available artifacts before acting. Preserve the main worktree on `main`. Reverify the named harness signature; if artifacts are missing or stale, rebuild with `task privileged:network-spike:build` before printing the selected commands. Run Task on the host outside `devbox run`/`devbox shell`, using the pinned local tool as described in `.claude/agent-team.md`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app. Do not install/replace the live app or touch its helper during preparation.
+2. Obtain explicit user approval for a VPN-free window before any root run or live helper/network change; resuming the session is not that approval. The user disconnects VPN clients, removes the installed helper through the app and quits the app. Recheck the documented no-helper/no-VPN/plain-DNS prerequisites without changing working state silently. Select smaller batches with `task privileged:network-spike:command BATCHES=silent` (see `docs/network-measurement-spike.md` for all fixed IDs), or omit the selector for the complete matrix. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. No root run has occurred.
 3. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
 4. Tick M1a only after its required measurements and review, then start M1b.
 
