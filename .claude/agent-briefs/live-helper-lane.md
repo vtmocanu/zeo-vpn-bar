@@ -10,7 +10,7 @@
 
 - One valid code-signing identity: `Apple Development`, issuer Apple WWDR G3, certificate OU (Team ID) in the gitignored `Configurations/LocalSigning.xcconfig`, valid until 2027-10-07. The G3 intermediate was missing and is now installed in the login keychain.
 - `Configurations/LocalSigning.xcconfig` exists in this worktree (gitignored, `DEVELOPMENT_TEAM`). Never commit it, never quote the Team ID into a tracked file.
-- Both entitlements files are empty and Integration signs manually, so no provisioning profile is needed (inferred: the free-team 7-day profile limit does not apply; verify at G1).
+- Historical 2026-10-07 inference: empty entitlements allowed the initial manually signed helper/tunnel lane without provisioning. This did not establish Keychain write access. On 2026-10-15, Remember failed with `-34018`; an app-only provisioned Integration contract was approved. The disposable universal probe has an exact-app, current-device, signer-authorized profile with a seven-day lifetime; production signing integration and real persistence acceptance remain pending. Keep helper/runner privileges unchanged.
 - Inferred, verify at G1: a locally built app carries no quarantine attribute, so Gatekeeper does not require notarization, and `SMAppService.daemon(plistName:)` registration works with an Apple Development signed app after administrator approval in Login Items. PRD #1 records the opposite ("Apple Development alone is insufficient", `prds/1-secure-application-foundation.md:470`, decision 2026-09-18, and `Configurations/README.md:3`). If G1 measurement confirms the inference, the lead amends those records; if not, the lane stops and the finding goes to the user.
 
 ## Current state (pointers)

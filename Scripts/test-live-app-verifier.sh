@@ -108,27 +108,64 @@ for binary in "$toy/Contents/Resources/"* "$toy/Contents/Helpers/"*; do
 done
 codesign -f -s - -o runtime "$toy" 2>/dev/null
 write_log
-expect_failure 'ad hoc signatures are not accepted' "$verifier" --live "$toy" "$temp_dir/build.log"
+printf 'fixture profile\n' >"$temp_dir/selected.profile"
+cp "$temp_dir/selected.profile" "$toy/Contents/embedded.provisionprofile"
+codesign -f -s - -o runtime "$toy" 2>/dev/null
+printf 'DEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temp_dir/signing"
+expect_failure 'ad hoc signatures are not accepted' "$verifier" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
 
 # Exercise the full --live dispatch with a signature seam. These synthetic
 # claims are not signed-build evidence; real ad hoc rejection is tested above.
 # If --live stops calling either live guard, these controls must turn red.
 mkdir -p "$temp_dir/verifier" "$temp_dir/tools"
 cp "$verifier" "$temp_dir/verifier/verify-signed-artifacts.sh"
+cp "$root/Scripts/check-live-app-snapshot.sh" "$temp_dir/verifier/"
+cp "$root/Scripts/app-integration-provisioning.sh" "$temp_dir/verifier/"
+# Profile crypto/applicability is tested by test-app-provisioning.sh. This
+# dispatch fixture bypasses only that boundary, retaining exact entitlements.
+cat >>"$temp_dir/verifier/app-integration-provisioning.sh" <<'STUB'
+check_app_profile() {
+    app_profile_identifier=PREFIX1234.io.github.vtmocanu.zeo-vpn-bar
+    app_profile_plist="$APP_PROFILE_FIXTURE"
+}
+STUB
+source "$root/Scripts/test-app-provisioning-fixture.sh"
+setup_app_profile_fixture "$temp_dir"
+export APP_PROFILE_APP="$toy"
+export APP_REQUIRED_ENTITLEMENTS="$temp_dir/app-required.plist"
+cp "$root/Resources/ZeoVPNBarApp-Integration.entitlements" "$APP_REQUIRED_ENTITLEMENTS"
+plutil -replace 'com\.apple\.application-identifier' -string PREFIX1234.io.github.vtmocanu.zeo-vpn-bar "$APP_REQUIRED_ENTITLEMENTS"
+plutil -replace 'com\.apple\.developer\.team-identifier' -string ABCDE12345 "$APP_REQUIRED_ENTITLEMENTS"
+plutil -replace keychain-access-groups -json '["PREFIX1234.io.github.vtmocanu.zeo-vpn-bar"]' "$APP_REQUIRED_ENTITLEMENTS"
 printf '#!/bin/bash\nexit 0\n' >"$temp_dir/verifier/verify-app-bundle.sh"
 cat >"$temp_dir/tools/codesign" <<'STUB'
 #!/bin/bash
 case " $* " in
     *' --verify '*) exit 0 ;;
+    *' --extract-certificates='*)
+        for argument in "$@"; do
+            if [[ "$argument" == --extract-certificates=* ]]; then
+                destination="${argument#*=}0"
+                cp "$APP_PROFILE_SIGNER" "$destination"
+                if [[ " $* " == *" --arch ${APP_WRONG_CERT_ARCH:-none} "* ]]; then
+                    printf 'unauthorized leaf' >"$destination"
+                fi
+            fi
+        done
+        exit 0 ;;
     *' --entitlements '*)
         # Emulate the current human default unless XML was explicitly requested.
         if [[ " $* " != *' --xml '* ]]; then
             printf '[Dict]\n'
             exit 0
         fi
-        [[ -z "${LH2_TARGET:-}" || "${!#}" == "$LH2_TARGET" ]] || exit 0
-        [[ -z "${LH2_SLICE:-}" || " $* " == *" --arch $LH2_SLICE "* ]] || exit 0
-        case "${LH2_MODE:-absent}" in
+        mode=baseline
+        if [[ -z "${LH2_TARGET:-}" || "${!#}" == "$LH2_TARGET" ]] \
+            && [[ -z "${LH2_SLICE:-}" || " $* " == *" --arch $LH2_SLICE "* ]]; then
+            mode="${LH2_MODE:-baseline}"
+        fi
+        case "$mode" in
+            baseline) [[ "${!#}" != "$APP_PROFILE_APP" ]] || cat "$APP_REQUIRED_ENTITLEMENTS" ;;
             absent) exit 0 ;;
             xml) cat "$LH2_XML" ;;
             human) printf '[Dict]\n' ;;
@@ -147,41 +184,55 @@ entrypoint="$temp_dir/verifier/verify-signed-artifacts.sh"
 plutil -create xml1 "$temp_dir/empty.xml"
 cp "$temp_dir/empty.xml" "$temp_dir/forbidden.xml"
 plutil -insert 'com\.apple\.security\.get-task-allow' -bool YES "$temp_dir/forbidden.xml"
-env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_XML="$temp_dir/empty.xml" \
-    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
-env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent \
-    "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+for mode in xml absent; do
+    env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" LH2_XML="$temp_dir/empty.xml" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" >/dev/null
+done
+expect_failure 'app required entitlements are absent' \
+    env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent LH2_TARGET="$toy" \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+for arch in arm64 x86_64; do
+    expect_failure 'app required entitlements are absent' \
+        env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent LH2_TARGET="$toy" LH2_SLICE="$arch" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+    expect_failure 'actual app signing leaf is not authorized by the profile' \
+        env PATH="$temp_dir/tools:$PATH" APP_WRONG_CERT_ARCH="$arch" \
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
+done
+expect_failure 'runner must have no entitlement blob' \
+    env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner" LH2_XML="$temp_dir/empty.xml" \
+    "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
 for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
     "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; do
     expect_failure "$binary entitlement output is not a plist" \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=human LH2_TARGET="$binary" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
     expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_XML="$temp_dir/forbidden.xml" \
-        "$entrypoint" --live "$toy" "$temp_dir/build.log"
+        "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
     for mode in failure failure-with-xml; do
         expect_failure "$binary entitlement inspection failed" \
             env PATH="$temp_dir/tools:$PATH" LH2_MODE="$mode" LH2_TARGET="$binary" LH2_XML="$temp_dir/empty.xml" \
-            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
     done
     for arch in arm64 x86_64; do
         expect_failure "$binary contains forbidden entitlement com.apple.security.get-task-allow" \
             env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_TARGET="$binary" LH2_SLICE="$arch" LH2_XML="$temp_dir/forbidden.xml" \
-            "$entrypoint" --live "$toy" "$temp_dir/build.log"
+            "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
     done
 done
-PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
+PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing" >/dev/null
 write_log HelperClient x86_64 missing-live
 expect_failure 'HelperClient x86_64 compiler invocation omits ZEOVPN_LIVE_XPC' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
 write_log
 cp "$temp_dir/mixed" "$toy/Contents/MacOS/ZeoVPNBar"
 expect_failure 'live app x86_64 slice omits LiveHelperStatusSource' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
 cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
 cp "$temp_dir/mixed-helper" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 expect_failure 'live helper x86_64 slice omits LiveHelperListener' \
-    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log"
+    env PATH="$temp_dir/tools:$PATH" "$entrypoint" --live "$toy" "$temp_dir/build.log" "$temp_dir/selected.profile" "$temp_dir/signing"
 
 # The identity generator inspects both real ad hoc toy runner slices. It must
 # diagnose an extraction failure and never write identity constants from it.

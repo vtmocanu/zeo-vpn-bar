@@ -41,12 +41,23 @@ conditions=" ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} "
 [[ "$conditions" != *' ZEOVPN_ADHOC_RUNNER '* ]] \
     || fail 'Integration must not define ZEOVPN_ADHOC_RUNNER.'
 
+temporary="$(mktemp -d "${TMPDIR:-/tmp}/zeo-signing.XXXXXX")"
+chmod 700 "$temporary"
+trap 'rm -rf "$temporary"' EXIT
+source "${SRCROOT:?SRCROOT is required}/Scripts/app-integration-provisioning.sh"
+
 case "${PRODUCT_BUNDLE_IDENTIFIER:-}" in
     io.github.vtmocanu.zeo-vpn-bar)
-        expected_entitlements='Resources/ZeoVPNBarApp.entitlements'
+        expected_entitlements='Resources/ZeoVPNBarApp-Integration.entitlements'
+        [[ -n "${ZEO_APP_PROVISIONING_PROFILE:-}" && "${PROVISIONING_PROFILE_SPECIFIER:-}" == "$ZEO_APP_PROVISIONING_PROFILE" ]] \
+            || fail 'app profile selector differs from the app-local setting'
+        [[ -z "${PROVISIONING_PROFILE:-}" ]] || fail 'legacy provisioning selector must be empty'
+        app_profile_identifier='$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)'
         ;;
     io.github.vtmocanu.zeo-vpn-bar.helper)
         expected_entitlements='Resources/ZeoVPNHelperDaemon.entitlements'
+        [[ -z "${PROVISIONING_PROFILE_SPECIFIER:-}${PROVISIONING_PROFILE:-}" ]] \
+            || fail 'helper must not select a provisioning profile'
         ;;
     *)
         fail 'Integration validation received an unexpected product bundle identifier.'
@@ -56,8 +67,19 @@ esac
 require_value CODE_SIGN_ENTITLEMENTS "$expected_entitlements"
 entitlements_path="${SRCROOT:?SRCROOT is required}/$expected_entitlements"
 plutil -lint "$entitlements_path" >/dev/null
-[[ "$(plutil -convert json -o - -- "$entitlements_path")" == '{}' ]] \
-    || fail "$expected_entitlements must remain empty."
+if [[ "$PRODUCT_BUNDLE_IDENTIFIER" == "$app_bundle_id" ]]; then
+    check_app_entitlements "$(plutil -convert xml1 -o - -- "$entitlements_path")" '$(DEVELOPMENT_TEAM)' "$temporary"
+    if [[ "${ZEO_SKIP_APP_PROFILE_CHECK:-NO}" != YES ]]; then
+        "$SRCROOT/Scripts/check-live-app-snapshot.sh" --check-signing "$SRCROOT/Configurations/LocalSigning.xcconfig"
+        app_profile_cache_path "${ZEO_APP_PROVISIONING_PROFILE:-}"
+        check_app_profile "$app_profile_cached" "$team_id" "$ZEO_APP_PROVISIONING_PROFILE" "$temporary"
+        [[ "${AppIdentifierPrefix:-}" == "$app_profile_prefix." ]] \
+            || fail 'app build prefix differs from the selected profile'
+    fi
+else
+    [[ "$(plutil -convert json -o - -- "$entitlements_path")" == '{}' ]] \
+        || fail "$expected_entitlements must remain empty."
+fi
 
 if [[ "${ZEO_SKIP_SIGNING_IDENTITY_CHECK:-NO}" != 'YES' ]]; then
     # Apple Development display names end in a member identifier, not the
@@ -75,6 +97,7 @@ if [[ "${ZEO_SKIP_SIGNING_IDENTITY_CHECK:-NO}" != 'YES' ]]; then
     certificates="$(security find-certificate -a -p 2>/dev/null)" \
         || fail 'could not export certificates for identity verification'
     matched=NO
+    team_identity=NO
     pem=''
     while IFS= read -r line; do
         if [[ "$line" == '-----BEGIN CERTIFICATE-----' ]]; then
@@ -103,12 +126,20 @@ if [[ "${ZEO_SKIP_SIGNING_IDENTITY_CHECK:-NO}" != 'YES' ]]; then
             done <<<"$subject"
             if [[ "$cn_count" -eq 1 && "$ou_count" -eq 1 \
                 && "$cn" == 'Apple Development: '* && "$ou" == "$team_id" ]]; then
+                team_identity=YES
+                if [[ "$PRODUCT_BUNDLE_IDENTIFIER" == "$app_bundle_id" && "${ZEO_SKIP_APP_PROFILE_CHECK:-NO}" != YES ]]; then
+                    printf '%s' "$pem" | /usr/bin/openssl x509 -outform DER -out "$temporary/identity.der" 2>/dev/null \
+                        || fail 'could not inspect identity certificate bytes'
+                    app_profile_allows_certificate "$temporary/identity.der" "$temporary" || { pem=''; continue; }
+                fi
                 matched=YES
                 break
             fi
         fi
         pem=''
     done <<<"$certificates"
-    [[ "$matched" == YES ]] \
-        || fail 'no valid Apple Development identity matches the configured certificate subject OU'
+    if [[ "$matched" != YES ]]; then
+        [[ "$team_identity" != YES ]] || fail 'no valid Apple Development identity is authorized by the selected app profile'
+        fail 'no valid Apple Development identity matches the configured certificate subject OU'
+    fi
 fi

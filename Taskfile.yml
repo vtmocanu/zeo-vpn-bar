@@ -156,6 +156,7 @@ tasks:
     desc: Test signed entitlements, signing order and live app build guards
     cmds:
       - Scripts/test-signed-artifact-verifier.sh
+      - Scripts/test-app-provisioning.sh
       - task: check:live-app-controls
 
   check:live-app-controls:

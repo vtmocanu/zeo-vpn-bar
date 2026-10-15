@@ -76,10 +76,16 @@ verification. After installation, the user's credential-row screenshot showed
 a save failure with status `-34018` (`errSecMissingEntitlement`). This validates
 the live diagnostic and establishes an entitlement failure in the persistence
 path, not successful saving or Forget. The exact failing Security operation
-(existence query, add or update) was not captured. A supported signing and
-provisioning remedy remains under investigation; the earlier read/query result
-does not establish write authorization. No backend downgrade or trust relaxation
-has been made.
+(existence query, add or update) was not captured. The earlier read/query result
+does not establish write authorization. The approved remedy is supported app-only
+Integration provisioning, not a Keychain backend downgrade or trust relaxation.
+A disposable universal app built with a seven-day Mac Development profile passed
+signature/profile and exact three-key entitlement inspection without debug
+entitlements or base-entitlement injection. It was not run and did not test
+Keychain access. Repository checks also passed read-only inspection of that
+existing disposable artifact. The production signed build, launch and successful
+Remember/Retry Save with persistence across relaunch remain final acceptance
+steps; this change does not claim those results.
 
 ## Build a frozen app
 
@@ -109,16 +115,26 @@ Choose a new run name to retry a failed build. The app is
 `DerivedData/Build/Products/Integration/ZeoVPNBar.app` within the run directory.
 No task installs the app or registers its helper.
 
-The local signing copy allows only blank lines, `//` comments and exactly one
-`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value. Includes,
-other settings, duplicate assignments and symlinked signing paths are rejected.
-Validation examines the copy used by the build. Host builds keep Xcode's
-manifest and plugin sandboxes enabled.
+The local signing copy allows only blank lines, `//` comments, exactly one
+`DEVELOPMENT_TEAM =` assignment with a canonical ten-character value and exactly
+one UUID-valued `ZEO_APP_PROVISIONING_PROFILE =` assignment. Includes, other
+settings, duplicate assignments and symlinked signing paths are rejected.
+Validation examines the copy used by the build. The UUID selects only the app's
+Integration profile in Xcode's standard cache; it never selects a helper or runner
+profile. See [Signing configurations](../Configurations/README.md) for supported
+manual acquisition, profile applicability checks and renewal. Host builds keep
+Xcode's manifest and plugin sandboxes enabled.
 
 Reverification checks the frozen source again and executes a fresh Git archive's
 verifier only after checking that archive against the reviewed tree. A receipt
-binds the signing-copy digest and each app/helper/runner architecture's CDHash;
-reverification must match it. These owner-only receipts detect drift; they are
+binds the signing-copy digest, frozen selected and embedded profile SHA-256
+digests, and each app/helper/runner architecture's CDHash; reverification must
+match it. The selected profile is copied owner-only to `app.provisionprofile`
+inside the run directory, outside the attested source tree. The embedded profile
+must match that copy byte for byte. Reverification uses the frozen profile, not
+the original cache, and rechecks expiry, current-device applicability and actual
+signer authorization. Cache renewal or removal does not change an existing run;
+expiry still invalidates its verification. These owner-only receipts detect drift; they are
 not external authentication against the same user who owns the run directory.
 The builder and tree checker run from the working tree's `Scripts` directory
 and are trusted tooling; this check does not authenticate those tools.

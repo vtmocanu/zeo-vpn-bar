@@ -239,6 +239,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = L10000000000000000000002 /* Build configuration list for PBXNativeTarget "ZeoVPNBarApp" */;
 			buildPhases = (
+				P1000000000000000000000B /* Validate App Signing Configuration */,
 				P10000000000000000000008 /* Generate Runner Identity */,
 				P10000000000000000000003 /* Sources */,
 				P10000000000000000000001 /* Frameworks */,
@@ -349,6 +350,25 @@
 /* End PBXProject section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		P1000000000000000000000B /* Validate App Signing Configuration */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = (
+				"$(SRCROOT)/Scripts/validate-signing-configuration.sh",
+				"$(SRCROOT)/Scripts/app-integration-provisioning.sh",
+				"$(SRCROOT)/Scripts/check-live-app-snapshot.sh",
+				"$(SRCROOT)/Resources/ZeoVPNBarApp-Integration.entitlements",
+				"$(SRCROOT)/Configurations",
+				"$(ZEO_APP_PROFILE_INPUT)",
+			);
+			name = "Validate App Signing Configuration";
+			outputPaths = ();
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/Scripts/validate-signing-configuration.sh\"";
+		};
 		P10000000000000000000005 /* Validate Signing Configuration */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -359,6 +379,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/Scripts/validate-signing-configuration.sh",
+				"$(SRCROOT)/Scripts/app-integration-provisioning.sh",
 				"$(SRCROOT)/Resources/ZeoVPNHelperDaemon.entitlements",
 			);
 			name = "Validate Signing Configuration";
@@ -504,6 +525,7 @@
 			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				ZEO_APP_PROFILE_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
@@ -521,7 +543,9 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "Resources/ZeoVPNBarApp-Integration.entitlements";
+				PROVISIONING_PROFILE_SPECIFIER = "$(ZEO_APP_PROVISIONING_PROFILE)";
+				ZEO_APP_PROFILE_INPUT = "$(HOME)/Library/Developer/Xcode/UserData/Provisioning Profiles/$(ZEO_APP_PROVISIONING_PROFILE).provisionprofile";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";
@@ -540,6 +564,7 @@
 			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Resources/ZeoVPNBarApp.entitlements;
+				ZEO_APP_PROFILE_INPUT = "$(SRCROOT)/Resources/ZeoVPNBarApp.entitlements";
 				COPY_PHASE_STRIP = NO;
 				ENABLE_APP_SANDBOX = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNBarApp-Info.plist";

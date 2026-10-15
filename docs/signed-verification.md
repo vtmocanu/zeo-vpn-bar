@@ -6,7 +6,7 @@ This page is the signed local checklist: what the Apple Development fixture and 
 
 This mandatory maintainer fixture validates signed build mechanics without claiming `SMAppService` LaunchDaemon registration. It must run without LLDB attachment; the `ZeoVPNBar-SignedIntegration` scheme does not attach one. For each run, record the test date, macOS version, app/helper build identity, code-signing identity class, effective flags and entitlements, and a sanitized result artifact.
 
-1. Confirm the Integration build omits `get-task-allow` and every other debug trust weakening.
+1. Confirm the Integration build omits `get-task-allow` and every other debug trust weakening. Integration intentionally changes the earlier empty-app-entitlement contract: only its app target now embeds a Mac Development profile and the exact three private-app Keychain identity entitlements described in [Signing configurations](../Configurations/README.md). The helper remains empty, the runner has no entitlement blob, and Development/Release are unchanged. The default Integration fixture still does not enable live XPC.
 2. Compile both build-expanded requirement strings with the public Security parser.
 3. Exercise a non-daemon bilateral XPC fixture: a wrong app ID or signer never reaches the listener delegate, and a wrong service ID or signer invalidates the client connection before trusted traffic. Not runnable: no non-daemon XPC fixture exists yet.
 4. Real Keychain remember, locked access, update, forget, profile-deletion, and retry behavior, plus two independently stopped or deleted fake profile lifecycles, moved to the distribution PRD's signed fixture app; they are not part of this fixture.

@@ -8,6 +8,13 @@ fixture="$temp_dir/repo"
 mkdir -p "$fixture/Scripts" "$fixture/Configurations" "$temp_dir/tools"
 cp "$root/Scripts/build-live-app.sh" "$fixture/Scripts/"
 cp "$root/Scripts/check-live-app-snapshot.sh" "$fixture/Scripts/"
+cp "$root/Scripts/app-integration-provisioning.sh" "$fixture/Scripts/"
+source "$root/Scripts/test-app-provisioning-fixture.sh"
+setup_app_profile_fixture "$temp_dir"
+export HOME="$temp_dir/home"
+profile_cache="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+mkdir -p "$profile_cache"
+printf 'fixture CMS bytes\n' >"$profile_cache/11111111-2222-3333-4444-555555555555.provisionprofile"
 printf 'Configurations/LocalSigning.xcconfig\n.build/\n' >"$fixture/.gitignore"
 printf 'reviewed\n' >"$fixture/snapshot-control"
 printf '$Format:H$\n' >"$fixture/format-control"
@@ -39,7 +46,9 @@ while [[ "$#" -gt 0 ]]; do
             chmod 777 "$2/project.xcworkspace" "$2/project.xcworkspace/xcshareddata" \
                 "$2/project.xcworkspace/xcshareddata/swiftpm" "$generated"
             ;;
-        -derivedDataPath) mkdir -p "$2/Build/Products/Integration/ZeoVPNBar.app" ;;
+        -derivedDataPath)
+            mkdir -p "$2/Build/Products/Integration/ZeoVPNBar.app/Contents"
+            cp "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/11111111-2222-3333-4444-555555555555.provisionprofile" "$2/Build/Products/Integration/ZeoVPNBar.app/Contents/embedded.provisionprofile" ;;
     esac
     shift
 done
@@ -60,17 +69,17 @@ STUB
 chmod +x "$fixture/Scripts/"*.sh "$temp_dir/tools/xcodebuild" "$temp_dir/tools/codesign" "$temp_dir/tools/cp"
 git init -q "$fixture"
 git -C "$fixture" config core.fsmonitor false
-git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/verify-signed-artifacts.sh
+git -C "$fixture" add -- .gitignore snapshot-control format-control Configurations/Integration.xcconfig ZeoVPNBar.xcodeproj/project.pbxproj Scripts/build-live-app.sh Scripts/build-openconnect.sh Scripts/check-live-app-snapshot.sh Scripts/app-integration-provisioning.sh Scripts/verify-signed-artifacts.sh
 git -C "$fixture" -c core.hooksPath=/dev/null -c user.name=Fixture -c user.email=fixture@example.invalid \
     commit -qm 'Reviewed builder fixture'
 ZEOVPN_LIVE_SHA="$(git -C "$fixture" rev-parse HEAD)"
 export ZEOVPN_LIVE_SHA
 export ZEOVPN_LIVE_RUN=frozen
-export PATH="$temp_dir/tools:$PATH"
+export PATH="$temp_dir/tools:$temp_dir/profile-tools:$PATH"
 export ZEO_TEST_VERIFIER_PATH="$temp_dir/verifier-path"
 # The uncommitted source and local signing data must have different treatment.
 printf 'dirty\n' >"$fixture/snapshot-control"
-printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\n' >"$fixture/Configurations/LocalSigning.xcconfig"
+printf '// LOCAL_SIGNING_SENTINEL\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$fixture/Configurations/LocalSigning.xcconfig"
 builder="$fixture/Scripts/build-live-app.sh"
 output="$fixture/.build/live-app/$ZEOVPN_LIVE_SHA/frozen"
 if ! "$builder" >"$temp_dir/output.log" 2>&1; then
@@ -96,7 +105,7 @@ assert_fresh_verifier
 [[ "$(cat "$output/source/snapshot-control")" == reviewed ]]
 cmp -s "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
 [[ "$(cat "$output/source-sha")" == "$ZEOVPN_LIVE_SHA" ]]
-[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 7 ]]
+[[ "$(wc -l <"$output/artifact-seal.txt" | tr -d ' ')" == 9 ]]
 for role in app helper runner; do
     for arch in arm64 x86_64; do
         grep -E "^$role $arch [0-9a-f]{40}$" "$output/artifact-seal.txt" >/dev/null
@@ -119,6 +128,16 @@ expect_failure() {
         exit 1
     fi
 }
+# Frozen verification remains independent of the mutable issuance cache.
+mv "$profile_cache" "$temp_dir/cache.saved"
+"$builder" --verify >>"$temp_dir/output.log" 2>&1
+mv "$temp_dir/cache.saved" "$profile_cache"
+printf 'changed profile\n' >>"$output/app.provisionprofile"
+expect_failure 'embedded app profile differs from frozen selected profile' "$builder" --verify
+printf 'changed profile\n' >>"$output/DerivedData/Build/Products/Integration/ZeoVPNBar.app/Contents/embedded.provisionprofile"
+expect_failure 'differs from its receipt' "$builder" --verify
+cp "$profile_cache/11111111-2222-3333-4444-555555555555.provisionprofile" "$output/app.provisionprofile"
+cp "$output/app.provisionprofile" "$output/DerivedData/Build/Products/Integration/ZeoVPNBar.app/Contents/embedded.provisionprofile"
 expect_failure 'this run already exists' "$builder"
 expect_failure 'simple run name' env ZEOVPN_LIVE_RUN=../escape "$builder"
 expect_failure 'full reviewed commit SHA' env ZEOVPN_LIVE_SHA=HEAD "$builder"
@@ -167,11 +186,11 @@ printf 'format-control export-subst\n' >"$fixture/.git/info/attributes"
 expect_failure 'tracked file differs' "$builder" --verify
 : >"$fixture/.git/info/attributes"
 expect_failure 'signing copy is not a regular file' env ZEOVPN_LIVE_RUN=copy-race ZEO_TEST_COPY_RACE=1 "$builder"
-printf 'DEVELOPMENT_TEAM = FGHIJ67890\n' >"$output/source/Configurations/LocalSigning.xcconfig"
+printf 'DEVELOPMENT_TEAM = FGHIJ67890\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$output/source/Configurations/LocalSigning.xcconfig"
 expect_failure 'differs from its receipt' "$builder" --verify
 cp "$fixture/Configurations/LocalSigning.xcconfig" "$output/source/Configurations/LocalSigning.xcconfig"
 case_number=0
-for setting in '#include "other.xcconfig"' 'CODE_SIGNING_ALLOWED = NO' 'DEVELOPMENT_TEAM = ABCDE12345'; do
+for setting in '#include "other.xcconfig"' 'CODE_SIGNING_ALLOWED = NO' 'DEVELOPMENT_TEAM = ABCDE12345' 'ZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555' 'PROVISIONING_PROFILE_SPECIFIER = 11111111-2222-3333-4444-555555555555'; do
     case_number=$((case_number + 1))
     cp "$fixture/Configurations/LocalSigning.xcconfig" "$temp_dir/signing.original"
     printf '%s\n' "$setting" >>"$fixture/Configurations/LocalSigning.xcconfig"

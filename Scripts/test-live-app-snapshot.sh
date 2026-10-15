@@ -67,7 +67,7 @@ mv "$tree" "$glob_tree"
 "$checker" --tree "$repo" "$sha" "$glob_tree"
 mv "$glob_tree" "$tree"
 mkdir "$temporary/config"
-printf '// neutral comment\nDEVELOPMENT_TEAM = ABCDE12345\n' >"$temporary/config/local"
+printf '// neutral comment\nDEVELOPMENT_TEAM = ABCDE12345\nZEO_APP_PROVISIONING_PROFILE = 11111111-2222-3333-4444-555555555555\n' >"$temporary/config/local"
 "$checker" --copy-signing "$temporary/config/local" "$temporary/config/copied"
 printf '#include "unexpected.xcconfig"\n' >"$temporary/config/bad"
 if "$checker" --copy-signing "$temporary/config/bad" "$temporary/config/bad-copy" >"$temporary/log" 2>&1; then
