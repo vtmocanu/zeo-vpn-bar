@@ -237,12 +237,14 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`, not pushed). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
 
+Non-root preparation on 2026-10-15 addressed the two deferred nits: genuine settle expiry followed by an unchanged guarded baseline is restored, while observation errors propagate; routed `serverUnreachable` is documented as the silent-endpoint control. Independent corrected-source review found no remaining correctness findings. The corrected full gate passed with 1,295 tests / 153 suites normally and under ThreadSanitizer; harness self-tests, desktop lane controls, build/signature checks and command printing passed. This is preparation evidence, not root measurement or production route/DNS acceptance.
+
 Next, in order:
 
-1. User root session: `task app:build`, `task privileged:network-spike:build`, `task privileged:network-spike:command`, then the printed staging and `--network-spike` lines in one terminal (preflight, offline and default-DNS prompts; worst case about two hours).
-2. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
-3. Two deferred harness nits: treat an `unchanged` baseline difference after the settle deadline as restored; document that the routed `serverUnreachable` leg is expected to match `serverSilent`.
-4. Tick M1a, then start M1b.
+1. Rebuild the harness at the committed candidate with `task privileged:network-spike:build`, then print the staging/run commands with `task privileged:network-spike:command`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app.
+2. Schedule the user root session and satisfy the documented no-helper/no-VPN/plain-DNS prerequisites. Use the exact printed staging and `--network-spike` lines in one terminal, retaining recovery commands. Offline and default-DNS phases require explicit run/skip choices; the complete online matrix can take about two hours. No root run has occurred.
+3. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
+4. Tick M1a only after its required measurements and review, then start M1b.
 
 PRD #5 waits for this PRD to merge.
 

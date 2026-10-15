@@ -79,10 +79,24 @@ The lead approves a named commit and runs `task gate` before handing the build
 to the user. Build as the desktop user, then print the root commands:
 
 ```sh
+# Only if a current unsigned Development staging runner is not already built:
 task app:build
+task privileged:self-test
 task privileged:network-spike:build
 task privileged:network-spike:command
 ```
+
+The staging printer requires the root lane, the desktop gateway fixture beside
+it, and the OpenConnect runner inside
+`DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Helpers/`.
+The runner is needed by measurement 6's helper-kill fixture. The spike build
+prepares the test executables, not that app runner; `privileged:self-test`
+checks desktop role refusals and root/UI/crypto linkage, not privileged cases.
+`app:build` builds only the unsigned universal Development staging bundle. It
+does not install, launch or replace the real app. Reuse a current verified
+staging runner when possible; `task gate` includes its own unsigned app build.
+Never substitute the provisioned live app or register/unregister its helper as
+part of preparation.
 
 The last target prints staging commands and the `--network-spike` invocation;
 it never executes sudo. Existing lane preflight requires no registered or
@@ -231,14 +245,25 @@ including skips, to retain this transition history. If the original full
 baseline still differs at the end, the run reports inconclusive and exits 69,
 keeps the manifests and never claims successful full restoration. A key/route
 or other protected-baseline difference stops with recovery instructions.
+If the fresh guarded classification after a settle deadline is already
+unchanged, restoration succeeds without a foreign-change event. This still
+requires absent manifest resources and no spike resolver residue; unchanged
+resolver text alone cannot override a protected-state difference. The wait
+returns an explicit settle-expired outcome only after successful baseline reads
+reach the deadline without restoration. Read, command and observation errors
+propagate without invoking the fallback classifier, even if a later read might
+look unchanged or foreign-only.
 
 
 The routed serverUnreachable leg is retained: one reader on the owned tunnel
 dispatches packets to the positive first fixture or a silent second endpoint.
 Queries to the published second server count as receipts without a response.
+While routed, this endpoint should behave like serverSilent: both receive
+queries without answering. The label does not establish transport unreachability.
 This separately measures switching to an unanswered endpoint on the same tunnel;
 serverSilent changes the first endpoint's response mode instead. The subsequent
-withoutServerRoute leg still withdraws the second endpoint's owned host routes.
+withoutServerRoute leg withdraws the second endpoint's owned host routes and
+measures that distinct routing condition.
 
 Foreign-only classification rejects changed manifest entries, any remaining
 spike server address in the resolver dump (including the default candidates
@@ -249,3 +274,41 @@ reports resolverBaselineChanged and exits 69; owned or protected-state differenc
 are hard failures. Read-command children have their own process groups so a
 terminal interrupt reaches the lane without terminating cleanup's scutil/netstat.
 Dscacheutil names cannot begin with an option-like hyphen.
+
+## Root-session handoff checklist
+
+1. Review and commit the candidate, then rebuild the desktop test lane at that
+   named commit. Record the gate and non-root lane-control results separately
+   from root evidence. Keep the build frozen throughout the user session.
+2. Schedule downtime with the user. Before staging, the existing root-lane
+   workflow must establish no registered/live installed helper, no occupied
+   reserved engine identities and no fixture-address conflict. Non-root
+   preparation does not establish or change these conditions. Do not stop a
+   working VPN or remove its helper without separate user approval.
+3. The user disconnects all VPN/point-to-point egress and disables Private
+   Relay and encrypted DNS, then confirms the plain-DNS prompt. Keep a terminal
+   available for recovery. No live profile, credential or account operations
+   are needed by this measurement matrix.
+4. Print `task privileged:network-spike:command`. Review its exact paths, then
+   the user runs its staging line and `--network-spike` line in the same
+   terminal. Preserve `lane_bin` and every per-case cleanup/verify command,
+   plus the overall online-baseline verification command printed at startup.
+   The printer does not execute any of those privileged lines.
+5. Run the complete online measurements 1-7, allowing roughly two hours in
+   the slowest matrix. At the offline and each default-DNS prompt, the user
+   explicitly chooses run or skip. Preserve all notRun records; skipped phases
+   leave the corresponding M1a questions unresolved. Never silently shorten
+   the online matrix or call skipped optional phases measured.
+6. On a failure or interrupt, let the lane reap its own children and clean up.
+   After it exits, use only its printed guarded cleanup and verify commands.
+   Verify affected offline cases while still offline, then manually restore
+   networking and run the overall online verification. Preserved or changed
+   entries require review, not broad route/resolver/interface deletion.
+7. Record the exit status, final restoration report, per-case records and any
+   quality invalidations. Exit 69 means foreign resolver drift and incomplete
+   full restoration, not success. Only after verification run the printer's
+   exact three-file removal and empty-directory removal line. Retain private
+   manifests unless the successful session prints their optional exact cleanup.
+
+No root run or production split-routing/scoped-DNS implementation is established
+by the desktop build, signature, role-refusal or fixture-test results.

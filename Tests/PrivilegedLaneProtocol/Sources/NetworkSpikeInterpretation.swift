@@ -55,7 +55,15 @@ public enum NetworkSpikeInterpretation {
 }
 
 public enum NetworkSpikeBaselineDifference: Sendable { case unchanged, foreignResolverOnly, protectedStateChanged }
+public enum NetworkSpikeBaselineWaitOutcome: Sendable { case restored, settleExpired }
 extension NetworkSpikeInterpretation {
+    public static func baselineAfterSettle(wait: () throws -> NetworkSpikeBaselineWaitOutcome,
+                                           classify: () throws -> NetworkSpikeBaselineDifference) rethrows -> NetworkSpikeBaselineDifference {
+        switch try wait() {
+        case .restored: return .unchanged
+        case .settleExpired: return try classify()
+        }
+    }
     public static func ownedStateAbsent(_ states: [NetworkSpikeResourceState]) -> Bool {
         states.allSatisfy { $0 == .absent }
     }

@@ -66,6 +66,64 @@ struct NetworkSpikeInterpretationTests {
         #expect(NetworkSpikeInterpretation.baselineDifference(current: routeChanged, expected: baseline, ownedStateAbsent: true, nonceResolverAbsent: true) == .protectedStateChanged)
     }
 
+    @Test("a fresh classification after the settle deadline can establish restoration without hiding residue")
+    func afterSettleDeadline() throws {
+        enum WaitFailure: Error, Equatable { case observation }
+        for difference in [NetworkSpikeBaselineDifference.unchanged, .foreignResolverOnly, .protectedStateChanged] {
+            var classified = false
+            let result = try NetworkSpikeInterpretation.baselineAfterSettle(
+                wait: { .settleExpired },
+                classify: { classified = true; return difference })
+            #expect(classified)
+            #expect(result == difference)
+        }
+        var classified = false
+        let restored = try NetworkSpikeInterpretation.baselineAfterSettle(
+            wait: { .restored }, classify: { classified = true; throw WaitFailure.observation })
+        #expect(restored == .unchanged && !classified)
+        #expect(throws: WaitFailure.observation) {
+            try NetworkSpikeInterpretation.baselineAfterSettle(
+                wait: { .settleExpired }, classify: { throw WaitFailure.observation })
+        }
+    }
+
+    @Test("a baseline observation failure never reaches the post-deadline classifier")
+    func observationFailureCannotRestore() {
+        enum ObservationFailure: Error, Equatable { case readFailed }
+        for difference in [NetworkSpikeBaselineDifference.unchanged, .foreignResolverOnly] {
+            var classified = false
+            #expect(throws: ObservationFailure.readFailed) {
+                try NetworkSpikeInterpretation.baselineAfterSettle(
+                    wait: { throw ObservationFailure.readFailed },
+                    classify: { classified = true; return difference })
+            }
+            #expect(!classified)
+        }
+    }
+
+    @Test("unchanged resolver configuration cannot hide owned residue or protected-field changes")
+    func unchangedGuards() throws {
+        let a = try NetworkSpikeDigest(String(repeating: "a", count: 64))
+        let b = try NetworkSpikeDigest(String(repeating: "b", count: 64))
+        let baseline = try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: a)
+        #expect(NetworkSpikeInterpretation.baselineDifference(current: baseline, expected: baseline,
+            ownedStateAbsent: true, nonceResolverAbsent: true) == .unchanged)
+        for (ownedAbsent, resolverAbsent) in [(false, true), (true, false), (false, false)] {
+            #expect(NetworkSpikeInterpretation.baselineDifference(current: baseline, expected: baseline,
+                ownedStateAbsent: ownedAbsent, nonceResolverAbsent: resolverAbsent) == .protectedStateChanged)
+        }
+        for current in [
+            try NetworkSpikeBaseline(markedRoutes: b, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: a),
+            try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: b, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: a),
+            try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: b, physicalInterfaces: a, ownedStoreKeyCount: 0, resolverConfiguration: a),
+            try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: b, ownedStoreKeyCount: 0, resolverConfiguration: a),
+            try NetworkSpikeBaseline(markedRoutes: a, defaultRoutes: a, primaryIdentity: a, physicalInterfaces: a, ownedStoreKeyCount: 1, resolverConfiguration: a)
+        ] {
+            #expect(NetworkSpikeInterpretation.baselineDifference(current: current, expected: baseline,
+                ownedStateAbsent: true, nonceResolverAbsent: true) == .protectedStateChanged)
+        }
+    }
+
     @Test("changed, present or unavailable owned entries block foreign-only classification")
     func ownedStateGuard() {
         #expect(NetworkSpikeInterpretation.ownedStateAbsent([.absent, .absent]))

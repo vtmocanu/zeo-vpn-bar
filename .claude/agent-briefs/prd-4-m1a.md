@@ -77,6 +77,78 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 
 ## Reports
 
+### 2026-10-15 independent-review correction, desktop checks passed
+
+- Independent review found a blocker in the initial preparation patch: its
+  catch-all post-wait fallback could swallow a baseline observation failure
+  and accept a subsequent unchanged or foreign-only classification. The initial
+  green results below do not establish correctness of that superseded source.
+- A new regression reproduced both masked-observation paths with four assertion
+  failures, focused target EXIT=201. The corrected wait returns an explicit
+  restored/settleExpired outcome; only genuine expiry invokes classification.
+  Observation failures propagate without calling the classifier. Recovery and
+  helper-kill cleanup still fail baseline verification on expiry. Owned residue,
+  protected fields and unchanged-after-genuine-expiry rules are unchanged.
+- Corrected focused target EXIT=0, 68 tests / 8 suites. The corrected full
+  gate ran once and completed EXIT=0: 1295 tests / 153 suites in both normal
+  and TSan runs, each with the deliberate never-opened AsyncGate known issue;
+  unsigned staging app build and bundle controls passed. Corrected
+  `privileged:self-test` and `privileged:network-spike:build` both completed
+  EXIT=0, including desktop refusals/linkage and test-lane signing/strict
+  verification. There is a benign redundant-try warning in the added genuine
+  expiry test; no test or harness code was changed during or after this gate.
+- The lead reported independent corrected-source re-review with no remaining
+  correctness findings; that review did not execute tests. Lead commit and a
+  named-commit rebuild/freeze remain required before root handoff.
+- No root or live operations were performed; all original safety boundaries
+  and the complete measurement matrix remain in force.
+
+### 2026-10-15 non-root preparation, patch pending lead review
+
+- Scope: uncommitted preparation patch on combined branch base `546ed52`.
+  No root session, live measurement, packet capture, installed-app operation,
+  helper lifecycle operation, credential/profile change or VPN/network mutation
+  was performed. Production split routing and scoped DNS remain unimplemented.
+- This report supersedes A2's historical deferred-nit note for the preparation
+  patch; lead review/commit is still pending. Deferred-nit review: the
+  post-deadline follow-up could already be unchanged,
+  but the Boolean foreign-only check rejected it. The patch preserves the
+  ownership/resolver-residue/protected-field guards and uses the existing
+  three-way classification at offline restoration, retry and final restoration.
+  Fresh unchanged state succeeds; protected changes still fail; foreign-only
+  drift still reports inconclusive/exit 69. Two desktop regressions cover the
+  post-deadline classification and unchanged-resolver guard cases.
+- The routed `serverUnreachable` second endpoint is intentionally silent.
+  Documentation now states its expected equivalence to routed `serverSilent`,
+  without claiming transport unreachability; the route-withdrawn variant is
+  unchanged. No matrix cases or evidence requirements were removed.
+- Measured desktop results using the pinned host Task tool outside devbox:
+  focused spike self-test EXIT=0 (67 tests / 8 suites); complete `task gate`
+  EXIT=0 (1294 tests / 153 suites in both normal and TSan runs, each with the
+  deliberate never-opened AsyncGate known issue); `privileged:self-test`
+  EXIT=0 (lane/desktop fixture builds, role refusals and linkage controls);
+  `privileged:network-spike:build` EXIT=0 (entitlement-free test-lane signing
+  and strict signature verification). Toolchain: Swift 6.3.2, Xcode 26.5.
+  The local private-content scan passed. No separate format/lint/dead-code/
+  coverage targets exist.
+- Staging mechanics checked: the printer needs the root lane, adjacent desktop
+  gateway fixture and the unsigned Development app's OpenConnect runner for
+  the helper-kill case. The existing runner verified strictly and was universal;
+  no standalone app rebuild was needed. The required full gate rebuilt only
+  the unsigned staging bundle, never the installed/provisioned app. Subsequent
+  test-lane build completed without rebuilding the app.
+- The staging/run/removal printer and synthetic-nonce cleanup/verify printers
+  all returned EXIT=0; none of their printed privileged commands was executed.
+  Private command output and gate logs stay untracked. The root checklist is
+  in `docs/network-measurement-spike.md`; exact recovery nonces will exist only
+  when the user runs the root lane.
+- Handoff is not root-ready approval: lead review/commit and a named-commit
+  rebuild remain; the user must schedule VPN downtime and satisfy the no-helper,
+  unoccupied-reserved-identities and plain-DNS preconditions. Preparation did
+  not check or change the live installed helper or working VPN. Online matrix
+  remains complete; offline/default-DNS phases require explicit run/skip choices
+  and skipped measurements remain unresolved. M1a root results remain pending.
+
 ## G4 results template (worker draft, 2026-10-08)
 
 
