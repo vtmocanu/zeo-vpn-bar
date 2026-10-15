@@ -105,7 +105,7 @@ actor ProfileRuntime {
         /// for the same slot is refused so it cannot withdraw the first's
         /// candidate.
         var submitting: Set<CredentialSlotID> = []
-        var warnings: [CredentialSlotID] = []
+        var warnings: [CredentialSlotID: Int32] = [:]
         var credentialsFinalized = false
         var lease: LeaseSlot = .none
         var session: (any EngineSession)?
@@ -322,7 +322,7 @@ actor ProfileRuntime {
         guard let attempt = current, attempt.id == attemptID else { throw RuntimeError.staleAttempt }
         guard attempt.phase == .connectedWithPersistenceWarning else { throw RuntimeError.invalidPhase }
 
-        for slot in attempt.warnings {
+        for slot in attempt.warnings.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard isCurrent(attempt), attempt.phase == .connectedWithPersistenceWarning else { return }
             let outcome = await credentialStore.retryPersistence(
                 profileID: profileID,
@@ -331,13 +331,13 @@ actor ProfileRuntime {
             )
             guard isCurrent(attempt), attempt.phase == .connectedWithPersistenceWarning else { return }
             switch outcome {
-            case .persistenceWarning:
-                continue
+            case .persistenceWarning(let status):
+                attempt.warnings[slot] = status
             case .saved, .notPersistedMemoryOnly, .ignoredStaleAttempt, .noCandidate:
                 // `.noCandidate` / `.ignoredStaleAttempt`: the candidate is gone
                 // (for example Forget removed it), so there is nothing left to
                 // retry and the warning no longer applies.
-                attempt.warnings.removeAll { $0 == slot }
+                attempt.warnings[slot] = nil
                 attempt.staged.remove(slot)
             }
         }
@@ -476,8 +476,8 @@ actor ProfileRuntime {
                 )
                 guard isCurrent(attempt) else { return }
                 switch outcome {
-                case .persistenceWarning:
-                    attempt.warnings.append(slot)
+                case .persistenceWarning(let status):
+                    attempt.warnings[slot] = status
                 case .saved, .notPersistedMemoryOnly, .ignoredStaleAttempt, .noCandidate:
                     attempt.staged.remove(slot)
                 }

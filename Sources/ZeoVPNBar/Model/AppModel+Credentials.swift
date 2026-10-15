@@ -7,6 +7,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
     case forgetting
     case forgetFailed(status: Int32)
     case memoryOnly
+    case persistenceWarning(status: Int32)
     case state(CredentialState)
     case unreadable(UIMessage)
     case unknown
@@ -16,6 +17,7 @@ enum CredentialSlotDisplay: Equatable, Sendable {
         case .forgetting: return "Forgetting…"
         case .forgetFailed(let status): return "Still saved: Forget did not complete. " + UIText.keychain(status: status)
         case .memoryOnly: return "Used for this attempt only"
+        case .persistenceWarning(let status): return "Could not be saved. " + UIText.keychain(status: status)
         case .unreadable(let message): return message.text
         case .unknown: return "Checking…"
         case .state(let state):
@@ -79,6 +81,11 @@ extension AppModel {
             return .memoryOnly
         }
         if let failure = credentialReadFailures[key] { return .unreadable(failure) }
+        if credentialStates[key] == .persistenceWarning,
+           case .connectedWithPersistenceWarning(_, let statuses)? = runtimeStates[profileID],
+           let status = statuses[slotID] {
+            return .persistenceWarning(status: status)
+        }
         if let state = credentialStates[key] { return .state(state) }
         return .unknown
     }

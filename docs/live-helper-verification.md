@@ -48,9 +48,26 @@ the same PID throughout, with no recorded exit.
 
 This establishes concurrent tunnel lifecycle and sequential independent teardown,
 not internal DNS/routes or application reachability, reverse disconnect order,
-Remember/Forget or locked-Keychain behavior. Dedicated-account negative controls,
+successful credential persistence, Forget or locked-Keychain behavior. Dedicated-account negative controls,
 macOS 14 and distribution acceptance remain unverified. The earlier October 7
 concurrency deferral is historical, not the current concurrency status.
+
+### Remember login failure and diagnostic follow-up
+
+In build `947be7c`, the user reported that Remember login connected the tunnel
+but showed "Connected, credential not saved". Retry Save left the warning,
+and restarting the app prompted for login again. The failing Keychain status
+was not captured, so the storage failure's root cause remains unproven.
+
+The diagnostic follow-up preserves the latest numeric save failure status for
+each affected credential slot in the current runtime attempt. Slot text uses
+the existing fixed Keychain messages or numeric fallback; it adds no raw error,
+query, secret, secret length or identifier. A failed Retry Save updates that
+slot's status; successful retry clears it, and disconnect discards the warning
+and unsaved candidate. The connection remains nonfatal and a previously saved
+value remains unchanged on save failure. No Keychain backend, query, signing,
+entitlement or accessibility setting changes. In-memory regression tests cover
+this diagnostic path; no replacement signed app or live save has verified it.
 
 ## Build a frozen app
 

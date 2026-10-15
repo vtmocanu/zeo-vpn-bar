@@ -176,7 +176,8 @@ public enum ProfileRuntimeState: Equatable, Sendable {
     case waitingForCredentialAccess(AttemptID)
     case finalizingCredentials(AttemptID)
     case connected(AttemptID)
-    case connectedWithPersistenceWarning(AttemptID, slots: [CredentialSlotID])
+    /// Latest failed save status per slot, held only for this attempt.
+    case connectedWithPersistenceWarning(AttemptID, slots: [CredentialSlotID: Int32])
     case disconnecting(AttemptID)
     case cleanupPending(CleanupSummary)
     case failed(RuntimeFailureCause)

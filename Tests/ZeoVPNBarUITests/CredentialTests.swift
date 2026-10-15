@@ -132,10 +132,61 @@ struct CredentialTests {
         _ = try await Self.connectAndAuthenticate(h, a.id)
         #expect(await h.awaitState(a.id) { if case .connectedWithPersistenceWarning = $0 { return true } else { return false } })
 
+        #expect(await eventually { h.model.slotDisplay(a.id, Self.login) == .persistenceWarning(status: -25299) })
+        #expect(h.model.slotDisplay(a.id, Self.login).text == "Could not be saved. Keychain error (status -25299).")
+        #expect(!h.model.slotDisplay(a.id, Self.login).text.contains(UIFixtures.loginSentinel))
+
+        h.backend.setWriteFailure(-34018)
+        await h.model.retryCredentialSave(a.id)
+        #expect(await eventually { h.model.slotDisplay(a.id, Self.login) == .persistenceWarning(status: -34018) })
+        #expect(h.model.slotDisplay(a.id, Self.login).text == "Could not be saved. Keychain access is not entitled in this build (status -34018).")
+        #expect(!h.model.slotDisplay(a.id, Self.login).text.contains(UIFixtures.loginSentinel))
+        #expect(h.model.slotDisplay(a.id, FakeEngineAdapter.certificatePassphrase) == .memoryOnly)
+
         h.backend.setWriteFailure(nil)
         await h.model.retryCredentialSave(a.id)
-        #expect(await h.awaitState(a.id) { $0.isConnected })
+        #expect(await h.awaitState(a.id) { if case .connected = $0 { return true } else { return false } })
         #expect(h.model.slotDisplay(a.id, Self.login) == .state(.saved))
+    }
+
+    @Test("multi-slot warnings update on retry, withdraw independently, and disappear with their attempt")
+    func multiSlotPersistenceWarnings() async throws {
+        let a = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [a])
+        let certificate = FakeEngineAdapter.certificatePassphrase
+        await h.model.connect(a.id)
+        await Self.submit(h, a.id, Self.login, UIFixtures.loginSentinel, remember: true)
+        await Self.submit(h, a.id, certificate, UIFixtures.certificateSentinel, remember: true)
+        await Self.submit(h, a.id, FakeEngineAdapter.privateKeyPassphrase, UIFixtures.passphraseSentinel, remember: false)
+        h.backend.setWriteFailure(-25308)
+        let attempt = try await Self.connectAndAuthenticate(h, a.id)
+        #expect(await h.awaitState(a.id) {
+            $0 == .connectedWithPersistenceWarning(attempt, slots: [Self.login: -25308, certificate: -25308])
+        })
+        #expect(await eventually { h.model.slotDisplay(a.id, certificate) == .persistenceWarning(status: -25308) })
+
+        await h.model.forget(a.id, Self.login)
+        #expect(h.model.slotDisplay(a.id, Self.login) == .state(.absent))
+        h.backend.setWriteFailure(-12345)
+        await h.model.retryCredentialSave(a.id)
+        #expect(await h.awaitState(a.id) {
+            $0 == .connectedWithPersistenceWarning(attempt, slots: [certificate: -12345])
+        })
+        #expect(await eventually { h.model.slotDisplay(a.id, certificate) == .persistenceWarning(status: -12345) })
+        #expect(h.model.slotDisplay(a.id, Self.login) == .state(.absent))
+        #expect(h.model.slotDisplay(a.id, certificate).text == "Could not be saved. Keychain error (status -12345).")
+        for slot in FakeEngineAdapter.allSlots {
+            let text = h.model.slotDisplay(a.id, slot).text
+            for sentinel in [UIFixtures.loginSentinel, UIFixtures.certificateSentinel, UIFixtures.passphraseSentinel] {
+                #expect(!text.contains(sentinel))
+            }
+        }
+
+        await h.model.disconnect(a.id)
+        #expect(await h.awaitState(a.id) { $0 == .disconnected })
+        #expect(await eventually { h.model.slotDisplay(a.id, certificate) == .state(.absent) })
+        #expect(await h.credentialStore.retryPersistence(profileID: a.id, slotID: certificate, attemptID: attempt) == .noCandidate)
+        #expect(h.backend.itemCount == 0)
     }
 
     @Test("after a rejection, Replace prompts for the saved slots with Remember checked")
