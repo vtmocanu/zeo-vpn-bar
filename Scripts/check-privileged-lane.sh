@@ -59,4 +59,5 @@ for role in --network-spike --network-spike-worker --network-spike-verify --netw
             || fail "Unexpected spike role refusal: $role"
     fi
 done
+/bin/bash "$root/Scripts/check-network-spike-selection.sh" "$lane"
 printf '%s\n' 'PASS: lane self-tests, non-root refusal, and root/UI/crypto linkage controls'

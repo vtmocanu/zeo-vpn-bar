@@ -21,6 +21,7 @@ enum LaneRole: String {
     case selfTest = "--self-test"
     case helperKillDriver = "--helper-kill-driver"
     case networkSpike = "--network-spike"
+    case networkSpikePlan = "--network-spike-plan"
     case networkSpikeVerify = "--network-spike-verify"
     case networkSpikeCleanup = "--network-spike-cleanup"
     case networkSpikeWorker = "--network-spike-worker"
@@ -296,7 +297,7 @@ func selfTest() async throws {
     for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
-    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor] {
+    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor, .networkSpikePlan] {
         try refuses(.desktopRequired) { try validateRole(role, euid: 0) }
     }
     let accepts: (UInt32, UInt32) -> Bool = { $0 == 501 && $1 == 20 }
@@ -421,7 +422,16 @@ do {
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
+    var spikeSelection: NetworkSpikeBatchSelection?
+    if role == .networkSpike || role == .networkSpikePlan {
+        do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
+        catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
+    }
     try validateRole(role, euid: geteuid())
+    if role == .networkSpikePlan {
+        guard let spikeSelection else { exit(64) }
+        try networkSpikePrint(spikeSelection.record); exit(0)
+    }
     if role == .routeStability {
         guard CommandLine.arguments.count == 2 else { exit(64) }
         try routeStabilityProbe(); exit(0)
@@ -456,7 +466,7 @@ do {
         try await selfTest(); exit(0)
     }
     if role == .networkSpike || role == .networkSpikeVerify || role == .networkSpikeCleanup {
-        guard CommandLine.arguments.count == (role == .networkSpike ? 2 : 3) else { exit(64) }
+        guard role == .networkSpike || CommandLine.arguments.count == 3 else { exit(64) }
         rootCancellation = try RootCancellationScope(); await rootCancellation?.start()
         let products = try RootInstalledProducts()
         // Keep the trusted staged executables for subsequent recovery/verify.
@@ -465,8 +475,8 @@ do {
         let identity = try InvokingIdentity.validate(uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches)
         try executableIsSafe(for: identity.uid)
         if role == .networkSpike {
-            guard let cancellation = rootCancellation?.cancellation else { throw GuardFailure.signalHandlers }
-            let restored = try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation)
+            guard let cancellation = rootCancellation?.cancellation, let spikeSelection else { throw GuardFailure.signalHandlers }
+            let restored = try runRootNetworkSpike(invoking: identity, runner: products.runner, cancellation: cancellation, selection: spikeSelection)
             finishLane(restored ? 0 : 69)
         } else {
             try networkSpikeRecoveryCommand(nonce: .init(hex: CommandLine.arguments[2]), cleanup: role == .networkSpikeCleanup)

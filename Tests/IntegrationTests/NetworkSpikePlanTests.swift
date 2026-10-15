@@ -25,6 +25,113 @@ struct NetworkSpikePlanTests {
         }
     }
 
+    @Test("omitted selection preserves the full matrix and canonical batch union covers each case once")
+    func batchCompleteness() throws {
+        let full = try NetworkSpikeBatchSelection(arguments: [])
+        #expect(full.isFullMatrix)
+        #expect(full.online == NetworkSpikePlan.online)
+        #expect(full.offline == NetworkSpikePlan.offline)
+        #expect(full.defaults == NetworkSpikePlan.defaults)
+        #expect(full.record.inferredCases == [.overridePrimary])
+        let members = NetworkSpikeBatch.allCases.flatMap(\.cases)
+        #expect(members.count == Set(members).count)
+        #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
+        let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
+        #expect(union.online == full.online && union.offline == full.offline && union.defaults == full.defaults)
+        #expect(!union.isFullMatrix)
+    }
+
+    @Test("batch union is canonical and duplicates never dispatch a case twice")
+    func batchUnion() throws {
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "empty-default,silent,publication,silent"])
+        #expect(selection.batches == [.publication, .silent, .emptyDefault])
+        #expect(selection.online == [.dnsOnlyOnline, .dnsWithIPv4Online, .serverSilent])
+        #expect(selection.offline.isEmpty)
+        #expect(selection.defaults == [.emptyMatchDefault])
+        #expect(selection.reportsOverridePrimary)
+        let expected: [(NetworkSpikeBatch, [NetworkSpikeCase])] = [
+            (.publication, [.dnsOnlyOnline, .dnsWithIPv4Online]),
+            (.positive, [.serverPositive]), (.silent, [.serverSilent]), (.failure, [.serverFailure]),
+            (.negative, [.serverNegative]), (.unreachable, [.serverUnreachable]), (.truncation, [.udpTruncation]),
+            (.resolverOptions, [.implicitSearch, .emptySearch, .dnsInterfaceScope]),
+            (.resolverSelection, [.nestedDomains, .equalDomainOrder]), (.negativeCache, [.cachedNegative]),
+            (.storeLifetime, [.sameSessionReplacement, .otherSessionReplacement]), (.detach, [.normalDetach]),
+            (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),
+            (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
+            (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
+        #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
+        for (batch, cases) in expected {
+            let single = try NetworkSpikeBatchSelection(arguments: ["--batches", batch.rawValue])
+            #expect(single.record.cases == cases)
+            #expect(batch.cases == cases)
+            #expect(single.reportsOverridePrimary == (batch == .emptyDefault || batch == .unmatchedDefault))
+            for caseID in single.record.cases {
+                #expect(!NetworkSpikePlan.methods(for: caseID).isEmpty)
+            }
+        }
+    }
+
+    @Test("selection refuses invalid or empty CLI without reflecting untrusted text")
+    func batchRefusals() throws {
+        for arguments in [["--batches"], ["--batches", ""], ["--batches", ","],
+                          ["--batches", "silent,"], ["--batches", ",silent"], ["--batches", "silent,,failure"],
+                          ["--batches", "silent,unknown"], ["--batches", " silent"], ["--batches", "SILENT"],
+                          ["--batches", "silent\n"], ["--batches", "$(false)"], ["--batches=silent"],
+                          ["--batches", "silent", "--batches", "failure"], ["--unknown", "silent"],
+                          ["--batches", String(repeating: "a", count: 1025)]] {
+            #expect(throws: NetworkSpikeValidationError.schema) { try NetworkSpikeBatchSelection(arguments: arguments) }
+        }
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "silent"])
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(selection.record)) as? [String: Any])
+        #expect(object["scope"] as? String == "selection")
+        #expect(object["batches"] as? [String] == ["silent"])
+        #expect(object["cases"] as? [String] == [NetworkSpikeCase.serverSilent.rawValue])
+        #expect(object["inferredCases"] as? [String] == [])
+        #expect(object["fullMatrix"] as? Bool == false)
+    }
+
+    private func laneSource(_ name: String) throws -> String {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appendingPathComponent("Tests/PrivilegedLane/" + name), encoding: .utf8)
+            .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    @Test("actual session dispatch and prompts use the selection, not the whole matrix")
+    func dispatchUsesSelection() throws {
+        // Source guards cover the root-only call sites without running network code.
+        let source = try laneSource("RootNetworkSpikeSession.swift")
+        for required in ["try run(selection.online)", "do { try run(selection.offline) }",
+                         "let offline = try !selection.offline.isEmpty && spikePrompt(",
+                         "} else { try skipped(selection.offline) }", "for candidate in selection.defaults {",
+                         "if selection.reportsOverridePrimary {", "try networkSpikePrint(selection.record)"] {
+            #expect(source.contains(required), "session selection call site missing: \(required)")
+        }
+        for phase in ["online", "offline", "defaults"] {
+            #expect(!source.contains("NetworkSpikePlan." + phase), "session bypasses selection for \(phase)")
+        }
+    }
+
+    @Test("failure controls and cached-name dependencies remain inside each selected worker case")
+    func controlsStayInCase() throws {
+        let source = try laneSource("RootNetworkSpikeCase.swift")
+        #expect(source.contains("if id.measurement == .unreachableServers { _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid }"))
+        #expect(source.contains("if id == .serverUnreachable { let reachable = try NetworkSpikeDNSConfiguration()"))
+        #expect(source.contains("try c.publication(reachable) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0"))
+        #expect(source.contains("if id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable { c.services.first?.setMode(.positive) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0 c.services.first?.setMode(modes[id] ?? .positive) }"))
+        let cached = try #require(source.range(of: "if id == .cachedNegative {"))
+        let end = try #require(source.range(of: "} else {", range: cached.upperBound..<source.endIndex))
+        let block = String(source[cached.upperBound..<end.lowerBound])
+        for required in ["let query = try networkSpikeNonce()", "variant: .seed, query: query",
+                         "variant: .repeatCached, query: query", "repeated.fixtureReceiptCount == 0",
+                         "secondary.add(slot: 1", "variant: .moreSpecific, query: query"] {
+            #expect(block.contains(required), "cached-negative case dependency missing: \(required)")
+        }
+        for caseID in [NetworkSpikeCase.serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation] {
+            #expect(caseID.measurement == .unreachableServers)
+            #expect(NetworkSpikePlan.methods(for: caseID) == NetworkSpikePlan.APIs)
+        }
+    }
+
     @Test("resolver publication requires domain and server in the same block and exact search names")
     func publication() {
         let text = """

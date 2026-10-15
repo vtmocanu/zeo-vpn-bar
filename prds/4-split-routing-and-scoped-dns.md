@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a: spike harness implemented and approved at `4514819`; root measurement run pending)
+- **Status:** In Progress (M1a: selectable spike batches desktop-validated; root measurements pending)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -182,7 +182,7 @@ Resolved:
 - The OpenConnect runner resolves the gateway only through `openconnect_override_getaddrinfo` with the pinned numeric address (`TunnelSession.swift`), so reconnects never resolve the hostname.
 - The common OpenConnect connect script on macOS writes `State:/Network/Service/<tunnel>/DNS` and `.../IPv4` and, in split mode, `SupplementalMatchDomains`; in other modes it also edits the primary service's DNS, which this PRD does not do.
 
-Measured in M1a's spike (one root-lane session), results recorded here before M1b's contracts freeze:
+Measured in M1a's spike (a full root-lane run or independently restored selected batches), results recorded here before M1b's contracts freeze:
 
 1. Whether a `DNS` entity alone produces a supplemental resolver, or a minimal `IPv4` entity is required. If required, it carries no `Router` and no `OverridePrimary`, is journaled and removed with the DNS entity, and the spike confirms IPMonitor adds no route for it and never makes it primary, including with no physical network.
 2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected: no query leaves through the physical interface.
@@ -239,10 +239,12 @@ M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-pr
 
 Non-root preparation on 2026-10-15 addressed the two deferred nits: genuine settle expiry followed by an unchanged guarded baseline is restored, while observation errors propagate; routed `serverUnreachable` is documented as the silent-endpoint control. Independent corrected-source review found no remaining correctness findings. The corrected full gate passed with 1,295 tests / 153 suites normally and under ThreadSanitizer; harness self-tests, desktop lane controls, build/signature checks and command printing passed. This is preparation evidence, not root measurement or production route/DNS acceptance.
 
+Selectable batches were added on 2026-10-15 so VPN work can resume between independently restored runs. The final restored focused run passed 73 tests / 8 suites plus desktop CLI, real-printer and named-Task controls. Actual dispatch mutations compiled and failed their intended regression guards before restoration. Independent final review and static security audit found no remaining findings. The lead's full gate passed 1,300 tests / 153 suites normally and under ThreadSanitizer, with the existing intentional AsyncGate known issue. This validates desktop harness behavior only; root measurements remain pending.
+
 Next, in order:
 
 1. Rebuild the harness at the committed candidate with `task privileged:network-spike:build`, then print the staging/run commands with `task privileged:network-spike:command`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app.
-2. Schedule the user root session and satisfy the documented no-helper/no-VPN/plain-DNS prerequisites. Use the exact printed staging and `--network-spike` lines in one terminal, retaining recovery commands. Offline and default-DNS phases require explicit run/skip choices; the complete online matrix can take about two hours. No root run has occurred.
+2. Schedule user-operated root runs and satisfy the documented no-helper/no-VPN/plain-DNS prerequisites for each run. Select smaller batches with `task privileged:network-spike:command BATCHES=silent` (see `docs/network-measurement-spike.md` for all fixed IDs), or omit the selector for the complete matrix. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. No root run has occurred.
 3. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
 4. Tick M1a only after its required measurements and review, then start M1b.
 

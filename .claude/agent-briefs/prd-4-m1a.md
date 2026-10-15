@@ -8,7 +8,7 @@
 
 ## Goal
 
-Answer measurements 1-8 in `prds/4-split-routing-and-scoped-dns.md` ("Measured in M1a's spike") on this Mac (macOS 26.x) with one reproducible root-lane session, so M1b can freeze the resolver, journal v3 and recovery contracts. Deliverables:
+Answer measurements 1-8 in `prds/4-split-routing-and-scoped-dns.md` ("Measured in M1a's spike") on this Mac (macOS 26.x) with reproducible root-lane runs, either the full matrix or independently restored selected batches, so M1b can freeze the resolver, journal v3 and recovery contracts. Deliverables:
 
 1. A spike harness in the privileged lane (test code, never shipped in the app or helper), driven by a `task` target, that performs each measurement and prints a sanitized, structured result per measurement.
 2. Baseline capture and restore: helper-marked routes (`RTF_PROTO1`) and the spike's own `State:` keys are compared before and after; the session ends at baseline even on failure or interrupt.
@@ -75,7 +75,43 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   - Gates: G3 reviews at `67ec7fc` (REVISE 16), `4eacb8b` (REVISE 3), `4514819` (APPROVE: reviewer, auditor, `task gate` EXIT=0, 1291 tests).
   - Paused 2026-10-08 by the user before the root run. Deferred nits: `unchanged` after the settle deadline counts as restored; doc note that routed `serverUnreachable` should match `serverSilent`.
 
+- **2026-10-15 A3 user-approved batching (lead + worker agreed on base `b748011`):**
+  - User approved selectable measurement batches to permit VPN work between completed runs. An optional fixed-ID `--batches` selector chooses complete cases in canonical order; omitted selection retains the full matrix. Each failure case remains independently selectable with its required controls and retries intact.
+  - Every invocation captures a fresh full baseline and retains the existing ownership, recovery, protected-state and foreign-resolver-drift checks. Connecting a VPN during a run invalidates measurements; VPN work is allowed only after the run exits and cleanup/restoration is verified. There is no checkpoint/resume mechanism.
+  - Selection and case identities are reported explicitly. Partial runs do not complete M1a; all required measurement evidence must still be gathered. Offline/default-DNS prompts remain explicit for selected phases. Root runs and live network changes remain user-operated and have not been authorized by the batching request.
+  - The prior ready build is superseded while batching is implemented. Independent review, audit, the lead's full gate and a named-commit rebuild are required before a new handoff. Batch timing is a conservative lookup-budget estimate, not measured runtime or a hard wall-clock bound.
+
 ## Reports
+
+### 2026-10-15 selectable batches, desktop validation complete
+
+- Added 17 fixed-ID complete-case batches with canonical union and unchanged
+  full-matrix default. Each invocation keeps a fresh baseline, all in-case
+  controls/retries, guarded cleanup, recovery and foreign-drift exit 69.
+  Selected-only phase prompts and explicit selection metadata prevent omitted
+  cases being presented as measured or user-skipped.
+- Named Task `BATCHES` is shell-quoted; omitted/empty Task values select the
+  full matrix, while direct empty CLI selection is rejected before setup.
+  The desktop plan role prints fixed-ID selection only and refuses root.
+- Expanded real-printer controls caught a Bash 3.2 empty-array/nounset failure
+  (EXIT=201). The corrected explicit empty/nonempty branch passed. Owned
+  disposable printer layouts now have EXIT cleanup.
+- Actual-site mutations replacing selected online dispatch and removing the
+  offline prompt short-circuit each compiled successfully, then failed the
+  named source regression (two issues and one issue respectively). Source was
+  restored before final validation. Dependency guards retain per-case physical
+  and positive controls and the atomic negative-cache sequence.
+- Restored focused run passed EXIT=0: 73 tests / 8 suites plus desktop CLI,
+  real default/selected printers and named-Task controls. Independent final
+  code review and static security audit found no remaining findings.
+- Lead full `task gate` passed EXIT=0: 1,300 tests / 153 suites normally and
+  under ThreadSanitizer, each with the existing intentional AsyncGate known
+  issue. Repository/privacy/security checks, debug/release/live-XPC builds,
+  unsigned staging app build and bundle controls passed. Compiler warnings
+  remain in existing source/test paths; no unrelated cleanup was performed.
+- No root session, packet capture, live VPN/network mutation, installed-app or
+  helper operation occurred. Root measurements remain pending. Commit and
+  named-commit lane rebuild/desktop controls are the final handoff steps.
 
 ### 2026-10-15 independent-review correction, desktop checks passed
 

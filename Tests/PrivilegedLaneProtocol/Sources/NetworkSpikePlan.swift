@@ -43,6 +43,81 @@ public enum NetworkSpikePlan {
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
 
+public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
+    case publication
+    case positive, silent, failure, negative, unreachable, truncation
+    case resolverOptions = "resolver-options", resolverSelection = "resolver-selection"
+    case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
+    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
+    case offlinePublication = "offline-publication"
+    case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
+
+    public var cases: [NetworkSpikeCase] {
+        switch self {
+        case .publication: [.dnsOnlyOnline, .dnsWithIPv4Online]
+        case .positive: [.serverPositive]
+        case .silent: [.serverSilent]
+        case .failure: [.serverFailure]
+        case .negative: [.serverNegative]
+        case .unreachable: [.serverUnreachable]
+        case .truncation: [.udpTruncation]
+        case .resolverOptions: [.implicitSearch, .emptySearch, .dnsInterfaceScope]
+        case .resolverSelection: [.nestedDomains, .equalDomainOrder]
+        case .negativeCache: [.cachedNegative]
+        case .storeLifetime: [.sameSessionReplacement, .otherSessionReplacement]
+        case .detach: [.normalDetach]
+        case .helperKill: [.helperKill]
+        case .lanPrefix: [.equalLANPrefix]
+        case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
+        case .emptyDefault: [.emptyMatchDefault]
+        case .unmatchedDefault: [.unmatchedDefault]
+        }
+    }
+}
+
+/// Selection never splits a case: every API and its in-case controls stay together.
+public struct NetworkSpikeBatchSelection: Equatable, Sendable {
+    public let batches: [NetworkSpikeBatch]
+    public let isFullMatrix: Bool
+
+    public init(arguments: [String]) throws {
+        if arguments.isEmpty {
+            batches = NetworkSpikeBatch.allCases; isFullMatrix = true; return
+        }
+        guard arguments.count == 2, arguments[0] == "--batches", arguments[1].utf8.count <= 1024 else {
+            throw NetworkSpikeValidationError.schema
+        }
+        let names = arguments[1].split(separator: ",", omittingEmptySubsequences: false)
+        let parsed = names.compactMap { NetworkSpikeBatch(rawValue: String($0)) }
+        guard !parsed.isEmpty, parsed.count == names.count else { throw NetworkSpikeValidationError.schema }
+        let chosen = Set(parsed)
+        batches = NetworkSpikeBatch.allCases.filter { chosen.contains($0) }
+        isFullMatrix = false
+    }
+
+    private func selected(_ phase: [NetworkSpikeCase]) -> [NetworkSpikeCase] {
+        let cases = Set(batches.flatMap(\.cases))
+        return phase.filter { cases.contains($0) }
+    }
+    public var online: [NetworkSpikeCase] { selected(NetworkSpikePlan.online) }
+    public var offline: [NetworkSpikeCase] { selected(NetworkSpikePlan.offline) }
+    public var defaults: [NetworkSpikeCase] { selected(NetworkSpikePlan.defaults) }
+    public var reportsOverridePrimary: Bool { !defaults.isEmpty }
+    public var record: NetworkSpikeBatchSelectionRecord {
+        .init(fullMatrix: isFullMatrix, batches: batches, cases: online + offline + defaults,
+            inferredCases: reportsOverridePrimary ? [.overridePrimary] : [])
+    }
+}
+
+public struct NetworkSpikeBatchSelectionRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "selection"
+    public let fullMatrix: Bool
+    public let batches: [NetworkSpikeBatch]
+    public let cases: [NetworkSpikeCase]
+    public let inferredCases: [NetworkSpikeCase]
+}
+
 public enum NetworkSpikeSelectionPlan {
     /// Nested resolver has worse search and match order, separating specificity.
     public static func nested() throws -> NetworkSpikeDNSConfiguration {

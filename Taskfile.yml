@@ -23,8 +23,8 @@
 #   deps:openconnect keeps its cache check in Scripts/build-openconnect.sh,
 #   which names the cached stack it reuses.
 # - No dotenv and no dynamic (sh) vars: nothing from a local env file reaches
-#   a gate, and listing targets runs no shell. No variable is spliced into a
-#   command.
+#   a gate, and listing targets runs no shell. User-supplied scalar arguments
+#   use shellQuote before command interpolation.
 # - Serial: composed targets call members through cmds, not deps. The Swift
 #   suites have finite readiness waits (30 s) that host CPU contention
 #   stretches (see the thread-sanitizer note in the workflow), so running them concurrently would
@@ -196,8 +196,11 @@ tasks:
 
   privileged:network-spike:command:
     desc: Print user-owned staging, run, recovery and removal commands without executing sudo
+    preconditions:
+      - sh: test -z {{.CLI_ARGS | shellQuote}}
+        msg: Use the named BATCHES variable, not arguments after --
     cmds:
-      - Scripts/print-network-measurement-spike-command.sh
+      - Scripts/print-network-measurement-spike-command.sh {{if .BATCHES}}--batches {{.BATCHES | shellQuote}}{{end}}
 
   privileged:network-spike:verify-command:
     desc: Print the verify command for the nonce printed by the root lane
@@ -212,6 +215,11 @@ tasks:
       vars: [NONCE]
     cmds:
       - Scripts/print-network-measurement-spike-recovery.sh cleanup {{.NONCE | shellQuote}}
+
+  privileged:network-spike:selection-controls:
+    desc: Check desktop-only plan output and selection CLI refusals using a built lane
+    cmds:
+      - /bin/bash Scripts/check-network-spike-selection.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
 
   privileged:network-spike:self-test:
     desc: Test the pure network measurement records and packet fixture without root

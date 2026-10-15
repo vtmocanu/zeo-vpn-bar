@@ -13,6 +13,7 @@ private func printNetworkSpikeValue<T: Encodable>(_ record: T) throws {
 
 func networkSpikePrint(_ record: NetworkSpikeRecord) throws { try printNetworkSpikeValue(record) }
 func networkSpikePrint(_ record: NetworkSpikeSessionRecord) throws { try printNetworkSpikeValue(record) }
+func networkSpikePrint(_ record: NetworkSpikeBatchSelectionRecord) throws { try printNetworkSpikeValue(record) }
 
 private func networkSpikeSource() throws -> String {
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -62,7 +63,8 @@ private func noSpikeEntitlements(_ source: String) throws {
        let blob = fields[kSecCodeInfoEntitlements as String] as? Data, !blob.isEmpty { throw GuardFailure.executableUnsafe }
 }
 
-func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) throws -> Bool {
+func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation, selection: NetworkSpikeBatchSelection) throws -> Bool {
+    try networkSpikePrint(selection.record)
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
     try RootPreflight.check()
@@ -126,8 +128,8 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         }
     }
     guard try spikePrompt("Plain-DNS preflight: disable Private Relay and encrypted-DNS profiles, and disconnect other point-to-point/VPN egress. These transports are outside the port-53 capture. Enter r then Return only after checking, or s then Return to stop.", cancellation: cancellation) else { throw RootRunFailure.interrupted }
-    try run(NetworkSpikePlan.online)
-    let offline = try spikePrompt("Offline phase: disable all physical networking yourself before choosing r. Enter r then Return to run (up to eight 60-second lookup windows), or s then Return to skip. The lane will not change physical interfaces.", cancellation: cancellation)
+    try run(selection.online)
+    let offline = try !selection.offline.isEmpty && spikePrompt("Offline phase: disable all physical networking yourself before choosing r. Enter r then Return to run (up to eight 60-second lookup windows), or s then Return to skip. The lane will not change physical interfaces.", cancellation: cancellation)
     func baselineDifference() throws -> NetworkSpikeBaselineDifference {
         let current = try RootNetworkSpikeBaseline.capture(nonce: wholeNonce)
         guard current.markedRoutes == wholeBaseline.markedRoutes, current.defaultRoutes == wholeBaseline.defaultRoutes,
@@ -168,7 +170,7 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
     var skipRemaining = false
     if offline {
         guard try RootNetworkSpikeBaseline.physicalInterfaceNames().isEmpty else { throw RootNetworkSpikeFailure.baseline }
-        do { try run(NetworkSpikePlan.offline) }
+        do { try run(selection.offline) }
         catch {
             print("Offline phase stopped. Recover and verify affected cases in the offline phase, then restore physical networking and run the overall online verify command."); throw error
         }
@@ -188,14 +190,16 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                 }
             } else { throw RootRunFailure.interrupted }
         }
-    } else { try skipped(NetworkSpikePlan.offline) }
-    for candidate in NetworkSpikePlan.defaults {
+    } else { try skipped(selection.offline) }
+    for candidate in selection.defaults {
         if skipRemaining { try skipped([candidate]); continue }
         let runCandidate = try spikePrompt("Default-DNS candidate \(candidate.rawValue): this temporarily offers an owned resolver for unrelated names. Up to four five-second API windows plus publication/cleanup time (about 30 seconds). Enter r then Return to run, or s then Return to skip.", cancellation: cancellation)
         if runCandidate { try run([candidate]) } else { try skipped([candidate]) }
     }
-    try emit(.init(caseID: .overridePrimary, method: .sourceInspection, confidence: .inferred, disposition: .notRun,
-        observation: .constraintDisqualification, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
+    if selection.reportsOverridePrimary {
+        try emit(.init(caseID: .overridePrimary, method: .sourceInspection, confidence: .inferred, disposition: .notRun,
+            observation: .constraintDisqualification, macOSBuild: build, elapsedMilliseconds: 0, capture: .init()))
+    }
     let difference = try restorationDifference()
     let restored = difference == .unchanged
     switch difference {

@@ -4,16 +4,19 @@ set -euo pipefail
 role=--root-cases
 config=
 slots=AB
+spike_args=()
 if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
     role=--live
     config="$2"
     if [[ $# == 3 ]]; then slots="$3"; fi
     [[ "$slots" == A || "$slots" == B || "$slots" == AB ]] \
         || { echo 'Slots must be A (GlobalProtect), B (AnyConnect) or AB (both).' >&2; exit 64; }
-elif [[ $# == 1 && "$1" == --network-spike ]]; then
+elif [[ $# -ge 1 && "$1" == --network-spike ]]; then
     role=--network-spike
+    shift
+    spike_args=("$@")
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--network-spike | --live /absolute/outside-repository/config.json [A|B|AB]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB]]' >&2
     exit 64
 fi
 
@@ -21,6 +24,10 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ -x "$root/.build/privileged-lane/debug/ZeoVPNPrivilegedLane" ]] \
     || { echo 'Run task privileged:build first.' >&2; exit 1; }
 product="$(cd "$root/.build/privileged-lane/debug" && pwd -P)/ZeoVPNPrivilegedLane"
+if [[ "$role" == --network-spike ]]; then
+    if [[ ${#spike_args[@]} -gt 0 ]]; then "$product" --network-spike-plan "${spike_args[@]}";
+    else "$product" --network-spike-plan; fi
+fi
 fixture="$(dirname "$product")/ZeoVPNPrivilegedGatewayFixture"
 app="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
@@ -34,4 +41,5 @@ printf '%s\n' '"$lane_bin/" && sudo /bin/chmod 0755 "$lane_bin"'
 printf '%s' 'sudo "$lane_bin/ZeoVPNPrivilegedLane" '
 printf '%q' "$role"
 if [[ "$role" == --live ]]; then printf ' %q %q' "$config" "$slots"; fi
+if [[ "$role" == --network-spike && ${#spike_args[@]} -gt 0 ]]; then printf ' %q' "${spike_args[@]}"; fi
 printf '\n'

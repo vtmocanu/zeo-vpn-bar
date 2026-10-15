@@ -86,6 +86,87 @@ task privileged:network-spike:build
 task privileged:network-spike:command
 ```
 
+## Select smaller batches
+
+Omitting selection keeps the complete matrix and its existing prompts. To print
+commands for a shorter session, set the named `BATCHES` variable:
+
+```sh
+task privileged:network-spike:command BATCHES=publication,store-lifetime,detach
+# A separate session for one potentially slow failure matrix:
+task privileged:network-spike:command BATCHES=silent
+```
+
+The printed root invocation uses `--network-spike --batches ID,...`. The printer
+first validates the selection with the built lane's desktop-only
+`--network-spike-plan` role and prints its sanitized JSON plan. Unknown IDs,
+empty selections or members, whitespace, extra arguments and repeated selector
+flags fail with exit 64 before staging commands are printed. The root entry
+point independently performs the same validation before setup or mutation.
+Repeated IDs are deduplicated; input order does not change canonical case order.
+Task shell-quotes `BATCHES` as one argument. Omitted or explicitly empty `BATCHES=`
+uses the full default; direct CLI `--batches ''` remains invalid. Extra arguments
+after Task's `--` separator are rejected before printer execution.
+
+| Batch ID | Complete cases selected | Lookup-deadline budget |
+| --- | --- | --- |
+| publication | dnsOnlyOnline, dnsWithIPv4Online | 8 min |
+| positive | serverPositive | 8 min 20 s |
+| silent | serverSilent | 9 min |
+| failure | serverFailure | 9 min |
+| negative | serverNegative | 9 min |
+| unreachable | serverUnreachable | 13 min |
+| truncation | udpTruncation | 9 min |
+| resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
+| resolver-selection | nestedDomains, equalDomainOrder | 12 min |
+| negative-cache | cachedNegative | 12 min |
+| store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
+| detach | normalDetach | No API lookups |
+| helper-kill | helperKill | No API lookups |
+| lan-prefix | equalLANPrefix | No API lookups |
+| offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
+| empty-default | emptyMatchDefault | 20 s |
+| unmatched-default | unmatchedDefault | 20 s |
+
+Budgets conservatively sum configured lookup deadlines across all four methods
+and in-case retries/controls, not measured total runtime or hard wall-clock
+bounds. Ordinary windows use 60 seconds; physical controls use five seconds,
+positive controls ten seconds and default candidates five seconds. For example,
+`silent` has four methods times (5 + 10 + 60 + 60) seconds. Add publication,
+process startup, 500-millisecond capture settling per lookup, cleanup, baseline
+settling, system-command completion and manual prompt time. Cases without API
+lookups still take time for their own lifecycle/route/store observations. A union
+adds the budgets for its distinct selected batches.
+
+Every batch retains all APIs and all controls, seeds, retries, route-withdrawal
+and other variants inside each case. Failure cases include their own physical
+and positive fixture controls, so selecting `silent` does not require a previous
+`positive` batch. Negative-cache seeds and repeats stay in the same case. A
+failure batch can still take many minutes; batching does not shorten a lookup
+window or relax evidence requirements. Batch membership partitions the full
+executable matrix without duplicates; a union runs each selected case once.
+
+Only selected offline/default phases prompt. A selected phase explicitly skipped
+by the user emits `notRun` records as before. Unselected cases emit no measurement
+or skip records and remain unresolved. The separate `scope=selection` JSON record
+lists executable cases and inferred exclusions, not measurement results.
+OverridePrimary remains an inferred, never executed exclusion, reported only
+when a default candidate is selected (including the unchanged full default).
+
+Each invocation captures a fresh online baseline and independent recovery
+manifests; there is no checkpoint or resume state. Complete cleanup and the
+printed overall baseline verification before returning to normal VPN work.
+Exit 69 still means incomplete restoration due to foreign resolver drift, not
+success. Owned residue or protected-state drift still fails closed. For the next
+batch, disconnect other VPNs and satisfy the same preconditions again. Do not
+carry an old baseline across VPN work or treat separate runs as one uninterrupted
+observation. Preserve each run's plan, results, exit status and restoration
+report; omitted or inconclusive measurements are not complete M1a evidence.
+
+The desktop CLI regression controls are available through
+`task privileged:network-spike:selection-controls` after building the lane;
+`privileged:self-test` also runs them. These controls never run root cases.
+
 The staging printer requires the root lane, the desktop gateway fixture beside
 it, and the OpenConnect runner inside
 `DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Helpers/`.
@@ -134,7 +215,7 @@ installing a more-specific positive resolver for the same name. If the seed
 and receipt-free repeat do not establish a cached negative, the installation
 interpretation is inconclusive.
 
-The online matrix runs measurements 1-7 first, after a keypress confirming
+With no batch selection, the online matrix runs measurements 1-7 first, after a keypress confirming
 the plain-DNS preflight. Measurements 2-4 include
 retries, so the slowest matrix can take roughly two hours; typical timing is
 not established until the user run. Every API window has a 60-second harness
@@ -156,8 +237,10 @@ After offline cases and cleanup it asks:
 > networking now. Enter r then Return only after restoration; any other answer
 > stops the session.
 
-The original online baseline must return before default-DNS testing. For each
-candidate (`emptyMatchDefault`, `unmatchedDefault`) the prompt says:
+Online baseline restoration is checked before selected default-DNS testing.
+Only foreign resolver drift may continue after the explicit retry choice below;
+owned or protected-state differences stop. For each selected candidate
+(`emptyMatchDefault`, `unmatchedDefault`) the prompt says:
 
 > Default-DNS candidate [case]: this temporarily offers an owned resolver for
 > unrelated names. Up to four five-second API windows plus publication/cleanup
@@ -294,11 +377,13 @@ Dscacheutil names cannot begin with an option-like hyphen.
    terminal. Preserve `lane_bin` and every per-case cleanup/verify command,
    plus the overall online-baseline verification command printed at startup.
    The printer does not execute any of those privileged lines.
-5. Run the complete online measurements 1-7, allowing roughly two hours in
-   the slowest matrix. At the offline and each default-DNS prompt, the user
-   explicitly chooses run or skip. Preserve all notRun records; skipped phases
-   leave the corresponding M1a questions unresolved. Never silently shorten
-   the online matrix or call skipped optional phases measured.
+5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
+   when printing commands. The full online measurements 1-7 can take roughly two
+   hours in the slowest matrix. Review the printed selection record. At each
+   selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
+   all notRun records; skipped and omitted phases leave the corresponding M1a
+   questions unresolved. Never silently shorten a case or call omitted/skipped
+   measurements measured.
 6. On a failure or interrupt, let the lane reap its own children and clean up.
    After it exits, use only its printed guarded cleanup and verify commands.
    Verify affected offline cases while still offline, then manually restore
