@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a: complete gate and named-build/signature checks passed at `f5eba78`; replacement online-batch launcher ready; root measurements await a fresh user-chosen downtime window)
+- **Status:** Paused by user on 2026-10-16 for fresh-session resume on 2026-10-17 (M1a: complete gate and named-build/signature checks passed at `f5eba78`; replacement batch ready; root measurements pending)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -313,8 +313,9 @@ were checked; no per-ID XML equality is claimed because the CLI produced no
 xUnit file. A live complementary-run sample showed active sentinel scanning,
 not the original fork wait; its earlier 120-second timeout was inconclusive.
 The user approved a permanent two-phase sanitized recipe with a shared exact
-selector, unchanged assertions/exclusions and fail-fast behavior. The approved runner is now implemented with one shared exact selector and a
-regression guard; independent review and static security audit found no findings.
+selector, unchanged assertions/exclusions and fail-fast behavior. The approved
+runner is now implemented with one shared exact selector and a regression guard;
+independent review and static security audit found no findings.
 Actual valid-YAML mutations removing sanitizer instrumentation, deleting the
 second phase and diverging one selector each failed that guard before restoration.
 Focused tests passed 77 tests / 8 suites.
@@ -342,6 +343,30 @@ has yet completed. Root work stays paused until the user chooses a fresh downtim
 window and preflight; no automatic VPN disconnection or root launch is authorized.
 All milestone boxes remain unchecked. Later documentation-only receipts do not
 supersede the tested/built candidate above.
+
+### Close-session checkpoint: 2026-10-16
+
+User requested a fresh session on 2026-10-17. At this checkpoint no active lane,
+Swift test or test-helper process was observed and no replacement-launcher retry
+log was found. There is no recorded completed measurement case. The stopped
+attempt's baseline verification already passed; no overnight job, automatic root
+run or VPN interruption is scheduled.
+
+Portable harness implementation and operating instructions are tracked in the
+repository. Private logs, recovery nonces, product digests and the machine-specific launcher remain
+outside git deliberately. Temporary files/build products may be absent tomorrow;
+recreate and verify the private launcher from the canonical Task command below
+if needed, rather than relying on a scratch path from this conversation. Source
+candidate `f5eba7877abf5fa212d52c4961e2918c5d389061` remains the validated harness;
+later documentation-only checkpoints do not invalidate its evidence.
+
+Resume in `../zeo-vpn-bar-prd-4` on the existing feature branch. Read this dated
+checkpoint, the agent brief, the runbook and applicable machine-local instructions
+(the primary checkout's ignored `CLAUDE.local.md` if not present in the worktree).
+Verify git/artifact state and obtain a fresh user-chosen downtime window before
+network preflight or root execution. User may keep their VPN/DNS workflow running
+until ready; do not silently stop services or alter DNS/routes. All 8 milestone
+boxes remain unchecked.
 
 Next, in order:
 

@@ -88,6 +88,32 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 
 ## Reports
 
+### 2026-10-16 close-session checkpoint, resume planned for 2026-10-17
+
+- User requested session closure with all repository work committed. Validated
+  harness candidate remains `f5eba7877abf5fa212d52c4961e2918c5d389061`; later
+  commits are documentation receipts. Complete gate, named build/signature and
+  private launcher activation reviews passed as recorded below.
+- At this checkpoint no lane, Swift test or test-helper process was observed;
+  no replacement-launcher retry log was found. No completed measurement result
+  is recorded. The earlier stopped attempt's independent baseline verification
+  passed. No test or VPN interruption is scheduled for overnight or next session.
+- Resume in the existing PRD worktree, preserving the primary worktree on main.
+  Read this brief, the PRD's latest dated checkpoint, the network-spike runbook
+  and applicable machine-local instructions (the primary checkout's ignored
+  `CLAUDE.local.md` if absent from the worktree). Recheck git state and actual
+  artifacts before using the candidate; do not assume yesterday's live state.
+- Private logs, nonce-bearing recovery records, exact product digests and the
+  machine-specific launcher stay out of git. Scratch files/build products may
+  disappear. If necessary, regenerate the private launcher from committed
+  canonical commands and reverify its actual product hashes/signature, retaining
+  password-only interaction, preflight, progress and final guarded verification.
+- Next batch remains `store-lifetime,detach`, using
+  `ONLINE_PREFLIGHT_CONFIRMED=1` only after a fresh approved downtime window and
+  verified prerequisites. Keep the user's working VPN/DNS unchanged until then;
+  after VPN work capture a fresh baseline, never reuse the historical snapshot.
+  All milestone boxes remain open. No push/main merge or installed-app change.
+
 ### 2026-10-16 first root attempt stopped before cases
 
 - User approved the first `store-lifetime,detach` batch after user-operated VPN
