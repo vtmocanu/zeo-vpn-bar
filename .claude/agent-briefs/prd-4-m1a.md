@@ -140,6 +140,58 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   bundle controls, a named-commit rebuild/signature check and replacement
   launcher activation remain pending. The replacement stays disabled meanwhile.
 
+### 2026-10-16 isolated sanitizer diagnostics, runner change approved
+
+- Unchanged-source, sanitized exact sweeper reproduction passed 1 test; the
+  isolated launch-shim suite passed 14 tests, including its two pre-existing
+  disabled exit tests unchanged. A 120-second complementary attempt timed out
+  without a result; that is inconclusive, not an assertion failure or proof of
+  the original deadlock.
+- The unchanged complementary run with a 300-second diagnostic bound passed
+  1,289 tests in 158.812 seconds with the existing intentional known issue.
+  A live sample around 70 seconds showed active sentinel scanning/instrumentation
+  rather than the original fork-atfork wait. Owned-process checks found no
+  leftovers. No production, assertion or sanitizer-exclusion changes were made.
+- Original sanitized discovery contained 1,303 unique canonical IDs: 14 shim
+  IDs plus 1,289 complementary IDs, with no duplicates, overlap, missing or
+  extra IDs. Actual shim completion IDs matched its set; the complement used
+  the exact namespaced selector and matched the expected aggregate. No xUnit
+  file was produced despite the CLI option, so per-ID XML equality is not
+  claimed. Framework suite counts are not summed across processes.
+- User explicitly approved two sequential sanitized runner phases. The worker
+  may update the existing `test:tsan` recipe and minimal regression controls,
+  with one shared selector, both phases sanitized, fail-fast behavior and no
+  new exclusions. This approval does not authorize new root measurements or
+  VPN disruption. A fresh complete gate and named-build checks remain required.
+
+### 2026-10-16 approved runner implemented, complete gate passed
+
+- `test:tsan` now uses one exact namespaced selector for two sequential
+  instrumented runs: the launch-shim filter, then its `--skip-build` complement.
+  Engine-driver preparation and fail-fast behavior remain intact. CI still
+  invokes the same Task target. No production code, existing assertions or
+  disabled sanitizer traits were changed by the runner correction.
+- Focused network-spike tests passed 77 tests / 8 suites. Actual valid-YAML
+  recipe mutations removing sanitizer instrumentation, deleting the second
+  phase and diverging its selector each failed the named source guard. The
+  restored dry-render/named guard passed. Independent code review and static
+  security audit found no remaining findings.
+- The fresh complete gate passed EXIT=0. Normal: 1,304 tests / 153 suites in
+  79.780 seconds. Sanitized phases: 14 tests / 1 suite in 2.274 seconds, then
+  1,290 tests / 153 suites in 127.480 seconds. Do not sum framework suite counts
+  across phases. The existing intentional AsyncGate known issue and two
+  pre-existing sanitizer-disabled exit tests are unchanged. No sanitizer race
+  report was emitted. Source/privacy/security checks, debug/release/live-XPC
+  builds and the unsigned app build/bundle controls all passed.
+- The historical diagnostic partition of 1,303 IDs predates the new recipe
+  regression; it is not the final inventory count. The complete gate supersedes
+  the earlier stopped attempt as validation evidence, without erasing that
+  failure or implying immunity from future runtime stalls.
+- Root measurements remain paused while the user works. Final local commit,
+  named-commit lane rebuild/signature controls and private launcher activation
+  remain before readiness notification. The old attempt's verified restoration
+  is complete; the next user-approved batch must capture its own fresh baseline.
+
 ### 2026-10-15 selectable batches, desktop validation complete
 
 - Added 17 fixed-ID complete-case batches with canonical union and unchanged

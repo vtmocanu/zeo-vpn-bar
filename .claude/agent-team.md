@@ -323,7 +323,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - release build: `task build:release` (`swift build -c release`; type-checks the signed-path code; CI job `swiftpm-release`)
 - toolchain record: `task toolchain:version` (CI logs `swift --version` and `xcodebuild -version` in every macOS job; CI is pinned to `macos-26` with Xcode 26.5; the package floor is `swift-tools-version: 6.3`)
 - test: `task test` (Swift Testing)
-- thread sanitizer: `task test:tsan` (red with a ThreadSanitizer report = real race: fix it, never retry; red without one = a 30 s readiness wait timed out under host load: investigate, one rerun at most, say so; PRD #3 M7 A5 raised the shared waits from 5 s)
+- thread sanitizer: `task test:tsan` (launch-shim suite then its exact complement in separate sanitized processes; red with a ThreadSanitizer report = real race: fix it, never retry; without one, diagnose readiness timeouts or sanitizer/process stalls rather than assuming a cause, one diagnosed rerun at most, say so; PRD #3 M7 A5 raised the shared waits from 5 s)
 - live-lane compile: `task build:live-xpc` (type check only, never run)
 - move-only secrets: `task check:move-only-secrets`
 - forged removal evidence: `task check:forged-removal`

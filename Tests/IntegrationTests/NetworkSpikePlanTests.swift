@@ -3,6 +3,31 @@ import PrivilegedLaneProtocol
 import Testing
 
 struct NetworkSpikePlanTests {
+    @Test("sanitizer recipe retains both sequential instrumented phases and one exact shared selector")
+    func sanitizerRecipeUsesSharedExactPartition() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let taskfile = try String(contentsOf: root.appendingPathComponent("Taskfile.yml"), encoding: .utf8)
+        let start = try #require(taskfile.range(of: "  test:tsan:\n"))
+        let end = try #require(taskfile.range(of: "  test:engine-driver:\n", range: start.upperBound..<taskfile.endIndex))
+        let recipe = String(taskfile[start.lowerBound..<end.lowerBound])
+        let lines = recipe.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(lines.filter { $0.hasPrefix("- ") } == [
+            "- task: test:engine-driver",
+            "- swift test --sanitize=thread --filter {{.TSAN_LAUNCH_SHIM_SELECTOR | shellQuote}}",
+            "- swift test --skip-build --sanitize=thread --skip {{.TSAN_LAUNCH_SHIM_SELECTOR | shellQuote}}"])
+        let selector = "^ZeoVPNHelperCoreTests[.]LaunchShimTests/"
+        #expect(lines.filter { $0.hasPrefix("TSAN_LAUNCH_SHIM_SELECTOR:") } == ["TSAN_LAUNCH_SHIM_SELECTOR: '\(selector)'"])
+        #expect(!recipe.contains("ignore_error") && !recipe.contains("deps:") && !recipe.contains("TSAN_OPTIONS"))
+        let regex = try NSRegularExpression(pattern: selector)
+        for (id, selected) in [
+            ("ZeoVPNHelperCoreTests.LaunchShimTests/anUnprivilegedSweeperEndsWithTheGroupsStatus()", true),
+            ("ZeoVPNHelperCoreTests.OtherLaunchShimTests/notTheSuite()", false),
+            ("OtherTests.LaunchShimTests/notTheModule()", false),
+            ("IntegrationTests.NetworkSpikePlanTests/sanitizerRecipeUsesSharedExactPartition()", false)] {
+            #expect((regex.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil) == selected)
+        }
+    }
+
     @Test("matrix dispatches every executable case once and keeps the excluded primary candidate inferred")
     func coverageAndMethods() throws {
         let cases = NetworkSpikePlan.online + NetworkSpikePlan.offline + NetworkSpikePlan.defaults

@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a: terminal/progress fixes desktop-validated; full gate blocked by a sanitizer/fork-test stall; stopped root attempt baseline verified; root measurements paused for user VPN work)
+- **Status:** In Progress (M1a: terminal/progress fixes and approved two-phase sanitizer runner pass the complete gate; final named-build checks pending; stopped root attempt baseline verified; root measurements paused for user VPN work)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -302,18 +302,40 @@ waits alongside concurrent UUID-generation lock waits; this supports a runtime
 lock-order stall, not a proven complete lock ownership cycle. The owned gate
 was stopped and its observed processes exited. No sanitized aggregate was
 produced; later app build/bundle checks were not run in that attempt. The full
-gate is not green. Bounded, unchanged-source isolated sanitized reproductions
-are next; a permanent runner change requires confirmation and must retain all
-tests and sanitizer coverage, not suppress the failing phase.
+gate is not green.
 
-Gate resolution, remaining bundle checks and a new named candidate/build remain
-required before retry. The replacement launcher has been reviewed but remains
-disabled pending those checks. Do not rerun the old invocation. All milestone
-boxes remain unchecked.
+Subsequent bounded, unchanged-source sanitized diagnostics passed: 14 launch-shim
+tests separately and the 1,289-test exact complement in 158.812 seconds. The two
+pre-existing sanitizer-disabled exit tests were unchanged. Original sanitized
+inventory proof found 1,303 unique canonical IDs partitioned without overlap,
+omissions or extras. Actual shim IDs and complementary runtime selection/counts
+were checked; no per-ID XML equality is claimed because the CLI produced no
+xUnit file. A live complementary-run sample showed active sentinel scanning,
+not the original fork wait; its earlier 120-second timeout was inconclusive.
+The user approved a permanent two-phase sanitized recipe with a shared exact
+selector, unchanged assertions/exclusions and fail-fast behavior. The approved runner is now implemented with one shared exact selector and a
+regression guard; independent review and static security audit found no findings.
+Actual valid-YAML mutations removing sanitizer instrumentation, deleting the
+second phase and diverging one selector each failed that guard before restoration.
+Focused tests passed 77 tests / 8 suites.
+
+A fresh complete gate subsequently passed EXIT=0: 1,304 normal tests / 153 suites
+and two sanitized phases of 14 and 1,290 tests, with the existing intentional
+AsyncGate known issue and pre-existing sanitizer exclusions unchanged. All
+source/privacy/security, build and unsigned app/bundle checks passed. Framework
+suite counts are not summed across phases; the diagnostic 1,303-ID count is
+historical, before the new recipe regression. This gate supersedes the stopped
+attempt as validation evidence, not as proof that future runtime stalls are
+impossible.
+
+Final local commit, named-commit lane rebuild/signature checks and private
+launcher activation remain before readiness notification. Root work stays paused
+until the user agrees to a fresh downtime window and preflight. Do not rerun the
+old invocation. All milestone boxes remain unchecked.
 
 Next, in order:
 
-1. Resolve the validation blocker before root preparation: preserve the stalled gate log/stack, run bounded unchanged-source isolated sanitized reproductions, and determine whether a runner correction is needed. Obtain user confirmation before any permanent workflow change; retain all tests and sanitizer coverage. Require a successful complete gate, including the remaining app build/bundle checks, before a root-ready named build/handoff. An isolated diagnostic pass alone is not a green gate.
+1. Preserve and read the completed validation evidence above: the approved two-phase runner, regression guards, review/audit and fresh complete gate have passed. Verify the current source still matches that tested candidate; rerun affected checks if it changes. User approval for the runner correction is already recorded. Retain all tests, assertions and existing sanitizer exclusions unchanged; do not substitute historical diagnostics for the completed gate.
 2. In the existing PRD worktree, read this checkpoint, `.claude/agent-briefs/prd-4-m1a.md` and `docs/network-measurement-spike.md`; verify branch, HEAD, working-tree changes and available artifacts before acting. Preserve the main worktree on `main`. Reverify the named harness signature; if artifacts are missing or stale, rebuild with `task privileged:network-spike:build` before printing the selected commands. Run Task on the host outside `devbox run`/`devbox shell`, using the pinned local tool as described in `.claude/agent-team.md`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app. Do not install/replace the live app or touch its helper during preparation.
 3. Obtain explicit user approval for a VPN-free window before any root run or live helper/network change; resuming the session is not that approval. The user disconnects VPN clients, removes the installed helper through the app and quits the app. Recheck the documented no-helper/no-VPN/plain-DNS prerequisites without changing working state silently. Select smaller batches with `task privileged:network-spike:command BATCHES=silent` (see `docs/network-measurement-spike.md` for all fixed IDs), or omit the selector for the complete matrix. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. The first root attempt stopped at preflight; measurement-bearing cases remain unrun.
 4. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
@@ -323,4 +345,4 @@ PRD #5 waits for this PRD to merge.
 
 ## Open questions
 
-The current full gate is blocked by the sampled sanitizer/fork-test stall. Isolated sanitized reproduction must determine whether a runner correction is needed; if so, propose the smallest coverage-preserving change and seek user confirmation before implementation. Full validation is required before a renewed root handoff. M1a's measurements may also amend the resolver decisions; the lead and buddy record any amendment.
+The replacement full gate passed; final named-build checks and root measurements remain pending. No additional runner approval is needed for the implemented two-phase recipe. Root testing still requires a fresh downtime window and preflight after user VPN work. M1a's measurements may amend the resolver decisions; the lead and buddy record any amendment.
