@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** In Progress (M1a: terminal/progress fixes and approved two-phase sanitizer runner pass the complete gate; final named-build checks pending; stopped root attempt baseline verified; root measurements paused for user VPN work)
+- **Status:** In Progress (M1a: complete gate and named-build/signature checks passed at `f5eba78`; replacement online-batch launcher ready; root measurements await a fresh user-chosen downtime window)
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -328,16 +328,26 @@ historical, before the new recipe regression. This gate supersedes the stopped
 attempt as validation evidence, not as proof that future runtime stalls are
 impossible.
 
-Final local commit, named-commit lane rebuild/signature checks and private
-launcher activation remain before readiness notification. Root work stays paused
-until the user agrees to a fresh downtime window and preflight. Do not rerun the
-old invocation. All milestone boxes remain unchecked.
+Validated harness candidate: `f5eba7877abf5fa212d52c4961e2918c5d389061`.
+Subsequent `privileged:self-test` and `privileged:network-spike:build` passed,
+including native terminal/pipe controls and test-lane signing; strict signature
+verification passed. Canonical printing for
+`BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1` selected the three
+intended cases. Independent activation review matched the private launcher's
+candidate and all three product digests to the actual built files and verified
+the lane signature. The reviewed replacement is ready: password-only interaction,
+visible fixed-ID progress, a fresh baseline and independent final verification.
+It does not reuse the old resolver snapshot after VPN work. No measurement case
+has yet completed. Root work stays paused until the user chooses a fresh downtime
+window and preflight; no automatic VPN disconnection or root launch is authorized.
+All milestone boxes remain unchecked. Later documentation-only receipts do not
+supersede the tested/built candidate above.
 
 Next, in order:
 
 1. Preserve and read the completed validation evidence above: the approved two-phase runner, regression guards, review/audit and fresh complete gate have passed. Verify the current source still matches that tested candidate; rerun affected checks if it changes. User approval for the runner correction is already recorded. Retain all tests, assertions and existing sanitizer exclusions unchanged; do not substitute historical diagnostics for the completed gate.
 2. In the existing PRD worktree, read this checkpoint, `.claude/agent-briefs/prd-4-m1a.md` and `docs/network-measurement-spike.md`; verify branch, HEAD, working-tree changes and available artifacts before acting. Preserve the main worktree on `main`. Reverify the named harness signature; if artifacts are missing or stale, rebuild with `task privileged:network-spike:build` before printing the selected commands. Run Task on the host outside `devbox run`/`devbox shell`, using the pinned local tool as described in `.claude/agent-team.md`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app. Do not install/replace the live app or touch its helper during preparation.
-3. Obtain explicit user approval for a VPN-free window before any root run or live helper/network change; resuming the session is not that approval. The user disconnects VPN clients, removes the installed helper through the app and quits the app. Recheck the documented no-helper/no-VPN/plain-DNS prerequisites without changing working state silently. Select smaller batches with `task privileged:network-spike:command BATCHES=silent` (see `docs/network-measurement-spike.md` for all fixed IDs), or omit the selector for the complete matrix. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. The first root attempt stopped at preflight; measurement-bearing cases remain unrun.
+3. Obtain explicit user approval for a VPN-free window before any root run or live helper/network change; resuming the session is not that approval. The user disconnects VPN clients, removes the installed helper through the app and quits the app. Recheck the documented no-helper/no-VPN/plain-DNS prerequisites without changing working state silently. For the already-approved online-only first batch, print the canonical invocation with `task privileged:network-spike:command BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1` only after prerequisites are verified. The private reviewed launcher performs those checks and requires no extra `r` input. See `docs/network-measurement-spike.md` for other fixed IDs and acknowledgement restrictions; omitting the selector instead chooses the full interactive matrix and is not the password-only launcher. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. The first root attempt stopped at preflight; measurement-bearing cases remain unrun.
 4. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
 5. Tick M1a only after its required measurements and review, then start M1b.
 
@@ -345,4 +355,4 @@ PRD #5 waits for this PRD to merge.
 
 ## Open questions
 
-The replacement full gate passed; final named-build checks and root measurements remain pending. No additional runner approval is needed for the implemented two-phase recipe. Root testing still requires a fresh downtime window and preflight after user VPN work. M1a's measurements may amend the resolver decisions; the lead and buddy record any amendment.
+The replacement full gate, named-build/signature controls and private launcher activation review passed. Root measurements remain pending and require a fresh user-chosen downtime window and preflight after VPN work. No additional runner approval is needed for the implemented two-phase recipe. M1a's measurements may amend the resolver decisions; the lead and buddy record any amendment.

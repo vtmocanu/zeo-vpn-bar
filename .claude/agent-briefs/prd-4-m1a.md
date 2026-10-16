@@ -187,10 +187,24 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   regression; it is not the final inventory count. The complete gate supersedes
   the earlier stopped attempt as validation evidence, without erasing that
   failure or implying immunity from future runtime stalls.
-- Root measurements remain paused while the user works. Final local commit,
-  named-commit lane rebuild/signature controls and private launcher activation
-  remain before readiness notification. The old attempt's verified restoration
-  is complete; the next user-approved batch must capture its own fresh baseline.
+- Committed runner/final-validation candidate:
+  `f5eba7877abf5fa212d52c4961e2918c5d389061`. Subsequent `privileged:self-test`
+  and `privileged:network-spike:build` passed EXIT=0, including all 8 native
+  scenarios, role refusals, CLI/printer controls and test-lane signing. Strict
+  signature verification passed. Canonical printing for
+  `BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1` selected exactly
+  the three intended cases and retained the explicit acknowledgement flag.
+- The private replacement launcher is bound to that source candidate and the
+  exact three verified product digests. It checks prerequisites before/after
+  password authentication, stages a new root-owned directory, runs only the
+  acknowledged online batch, then independently verifies its new whole baseline.
+  No extra `r` input is required. It does not compare the old resolver snapshot
+  after user VPN work: that stopped attempt was already independently verified.
+- Root measurements remain paused until the user chooses a fresh downtime
+  window. Readiness notification is not permission to disconnect their VPN or
+  start another root run automatically. No measurement-bearing case has yet
+  completed; all M1a evidence requirements remain in force. Later documentation
+  receipts do not supersede the named tested/built harness candidate.
 
 ### 2026-10-15 selectable batches, desktop validation complete
 
