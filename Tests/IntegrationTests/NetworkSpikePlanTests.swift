@@ -90,6 +90,87 @@ struct NetworkSpikePlanTests {
         #expect(object["fullMatrix"] as? Bool == false)
     }
 
+    @Test("online preflight acknowledgement requires an explicit online-only selection")
+    func onlinePreflightAcknowledgement() throws {
+        #expect(!(try NetworkSpikeBatchSelection(arguments: [])).onlinePreflightConfirmed)
+        #expect(!(try NetworkSpikeBatchSelection(arguments: ["--batches", "silent"])).onlinePreflightConfirmed)
+        for batch in NetworkSpikeBatch.allCases {
+            let arguments = ["--batches", batch.rawValue, "--online-preflight-confirmed"]
+            if batch.cases.allSatisfy({ NetworkSpikePlan.online.contains($0) }) {
+                let selection = try NetworkSpikeBatchSelection(arguments: arguments)
+                #expect(selection.onlinePreflightConfirmed && selection.record.onlinePreflightConfirmed)
+                #expect(!selection.isFullMatrix && selection.offline.isEmpty && selection.defaults.isEmpty)
+            } else {
+                #expect(throws: NetworkSpikeValidationError.schema) { try NetworkSpikeBatchSelection(arguments: arguments) }
+            }
+        }
+        for arguments in [["--online-preflight-confirmed"], ["--batches", "", "--online-preflight-confirmed"],
+                          ["--batches", "detach,offline-publication", "--online-preflight-confirmed"],
+                          ["--batches", "detach,empty-default", "--online-preflight-confirmed"],
+                          ["--batches", "detach,unmatched-default", "--online-preflight-confirmed"],
+                          ["--batches", "detach", "--online-preflight-confirmed", "--online-preflight-confirmed"],
+                          ["--online-preflight-confirmed", "--batches", "detach"]] {
+            #expect(throws: NetworkSpikeValidationError.schema) { try NetworkSpikeBatchSelection(arguments: arguments) }
+        }
+    }
+
+    @Test("progress uses fixed operational identifiers without measurement claims")
+    func progressSchema() throws {
+        let record = NetworkSpikeProgressRecord(.caseStart, caseID: .normalDetach, method: .routingSocket)
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        #expect(Set(object.keys) == ["schemaVersion", "scope", "event", "caseID", "method"])
+        #expect(object["scope"] as? String == "progress")
+        #expect(object["event"] as? String == "caseStart")
+        #expect(object["caseID"] as? String == "normalDetach")
+        let source = try laneSource("RootNetworkSpikeSession.swift")
+        #expect(source.contains("guard foreground == getpgrp() else { throw GuardFailure.backgroundTerminal }"))
+        #expect(source.contains("if !selection.onlinePreflightConfirmed { guard try spikePrompt("))
+        #expect(source.contains("try networkSpikePreflight(selection: selection, cancellation: cancellation)"))
+        #expect(source.contains("fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)"))
+        #expect(source.contains("defer { if flags & O_NONBLOCK == 0 { _ = fcntl(descriptor, F_SETFL, flags) } }"))
+        #expect(source.contains("encoded.count < 512"))
+        #expect(source.contains("if restored { networkSpikeProgress(.sessionComplete) }"))
+        #expect(source.contains("networkSpikeProgress(NetworkSpikeProgress.baselineResult(difference))"))
+        #expect(source.components(separatedBy: "try NetworkSpikeProgress.afterSuccess(").count == 4)
+        for event in ["caseStart", "caseComplete", "cleanupStart", "cleanupComplete", "baselineVerificationStart", "baselineVerificationComplete", "sessionComplete"] {
+            #expect(source.contains("networkSpikeProgress(." + event))
+        }
+    }
+
+    @Test("baseline and cleanup failures never emit successful completion")
+    func progressFailureCompletion() throws {
+        for difference in [NetworkSpikeBaselineDifference.unchanged, .foreignResolverOnly, .protectedStateChanged] {
+            var events: [NetworkSpikeProgress] = [.baselineVerificationStart]
+            _ = NetworkSpikeProgress.afterSuccess({ difference }, completed: { events.append(.baselineResult($0)) })
+            #expect(events.last == (difference == .unchanged ? .baselineVerificationComplete : .baselineNotRestored))
+            if difference != .unchanged { #expect(!events.contains(.baselineVerificationComplete)) }
+        }
+        enum Failure: Error, CaseIterable { case observation, removal, verification }
+        for failure in Failure.allCases {
+            var events: [NetworkSpikeProgress] = [.cleanupStart]
+            var verified = false
+            #expect(throws: Failure.self) {
+                try NetworkSpikeProgress.afterSuccess({
+                    if failure == .observation { throw failure }
+                    if failure == .removal { throw failure }
+                    if failure == .verification { throw failure }
+                    verified = true
+                }, completed: { _ in events += [.baselineVerificationComplete, .cleanupComplete, .sessionComplete] })
+            }
+            #expect(!verified)
+            #expect(events == [.cleanupStart])
+            var baselineEvents: [NetworkSpikeProgress] = [.baselineVerificationStart]
+            #expect(throws: Failure.self) {
+                try NetworkSpikeProgress.afterSuccess({ () throws -> NetworkSpikeBaselineDifference in throw failure },
+                    completed: { baselineEvents.append(.baselineResult($0)) })
+            }
+            #expect(baselineEvents == [.baselineVerificationStart])
+        }
+        var success: [NetworkSpikeProgress] = []
+        NetworkSpikeProgress.afterSuccess({}, completed: { _ in success += [.baselineVerificationComplete, .cleanupComplete] })
+        #expect(success == [.baselineVerificationComplete, .cleanupComplete])
+    }
+
     private func laneSource(_ name: String) throws -> String {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: root.appendingPathComponent("Tests/PrivilegedLane/" + name), encoding: .utf8)

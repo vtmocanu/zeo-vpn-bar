@@ -199,8 +199,10 @@ tasks:
     preconditions:
       - sh: test -z {{.CLI_ARGS | shellQuote}}
         msg: Use the named BATCHES variable, not arguments after --
+      - sh: test {{.ONLINE_PREFLIGHT_CONFIRMED | default "0" | shellQuote}} = 0 || test {{.ONLINE_PREFLIGHT_CONFIRMED | default "0" | shellQuote}} = 1
+        msg: ONLINE_PREFLIGHT_CONFIRMED must be 0 or 1
     cmds:
-      - Scripts/print-network-measurement-spike-command.sh {{if .BATCHES}}--batches {{.BATCHES | shellQuote}}{{end}}
+      - Scripts/print-network-measurement-spike-command.sh {{if .BATCHES}}--batches {{.BATCHES | shellQuote}}{{end}} {{if eq (.ONLINE_PREFLIGHT_CONFIRMED | default "0") "1"}}--online-preflight-confirmed{{end}}
 
   privileged:network-spike:verify-command:
     desc: Print the verify command for the nonce printed by the root lane
@@ -220,6 +222,11 @@ tasks:
     desc: Check desktop-only plan output and selection CLI refusals using a built lane
     cmds:
       - /bin/bash Scripts/check-network-spike-selection.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
+
+  privileged:network-spike:terminal-controls:
+    desc: Check background and foreground terminal preflight behavior without root or network operations
+    cmds:
+      - /bin/bash Scripts/check-network-spike-terminal.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
 
   privileged:network-spike:self-test:
     desc: Test the pure network measurement records and packet fixture without root

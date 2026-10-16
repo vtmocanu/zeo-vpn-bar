@@ -81,7 +81,64 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
   - Selection and case identities are reported explicitly. Partial runs do not complete M1a; all required measurement evidence must still be gathered. Offline/default-DNS prompts remain explicit for selected phases. Root runs and live network changes remain user-operated and have not been authorized by the batching request.
   - The prior ready build is superseded while batching is implemented. Independent review, audit, the lead's full gate and a named-commit rebuild are required before a new handoff. Batch timing is a conservative lookup-budget estimate, not measured runtime or a hard wall-clock bound.
 
+- **2026-10-16 A4 user-approved launcher usability follow-up:**
+  - The user requested that future approved runs require only administrator password input, not another `r` acknowledgement, and requested visible progress. Persisted in `docs/network-measurement-spike.md`.
+  - Preflight remains mandatory. A caller acknowledgement is not a measurement of encrypted-DNS absence. Automatic acknowledgement is limited to explicitly selected, already-approved online-only batches; full/offline/default-DNS selections must not gain implicit consent.
+  - Keep the old root-staged executables and manifest available for verification. Do not replace an executable in a registered/running helper or mutate working VPN/DNS configuration during preparation. A new candidate needs desktop regression evidence, independent review/audit, the full gate and a named-commit rebuild before retry.
+
 ## Reports
+
+### 2026-10-16 first root attempt stopped before cases
+
+- User approved the first `store-lifetime,detach` batch after user-operated VPN
+  disconnection, DNS-watcher pause and helper removal/app quit. The launcher
+  authenticated in a real terminal, staged the existing validated test products
+  and created the overall baseline manifest.
+- The run remained at the plain-DNS confirmation prompt after repeated user
+  input. No per-case recovery output or case result was emitted. Source ordering
+  places mutation-bearing case work after that prompt and flushed recovery
+  output. Process inspection showed the reader outside its terminal foreground
+  group; the exact origin of that group mismatch is not yet established.
+- User interrupted the attempt. The private log records batch/capture exits 130;
+  subsequent process inspection found all observed launcher/lane processes gone.
+  No mutation-bearing case is established as run and no measurement result is
+  claimed. Later user-operated read-only overall verification passed:
+  `manifest-resources-absent-and-baseline-restored`, verification/capture exits
+  both 0. Staged files and manifests remain preserved.
+- User needs VPN work; root measurements are paused. They may reconnect VPNs and
+  restart their DNS watcher after that verified restoration. The lead will tell
+  them when a validated replacement is ready; obtain a fresh downtime window
+  and preflight before any new root batch. Do not rerun the old launcher or
+  mark M1a complete.
+
+### 2026-10-16 terminal/progress fixes validated, full gate blocked
+
+- Explicit online-only preflight acknowledgement avoids redundant launcher
+  input without waiving prerequisites or permitting full/offline/default-DNS
+  consent. Interactive background-terminal input fails promptly. Progress uses
+  fixed identifiers, drops stalled-pipe writes rather than blocking cleanup,
+  and reports successful completion only after successful verification.
+- Restored focused validation passed: 76 tests / 8 suites, selection/printer/
+  named-Task controls and 8 native scenarios, including real terminal job
+  control, acknowledged no-input behavior, full/closed pipes and exact event
+  delivery on fresh blocking/nonblocking pipes. Negative mutations compiled
+  and failed the intended regressions before restoration. Independent final
+  code review and static security audit found no remaining findings.
+- The lead's full gate passed source/privacy/security checks, debug/release and
+  live-XPC builds, and 1,303 normal tests / 153 suites with the existing
+  intentional AsyncGate known issue. ThreadSanitizer then stalled without an
+  aggregate result; later app build/bundle checks did not run in this attempt.
+  This gate is not green. The lead stopped only the owned gate task and
+  confirmed its observed test processes exited; private log/stack are retained.
+- A sampled existing fork-launch test was waiting in fork-atfork/corecrypto/
+  ThreadSanitizer locks while concurrent UUID paths waited in sanitizer locks.
+  This supports a runtime lock-order stall, not a proven complete ownership
+  cycle. The implicated production launch code and tests were unchanged by
+  this follow-up. Bounded isolated sanitized reproductions are permitted;
+  production changes, skipped tests or disabled sanitizer coverage are not.
+- A local checkpoint is not root-ready approval. Full gate resolution, remaining
+  bundle controls, a named-commit rebuild/signature check and replacement
+  launcher activation remain pending. The replacement stays disabled meanwhile.
 
 ### 2026-10-15 selectable batches, desktop validation complete
 

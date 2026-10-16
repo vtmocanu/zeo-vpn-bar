@@ -22,6 +22,8 @@ enum LaneRole: String {
     case helperKillDriver = "--helper-kill-driver"
     case networkSpike = "--network-spike"
     case networkSpikePlan = "--network-spike-plan"
+    case networkSpikePromptControl = "--network-spike-prompt-control"
+    case networkSpikeProgressControl = "--network-spike-progress-control"
     case networkSpikeVerify = "--network-spike-verify"
     case networkSpikeCleanup = "--network-spike-cleanup"
     case networkSpikeWorker = "--network-spike-worker"
@@ -36,6 +38,7 @@ enum LaneRole: String {
 
 enum GuardFailure: String, Error {
     case rootRequired, desktopRequired, invokingIdentity, executableUnsafe, buildProductMissing, signalHandlers
+    case backgroundTerminal, terminalOwnership
 }
 
 struct InvokingIdentity {
@@ -297,7 +300,7 @@ func selfTest() async throws {
     for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
-    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor, .networkSpikePlan] {
+    for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor, .networkSpikePlan, .networkSpikePromptControl, .networkSpikeProgressControl] {
         try refuses(.desktopRequired) { try validateRole(role, euid: 0) }
     }
     let accepts: (UInt32, UInt32) -> Bool = { $0 == 501 && $1 == 20 }
@@ -431,6 +434,20 @@ do {
     if role == .networkSpikePlan {
         guard let spikeSelection else { exit(64) }
         try networkSpikePrint(spikeSelection.record); exit(0)
+    }
+    if role == .networkSpikeProgressControl {
+        guard CommandLine.arguments.count == 2 else { exit(64) }
+        try networkSpikeProgressControl(); exit(0)
+    }
+    if role == .networkSpikePromptControl {
+        guard CommandLine.arguments.count == 3 else { exit(64) }
+        let scenario = CommandLine.arguments[2]
+        guard ["interactive", "cancelled", "acknowledged"].contains(scenario) else { exit(64) }
+        let cancellation = LaneCancellation()
+        if scenario == "cancelled" { cancellation.request() }
+        let arguments = scenario == "acknowledged" ? ["--batches", "store-lifetime,detach", "--online-preflight-confirmed"] : []
+        try networkSpikePreflight(selection: .init(arguments: arguments), cancellation: cancellation)
+        report("network-spike-prompt-control", "pass", "preflight-returned"); exit(0)
     }
     if role == .routeStability {
         guard CommandLine.arguments.count == 2 else { exit(64) }

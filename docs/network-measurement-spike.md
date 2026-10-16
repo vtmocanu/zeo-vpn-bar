@@ -146,6 +146,77 @@ failure batch can still take many minutes; batching does not shorten a lookup
 window or relax evidence requirements. Batch membership partitions the full
 executable matrix without duplicates; a union runs each selected case once.
 
+For future user-approved online-only batch launchers, complete and verify
+preflight before launch, then supply the already-authorized confirmation without
+asking the user to type `r` or another acknowledgement. The user should enter
+only the administrator password in a real terminal. This does not waive
+preflight, permit changing a working VPN/DNS setup silently, or authorize
+additional batches. If prerequisites cannot be established, stop and report the
+blocker rather than blindly supplying confirmation. Offline and default-DNS
+phases need their choices and any manual network changes agreed before launch;
+do not auto-consent to an unapproved disruptive phase. The direct harness CLI
+retains its interactive safety prompts.
+
+For such an explicitly approved launch, the canonical printer accepts:
+
+```sh
+task privileged:network-spike:command BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1
+```
+
+It appends `--online-preflight-confirmed` after the explicit batch selection.
+The flag is rejected before root setup if the batch selection is omitted, empty,
+or includes any offline/default-DNS case. The Task variable accepts only `0`
+(the default) or `1`. This is a caller assertion that the mandatory plain-DNS,
+no-other-VPN and other documented prerequisites have already been established;
+it is not a measurement that encrypted DNS is absent. No input is piped to the
+harness. The selected online-only run performs no preflight terminal read; sudo
+still handles administrator authentication normally. Baseline capture, guarded
+recovery, protected-state refusals and foreign-only exit 69 remain unchanged.
+
+Direct interactive prompts require stdin to be a foreground terminal. A
+background process group fails immediately with the fixed `backgroundTerminal`
+diagnostic instead of polling indefinitely; terminal-ownership query failures
+report `terminalOwnership`. No foreground ownership is taken from another
+process. Direct foreground input and cancellation remain available. The native
+desktop PTY controls reproduce distinct foreground/background process groups
+and cover fail-fast refusal, foreground input, cancellation, EOF, and acknowledged
+runs with foreground/background/no-terminal input:
+
+```sh
+task privileged:network-spike:terminal-controls
+```
+
+These tests do not run root cases or establish a macOS resolver result.
+
+Batch launchers and the harness should report concise fixed-ID progress: waiting
+for input, case/method start, case completion, cleanup start/completion and final
+baseline verification. Long waits should identify the current operation without
+claiming unobserved progress or estimated completion. Keep secrets, private
+network names and deployment-specific values out of progress messages. This
+operational channel is implemented. Progress records use `scope=progress` and
+fixed event/case/method IDs. The progress-only sink attempts one nonblocking write
+of at most 512 bytes to pipes, sockets or terminals; it drops events on
+backpressure or output errors, and omits unsupported output destinations. It
+restores caller-controlled status modes after that attempt. This addresses
+stalled-pipe backpressure, not every possible device/kernel I/O stall.
+Measurement/report writer behavior is unchanged. Parent progress calls are serial; lane workers and helper fixtures
+use private or null stdio. The descriptor flags also affect aliases during the
+attempt, so this is not an isolated per-descriptor flag change.
+
+Case and cleanup completion are reported only after successful cleanup and
+verification. `baselineVerificationComplete` requires an unchanged baseline;
+foreign-only or protected drift reports `baselineNotRestored`, and observation
+errors do not emit successful completion. `sessionComplete` requires successful
+restoration. Keep the restoration report and exit status as the authoritative
+result, not any single progress event. While a worker or baseline settle is still
+pending, periodic `waitingForCase` or `baselineSettling` events identify the
+operation without promising remaining duration. Desktop controls keep a filled
+pipe's reader open, demonstrate cleanup continuation after actual progress calls,
+check exact post-fill descriptor/alias flags and separately check a closed reader.
+Fresh empty blocking and nonblocking pipes must receive the actual event and
+retain their access mode and `O_NONBLOCK` state. A first write may add kernel
+write-history metadata (`FWASWRITTEN`), which is not a caller-controlled mode.
+
 Only selected offline/default phases prompt. A selected phase explicitly skipped
 by the user emits `notRun` records as before. Unselected cases emit no measurement
 or skip records and remain unresolved. The separate `scope=selection` JSON record

@@ -60,4 +60,5 @@ for role in --network-spike --network-spike-worker --network-spike-verify --netw
     fi
 done
 /bin/bash "$root/Scripts/check-network-spike-selection.sh" "$lane"
+/bin/bash "$root/Scripts/check-network-spike-terminal.sh" "$lane"
 printf '%s\n' 'PASS: lane self-tests, non-root refusal, and root/UI/crypto linkage controls'

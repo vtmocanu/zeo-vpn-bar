@@ -14,6 +14,100 @@ private func printNetworkSpikeValue<T: Encodable>(_ record: T) throws {
 func networkSpikePrint(_ record: NetworkSpikeRecord) throws { try printNetworkSpikeValue(record) }
 func networkSpikePrint(_ record: NetworkSpikeSessionRecord) throws { try printNetworkSpikeValue(record) }
 func networkSpikePrint(_ record: NetworkSpikeBatchSelectionRecord) throws { try printNetworkSpikeValue(record) }
+private let networkSpikeProgressLock = NSLock()
+
+func networkSpikeProgress(_ event: NetworkSpikeProgress, caseID: NetworkSpikeCase? = nil, method: NetworkSpikeMethod? = nil, to descriptor: Int32 = STDOUT_FILENO) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    guard let encoded = try? encoder.encode(NetworkSpikeProgressRecord(event, caseID: caseID, method: method)),
+          encoded.count < 512 else { return }
+    let bytes = encoded + Data([10])
+    // Parent progress calls are serial; lane children use private or null stdio.
+    // The temporary flags apply to every alias, not just this descriptor.
+    networkSpikeProgressLock.lock()
+    defer { networkSpikeProgressLock.unlock() }
+    var info = stat()
+    guard fstat(descriptor, &info) == 0,
+          info.st_mode & S_IFMT == S_IFIFO || info.st_mode & S_IFMT == S_IFSOCK || isatty(descriptor) == 1 else { return }
+    let flags = fcntl(descriptor, F_GETFL)
+    guard flags >= 0 else { return }
+    if flags & O_NONBLOCK == 0 {
+        guard fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { return }
+    }
+    defer { if flags & O_NONBLOCK == 0 { _ = fcntl(descriptor, F_SETFL, flags) } }
+    // One bounded-size attempt: drop on backpressure, interruption or short write.
+    bytes.withUnsafeBytes { body in _ = Darwin.write(descriptor, body.baseAddress!, body.count) }
+}
+
+func networkSpikeProgressControl() throws {
+    func require(_ value: Bool, _ reason: String) throws {
+        guard value else {
+            report("network-spike-progress-control", "fail", reason)
+            throw RootNetworkSpikeFailure.worker
+        }
+    }
+    var descriptors: [Int32] = [-1, -1]
+    guard pipe(&descriptors) == 0 else { throw RootNetworkSpikeFailure.worker }
+    defer { descriptors.forEach { if $0 >= 0 { Darwin.close($0) } } }
+    let initialFlags = fcntl(descriptors[1], F_GETFL)
+    try require(initialFlags >= 0 && initialFlags & O_NONBLOCK == 0, "initial-pipe-flags-invalid")
+    try require(fcntl(descriptors[1], F_SETFL, initialFlags | O_NONBLOCK) == 0, "pipe-fill-nonblocking-setup-failed")
+    let filler = [UInt8](repeating: 120, count: 512)
+    var filled = false
+    for _ in 0..<8192 {
+        let count = filler.withUnsafeBytes { Darwin.write(descriptors[1], $0.baseAddress!, $0.count) }
+        if count < 0 && errno == EAGAIN { filled = true; break }
+        try require(count > 0, "pipe-fill-write-failed")
+    }
+    try require(filled, "pipe-fill-did-not-reach-backpressure")
+    try require(fcntl(descriptors[1], F_SETFL, initialFlags) == 0, "pipe-fill-flag-restore-failed")
+    let flags = fcntl(descriptors[1], F_GETFL)
+    try require(flags >= 0 && flags & O_NONBLOCK == 0, "filled-pipe-not-blocking")
+    let alias = dup(descriptors[1])
+    guard alias >= 0 else { throw RootNetworkSpikeFailure.worker }
+    defer { Darwin.close(alias) }
+    let before = fcntl(descriptors[1], F_GETFL)
+    if before != flags { print("progress-control originalFlags=\(flags) filledFlags=\(before)"); fflush(stdout) }
+    try require(before == flags, "pipe-fill-restoration-did-not-preserve-flags")
+    networkSpikeProgress(.cleanupStart, to: descriptors[1])
+    var continued = false
+    NetworkSpikeProgress.afterSuccess({ continued = true }, completed: { _ in
+        networkSpikeProgress(.cleanupComplete, to: descriptors[1])
+    })
+    try require(continued, "cleanup-did-not-continue")
+    let after = fcntl(descriptors[1], F_GETFL)
+    if after != flags { print("progress-control originalFlags=\(flags) observedFlags=\(after)"); fflush(stdout) }
+    try require(after == flags, "progress-did-not-restore-flags")
+    try require(fcntl(alias, F_GETFL) == flags, "progress-alias-flags-not-restored")
+    // Keep the full pipe's reader open until continuation and flags are checked.
+    report("network-spike-progress-control", "pass", "full-open-pipe-cleanup-continued-flags-restored")
+    Darwin.close(descriptors[0]); descriptors[0] = -1
+    networkSpikeProgress(.cleanupStart, to: descriptors[1])
+    guard fcntl(descriptors[1], F_GETFL) == flags else { throw RootNetworkSpikeFailure.worker }
+    report("network-spike-progress-control", "pass", "closed-pipe-progress-returned-flags-restored")
+    for nonblocking in [false, true] {
+        var empty: [Int32] = [-1, -1]
+        try require(pipe(&empty) == 0, "empty-pipe-creation-failed")
+        defer { empty.forEach { Darwin.close($0) } }
+        let original = fcntl(empty[1], F_GETFL)
+        try require(original >= 0, "empty-pipe-flags-unavailable")
+        if nonblocking {
+            try require(fcntl(empty[1], F_SETFL, original | O_NONBLOCK) == 0, "empty-pipe-nonblocking-setup-failed")
+        }
+        let beforeWrite = fcntl(empty[1], F_GETFL)
+        try require(beforeWrite >= 0, "empty-pipe-before-write-flags-unavailable")
+        networkSpikeProgress(.caseStart, to: empty[1])
+        let afterWrite = fcntl(empty[1], F_GETFL)
+        try require(afterWrite >= 0, "empty-pipe-after-write-flags-unavailable")
+        try require(beforeWrite & (O_ACCMODE | O_NONBLOCK) == afterWrite & (O_ACCMODE | O_NONBLOCK), "empty-pipe-access-or-nonblocking-mode-changed")
+        let readFlags = fcntl(empty[0], F_GETFL)
+        try require(readFlags >= 0 && fcntl(empty[0], F_SETFL, readFlags | O_NONBLOCK) == 0, "empty-pipe-read-setup-failed")
+        var delivered = [UInt8](repeating: 0, count: 512)
+        let count = Darwin.read(empty[0], &delivered, delivered.count)
+        let expected = Data("{\"event\":\"caseStart\",\"schemaVersion\":1,\"scope\":\"progress\"}\n".utf8)
+        try require(count > 0 && Data(delivered.prefix(max(0, count))) == expected, "empty-pipe-progress-event-not-delivered")
+        report("network-spike-progress-control", "pass", nonblocking ? "empty-nonblocking-pipe-event-delivered-mode-preserved" : "empty-blocking-pipe-event-delivered-mode-preserved")
+    }
+}
 
 private func networkSpikeSource() throws -> String {
     var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
@@ -30,12 +124,21 @@ private func networkSpikeRecovery(source: String, nonce: NetworkSpikeNonce) {
     fflush(stdout)
 }
 
-private func spikeChoice(_ text: String, cancellation: LaneCancellation) throws -> String {
+private func spikeForeground() throws {
     guard isatty(STDIN_FILENO) == 1 else { throw GuardFailure.invokingIdentity }
+    let foreground = tcgetpgrp(STDIN_FILENO)
+    guard foreground > 0 else { throw GuardFailure.terminalOwnership }
+    guard foreground == getpgrp() else { throw GuardFailure.backgroundTerminal }
+}
+
+private func spikeChoice(_ text: String, cancellation: LaneCancellation) throws -> String {
+    try spikeForeground()
+    networkSpikeProgress(.waitingForInput)
     print(text); fflush(stdout)
     var bytes: [UInt8] = []
     while bytes.count < 16 {
         if cancellation.isRequested { throw RootRunFailure.interrupted }
+        try spikeForeground()
         let ready = zeovpn_lane_wait_readable(STDIN_FILENO, 100)
         if ready < 0 && errno == EINTR { continue }
         guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
@@ -50,6 +153,15 @@ private func spikeChoice(_ text: String, cancellation: LaneCancellation) throws 
 
 private func spikePrompt(_ text: String, cancellation: LaneCancellation) throws -> Bool {
     try spikeChoice(text, cancellation: cancellation) == "r"
+}
+
+func networkSpikePreflight(selection: NetworkSpikeBatchSelection, cancellation: LaneCancellation) throws {
+    networkSpikeProgress(.preflightStart)
+    if cancellation.isRequested { throw RootRunFailure.interrupted }
+    if !selection.onlinePreflightConfirmed {
+        guard try spikePrompt("Plain-DNS preflight: disable Private Relay and encrypted-DNS profiles, and disconnect other point-to-point/VPN egress. These transports are outside the port-53 capture. Enter r then Return only after checking, or s then Return to stop.", cancellation: cancellation) else { throw RootRunFailure.interrupted }
+    }
+    networkSpikeProgress(.preflightConfirmed)
 }
 
 private func noSpikeEntitlements(_ source: String) throws {
@@ -73,7 +185,9 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
     let wholeNonce = try networkSpikeNonce(), build = try RootNetworkSpikeRead.build()
     var runNonces = [wholeNonce]
     var resolverBaselineChanged = false
+    networkSpikeProgress(.sessionBaselineStart)
     let wholeBaseline = try RootNetworkSpikeBaseline.capture(nonce: wholeNonce)
+    networkSpikeProgress(.sessionBaselineComplete)
     let wholeFile = try RootNetworkSpikeManifestFile(nonce: wholeNonce, create: true)
     try wholeFile.save(.init(nonce: wholeNonce, baseline: wholeBaseline))
     print("Overall online baseline verification, after all affected case recoveries and restoring physical networking:")
@@ -99,35 +213,49 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         for caseID in cases {
             if cancellation.isRequested { throw RootRunFailure.interrupted }
             if caseID == .helperKill {
+                networkSpikeProgress(.caseStart, caseID: caseID, method: .helperKill)
                 runNonces.append(try rootNetworkSpikeHelperKill(invoking: invoking, source: source, runner: runner, cancellation: cancellation, invocation: invocation))
+                networkSpikeProgress(.caseComplete, caseID: caseID, method: .helperKill)
                 continue
             }
             for method in NetworkSpikePlan.methods(for: caseID) {
                 if cancellation.isRequested { throw RootRunFailure.interrupted }
+                networkSpikeProgress(.caseStart, caseID: caseID, method: method)
                 let nonce = try networkSpikeNonce()
                 runNonces.append(nonce)
                 networkSpikeRecovery(source: source, nonce: nonce)
+                networkSpikeProgress(.baselineVerificationStart, caseID: caseID, method: method)
                 let supervisor = try RootNetworkSpikeSupervisor(nonce: nonce, source: source, invocation: invocation)
                 let adapter = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
                 func cleanup() throws {
-                    let results = try supervisor.cleanup(observe: adapter.observe, remove: adapter.remove)
-                    guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
-                    try supervisor.verifyRestored()
+                    networkSpikeProgress(.cleanupStart, caseID: caseID, method: method)
+                    try NetworkSpikeProgress.afterSuccess({
+                        let results = try supervisor.cleanup(observe: adapter.observe, remove: adapter.remove)
+                        guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
+                        networkSpikeProgress(.baselineVerificationStart, caseID: caseID, method: method)
+                        try supervisor.verifyRestored()
+                    }, completed: { _ in
+                        networkSpikeProgress(.baselineVerificationComplete, caseID: caseID, method: method)
+                        networkSpikeProgress(.cleanupComplete, caseID: caseID, method: method)
+                    })
                 }
                 do {
                     try supervisor.verifyBaseline()
+                    networkSpikeProgress(.baselineVerificationComplete, caseID: caseID, method: method)
                     try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation, report: emit)
                     try cleanup()
                     guard supervisor.departedCleanly else { throw RootNetworkSpikeFailure.worker }
+                    networkSpikeProgress(.caseComplete, caseID: caseID, method: method)
                 } catch {
                     let failure = error
+                    networkSpikeProgress(.caseFailed, caseID: caseID, method: method)
                     try cleanup()
                     throw failure
                 }
             }
         }
     }
-    guard try spikePrompt("Plain-DNS preflight: disable Private Relay and encrypted-DNS profiles, and disconnect other point-to-point/VPN egress. These transports are outside the port-53 capture. Enter r then Return only after checking, or s then Return to stop.", cancellation: cancellation) else { throw RootRunFailure.interrupted }
+    try networkSpikePreflight(selection: selection, cancellation: cancellation)
     try run(selection.online)
     let offline = try !selection.offline.isEmpty && spikePrompt("Offline phase: disable all physical networking yourself before choosing r. Enter r then Return to run (up to eight 60-second lookup windows), or s then Return to skip. The lane will not change physical interfaces.", cancellation: cancellation)
     func baselineDifference() throws -> NetworkSpikeBaselineDifference {
@@ -163,9 +291,14 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
             ownedStateAbsent: true, nonceResolverAbsent: true)
     }
     func restorationDifference() throws -> NetworkSpikeBaselineDifference {
-        try NetworkSpikeInterpretation.baselineAfterSettle(
-            wait: { try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline) },
-            classify: baselineDifference)
+        networkSpikeProgress(.baselineVerificationStart)
+        return try NetworkSpikeProgress.afterSuccess({
+            try NetworkSpikeInterpretation.baselineAfterSettle(
+                wait: { try networkSpikeAwaitBaseline(nonce: wholeNonce, expected: wholeBaseline) },
+                classify: baselineDifference)
+        }, completed: { difference in
+            networkSpikeProgress(NetworkSpikeProgress.baselineResult(difference))
+        })
     }
     var skipRemaining = false
     if offline {
@@ -218,13 +351,19 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
         print("After verification, optional removal of only this run's private manifests:")
         print("sudo /bin/rm " + files + " && sudo /bin/rmdir " + folders)
     }
+    if restored { networkSpikeProgress(.sessionComplete) }
     return restored
 }
 
 private func networkSpikeAwaitBaseline(nonce: NetworkSpikeNonce, expected: NetworkSpikeBaseline) throws -> NetworkSpikeBaselineWaitOutcome {
     let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+    var nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
     repeat {
         if try RootNetworkSpikeBaseline.capture(nonce: nonce) == expected { return .restored }
+        if ContinuousClock.now >= nextProgress {
+            networkSpikeProgress(.baselineSettling)
+            nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
+        }
         Thread.sleep(forTimeInterval: 0.1)
     } while ContinuousClock.now < deadline
     return .settleExpired
@@ -268,11 +407,18 @@ private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: Stri
     var routes: [NetworkSpikeRouteIdentity] = []
     let adapter = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
     func cleanup() throws {
-        let results = ledger.cleanup(observe: adapter.observe, remove: adapter.remove, save: file.save)
-        guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
-        guard try networkSpikeAwaitBaseline(nonce: nonce, expected: baseline) == .restored else {
-            throw RootNetworkSpikeFailure.baseline
-        }
+        networkSpikeProgress(.cleanupStart, caseID: .helperKill, method: .helperKill)
+        try NetworkSpikeProgress.afterSuccess({
+            let results = ledger.cleanup(observe: adapter.observe, remove: adapter.remove, save: file.save)
+            guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
+            networkSpikeProgress(.baselineVerificationStart, caseID: .helperKill, method: .helperKill)
+            guard try networkSpikeAwaitBaseline(nonce: nonce, expected: baseline) == .restored else {
+                throw RootNetworkSpikeFailure.baseline
+            }
+        }, completed: { _ in
+            networkSpikeProgress(.baselineVerificationComplete, caseID: .helperKill, method: .helperKill)
+            networkSpikeProgress(.cleanupComplete, caseID: .helperKill, method: .helperKill)
+        })
     }
     do {
         try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: owner, cancellation: cancellation,

@@ -24,7 +24,16 @@ for role in --network-spike-plan --network-spike; do
     if output="$("$lane" "$role" --batches silent --batches failure)"; then fail 'Repeated selector flag accepted.'; else result=$?; fi
     [[ "$result" == 64 && "$output" == *'"reason":"invalid-network-spike-selection"'* ]] \
         || fail 'Repeated selector did not report its fixed refusal.'
+    for selection in offline-publication empty-default unmatched-default detach,offline-publication; do
+        if output="$("$lane" "$role" --batches "$selection" --online-preflight-confirmed)"; then fail 'Disruptive selection accepted online acknowledgement.'; else result=$?; fi
+        [[ "$result" == 64 && "$output" == *'"reason":"invalid-network-spike-selection"'* ]] \
+            || fail 'Disruptive acknowledgement did not fail before setup.'
+    done
+    if output="$("$lane" "$role" --online-preflight-confirmed)"; then fail 'Full default accepted online acknowledgement.'; else result=$?; fi
+    [[ "$result" == 64 ]] || fail 'Omitted batch acknowledgement did not reject.'
 done
+acknowledged="$("$lane" --network-spike-plan --batches store-lifetime,detach --online-preflight-confirmed)"
+[[ "$acknowledged" == *'"onlinePreflightConfirmed":true'* ]] || fail 'Acknowledged plan omitted its preflight assertion.'
 if output="$("$lane" --network-spike --batches silent)"; then fail 'Desktop selected root run accepted.'; else result=$?; fi
 [[ "$result" == 77 && "$output" == *'"reason":"rootRequired"'* ]] \
     || fail 'Valid selection bypassed desktop root refusal.'
@@ -53,6 +62,15 @@ printed="$(/bin/bash "$layout/Scripts/print-network-measurement-spike-command.sh
 printed="$(task --dir "$layout" privileged:network-spike:command BATCHES=silent)"
 [[ "$printed" == *'"cases":["serverSilent"]'* && "$printed" == *'--network-spike --batches silent'* ]] \
     || fail 'Named Task selection was not forwarded.'
+printed="$(task --dir "$layout" privileged:network-spike:command BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1)"
+[[ "$printed" == *'"onlinePreflightConfirmed":true'* && "$printed" == *'--online-preflight-confirmed'* ]] \
+    || fail 'Task lost the explicit online-only acknowledgement.'
+for selection in '' offline-publication empty-default unmatched-default; do
+    if output="$(task --dir "$layout" privileged:network-spike:command "BATCHES=$selection" ONLINE_PREFLIGHT_CONFIRMED=1)"; then fail 'Task printed an unsafe acknowledgement.'; else result=$?; fi
+    [[ "$result" != 0 && "$output" != *'sudo '* ]] || fail 'Unsafe acknowledgement emitted staging commands.'
+done
+if output="$(task --dir "$layout" privileged:network-spike:command BATCHES=detach ONLINE_PREFLIGHT_CONFIRMED=2 2>&1)"; then fail 'Task accepted invalid acknowledgement value.'; else result=$?; fi
+[[ "$result" != 0 && "$output" != *'sudo '* ]] || fail 'Invalid acknowledgement emitted staging commands.'
 printed="$(task --dir "$layout" privileged:network-spike:command BATCHES=)"
 [[ "$printed" == *'"fullMatrix":true'* && "$printed" != *'--batches'* ]] \
     || fail 'Empty Task selection did not use the documented full default.'

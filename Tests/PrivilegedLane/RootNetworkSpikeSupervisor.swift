@@ -72,9 +72,14 @@ final class RootNetworkSpikeSupervisor {
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
         guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
         try NetworkSpikeWorkerMessage.runCase(request).frame().write(to: descriptor)
+        var nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
         while true {
             while true {
                 if cancellation.isRequested { throw RootRunFailure.interrupted }
+                if ContinuousClock.now >= nextProgress {
+                    networkSpikeProgress(.waitingForCase, caseID: request.caseID, method: request.method)
+                    nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
+                }
                 var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
                 let ready = poll(&input, 1, 100)
                 if ready < 0 && errno == EINTR { continue }

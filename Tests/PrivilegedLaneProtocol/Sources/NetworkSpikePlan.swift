@@ -79,9 +79,14 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
 public struct NetworkSpikeBatchSelection: Equatable, Sendable {
     public let batches: [NetworkSpikeBatch]
     public let isFullMatrix: Bool
+    public let onlinePreflightConfirmed: Bool
 
     public init(arguments: [String]) throws {
+        var arguments = arguments
+        onlinePreflightConfirmed = arguments.last == "--online-preflight-confirmed"
+        if onlinePreflightConfirmed { arguments.removeLast() }
         if arguments.isEmpty {
+            guard !onlinePreflightConfirmed else { throw NetworkSpikeValidationError.schema }
             batches = NetworkSpikeBatch.allCases; isFullMatrix = true; return
         }
         guard arguments.count == 2, arguments[0] == "--batches", arguments[1].utf8.count <= 1024 else {
@@ -93,6 +98,12 @@ public struct NetworkSpikeBatchSelection: Equatable, Sendable {
         let chosen = Set(parsed)
         batches = NetworkSpikeBatch.allCases.filter { chosen.contains($0) }
         isFullMatrix = false
+        if onlinePreflightConfirmed {
+            let cases = batches.flatMap(\.cases)
+            guard !cases.isEmpty, cases.allSatisfy({ NetworkSpikePlan.online.contains($0) }) else {
+                throw NetworkSpikeValidationError.schema
+            }
+        }
     }
 
     private func selected(_ phase: [NetworkSpikeCase]) -> [NetworkSpikeCase] {
@@ -104,7 +115,7 @@ public struct NetworkSpikeBatchSelection: Equatable, Sendable {
     public var defaults: [NetworkSpikeCase] { selected(NetworkSpikePlan.defaults) }
     public var reportsOverridePrimary: Bool { !defaults.isEmpty }
     public var record: NetworkSpikeBatchSelectionRecord {
-        .init(fullMatrix: isFullMatrix, batches: batches, cases: online + offline + defaults,
+        .init(fullMatrix: isFullMatrix, onlinePreflightConfirmed: onlinePreflightConfirmed, batches: batches, cases: online + offline + defaults,
             inferredCases: reportsOverridePrimary ? [.overridePrimary] : [])
     }
 }
@@ -113,9 +124,42 @@ public struct NetworkSpikeBatchSelectionRecord: Encodable, Equatable, Sendable {
     public let schemaVersion = 1
     public let scope = "selection"
     public let fullMatrix: Bool
+    public let onlinePreflightConfirmed: Bool
     public let batches: [NetworkSpikeBatch]
     public let cases: [NetworkSpikeCase]
     public let inferredCases: [NetworkSpikeCase]
+}
+
+public enum NetworkSpikeProgress: String, Codable, Sendable {
+    case preflightStart, preflightConfirmed, waitingForInput
+    case sessionBaselineStart, sessionBaselineComplete
+    case caseStart, caseComplete, caseFailed, waitingForCase
+    case cleanupStart, cleanupComplete
+    case baselineVerificationStart, baselineVerificationComplete, baselineNotRestored, baselineSettling
+    case sessionComplete
+
+    public static func baselineResult(_ difference: NetworkSpikeBaselineDifference) -> Self {
+        difference == .unchanged ? .baselineVerificationComplete : .baselineNotRestored
+    }
+
+    public static func afterSuccess<T>(_ operation: () throws -> T, completed: (T) -> Void) rethrows -> T {
+        let result = try operation()
+        completed(result)
+        return result
+    }
+}
+
+/// Operational status only, never a measurement or a promise of restoration.
+public struct NetworkSpikeProgressRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "progress"
+    public let event: NetworkSpikeProgress
+    public let caseID: NetworkSpikeCase?
+    public let method: NetworkSpikeMethod?
+
+    public init(_ event: NetworkSpikeProgress, caseID: NetworkSpikeCase? = nil, method: NetworkSpikeMethod? = nil) {
+        self.event = event; self.caseID = caseID; self.method = method
+    }
 }
 
 public enum NetworkSpikeSelectionPlan {
