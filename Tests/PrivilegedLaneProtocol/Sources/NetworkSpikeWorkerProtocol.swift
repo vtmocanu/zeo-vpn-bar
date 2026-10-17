@@ -20,6 +20,7 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case acknowledged(sequence: UInt32)
     case finish
     case finished
+    case failed(NetworkSpikeWorkerFailure)
 
     public func frame() throws -> LaneMessage {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(self))
@@ -59,6 +60,11 @@ public struct NetworkSpikeSupervisorProtocol {
             }
         }
         switch (phase, message) {
+        case (.ready, .failed), (.awaitingApplied, .failed), (.awaitingConfigured, .failed),
+             (.awaitingRemoval, .failed), (.awaitingPair, .failed):
+            // Failure is not an applied/removal acknowledgement. Leave every
+            // outstanding intent and phase intact for guarded cleanup.
+            return nil
         case (.awaitingHello, .hello(let nonce)):
             guard nonce == ledger.manifest.nonce else { throw NetworkSpikeOwnershipError.targetChanged }
             phase = .ready

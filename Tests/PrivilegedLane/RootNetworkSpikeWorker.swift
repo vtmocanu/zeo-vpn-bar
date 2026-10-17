@@ -80,24 +80,35 @@ final class RootNetworkSpikeWorkerChannel {
 func runRootNetworkSpikeWorker() throws {
     let channel = try RootNetworkSpikeWorkerChannel()
     let deadline = ContinuousClock.now.advanced(by: .seconds(600))
-    while true {
-        switch try RootNetworkSpikeWorkerChannel.read(deadline: deadline) {
-        case .runCase(let request):
-            do { try rootNetworkSpikeCase(request, channel: channel) }
-            catch RootRunFailure.interrupted {
+    var stage: NetworkSpikeWorkerStage = .dispatch
+    do {
+        while true {
+            stage = .dispatch
+            switch try RootNetworkSpikeWorkerChannel.read(deadline: deadline) {
+            case .runCase(let request):
+                stage = .caseOperation
+                do { try rootNetworkSpikeCase(request, channel: channel) }
+                catch RootRunFailure.interrupted {
+                    try NetworkSpikeWorkerMessage.finished.frame().write(to: 3)
+                    _ = shutdown(3, SHUT_WR); return
+                }
+                try NetworkSpikeWorkerMessage.caseFinished.frame().write(to: 3)
+            case .baselineRequest:
+                stage = .baseline
+                let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
+                try NetworkSpikeWorkerMessage.baseline(baseline).frame().write(to: 3)
+            case .finish:
                 try NetworkSpikeWorkerMessage.finished.frame().write(to: 3)
-                _ = shutdown(3, SHUT_WR); return
+                guard shutdown(3, SHUT_WR) == 0 else { throw RootNetworkSpikeFailure.worker }
+                return
+            default: throw RootNetworkSpikeFailure.protocolViolation
             }
-            try NetworkSpikeWorkerMessage.caseFinished.frame().write(to: 3)
-        case .baselineRequest:
-            let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
-            try NetworkSpikeWorkerMessage.baseline(baseline).frame().write(to: 3)
-        case .finish:
-            try NetworkSpikeWorkerMessage.finished.frame().write(to: 3)
-            guard shutdown(3, SHUT_WR) == 0 else { throw RootNetworkSpikeFailure.worker }
-            return
-        default: throw RootNetworkSpikeFailure.protocolViolation
         }
+    } catch {
+        // One bounded best-effort frame on the existing timed socket. A broken
+        // channel must not replace the original failure or bypass child exit.
+        networkSpikeSendWorkerFailure(error, stage: stage, to: 3)
+        throw error
     }
 }
 #endif

@@ -15,6 +15,7 @@ final class RootNetworkSpikeSupervisor {
     private var shutdownProtocolFailed = false
     private var peerTool: LaneChild?
     private(set) var workerOutcome: LaneChildOutcome?
+    private(set) var workerFailure: NetworkSpikeWorkerFailure?
     var departedCleanly: Bool {
         closed && !shutdownProtocolFailed && state.phase == .finished && workerOutcome?.exitStatus == 0 && workerOutcome?.forced == false
     }
@@ -61,6 +62,10 @@ final class RootNetworkSpikeSupervisor {
         guard !closed else { throw RootNetworkSpikeFailure.worker }
         let message = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: descriptor, deadline: .now.advanced(by: .seconds(seconds))))
         if let reply = try state.receive(message, save: file.save) { try reply.frame().write(to: descriptor) }
+        if case .failed(let failure) = message {
+            workerFailure = failure
+            throw failure
+        }
         if case .pair(_, _, let first, let second) = message, !state.shuttingDown {
             try RootNetworkSpikeFeth.performPair(first: first, second: second, retain: { peerTool = $0 })
             guard let reply = try state.receive(.paired, save: file.save) else { throw RootNetworkSpikeFailure.protocolViolation }
@@ -124,6 +129,17 @@ final class RootNetworkSpikeSupervisor {
         if let outcome = try child.poll() {
             workerOutcome = outcome; closed = true; return
         }
+        if workerFailure != nil {
+            // The failure frame precedes the worker's ordinary exit. Give that
+            // exit a bounded chance to be reaped without replacing it by SIGTERM.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+            while ContinuousClock.now < deadline {
+                if let outcome = try child.poll() {
+                    workerOutcome = outcome; closed = true; return
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
         // Let a bounded in-flight syscall finish and persist its outcome
         // before asking the child to exit on a cooperative interruption.
         if case .awaitingApplied = state.phase { _ = try? receive() }
@@ -150,7 +166,11 @@ final class RootNetworkSpikeSupervisor {
                 }
                 if try child.poll() != nil { break }
             }
-        } catch { /* Reap before guarded cleanup even after a broken channel. */ }
+        } catch { shutdownProtocolFailed = true }
+        if shutdownProtocolFailed {
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(250))
+            while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        }
         if state.phase == .finished && !shutdownProtocolFailed {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }

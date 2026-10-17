@@ -101,7 +101,7 @@ private final class RootNetworkSpikeCaseContext {
         var opened: (any TunnelInterface)?
         var identity = intent
         let sequence = try channel.mutate(.interface(intent)) {
-            let interface = try POSIXTunnelInterfaces().openInterface(unit: unit); opened = interface
+            let interface = try networkSpikeWorkerStage(.tunnelOpen) { try POSIXTunnelInterfaces().openInterface(unit: unit) }; opened = interface
             identity = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: UInt16(unit), index: if_nametoindex(intent.name))
             return .interface(identity)
         }
@@ -109,16 +109,18 @@ private final class RootNetworkSpikeCaseContext {
         tunnels.append((sequence, identity, opened))
         try channel.configure(sequence: sequence, resource: .interface(identity)) {
             let host: NetworkSpikeHost = server == .first ? .first : .second
-            try opened.applyHostAddresses(ipv4: IPAddressLiteral(rawValue: host.ipv4), ipv6: IPAddressLiteral(rawValue: host.ipv6), mtu: 1500)
+            try networkSpikeWorkerStage(.tunnelConfigure) {
+                try opened.applyHostAddresses(ipv4: IPAddressLiteral(rawValue: host.ipv4), ipv6: IPAddressLiteral(rawValue: host.ipv6), mtu: 1500)
+            }
         }
         for prefix in routes ?? (server == .first ? [.firstServer, .ipv6Server] : [.secondServer, .ipv6SecondServer]) {
-            _ = try RootNetworkSpikeRoutes.add(.init(prefix: prefix, interface: identity), channel: channel)
+            _ = try networkSpikeWorkerStage(.routeAdd) { try RootNetworkSpikeRoutes.add(.init(prefix: prefix, interface: identity), channel: channel) }
         }
-        let descriptor = try opened.duplicateDescriptor()
+        let descriptor = try networkSpikeWorkerStage(.descriptorDuplicate) { try opened.duplicateDescriptor() }
         defer { Darwin.close(descriptor) }
-        services.append(try RootNetworkSpikeDNSService(descriptor: descriptor,
+        services.append(try networkSpikeWorkerStage(.responderStart) { try RootNetworkSpikeDNSService(descriptor: descriptor,
             fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode),
-            additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : []))
+            additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : []) })
         return identity
     }
     func emit(_ observation: NetworkSpikeObservation, method: NetworkSpikeMethod? = nil,
@@ -193,8 +195,11 @@ private final class RootNetworkSpikeCaseContext {
 }
 
 func rootNetworkSpikeCase(_ request: NetworkSpikeCaseRequest, channel: RootNetworkSpikeWorkerChannel) throws {
-    let context = try RootNetworkSpikeCaseContext(request, channel: channel)
-    do { try dispatchNetworkSpikeCase(context); try context.close() }
+    let context = try networkSpikeWorkerStage(.caseSetup) { try RootNetworkSpikeCaseContext(request, channel: channel) }
+    do {
+        try dispatchNetworkSpikeCase(context)
+        try networkSpikeWorkerStage(.caseCleanup) { try context.close() }
+    }
     catch { try? context.close(); throw error }
 }
 
@@ -230,7 +235,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     }
     if id == .normalDetach {
         let interface = try c.tunnel(routes: [.firstServer, .firstNetwork, .ipv6Server, .ipv6Network])
-        for service in c.services { try service.stop() }; c.services.removeAll()
+        try networkSpikeWorkerStage(.detachClose) { for service in c.services { try service.stop() } }; c.services.removeAll()
         for (_, _, tunnel) in c.tunnels { tunnel.close() }; c.tunnels.removeAll()
         for _ in 0..<50 {
             if if_nametoindex(interface.name) == 0 { break }; Thread.sleep(forTimeInterval: 0.1)
@@ -239,7 +244,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
             let route = try NetworkSpikeRouteIdentity(prefix: prefix, interface: interface)
             let state = RootNetworkSpikeRoutes.observe(route)
             let result = NetworkSpikeInterpretation.detach(state: state, interfaceGone: RootNetworkSpikeFeth.observe(interface) == .absent)
-            try c.emit(result.0, variant: variant, disposition: result.1)
+            try networkSpikeWorkerStage(.detachObserve) { try c.emit(result.0, variant: variant, disposition: result.1) }
         }
         return
     }

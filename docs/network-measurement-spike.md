@@ -173,6 +173,65 @@ harness. The selected online-only run performs no preflight terminal read; sudo
 still handles administrator authentication normally. Baseline capture, guarded
 recovery, protected-state refusals and foreign-only exit 69 remain unchanged.
 
+### Single user-operated launcher with retained output
+
+After approval of the candidate, frozen products, selected batches and a fresh
+downtime window, the desktop user can run one target in a real foreground terminal:
+
+```sh
+task privileged:network-spike:run BATCHES=store-lifetime ONLINE_PREFLIGHT_CONFIRMED=1
+```
+
+This is not authorization to retry the failed detach case. Select only the
+currently approved online batches. There is no default/full selection. Python 3
+is required. The launcher refuses offline/default-DNS batches, missing assertions,
+root execution and non-foreground/non-terminal input. The assertion means the
+user has checked no active VPN/point-to-point egress, disabled Private Relay and
+encrypted DNS, and satisfied the lane prerequisites. System VPN status and
+installed helper registration/executable checks are repeated around sudo
+authentication; they cannot detect every third-party VPN or encrypted-DNS setup.
+Executable checks do not classify orphan sudo wrappers by their arguments.
+The lane's authoritative root preflight still runs before mutation-bearing cases.
+
+The launcher uses the existing printer's exact staging line and records the plan,
+product SHA-256 hashes, checkout HEAD and dirty-file list. These receipts are not
+proof that existing products were built from HEAD: named-build approval and a
+frozen build remain required. It never builds, replaces an installed product,
+disconnects a VPN, changes DNS configuration or supplies password input. Sudo
+reads the password from the real terminal; no input is piped to the lane.
+
+Each invocation creates a mode-0700 directory under
+`~/Library/Application Support/zeo-vpn-bar/network-spike-runs/`, outside git.
+Its private stdout/stderr files are saved separately and mirrored best effort.
+All console messages and mirrored chunks use a single nonblocking write of at
+most 512 bytes to pipes, sockets or terminals; backpressure/errors drop console
+output rather than delaying capture or verification. Other destinations are
+omitted. Larger chunks may be truncated on the console, never in the saved log.
+Temporary nonblocking flags are serialized across console writers and restored,
+including stdout/stderr aliases. This bounds pipe backpressure, not every possible
+kernel/device stall or private-disk I/O. Captured files are flushed and synced
+before their completion receipt is saved.
+`statuses.json` retains each subprocess's exact return code (negative for signal
+termination) and capture status. Task itself can translate failures to exit 201;
+use this private receipt for exact statuses. The path is printed at launch so the
+assistant can discover/read results without pasted console output. Files may
+contain machine paths and recovery nonces: never copy them into git or a public
+report. Keep the state directory user-owned and mode 0700.
+
+Every run captures a new lane baseline. After the batch exits, including ordinary
+failure or Ctrl-C, the launcher independently runs the exact overall baseline
+verification nonce printed by that invocation. It does not substitute a case
+nonce or reuse a prior snapshot. If no unique overall nonce was printed, it stops
+for review rather than inventing recovery. Batch failure stays failure even if
+verification passes. Missing/failed verification is not permission to resume VPN
+work. Whole-group termination, SIGTERM/SIGKILL and logging failures can interrupt
+this workflow; use retained guarded recovery instructions after reviewing state.
+Staged executables and root recovery manifests are always retained, even on
+success; no automatic deletion or broad cleanup runs.
+
+Offline stub controls: `task privileged:network-spike:launcher-controls`. These
+never authenticate, run root cases, capture packets or change network state.
+
 Direct interactive prompts require stdin to be a foreground terminal. A
 background process group fails immediately with the fixed `backgroundTerminal`
 diagnostic instead of polling indefinitely; terminal-ownership query failures

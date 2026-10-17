@@ -248,6 +248,14 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                     networkSpikeProgress(.caseComplete, caseID: caseID, method: method)
                 } catch {
                     let failure = error
+                    // Emit even if cleanup itself fails, after its stop/reap
+                    // attempt, without substituting diagnostics for restoration.
+                    defer {
+                        networkSpikeReportWorkerFailure(caseID: caseID, method: method,
+                            failure: supervisor.workerFailure,
+                            parentError: networkSpikeWorkerFailure(failure, stage: .dispatch).errorID,
+                            outcome: supervisor.workerOutcome)
+                    }
                     networkSpikeProgress(.caseFailed, caseID: caseID, method: method)
                     try cleanup()
                     throw failure

@@ -64,6 +64,7 @@ tasks:
       - task: test:private-content-scanner
       - task: test:scan-deps
       - task: test:openconnect-build-lock
+      - task: privileged:network-spike:launcher-controls
       - task: build
       - task: build:release
       - task: test
@@ -214,6 +215,23 @@ tasks:
       vars: [NONCE]
     cmds:
       - Scripts/print-network-measurement-spike-recovery.sh verify {{.NONCE | shellQuote}}
+
+  privileged:network-spike:run:
+    desc: User-operated approved online batches with private retained output (real terminal only)
+    requires:
+      vars: [BATCHES, ONLINE_PREFLIGHT_CONFIRMED]
+    preconditions:
+      - sh: test -z {{.CLI_ARGS | shellQuote}}
+        msg: Use named BATCHES and ONLINE_PREFLIGHT_CONFIRMED variables
+      - sh: test {{.ONLINE_PREFLIGHT_CONFIRMED | shellQuote}} = 1
+        msg: Mandatory online prerequisites must be checked and explicitly asserted
+    cmds:
+      - python3 Scripts/run-network-measurement-spike.py --batches {{.BATCHES | shellQuote}} --online-preflight-confirmed
+
+  privileged:network-spike:launcher-controls:
+    desc: Test private online launcher orchestration without sudo or network changes
+    cmds:
+      - python3 -B Scripts/test-network-measurement-launcher.py
 
   privileged:network-spike:cleanup-command:
     desc: Print guarded cleanup for the nonce printed by the root lane

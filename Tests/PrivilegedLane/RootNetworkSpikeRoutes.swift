@@ -13,8 +13,10 @@ enum RootNetworkSpikeRoutes {
     static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
         guard observe(identity) == .absent else { throw RootNetworkSpikeFailure.baseline }
         return try channel.mutate(.route(identity)) {
-            guard zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 1) == 0,
-                  observe(identity) == .matches else { throw RootNetworkSpikeFailure.worker }
+            let status = zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 1)
+            let code = errno
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+            guard observe(identity) == .matches else { throw RootNetworkSpikeFailure.worker }
             return .route(identity)
         }
     }

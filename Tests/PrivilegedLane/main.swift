@@ -238,6 +238,7 @@ func selfTest() async throws {
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("report-controls") { try reportControls() }
     try await control("failure-label-controls") { try failureLabelControls() }
+    try await control("network-worker-failure-controls") { try networkSpikeWorkerFailureControls() }
     try await control("failure-cause-controls") { try LaneFailureCause.selfTest() }
     try await control("agent-failure-controls") { try LaneAgentFailure.selfTest() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }
