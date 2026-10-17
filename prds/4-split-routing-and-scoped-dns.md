@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** Paused by user on 2026-10-16 for fresh-session resume on 2026-10-17 (M1a: complete gate and named-build/signature checks passed at `f5eba78`; replacement batch ready; root measurements pending)
+- **Status:** M1a incomplete (2026-10-17): measurement 5 recorded; detach failed before measurement 6. Source `410d04f` passed the complete gate; named self-test/build in progress, not yet approved for root retry.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -193,6 +193,19 @@ Measured in M1a's spike (a full root-lane run or independently restored selected
 7. Kernel behaviour when a roam brings a LAN equal to an installed tunnel prefix, and whether the connected route returns after the helper removes its route.
 8. For PRD #5: which minimal entry makes a resolver the default without changing the default route or primary interface. Candidates: an entry with an empty-string match domain and a `SupplementalMatchOrders`/`SearchOrder` ahead of physical services; an entry with no match domains and a lower `SearchOrder`; an `IPv4` entity with `OverridePrimary`.
 
+**Measured partial results, 2026-10-17:** The user-operated first root batch at
+`f5eba78`, on macOS build `25G229`, recorded measurement 5:
+`sameSessionReplacement` → `keyRemoved`; `otherSessionReplacement` →
+`keyPersisted` in both primary and `writerClosed` variants. These measured
+results support temporary-key lifetime after same-session replacement and the
+documented different-session ownership boundary on this build; the successful
+entitlement-free root writes answer the privilege question for this build only.
+`normalDetach` failed in the parent with `LaneMessageError.truncated` before a
+measurement result. Per-case cleanup passed, as did independent overall
+verification (`manifest-resources-absent-and-baseline-restored`). No measurement 6
+result is established; tunnel-route purge remains unconfirmed. Measurements
+1-4 and 6-8 remain unresolved.
+
 If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
 
 ## Testing decisions
@@ -368,16 +381,43 @@ network preflight or root execution. User may keep their VPN/DNS workflow runnin
 until ready; do not silently stop services or alter DNS/routes. All 8 milestone
 boxes remain unchecked.
 
-Next, in order:
+### Current checkpoint: 2026-10-17
 
-1. Preserve and read the completed validation evidence above: the approved two-phase runner, regression guards, review/audit and fresh complete gate have passed. Verify the current source still matches that tested candidate; rerun affected checks if it changes. User approval for the runner correction is already recorded. Retain all tests, assertions and existing sanitizer exclusions unchanged; do not substitute historical diagnostics for the completed gate.
-2. In the existing PRD worktree, read this checkpoint, `.claude/agent-briefs/prd-4-m1a.md` and `docs/network-measurement-spike.md`; verify branch, HEAD, working-tree changes and available artifacts before acting. Preserve the main worktree on `main`. Reverify the named harness signature; if artifacts are missing or stale, rebuild with `task privileged:network-spike:build` before printing the selected commands. Run Task on the host outside `devbox run`/`devbox shell`, using the pinned local tool as described in `.claude/agent-team.md`. Run `task app:build` only if the unsigned staging runner is missing or no longer matches the candidate; the helper-kill fixture needs that runner, not a replacement installed app. Do not install/replace the live app or touch its helper during preparation.
-3. Obtain explicit user approval for a VPN-free window before any root run or live helper/network change; resuming the session is not that approval. The user disconnects VPN clients, removes the installed helper through the app and quits the app. Recheck the documented no-helper/no-VPN/plain-DNS prerequisites without changing working state silently. For the already-approved online-only first batch, print the canonical invocation with `task privileged:network-spike:command BATCHES=store-lifetime,detach ONLINE_PREFLIGHT_CONFIRMED=1` only after prerequisites are verified. The private reviewed launcher performs those checks and requires no extra `r` input. See `docs/network-measurement-spike.md` for other fixed IDs and acknowledgement restrictions; omitting the selector instead chooses the full interactive matrix and is not the password-only launcher. Use the exact printed staging and run lines in one terminal, retaining recovery commands. Each invocation takes a fresh baseline; reconnect a VPN only after exit and verified cleanup/restoration, never while a case is running or a process is paused. Offline and default-DNS phases require explicit run/skip choices. The complete online matrix has a roughly two-hour slowest-case estimate, not a measured runtime. Selected runs must collectively supply all required evidence; a clean batch is not completion of M1a. The first root attempt stopped at preflight; measurement-bearing cases remain unrun.
-4. Fold the sanitized results into External facts (measurements 1-8) and amend contradicted decisions in the decision table and log (G4).
-5. Tick M1a only after its required measurements and review, then start M1b.
+This checkpoint supersedes the historical next-batch/readiness statements above.
+The first measurement-bearing root batch and its verified restoration are
+recorded under External facts. The actual detach failure cause is unknown.
+
+Source commit `410d04f` adds the logged single-command launcher and bounded,
+allowlisted worker diagnostics. Independent launcher review approved its 15
+offline controls; independent static diagnostic review approved. The complete
+gate passed: 1,306 tests / 154 suites normally in 68.955 seconds; ThreadSanitizer
+phases of 14 tests / 1 suite in 1.242 seconds and 1,292 tests / 154 suites in
+114.920 seconds. The intentional known issue and existing exclusions are
+unchanged; do not sum suite counts across phases. The public staged scan passed.
+The private scan's first 20-second attempt timed out and was terminated; the
+unchanged 120-second retry passed (6 patterns, 637 commits, 90 controls).
+
+Named `privileged:self-test` and `privileged:network-spike:build` are currently
+in progress, not recorded as passing. The lead records their outcome after
+notification and verifies the frozen products/signature before handoff. No push
+or merge occurred. Private logs, nonces, runtime paths and network details stay
+outside tracked files.
+
+Next only: after named validation and explicit fresh prerequisites/downtime
+approval, the user retries `detach` with the new launcher, selecting
+`--batches detach --online-preflight-confirmed` (Task equivalent:
+`task privileged:network-spike:run BATCHES=detach ONLINE_PREFLIGHT_CONFIRMED=1`).
+Do not repeat store-lifetime or run other batches implicitly. Read the retained
+private logs directly; no console paste is needed. Preserve fresh-baseline,
+guarded cleanup and independent final verification requirements. Do not interrupt
+the user's working VPN/DNS or launch root automatically. All 8 milestone boxes
+remain open; M1a and production split routing/scoped DNS remain incomplete.
 
 PRD #5 waits for this PRD to merge.
 
 ## Open questions
 
-The replacement full gate, named-build/signature controls and private launcher activation review passed. Root measurements remain pending and require a fresh user-chosen downtime window and preflight after VPN work. No additional runner approval is needed for the implemented two-phase recipe. M1a's measurements may amend the resolver decisions; the lead and buddy record any amendment.
+The actual detach failure cause and measurements 1-4 and 6-8 remain unresolved.
+Named validation of `410d04f` is still in progress. A detach-only root retry needs
+fresh explicit downtime/prerequisite approval; it is not authorized automatically.
+M1b contracts remain unfrozen pending M1a evidence and review.

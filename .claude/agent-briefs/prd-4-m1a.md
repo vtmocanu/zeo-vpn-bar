@@ -88,6 +88,42 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 
 ## Reports
 
+### 2026-10-17 partial root results and detach-only checkpoint
+
+- This report supersedes historical pending-measurement/readiness statements
+  below. The user-operated first root batch at `f5eba78`, macOS build `25G229`,
+  measured item 5: `sameSessionReplacement` → `keyRemoved`;
+  `otherSessionReplacement` → `keyPersisted` for primary and `writerClosed`.
+  Entitlement-free root writes succeeded on this build. Same-session lifetime
+  and the different-session ownership boundary are supported by these results.
+- `normalDetach` failed in the parent with `LaneMessageError.truncated` before
+  measurement. The actual cause is unknown; no item 6 result is established.
+  Per-case cleanup passed and independent overall verification passed with
+  `manifest-resources-absent-and-baseline-restored`. Items 1-4 and 6-8 remain
+  unresolved; all 8 milestone boxes remain open and M1a is incomplete.
+- New source commit `410d04f` contains the logged single-command launcher and
+  bounded allowlisted worker diagnostics. Independent launcher review approved
+  15 offline controls; independent static diagnostic review approved. Complete
+  gate passed: 1,306 tests / 154 suites normally in 68.955 seconds; TSan phases
+  14 tests / 1 suite in 1.242 seconds, then 1,292 tests / 154 suites in 114.920
+  seconds. Existing intentional known issue and exclusions are unchanged;
+  framework suite counts are not summed across phases.
+- Public staged scan passed. The private scan initially hit its 20-second
+  timeout and was terminated; the unchanged 120-second retry passed with
+  6 patterns, 637 commits and 90 controls. Private logs, recovery nonces, runtime
+  paths and network details remain untracked.
+- Named `privileged:self-test` and `privileged:network-spike:build` are in
+  progress, not claimed passing. The lead records results after notification
+  and verifies frozen products/signature before root handoff. No push or merge.
+- Next only: a user-operated `detach` retry using the new launcher with
+  `--batches detach --online-preflight-confirmed` (Task equivalent:
+  `task privileged:network-spike:run BATCHES=detach ONLINE_PREFLIGHT_CONFIRMED=1`),
+  after named validation and explicit fresh prerequisites/downtime approval.
+  No implicit repeat of store-lifetime or other batches. Private logs are
+  retained and directly readable without console paste. Keep fresh baselines,
+  guarded cleanup and independent overall verification; never interrupt the
+  user's working VPN/DNS or start root automatically.
+
 ### 2026-10-16 close-session checkpoint, resume planned for 2026-10-17
 
 - User requested session closure with all repository work committed. Validated
