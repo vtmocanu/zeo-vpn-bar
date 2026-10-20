@@ -88,6 +88,28 @@ M1a does not implement the planner, applier, journal v3, protocol v3 or any prod
 
 ## Reports
 
+### 2026-10-20 route acknowledgement fix validated, detach retry ready
+
+- Supersedes the 2026-10-17 readiness bullets below. Named validation of
+  `410d04f` passed after that report was written.
+- User-operated detach-only retry with the logged launcher: batch exit 70;
+  `normalDetach` failed at `routeAdd`, POSIX errno 60, not forced. Per-case
+  cleanup complete; independent overall verification exit 0 (manifest
+  resources absent, baseline restored). No detach measurement.
+- `7d36080`: routing socket opened with protocol 0 so the RTM_ADD echo is
+  received; acknowledgement guards unchanged; desktop-only native route controls
+  added. Independently reviewed and approved. Same commit serializes the
+  launch-shim suite after a sampled TSan fork/Objective-C runtime lock deadlock.
+- Gate on that tree: steps through `test` passed (1,306 / 154). A low-priority
+  TSan attempt starved under host load (time limits, no sanitizer reports) and
+  was stopped; normal-priority rerun passed `test:tsan` (14 / 1, then 1,292 /
+  154), `app:build`, `app:verifier-controls`, `app:verify`. Spike self-test
+  79 / 9 plus route controls; private scan passed. Named `privileged:self-test`
+  and `privileged:network-spike:build` passed; strict signature verified.
+- Next only: user-operated `--batches detach --online-preflight-confirmed`
+  after fresh downtime and preflight. Do not rebuild lane products before it.
+  No push or merge.
+
 ### 2026-10-17 partial root results and detach-only checkpoint
 
 - This report supersedes historical pending-measurement/readiness statements

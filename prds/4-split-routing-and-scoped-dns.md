@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-17): measurement 5 recorded; detach failed before measurement 6. Source `410d04f` passed the complete gate; named self-test/build in progress, not yet approved for root retry.
+- **Status:** M1a incomplete (2026-10-20): measurement 5 recorded; detach retry failed at routeAdd acknowledgement before measurement 6. Route acknowledgement fix `7d36080` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -381,7 +381,7 @@ network preflight or root execution. User may keep their VPN/DNS workflow runnin
 until ready; do not silently stop services or alter DNS/routes. All 8 milestone
 boxes remain unchecked.
 
-### Current checkpoint: 2026-10-17
+### Checkpoint: 2026-10-17
 
 This checkpoint supersedes the historical next-batch/readiness statements above.
 The first measurement-bearing root batch and its verified restoration are
@@ -415,9 +415,45 @@ remain open; M1a and production split routing/scoped DNS remain incomplete.
 
 PRD #5 waits for this PRD to merge.
 
+### Current checkpoint: 2026-10-20
+
+This checkpoint supersedes the 2026-10-17 readiness statements above. The named
+`privileged:self-test` and `privileged:network-spike:build` for `410d04f` did pass
+after that checkpoint was written.
+
+The user-operated detach-only retry with the logged launcher exited 70: the
+worker reported `normalDetach` failing at stage `routeAdd` with POSIX errno 60
+(ETIMEDOUT), not forced. Per-case cleanup completed and the independent overall
+verification exited 0 (manifest resources absent, baseline restored). No detach
+measurement was recorded.
+
+Commit `7d36080` corrects the routing-socket acknowledgement: the socket now uses
+protocol 0, because kernel source delivers a full-destination RTM_ADD echo as
+protocol 0, which the former family-filtered socket never received. The
+acknowledgement guards are unchanged; see `docs/network-measurement-spike.md`.
+Independent review approved the patch. The same commit serializes the
+launch-shim suite after a sampled ThreadSanitizer deadlock between a forking
+test and a sibling holding the Objective-C runtime lock.
+
+Validation on that tree: gate steps through `test` passed (1,306 tests / 154
+suites). A low-priority ThreadSanitizer attempt was starved by concurrent host
+load (time-limit failures, no sanitizer reports) and stopped; the rerun at normal
+priority passed `test:tsan` (14 tests / 1 suite, then 1,292 tests / 154 suites,
+the intentional known issue unchanged), `app:build`, `app:verifier-controls` and
+`app:verify`. The focused spike self-test passed 79 tests / 9 suites plus the
+native route controls. The private scan passed. Named `privileged:self-test` and
+`privileged:network-spike:build` passed at `7d36080`, and the lane executable
+passed strict signature verification. No push or merge occurred.
+
+Next only: with fresh user-chosen downtime and preflight, the user retries
+`detach` with `--batches detach --online-preflight-confirmed`. Do not rebuild the
+lane products between this checkpoint and that run. All 8 milestone boxes remain
+open.
+
 ## Open questions
 
-The actual detach failure cause and measurements 1-4 and 6-8 remain unresolved.
-Named validation of `410d04f` is still in progress. A detach-only root retry needs
+Measurements 1-4 and 6-8 remain unresolved. The routeAdd acknowledgement timeout
+is attributed to the routing-socket protocol filter from kernel source; the failed
+run retained no reply frames, so only a successful retry confirms it. A detach-only root retry needs
 fresh explicit downtime/prerequisite approval; it is not authorized automatically.
 M1b contracts remain unfrozen pending M1a evidence and review.
