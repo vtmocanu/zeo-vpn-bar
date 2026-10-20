@@ -4,14 +4,15 @@ The PRD #4 spike measures macOS resolver selection and route lifetime before
 the split-routing contracts are frozen. Its code lives in the privileged test
 lane and is never shipped in the app or helper.
 
-The pure fixture tests run without root:
+The fixture tests and read-only route controls run without root:
 
 ```sh
 task privileged:network-spike:self-test
 ```
 
-`task test` already runs these suites as part of the complete unit tests.
-`task gate` includes `task test`, so it also covers them without a second run.
+`task test` already runs the Swift fixture suites as part of the complete unit
+tests. `task gate` includes `task test`; the native read-only route control is a
+separate preparation check included in the focused target above.
 
 The fixture accepts DNS questions for a generated nonce under `.test` domains
 on documentation server addresses. It answers UDP with positive A, AAAA or
@@ -44,11 +45,55 @@ entries before routes and fake interfaces, after the worker is reaped.
 
 The worker handshake, baseline capture, durable manifest, route/store/fake
 interface adapters, UDP responder, capture, lookup clients, case dispatch and
-interactive commands are implemented. They have not been run as root. The
+interactive commands are implemented. Root evidence is partial: the store-lifetime
+cases completed, but the subsequent detach retry failed at routeAdd with
+ETIMEDOUT before establishing a route-lifetime measurement. Independent overall
+verification reported manifest resources absent and baseline restored. The
 supervisor owns and reaps the fixed system peer tool before cleanup. Helper
 kill extends the existing parent-owned driver fixture, with attested interface
 address configuration and a separate durable route ledger. These desktop
 checks do not establish any macOS routing or resolver result.
+
+## Route acknowledgement timeout diagnosis
+
+The detach retry's routeAdd timeout is consistent with a routing-socket protocol
+filter defect, not evidence that route installation itself timed out. In XNU's
+`bsd/net/rtsock.c`, `route_output` initializes `dst_sa_family` to zero. A full-sized
+IPv4 or IPv6 destination in RTM_ADD does not change it; the reply reaches
+`raw_input` with protocol 0. An AF_INET/AF_INET6-filtered socket excludes that
+echo. RTM_DELETE's successful report path instead sets the destination family.
+The spike now opens protocol 0 for both families, retaining native `rt_msghdr`
+packing, four-byte sockaddr alignment, PID/sequence matching, reply type/version/
+length checks, the one-second deadline and 64-message bound. SO_USELOOPBACK is
+enabled by Darwin on socket attachment; the desktop control checks that option.
+
+The older fixed documentation-route helper does not wait for an echo: it relies
+on Darwin's synchronous write result. The spike retains its stronger correlated
+acknowledgement requirement and its existing post-add exact-identity observation.
+Root checks, pre-mutation observation, durable ownership and guarded cleanup are
+unchanged. An acknowledgement failure still cannot authorize cleanup of an
+unconfirmed pending addition.
+
+```sh
+task privileged:network-spike:route-controls
+```
+
+This desktop-only native control compiles the actual socket/reply implementation.
+It sends only RTM_GET with no destination, rejected before lookup, and checks the
+matching error echo on protocol 0 against bounded IPv4/IPv6 negative controls.
+No ADD/DELETE request, utun creation, capture or DNS operation is performed.
+Local datagram fixtures cover ADD/DELETE acknowledgement success, kernel errors,
+foreign PID/sequence rejection, malformed framing, deadline and reply-count bounds.
+The focused spike self-test includes this control. Compiled negative mutations
+restoring either family filter or removing individual PID, sequence, type, length
+or version checks fail the corresponding assertions.
+
+The native control demonstrates the protocol-delivery mismatch on this host;
+the successful-ADD explanation is derived from kernel source, not a new live
+mutation. The failed run did not retain reply frames, so its exact kernel path
+cannot be proved retrospectively. Route installation, detach lifetime and the
+remaining root matrix still require separately approved user-operated runs after
+independent review, the full gate and a named build.
 
 Lookup evidence is paired per lookup window: the API outcome, fixture UDP
 receipt count and matched physical UDP count travel together. An outcome alone

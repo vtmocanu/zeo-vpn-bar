@@ -137,6 +137,34 @@ static long long milliseconds(void) {
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static int route_socket(void) {
+    /* XNU route_output leaves dst_sa_family zero for RTM_ADD with a full
+     * sockaddr. raw_input therefore delivers its echo as protocol 0, which
+     * AF_INET/AF_INET6-filtered sockets do not receive. Keep PID/seq matching
+     * below: protocol 0 also receives unrelated routing notifications. */
+    return socket(PF_ROUTE, SOCK_RAW, 0);
+}
+
+static int route_reply(int fd, const struct rt_msghdr *request, long long started) {
+    for (unsigned replies = 0; replies < 64; ++replies) {
+        long long now = milliseconds();
+        if (now < 0 || now - started >= 1000) return ETIMEDOUT;
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        int result = poll(&ready, 1, (int)(1000 - (now - started)));
+        if (result < 0 && errno == EINTR) { --replies; continue; }
+        if (result <= 0) return result == 0 ? ETIMEDOUT : errno;
+        unsigned char response[2048];
+        ssize_t n = read(fd, response, sizeof(response));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) { --replies; continue; }
+        if (n < (ssize_t)sizeof(struct rt_msghdr)) return EPROTO;
+        struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
+        if (reply.rtm_pid != request->rtm_pid || reply.rtm_seq != request->rtm_seq) continue;
+        if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != n || reply.rtm_type != request->rtm_type) return EPROTO;
+        return reply.rtm_errno;
+    }
+    return EOVERFLOW;
+}
+
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int add) {
     struct target t;
     if (root_target(name, index, id, &t)) return -1;
@@ -164,30 +192,14 @@ int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int 
     memcpy(packet + offset, mask, length); offset += padded(length);
     memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
     h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
-    int fd = socket(PF_ROUTE, SOCK_RAW, t.family);
+    int fd = route_socket();
     if (fd < 0) return -1;
     int code = 0;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
     long long started = milliseconds();
     if (started < 0) { code = errno; goto close_fd; }
     if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
-    for (unsigned replies = 0; replies < 64; ++replies) {
-        long long now = milliseconds();
-        if (now < 0 || now - started >= 1000) { code = ETIMEDOUT; goto close_fd; }
-        struct pollfd ready = {.fd = fd, .events = POLLIN};
-        int result = poll(&ready, 1, (int)(1000 - (now - started)));
-        if (result < 0 && errno == EINTR) { --replies; continue; }
-        if (result <= 0) { code = result == 0 ? ETIMEDOUT : errno; goto close_fd; }
-        unsigned char response[2048];
-        ssize_t n = read(fd, response, sizeof(response));
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) { --replies; continue; }
-        if (n < (ssize_t)sizeof(struct rt_msghdr)) { code = EPROTO; goto close_fd; }
-        struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
-        if (reply.rtm_pid != h.rtm_pid || reply.rtm_seq != h.rtm_seq) continue;
-        if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != n || reply.rtm_type != h.rtm_type) { code = EPROTO; goto close_fd; }
-        code = reply.rtm_errno; goto close_fd;
-    }
-    code = EOVERFLOW;
+    code = route_reply(fd, &h, started);
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }

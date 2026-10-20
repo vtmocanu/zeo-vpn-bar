@@ -251,9 +251,15 @@ tasks:
       - /bin/bash Scripts/check-network-spike-terminal.sh {{.LANE_BIN | default ".build/privileged-lane/debug/ZeoVPNPrivilegedLane" | shellQuote}}
 
   privileged:network-spike:self-test:
-    desc: Test the pure network measurement records and packet fixture without root
+    desc: Test network measurement records, packet fixtures and read-only route controls without root
     cmds:
+      - task: privileged:network-spike:route-controls
       - swift test --filter NetworkSpike
+
+  privileged:network-spike:route-controls:
+    desc: Check native route echo delivery and ACK guards as desktop user without route mutations
+    cmds:
+      - /bin/bash Scripts/check-network-spike-route.sh
 
   privileged:command:
     desc: Print the absolute built-product sudo command (never executes sudo)
