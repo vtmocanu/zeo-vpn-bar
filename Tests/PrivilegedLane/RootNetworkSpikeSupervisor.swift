@@ -158,8 +158,9 @@ final class RootNetworkSpikeSupervisor {
                     do {
                         _ = try receive(seconds: 1)
                         if state.phase == .finished {
-                            try LaneMessage.configureSocket(descriptor, timeoutSeconds: 1)
-                            try LaneMessage.requireEnd(from: descriptor); break
+                            // The worker may exit right after `finished`; no
+                            // socket option can be set on its closed channel.
+                            try LaneMessage.requireEnd(from: descriptor, deadline: .now.advanced(by: .seconds(1))); break
                         }
                     }
                     catch { shutdownProtocolFailed = true; break }
