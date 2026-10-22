@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-22): measurement 5 recorded. The detach retry confirmed route fix `7d36080` and observed `routePurged` for all four variants, but failed its worker shutdown check, so measurement 6 is not yet accepted. Shutdown fix `bf59b2f` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
+- **Status:** M1a incomplete (2026-10-22): measurement 5 recorded. Two detach retries observed `routePurged` for all four variants but failed afterwards (worker shutdown, fixed in `bf59b2f`; then a first-pass cleanup failure), so measurement 6 is not yet accepted. Route-dump resize and cleanup diagnostics `5de5687` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -450,7 +450,7 @@ Next only: with fresh user-chosen downtime and preflight, the user retries
 lane products between this checkpoint and that run. All 8 milestone boxes remain
 open.
 
-### Current checkpoint: 2026-10-22
+### Checkpoint: 2026-10-22, first retry
 
 This checkpoint supersedes the 2026-10-20 readiness statements above.
 
@@ -486,10 +486,51 @@ Next only: with fresh user-chosen downtime and preflight, the user retries
 lane products between this checkpoint and that run. Measurement 6 also needs the
 separate `helperKill` case. All 8 milestone boxes remain open.
 
+### Current checkpoint: 2026-10-22, second retry
+
+This checkpoint supersedes the first-retry readiness statements above.
+
+The user-operated detach-only retry at `bb94015` (products from `bf59b2f`, macOS
+build `25G229`) exited 70. The worker departed cleanly, which confirms `bf59b2f`.
+`normalDetach` again emitted `routePurged` for all four variants with an unchanged
+resolver baseline and zero capture counts. The first cleanup pass then failed before
+baseline verification; the pass after `caseFailed` completed and verified, and the
+independent overall verification exited 0 (manifest resources absent, baseline
+restored). The worker failure record reported `parentError: unexpected`, which
+`RootNetworkSpikeFailure.cleanup` mapped to at that build, as did a manifest
+load or reap error in the same window; a kept resource is the likeliest reading,
+not a proven one. Per-resource outcomes were not logged.
+
+Leading hypothesis, from xnu source and not proven for this run: the route probe
+sizes the `NET_RT_DUMP` sysctl and then fetches it; xnu adds no slack and returns
+ENOMEM for a short buffer, so a table that grows between the calls reports the
+route `unavailable`, which cleanup correctly preserves.
+
+Commit `5de5687` adds 1/8 slack and re-sizing on ENOMEM (eight attempts, other
+errors not retried), with native controls that model a growing table and fail
+without the slack. When cleanup keeps a resource, both the per-case and
+`helperKill` paths now print an allowlisted `cleanupResults` record (kind, fixture
+prefix, phase, outcome and a bounded errno for unavailable observations), and the
+cleanup failure has its own `cleanup` error ID. Independent review found nothing
+blocking; its diagnostic and test-strength suggestions were applied. The complete
+gate passed: 1,310 tests / 154 suites, then `test:tsan` with 14 tests / 1 suite and
+1,296 tests / 154 suites (the intentional known issue unchanged), `app:build`,
+`app:verifier-controls` and `app:verify`. The spike self-test passed 80 tests /
+9 suites plus the native route controls. Named `privileged:self-test` and
+`privileged:network-spike:build` passed at `5de5687`, and the lane executable passed
+strict signature verification. No push or merge occurred.
+
+Next only: with fresh user-chosen downtime and preflight, the user retries
+`detach` with `--batches detach --online-preflight-confirmed`. Do not rebuild the
+lane products between this checkpoint and that run. If cleanup fails again, read
+the `cleanupResults` record before changing code. Measurement 6 also needs the
+separate `helperKill` case. All 8 milestone boxes remain open.
+
 ## Open questions
 
-Measurements 1-4 and 6-8 remain unresolved. The 2026-10-22 run supports
-`routePurged` after a normal detach but is not accepted evidence until a clean
-detach-only rerun; the `helperKill` half of measurement 6 has not run. A root
-retry needs fresh explicit downtime/prerequisite approval; it is not authorized
-automatically. M1b contracts remain unfrozen pending M1a evidence and review.
+Measurements 1-4 and 6-8 remain unresolved. Two 2026-10-22 runs support
+`routePurged` after a normal detach but are not accepted evidence until a clean
+detach-only rerun; the `helperKill` half of measurement 6 has not run. The
+first-pass cleanup failure's cause is unconfirmed. A root retry needs fresh
+explicit downtime/prerequisite approval; it is not authorized automatically. M1b
+contracts remain unfrozen pending M1a evidence and review.
