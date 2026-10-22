@@ -113,21 +113,45 @@ done:
     errno = code; return result;
 }
 
+typedef int (*route_sysctl)(int *mib, unsigned count, void *old, size_t *length);
+static int system_route_sysctl(int *mib, unsigned count, void *old, size_t *length) {
+    return sysctl(mib, count, old, length, 0, 0);
+}
+
+enum { route_dump_limit = 4 * 1024 * 1024, route_dump_attempts = 8 };
+
+/* XNU sizes NET_RT_DUMP without slack and fails a short buffer with ENOMEM,
+ * so a table that grows between sizing and fetch (cloned or configd routes)
+ * needs a fresh size. Other errors are never retried. *dump is NULL for no
+ * routes. The limit matches zeovpn_lane_spike_route_snapshot's input bound. */
+static int route_dump(int family, route_sysctl query, unsigned char **dump, size_t *length) {
+    int mib[] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0};
+    *dump = NULL; *length = 0;
+    for (int attempt = 0; attempt < route_dump_attempts; ++attempt) {
+        size_t count = 0;
+        if (query(mib, 6, 0, &count)) return -1;
+        if (count > route_dump_limit) { errno = EOVERFLOW; return -1; }
+        if (count == 0) return 0;
+        count += count / 8;
+        if (count > route_dump_limit) count = route_dump_limit;
+        unsigned char *bytes = malloc(count);
+        if (!bytes) return -1;
+        if (query(mib, 6, bytes, &count) == 0) { *dump = bytes; *length = count; return 0; }
+        int code = errno; free(bytes);
+        if (code != ENOMEM) { errno = code; return -1; }
+    }
+    errno = ENOMEM; return -1;
+}
+
 /* 0 absent, 1 exact owned fields, 2 another exact prefix, -1 unavailable.
  * PROTO1 alone never authorizes deletion: Swift requires an applied manifest. */
 int zeovpn_lane_spike_route_state(const char *name, unsigned index, int id) {
     struct target t;
     if (root_target(name, index, id, &t)) return -1;
-    int mib[] = {CTL_NET, PF_ROUTE, 0, t.family, NET_RT_DUMP, 0};
-    size_t count = 0;
-    if (sysctl(mib, 6, 0, &count, 0, 0)) return -1;
-    if (count > 4 * 1024 * 1024) { errno = EOVERFLOW; return -1; }
-    if (count == 0) return 0;
-    unsigned char *dump = malloc(count);
-    if (!dump) return -1;
-    int result, code;
-    if (sysctl(mib, 6, dump, &count, 0, 0)) { code = errno; result = -1; }
-    else { result = zeovpn_lane_spike_route_snapshot(dump, count, index, id); code = errno; }
+    unsigned char *dump; size_t count;
+    if (route_dump(t.family, system_route_sysctl, &dump, &count)) return -1;
+    if (!dump) return 0;
+    int result = zeovpn_lane_spike_route_snapshot(dump, count, index, id), code = errno;
     free(dump); errno = code; return result;
 }
 

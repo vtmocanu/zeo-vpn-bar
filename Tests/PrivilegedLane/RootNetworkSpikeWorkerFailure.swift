@@ -19,6 +19,7 @@ func networkSpikeWorkerFailure(_ error: any Error, stage: NetworkSpikeWorkerStag
     case RootNetworkSpikeFailure.protocolViolation: id = .protocolViolation
     case RootNetworkSpikeFailure.worker: id = .worker
     case RootNetworkSpikeFailure.baseline: id = .baseline
+    case RootNetworkSpikeFailure.cleanup: id = .cleanup
     case RootRunFailure.interrupted: id = .interrupted
     case GuardFailure.invokingIdentity: id = .identity
     case is EncodingError: id = .encoding
@@ -60,6 +61,13 @@ func networkSpikeReportWorkerFailure(caseID: NetworkSpikeCase, method: NetworkSp
         parentError: parentError, exitStatus: outcome?.exitStatus, signal: outcome?.signal, forced: outcome?.forced)
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportCleanup(_ report: NetworkSpikeCleanupReport) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(report) {
         _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
     }
 }

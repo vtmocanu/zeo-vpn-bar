@@ -77,11 +77,65 @@ static void reply_fixtures(void) {
     puts("PASS ADD/DELETE fixtures: PID/sequence, errno, success, framing, deadline, reply bound");
 }
 
+/* Modelled kernel: each sizing call reports the table, which then grows by
+ * growth while growths remain; a fetch into a short buffer fails with ENOMEM
+ * and copies nothing, as XNU's sysctl_old_user does. */
+static int growths, fetch_error, size_calls, fetch_calls;
+static size_t table_size, growth;
+static int scripted_sysctl(int *mib, unsigned count, void *old, size_t *length) {
+    (void)mib; (void)count;
+    if (!old) {
+        ++size_calls; *length = table_size;
+        if (growths > 0) { --growths; table_size += growth; }
+        return 0;
+    }
+    ++fetch_calls;
+    if (fetch_error) { errno = fetch_error; fetch_error = 0; return -1; }
+    if (*length < table_size) { errno = ENOMEM; return -1; }
+    memset(old, 0, table_size); *length = table_size; return 0;
+}
+
+static void reset(size_t size, int grow_times, size_t grow_by) {
+    table_size = size; growths = grow_times; growth = grow_by; fetch_error = 0; size_calls = fetch_calls = 0;
+}
+
+static void dump_retries(void) {
+    unsigned char *dump; size_t length;
+    /* Growth within the 1/8 slack needs no second attempt. */
+    reset(512, 1, 48);
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == 0);
+    CHECK(dump && length == 560 && size_calls == 1 && fetch_calls == 1);
+    free(dump);
+    /* Growth beyond the slack is resized and fetched again, not unavailable. */
+    reset(512, 3, 200);
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == 0);
+    CHECK(dump && length == 1112 && size_calls == 4 && fetch_calls == 4);
+    free(dump);
+    /* Persistent growth stays bounded and reports ENOMEM. */
+    reset(512, INT_MAX, 4096);
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == -1 && errno == ENOMEM);
+    CHECK(!dump && size_calls == route_dump_attempts && fetch_calls == route_dump_attempts);
+    /* Any other fetch error is reported at once. */
+    reset(512, 0, 0); fetch_error = EPERM;
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == -1 && errno == EPERM);
+    CHECK(!dump && fetch_calls == 1);
+    /* An empty table needs no fetch; an oversized table is refused. */
+    reset(0, 0, 0);
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == 0 && !dump && length == 0 && fetch_calls == 0);
+    reset(route_dump_limit + 1, 0, 0);
+    CHECK(route_dump(AF_INET, scripted_sysctl, &dump, &length) == -1 && errno == EOVERFLOW && fetch_calls == 0);
+    /* The real kernel dump succeeds unprivileged. */
+    CHECK(route_dump(AF_INET, system_route_sysctl, &dump, &length) == 0);
+    free(dump);
+    puts("PASS route dump: slack, ENOMEM resize, bounded retries, other errors, empty and oversized tables");
+}
+
 int main(void) {
     CHECK(getuid() != 0 && geteuid() != 0);
     /* Root guard must still precede even malformed mutation inputs. */
     CHECK(zeovpn_lane_spike_route_write(NULL, 0, -1, 1) == -1 && errno == EPERM);
     kernel_delivery();
     reply_fixtures();
+    dump_retries();
     return 0;
 }

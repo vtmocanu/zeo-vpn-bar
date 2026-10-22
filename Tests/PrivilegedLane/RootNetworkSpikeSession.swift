@@ -231,7 +231,13 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                     networkSpikeProgress(.cleanupStart, caseID: caseID, method: method)
                     try NetworkSpikeProgress.afterSuccess({
                         let results = try supervisor.cleanup(observe: adapter.observe, remove: adapter.remove)
-                        guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
+                        guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else {
+                            if let manifest = supervisor.lastCleanupManifest {
+                                networkSpikeReportCleanup(.init(caseID: caseID, method: method, manifest: manifest, results: results,
+                                    unavailableErrno: adapter.unavailableErrno))
+                            }
+                            throw RootNetworkSpikeFailure.cleanup
+                        }
                         networkSpikeProgress(.baselineVerificationStart, caseID: caseID, method: method)
                         try supervisor.verifyRestored()
                     }, completed: { _ in
@@ -417,8 +423,13 @@ private func rootNetworkSpikeHelperKill(invoking: InvokingIdentity, source: Stri
     func cleanup() throws {
         networkSpikeProgress(.cleanupStart, caseID: .helperKill, method: .helperKill)
         try NetworkSpikeProgress.afterSuccess({
+            let before = ledger.manifest
             let results = ledger.cleanup(observe: adapter.observe, remove: adapter.remove, save: file.save)
-            guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else { throw RootNetworkSpikeFailure.cleanup }
+            guard results.allSatisfy({ $0.outcome == .removed || $0.outcome == .alreadyAbsent }) else {
+                networkSpikeReportCleanup(.init(caseID: .helperKill, method: .helperKill, manifest: before, results: results,
+                    unavailableErrno: adapter.unavailableErrno))
+                throw RootNetworkSpikeFailure.cleanup
+            }
             networkSpikeProgress(.baselineVerificationStart, caseID: .helperKill, method: .helperKill)
             guard try networkSpikeAwaitBaseline(nonce: nonce, expected: baseline) == .restored else {
                 throw RootNetworkSpikeFailure.baseline

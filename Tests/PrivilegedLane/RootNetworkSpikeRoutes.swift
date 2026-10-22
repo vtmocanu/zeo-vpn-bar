@@ -6,8 +6,15 @@ import PrivilegedLaneSupport
 
 enum RootNetworkSpikeRoutes {
     static func observe(_ identity: NetworkSpikeRouteIdentity) -> NetworkSpikeResourceState {
-        switch zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID) {
-        case 0: .absent; case 1: .matches; case 2: .changed; default: .unavailable
+        observeDetailed(identity).0
+    }
+    /// The errno accompanies `.unavailable` and is read before any other call.
+    static func observeDetailed(_ identity: NetworkSpikeRouteIdentity) -> (NetworkSpikeResourceState, Int32) {
+        let state = zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
+        let code = errno
+        switch state {
+        case 0: return (.absent, 0); case 1: return (.matches, 0); case 2: return (.changed, 0)
+        default: return (.unavailable, code)
         }
     }
     static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {

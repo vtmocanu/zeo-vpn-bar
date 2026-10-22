@@ -48,4 +48,37 @@ struct NetworkSpikeWorkerFailureTests {
         #expect(results.count == 1)
         #expect(results.first?.outcome != .removed)
     }
+
+    @Test("cleanup report names each kept resource by kind, prefix, phase and outcome only")
+    func cleanupReport() throws {
+        let tunnel = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 256, index: 7)
+        let route = NetworkSpikeResource.route(try .init(prefix: .ipv6Network, interface: tunnel))
+        let store = NetworkSpikeResource.store(try .init(slot: 0, entity: .dns, valueDigest: .init(String(repeating: "b", count: 64))))
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        for resource in [NetworkSpikeResource.interface(tunnel), route] {
+            let sequence = try ledger.prepare(resource, save: { _ in })
+            try ledger.applied(sequence: sequence, resource: resource, save: { _ in })
+        }
+        _ = try ledger.prepare(store, save: { _ in })
+        let before = ledger.manifest
+        let results = ledger.cleanup(observe: { $0 == route ? .unavailable : .absent }, remove: { _ in false }, save: { _ in })
+        // Every resource offers an errno; only the unavailable entry may carry it.
+        let report = NetworkSpikeCleanupReport(caseID: .normalDetach, method: .routingSocket, manifest: before,
+                                               results: results, unavailableErrno: { _ in ENOMEM })
+        #expect(report.entries.count == 3)
+        let kept = try #require(report.entries.first { $0.resource == .route })
+        #expect(kept.prefix == .ipv6Network && kept.phase == .applied && kept.outcome == .preservedUnavailable)
+        #expect(kept.errnoCode == ENOMEM)
+        #expect(report.entries.filter { $0.resource != .route }.allSatisfy { $0.errnoCode == nil })
+        #expect(report.entries.first { $0.resource == .store }?.phase == .intent)
+        let unbounded = NetworkSpikeCleanupReport(caseID: .normalDetach, method: .routingSocket, manifest: before,
+                                                  results: results, unavailableErrno: { _ in 4_096 })
+        #expect(unbounded.entries.allSatisfy { $0.errnoCode == nil })
+        let fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any])
+        #expect(Set(fields.keys) == ["schemaVersion", "scope", "caseID", "method", "entries"])
+        #expect(fields["scope"] as? String == "cleanupResults")
+        let entries = try #require(fields["entries"] as? [[String: Any]])
+        let allowed: Set<String> = ["sequence", "resource", "prefix", "phase", "outcome", "errnoCode"]
+        #expect(entries.allSatisfy { Set($0.keys).isSubset(of: allowed) })
+    }
 }

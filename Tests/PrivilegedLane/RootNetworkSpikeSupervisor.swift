@@ -184,11 +184,16 @@ final class RootNetworkSpikeSupervisor {
 
     /// Reload the durable manifest even if an earlier save threw after rename.
     /// A still-running worker prevents any cleanup callback from being called.
+    /// The report carries each result's pre-cleanup manifest phase.
     func cleanup(observe: (NetworkSpikeResource) -> NetworkSpikeResourceState,
                  remove: (NetworkSpikeResource) -> Bool) throws -> [NetworkSpikeCleanupResult] {
         try stop()
-        var ledger = NetworkSpikeMutationLedger(try file.load())
-        return ledger.cleanup(observe: observe, remove: remove, save: file.save)
+        let manifest = try file.load()
+        var ledger = NetworkSpikeMutationLedger(manifest)
+        let results = ledger.cleanup(observe: observe, remove: remove, save: file.save)
+        lastCleanupManifest = manifest
+        return results
     }
+    private(set) var lastCleanupManifest: NetworkSpikeManifest?
 }
 #endif

@@ -81,10 +81,14 @@ enum RootNetworkSpikeFeth {
     }
 
     static func observe(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeResourceState {
+        observeDetailed(identity).0
+    }
+    /// The errno is read before any other call can replace it.
+    static func observeDetailed(_ identity: NetworkSpikeInterfaceIdentity) -> (NetworkSpikeResourceState, Int32) {
         errno = 0
         let current = if_nametoindex(identity.name)
         let code = errno
-        return NetworkSpikeInterpretation.interfaceState(index: current, error: code, expected: identity.index)
+        return (NetworkSpikeInterpretation.interfaceState(index: current, error: code, expected: identity.index), code)
     }
     static func remove(_ identity: NetworkSpikeInterfaceIdentity) -> Bool {
         guard identity.kind == .fakeEthernet, observe(identity) == .matches else { return false }
