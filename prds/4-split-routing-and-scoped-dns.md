@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-20): measurement 5 recorded; detach retry failed at routeAdd acknowledgement before measurement 6. Route acknowledgement fix `7d36080` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
+- **Status:** M1a incomplete (2026-10-22): measurement 5 recorded. The detach retry confirmed route fix `7d36080` and observed `routePurged` for all four variants, but failed its worker shutdown check, so measurement 6 is not yet accepted. Shutdown fix `bf59b2f` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -415,7 +415,7 @@ remain open; M1a and production split routing/scoped DNS remain incomplete.
 
 PRD #5 waits for this PRD to merge.
 
-### Current checkpoint: 2026-10-20
+### Checkpoint: 2026-10-20
 
 This checkpoint supersedes the 2026-10-17 readiness statements above. The named
 `privileged:self-test` and `privileged:network-spike:build` for `410d04f` did pass
@@ -450,10 +450,46 @@ Next only: with fresh user-chosen downtime and preflight, the user retries
 lane products between this checkpoint and that run. All 8 milestone boxes remain
 open.
 
+### Current checkpoint: 2026-10-22
+
+This checkpoint supersedes the 2026-10-20 readiness statements above.
+
+The user-operated detach-only retry at `c5ddb63` (macOS build `25G229`) exited 70.
+Route installation now succeeds, which confirms `7d36080`. `normalDetach` emitted
+`routePurged` for all four variants (`ipv4Host`, `ipv4Network`, `ipv6Host`,
+`ipv6Network`) with an unchanged resolver baseline and zero capture counts. Per-case
+cleanup completed and the independent overall verification exited 0 (manifest
+resources absent, baseline restored).
+
+The case still failed after its records: the worker exited 0, not forced, but
+`departedCleanly` was false. After receiving `finished`, the supervisor set a socket
+receive timeout before its EOF check. macOS rejects `setsockopt` with EINVAL once a
+Unix stream peer has closed (`soisdisconnected` sets both shutdown flags; xnu
+`sosetoptlock`), which was reproduced locally, so a fast worker exit was
+misreported as a shutdown protocol failure. By the user's decision these records
+are not accepted as measurement 6 evidence; only a clean rerun counts.
+
+Commit `bf59b2f` adds a deadline-bounded `LaneMessage.requireEnd` that sets no
+socket option and uses it in the supervisor. Unprivileged tests cover an
+already-exited peer, an EOF after an empty poll slice, trailing bytes and a silent
+peer. The root call site has no unprivileged test; the detach-only rerun is its
+regression gate. Independent review found nothing blocking; its test suggestions
+were applied. The complete gate passed: 1,309 tests / 154 suites, then
+`test:tsan` with 14 tests / 1 suite and 1,295 tests / 154 suites (the intentional
+known issue unchanged), `app:build`, `app:verifier-controls` and `app:verify`.
+Named `privileged:self-test` and `privileged:network-spike:build` passed at
+`bf59b2f`, and the lane executable passed strict signature verification. No push
+or merge occurred.
+
+Next only: with fresh user-chosen downtime and preflight, the user retries
+`detach` with `--batches detach --online-preflight-confirmed`. Do not rebuild the
+lane products between this checkpoint and that run. Measurement 6 also needs the
+separate `helperKill` case. All 8 milestone boxes remain open.
+
 ## Open questions
 
-Measurements 1-4 and 6-8 remain unresolved. The routeAdd acknowledgement timeout
-is attributed to the routing-socket protocol filter from kernel source; the failed
-run retained no reply frames, so only a successful retry confirms it. A detach-only root retry needs
-fresh explicit downtime/prerequisite approval; it is not authorized automatically.
-M1b contracts remain unfrozen pending M1a evidence and review.
+Measurements 1-4 and 6-8 remain unresolved. The 2026-10-22 run supports
+`routePurged` after a normal detach but is not accepted evidence until a clean
+detach-only rerun; the `helperKill` half of measurement 6 has not run. A root
+retry needs fresh explicit downtime/prerequisite approval; it is not authorized
+automatically. M1b contracts remain unfrozen pending M1a evidence and review.
