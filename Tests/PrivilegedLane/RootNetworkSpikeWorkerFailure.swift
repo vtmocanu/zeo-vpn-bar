@@ -9,6 +9,7 @@ func networkSpikeWorkerFailure(_ error: any Error, stage: NetworkSpikeWorkerStag
     let id: NetworkSpikeWorkerErrorID
     var code: Int32?
     switch error {
+    case InterfaceCaseFailure.noUnit: id = .tunnelUnitsExhausted
     case TunnelInterfaceError.unitBusy: id = .tunnelBusy
     case TunnelInterfaceError.unexpectedName: id = .tunnelName
     case TunnelInterfaceError.failed(let value): id = .tunnelSystem; code = value

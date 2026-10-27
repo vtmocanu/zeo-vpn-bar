@@ -46,9 +46,15 @@ entries before routes and fake interfaces, after the worker is reaped.
 The worker handshake, baseline capture, durable manifest, route/store/fake
 interface adapters, UDP responder, capture, lookup clients, case dispatch and
 interactive commands are implemented. Root evidence is partial: the store-lifetime
-cases completed, but the subsequent detach retry failed at routeAdd with
-ETIMEDOUT before establishing a route-lifetime measurement. Independent overall
-verification reported manifest resources absent and baseline restored. The
+cases completed. Later detach retries observed route purging but failed before
+acceptance; the latest retry failed before any measurement, then completed cleanup
+and independent baseline verification. Follow-up read-only inspection found every
+unit in the spike's permitted `utun256` through `utun383` range occupied. This is a
+candidate cause, not proof of occupancy at the time of that run. Exhaustion now
+reports `tunnelSelect` / `tunnelUnitsExhausted` instead of `caseOperation` /
+`unexpected`. The selector still refuses existing interfaces; it neither removes
+them nor expands its allocation range. Do not retry while that range is full.
+See the PRD for the run history and current validation status. The
 supervisor owns and reaps the fixed system peer tool before cleanup. Helper
 kill extends the existing parent-owned driver fixture, with attested interface
 address configuration and a separate durable route ledger. These desktop

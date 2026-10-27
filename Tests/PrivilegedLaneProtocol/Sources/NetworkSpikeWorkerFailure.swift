@@ -3,13 +3,13 @@ import Foundation
 /// Diagnostic context only, never authority to mutate or clean up a resource.
 public enum NetworkSpikeWorkerStage: String, Codable, Sendable {
     case dispatch, baseline, caseSetup, caseOperation, caseCleanup
-    case tunnelOpen, tunnelConfigure, routeAdd, descriptorDuplicate, responderStart
+    case tunnelSelect, tunnelOpen, tunnelConfigure, routeAdd, descriptorDuplicate, responderStart
     case detachClose, detachObserve
 }
 
 public enum NetworkSpikeWorkerErrorID: String, Codable, Sendable {
     case unexpected, protocolViolation, worker, baseline, cleanup, interrupted, identity
-    case tunnelBusy, tunnelName, tunnelSystem, posix
+    case tunnelUnitsExhausted, tunnelBusy, tunnelName, tunnelSystem, posix
     case channelTruncated, channelIO, channelInvalid, encoding, decoding
 }
 

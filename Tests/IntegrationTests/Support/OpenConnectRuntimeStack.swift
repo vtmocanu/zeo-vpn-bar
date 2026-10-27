@@ -85,7 +85,10 @@ struct OpenConnectRuntimeStack {
     let sentinels: LaneProfileSentinels
 
     @MainActor
-    static func make(gateway: EngineGateway) async throws -> OpenConnectRuntimeStack {
+    static func make(
+        gateway: EngineGateway,
+        makeProfileStore: (ProfileStorePaths) -> ProfileStore = { ProfileStore(paths: $0) }
+    ) async throws -> OpenConnectRuntimeStack {
         let interfaces = LaneInterfaces()
         let arguments = ChildArgumentCapture()
         let events = EngineEventCapture()
@@ -122,7 +125,7 @@ struct OpenConnectRuntimeStack {
         let launcher = AuthRunnerLauncher(executable: fixture.executable, verifier: fixture.verifier,
             didSpawn: { arguments.capture($0, role: "auth") })
         let paths = ProfileStorePaths(baseDirectory: base.appendingPathComponent("app"))
-        let store = ProfileStore(paths: paths)
+        let store = makeProfileStore(paths)
         try await store.load()
         let credentials = CredentialStore(backend: InMemoryCredentialBackend())
         let adapter = OpenConnectAdapter(profileStore: store, paths: paths, launcher: launcher)

@@ -31,12 +31,25 @@ for lookalike in \
     fi
 done
 
-if git -C "$root" grep --cached -nE "$pattern" -- .; then
-    fail 'Private-looking endpoints or routes were found in tracked content.'
-fi
+# Publication checks inspect the index, not unstaged/new files. Stage the exact
+# intended snapshot first. Tests/builds elsewhere in the gate use the worktree.
+set +e
+git -C "$root" grep --cached --null -n -a -i -E "$pattern" -- . \
+    | python3 "$root/Scripts/public-content-addresses.py" "$pattern"
+scan_status=("${PIPESTATUS[@]}")
+set -e
+case "${scan_status[0]}:${scan_status[1]}" in
+    0:0 | 1:3) ;;
+    0:1) fail 'Unapproved private-looking endpoints or routes were found in the index.' ;;
+    *) fail 'The index address scan or record filtering could not run.' ;;
+esac
 
 # This script names the patterns and plants matching controls, so it is the
 # one file the local-path scan skips.
-if git -C "$root" grep --cached -nE -e "$local_path_pattern" -- . ':!Scripts/check-public-content.sh'; then
-    fail 'Absolute local account or session paths were found in tracked content.'
-fi
+status=0
+git -C "$root" grep --cached -qE -e "$local_path_pattern" -- . ':!Scripts/check-public-content.sh' || status=$?
+case "$status" in
+    0) fail 'Absolute local account or session paths were found in the index.' ;;
+    1) ;;
+    *) fail 'The index local-path scan could not run.' ;;
+esac

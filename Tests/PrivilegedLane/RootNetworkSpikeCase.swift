@@ -8,6 +8,13 @@ import PrivilegedLaneSupport
 import VPNCore
 @testable import ZeoVPNHelperCore
 
+func networkSpikeTunnelIntent(isAvailable: (Int) -> Bool) throws -> NetworkSpikeInterfaceIdentity {
+    try networkSpikeWorkerStage(.tunnelSelect) {
+        guard let unit = (256...383).first(where: isAvailable) else { throw InterfaceCaseFailure.noUnit }
+        return try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: UInt16(unit))
+    }
+}
+
 func networkSpikeNonce() throws -> NetworkSpikeNonce {
     var bytes = [UInt8](repeating: 0, count: 8)
     arc4random_buf(&bytes, bytes.count)
@@ -96,8 +103,8 @@ private final class RootNetworkSpikeCaseContext {
     }
     func tunnel(server: NetworkSpikeDNSServer = .first, mode: NetworkSpikeDNSMode = .positive,
                 routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false) throws -> NetworkSpikeInterfaceIdentity {
-        guard let unit = (256...383).first(where: { if_nametoindex("utun\($0)") == 0 }) else { throw InterfaceCaseFailure.noUnit }
-        let intent = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: UInt16(unit))
+        let intent = try networkSpikeTunnelIntent { if_nametoindex("utun\($0)") == 0 }
+        let unit = Int(intent.unit)
         var opened: (any TunnelInterface)?
         var identity = intent
         let sequence = try channel.mutate(.interface(intent)) {

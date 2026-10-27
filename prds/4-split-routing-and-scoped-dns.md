@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-22): measurement 5 recorded. Two detach retries observed `routePurged` for all four variants but failed afterwards (worker shutdown, fixed in `bf59b2f`; then a first-pass cleanup failure), so measurement 6 is not yet accepted. Route-dump resize and cleanup diagnostics `5de5687` passed the complete gate and named build; ready for a user-operated detach retry after fresh downtime approval.
+- **Status:** M1a incomplete (2026-10-27): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. After two earlier TSan failures, the complete gate passed, and passed again for the reviewed offline route-preprocessing slice (latest offline two-profile/DNS-candidate checkpoint: 1,367 normal tests; 14 plus 1,353 TSan tests, existing known issue unchanged). Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -63,9 +63,9 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Protection host routes | Owned host routes on the physical path for every live gateway and every system resolver covered by any installed route; journaled; shared by reference count across leases; re-pointed with `RTM_CHANGE`. The next hop (gateway, interface, scope, on-link flag) comes from the **underlying route**: the longest-prefix match in a bounded kernel route dump after removing every helper-owned route (tunnel, protection and, in PRD #5, half-default, reject and physical-exclude routes) and every route on a helper tunnel interface, so a stale protection route is never its own source. An existing foreign host route for the destination is reused without ownership or mutation. With no usable underlying route, the covering route is skipped (`unprotectable`) instead of installed |
 | System resolver limit | The planner considers the first 8 system resolvers from `State:/Network/Global/DNS`; any route that would cover a system resolver beyond the 8th, or one that cannot be protected, is skipped (`unprotectable`), so a covered system resolver is never left unprotected |
 | Excludes | Prefix subtraction in the pure planner (include minus exclude) |
-| Broad and special prefixes | Broad check on the original includes before subtraction: IPv4 shorter than `/8` and IPv6 shorter than `/16` are skipped (requires full tunnel). Special ranges `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255/32`, `::1/128`, IPv6 link-local unicast (`/10`, RFC 4291 section 2.5.6), `ff00::/8`, `::ffff:0:0/96`: a prefix equal to or inside one is skipped; a prefix containing one keeps the remainder by subtraction (`169.0.0.0/8` installs without the link-local `169.254/16`), counted in the work bound. A prefix equal to any tunnel's own host address is skipped; prefixes containing it are kept, since the interface's own host route is more specific. `0.0.0.0/32` in excludes (the local-LAN signal) is ignored, since LAN always wins |
-| Special domains | Skipped: single-label domains (requires VPN-wide DNS), `local` and below, `localhost`, bare `arpa`, `in-addr.arpa`, `ip6.arpa`. Deeper reverse zones are allowed |
-| Families | A route or DNS server of a family the tunnel has no address for is skipped (`familyUnavailable`). Link-local DNS servers are skipped |
+| Broad and special prefixes | Broad check on the original includes before subtraction: IPv4 shorter than `/8` and IPv6 shorter than `/16` are skipped (requires full tunnel). Special ranges `0/8`, `127/8`, `169.254/16`, `224/4`, `240/4`, `255.255.255.255/32`, `::/128`, `::1/128`, IPv6 link-local unicast (`/10`, RFC 4291 section 2.5.6), `ff00::/8`, `::ffff:0:0/96`: a prefix equal to or inside one is skipped; a prefix containing one keeps the remainder by subtraction (`169.0.0.0/8` installs without the link-local `169.254/16`), counted in the work bound. A prefix equal to any tunnel's own host address is skipped; prefixes containing it are kept, since the interface's own host route is more specific. `0.0.0.0/32` in excludes (the local-LAN signal) is ignored, since LAN always wins |
+| Special domains | Skipped: single-label domains (requires VPN-wide DNS), `local` and below, `localhost` and below (RFC 6761 section 6.3), `home.arpa` and below (RFC 8375), bare `arpa`, `in-addr.arpa`, `ip6.arpa`. Deeper reverse zones are allowed |
+| Families | A route or DNS server of a family the tunnel has no address for is skipped (`familyUnavailable`). Link-local DNS servers and addresses inside the static route-special ranges are rejected as local candidates; structurally invalid literals remain validation errors |
 | Caps | Per lease after dedupe: 512 routes including DNS-server and protection host routes; 64 match domains (excess skipped `tooMany`, not a failure); 3 servers. Helper-wide: 2,048 installed routes of every kind across all leases; a connect that would exceed it fails with `networkPolicyTooLarge` (a large profile can block a later one; the error says so). Planner intermediate work bounded at 4,096 prefixes per lease; exceeding it fails the connect with `networkPolicyTooLarge` |
 | Local network | Any prefix equal to or inside a connected subnet of an up, running, non-loopback, non-point-to-point interface (bridges included, link-local ignored) is skipped |
 | Profile overlap | Identical prefix or match domain: the earlier-connected owner keeps it and later profiles skip it. When the owner releases it (disconnect or engine exit), remaining leases take it over in connection order. Transport reconnects keep ownership. Nested prefixes and domains are allowed (most specific wins) and shown as informational |
@@ -79,6 +79,9 @@ Acceptance examples (documentation prefixes and `.test` domains):
 
 | Date | Decision | Rationale | Impact | Owner |
 |---|---|---|---|---|
+| 2026-10-27 | Reject route-special DNS-server candidates and keep `home.arpa` local | User chose both recommended policies; sharing the route-special table avoids drift, and RFC 8375 defines the home namespace as local | Offline candidate/domain filters and boundary tests only; no live DNS change | User, explicit G1/G2 decisions |
+| 2026-10-27 | Clarify that `localhost` includes its descendant namespace | RFC 6761 section 6.3 explicitly reserves the whole subtree; label-boundary tests keep lookalikes allowed | Offline domain filtering only; no OS resolver-selection claim | Lead and peer |
+| 2026-10-27 | Add `::/128` to special-purpose exclusions | The unspecified IPv6 address is not a usable VPN destination; this is one host, not the IPv6 default route | Offline preprocessor and neighboring-prefix regression tests; no live networking change | User, explicit D2 decision |
 | 2026-10-07 | Split into this PRD and PRD #5 | Each is independently valuable; split routing alone replaces the external DNS setup | PRD #5 blocked by this PRD | User |
 | 2026-10-07 | Policy with `engine.start`; helper owns the plan | No window where a tunnel is up without routes; reconciliation needs no app round trip; conflicts need the helper's global view | Protocol v3; no new operation | Lead and buddy |
 | 2026-10-07 | Prefix subtraction for excludes | Pure, testable, independent of the primary interface | Bounded intermediate work | Lead and buddy |
@@ -229,6 +232,289 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
+
+**Approved sequencing exception (2026-10-27):** while M1a's privileged runs are
+deferred, pure single-lease IPv4/IPv6 prefix arithmetic may be implemented and
+tested in helper core: containment, overlap and include-minus-exclude
+subtraction with bounded work. This does not freeze `NetworkPolicy` or
+`NetworkPlan`, start the rest of M1b, or authorize runtime integration, route/DNS
+mutation, wire or persistence changes. M1a, M1b and every subsequent milestone
+remain incomplete until their stated acceptance gates pass. The lead implements
+and runs tests; the peer brainstorms and reviews only.
+
+The first slice is internal pairwise arithmetic over existing canonical
+`IPPrefix` values: prefix/address containment, overlap and one include minus one
+exclude. Subtraction follows only the branch containing the exclusion and emits
+its sibling at each bit, with at most 32 IPv4 or 128 IPv6 fragments. It does not
+compose prefix lists, enforce route policy, or claim the future planner's global
+4,096-prefix work budget; those remain planner work. Independent review found
+no blocking correctness defect. The requested test additions cover all-pairs
+full-width disjointness, a /62-through-/66 IPv6 window crossing bit 64, and
+IPv4-mapped IPv6 formatter round trips. Independent integer-slot membership
+checks cover all 961 include/exclude pairs in each of three 31-prefix windows,
+including exact fragment counts.
+
+Focused normal tests passed (6 test functions, 49 parameter cases). Temporarily
+inverting the subtraction branch decision made six exact-output cases fail;
+the correct branch was restored immediately. Final focused normal and TSan
+runs both passed all 6 test functions (0.062 seconds and 0.278 seconds of test
+execution respectively). The complete gate then passed for this arithmetic
+slice: 1,318 tests / 155 suites normally, 14 launch-shim tests / 1 suite under
+TSan, then 1,304 tests / 155 suites under TSan, with the existing known issue
+unchanged. App build, verifier controls and bundle verification passed. This
+completes only the approved pairwise arithmetic slice, not M1a, M1b, policy,
+route installation or DNS. The named privileged-lane binary remains unchanged
+at its recorded SHA-256; its earlier checkpoint was not rebuilt.
+
+**Final pure-arithmetic follow-on (complete, 2026-10-27):** bounded prefix-list
+subtraction is implemented within the same approved exception. Results remain grouped by input
+include, preserving input order, duplicates and nested includes; disjointness is
+per include, not across different includes. Excludes are family-separated,
+canonically ordered and pruned when redundant. The caller supplies the work
+limit; no planner limit or policy constant is introduced. The initial version
+charged scans and sorting comparisons and passed its focused tests, but peer
+review B1 identified a design mismatch with the PRD's prefix-work bound. The
+lead accepted B1: disjoint 64-by-64 inputs must not cost over 8,320 units for
+64 resulting prefixes. Those accounting tests were requirements for the wrong
+metric, not evidence the design was acceptable.
+
+The revised implementation caches address bytes, selects only overlapping
+excludes, and traverses their sorted ranges once per include. Internal nodes
+carry only byte paths; each surviving fragment is created once. Budget units
+are raw input prefixes plus output fragments, checked before fragment creation.
+An unchanged include costs one output; a fully excluded include costs none.
+The budget is independent of exclusion order and sort implementation. Exact
+controls cover /24 minus /26 at 4 units, disjoint 64-by-64 inputs at 192 units,
+and a deep IPv6 case at 3,777 units, each with the preceding limit rejected.
+
+Budget exhaustion throws a typed error, never a partial result. There is no
+adjacent-fragment aggregation, skip-reason model, policy validation, persistence,
+wire change or network integration. Peer review of the revised design found no
+blocking findings and accepted B1's resolution pending the gate. The advisory
+work-bound comment is stated per include, since duplicate/nested includes can
+revisit excludes; no global linear-work claim is made.
+
+The revised normal suite passed 16 tests / 2 suites. Temporarily disabling the
+new leaf charge made four exact-threshold assertions fail; the charge was
+restored immediately. Focused TSan then passed all 16 tests / 2 suites in
+2.924 seconds. The complete gate passed for the corrected design: 1,328 normal
+tests / 156 suites; 14 launch-shim tests / 1 suite under TSan; then 1,314 tests /
+156 suites under TSan, with the existing known issue unchanged. App build,
+verifier controls and bundle verification passed. This is validation of the
+corrected design, not reliance on the rejected scan-based metric's earlier run.
+The frozen privileged-lane binary remains unchanged at its recorded SHA-256.
+
+The approved arithmetic scope is now complete. No live networking or milestone
+completion is claimed. Further broad/special/LAN policy rules, protected-route
+selection and DNS integration require the original gates or a separately
+approved amendment; the deferred root window remains deferred.
+
+**Approved next exception (2026-10-27):** pure single-lease route
+preprocessing over plain include/exclude arrays, tunnel-family values, all tunnel
+host addresses and an already classified fake LAN table. No `NetworkPolicy`,
+metadata mapping, `usePushed` switch or OS adapter is included. Encode the full
+PRD rules: broad checks on original includes; special-range skip/subtraction;
+exclude subtraction (ignoring the `0.0.0.0/32` LAN signal); LAN-contained skip
+without subtracting an enclosing LAN; exact tunnel-host skip without removing
+enclosing routes; and missing-family rejection. Preserve the stated stage order
+and explicitly pin family-reason precedence in the reviewed design. Reasons are
+internal and provisional, limited to `requiresFullTunnel`, `specialPurpose`,
+`excluded`, `localNetwork` and `familyUnavailable`; no M1b contract is frozen.
+Use a caller-supplied shared work budget, not the planner's eventual constant or
+route caps. Pushed-route rules ultimately belong to M1b; pushed-exclude and
+editable-policy mapping remain with their later milestones. Measurement 7 may
+still amend LAN behavior during reconcile. No protection-route selection,
+ownership, DNS adapter, wire/persistence change or live application is authorized
+by this exception. The user approved implementation; the peer reviews and the
+lead implements/tests. Implementation is present in `RoutePreprocessing.swift`.
+Following accepted peer design finding D1, the provisional order is exact
+dedupe, family, original broad check, special ranges, user excludes, exact tunnel
+hosts, then LAN. Unsupported families are reported once on the original include
+before any fragment expansion. Own-host filtering follows subtraction so
+generated host fragments are checked too. This pins internal reason precedence,
+not a frozen wire contract. Partial subtraction is represented by final routes;
+`excluded` is used only when an original include loses all surviving fragments.
+LAN/host skips retain the actual candidate prefix and original include provenance.
+Reporting each removed special-range remainder as a separate skipped item is
+deferred (A6); current routes accurately show the remainder without claiming
+complete details-view reporting.
+
+An internal shared arithmetic budget carries raw-input/context reservations and
+newly materialized fragments across both subtraction stages; no stage reset or
+second raw charge for prior-stage fragments is allowed. Following A5, untouched
+already-charged values pass through without rematerialization or another charge.
+The public standalone list arithmetic still charges its unchanged result as
+specified; the internal staged entry point reuses existing values. Fixed trusted
+special constants are not raw per-lease inputs. Fixed-table scans and O(F*L)
+LAN containment checks are documented (A7), with F candidates and L eligible
+subnets bounded by the supplied input/fragment budget.
+
+The first normal combined suite passed 31 tests / 3 suites. Disabling the
+original-broad check made the narrowing regression fail; resetting the budget
+before user subtraction made the shared limit regression fail. Both mutations
+were restored. Those results precede D1/A5 and do not validate the revised
+precedence/pass-through design. The superseded family-last validation chain was
+cancelled to avoid competing builds; it is not counted as validation. The revised
+normal suite passed 32 tests / 3 suites in 0.925 seconds. The final peer review
+approved source/design pending the gate, with D1/A5/A7 resolved, A6 deferred and
+D2 explicitly open. Negative controls on the reviewed design caught disabled
+early-family rejection, disabled staged reuse and a per-stage budget reset;
+every mutation was restored immediately. Focused TSan passed all 32 tests /
+3 suites in 2.710 seconds. The complete gate then passed for the reviewed
+precedence/pass-through design: 1,344 normal tests / 157 suites; 14 launch-shim
+tests / 1 suite under TSan; then 1,330 tests / 157 suites under TSan, with the
+existing known issue unchanged. App build, verifier controls and bundle
+verification passed. The frozen named privileged lane remains unchanged at its
+recorded SHA-256. This completes the approved offline preprocessing slice,
+before the final D2 rule addition; it does not complete M1a/M1b, freeze
+contracts, or establish live routing or DNS. The source remains uncommitted and
+no privileged rerun occurred.
+
+The user then explicitly resolved D2: add only `::/128` to the special-purpose
+table. The table, decision log and source are updated. Focused normal validation
+passed 33 tests / 3 suites in 0.336 seconds, including `::/127` full special
+coverage and `::/126` retaining neighboring `::2/127`, plus unaffected unicast
+IPv6. Removing the new rule made the regression fail; it was restored
+immediately. Final focused TSan passed 33 tests / 3 suites in 2.626 seconds.
+The complete gate passed for the final user-approved rule: 1,345 normal tests /
+157 suites; 14 launch-shim tests / 1 suite under TSan; then 1,331 tests /
+157 suites under TSan, with the existing known issue unchanged. App build,
+verifier controls and bundle verification passed. The frozen named lane remains
+unchanged at its recorded SHA-256. The approved offline preprocessing work and
+D2 are complete; no live routing/DNS, milestone closure, commit or privileged
+rerun is claimed.
+
+**Approved follow-up (2026-10-27; implementation in progress):** offline two-profile logical
+policy and DNS selection. Use existing canonical `DNSDomain` values and plain
+ordered lease requests to compute provisional identical-prefix/domain claims
+and recompute takeover. These are requested claims, not authoritative installed
+ownership. Filter special domains; preserve nested relationships as information,
+not proof of macOS resolver selection. Apply the stated domain cap by skipping
+excess as `tooMany`; reject invalid server/search counts rather than truncate
+(three servers, eight search domains). Local server filtering returns candidates,
+not globally usable resolvers. No metadata/policy adapter, `usePushed` mapping,
+protection next-hop selection, foreign-route/effective-global feasibility,
+complete `NetworkPlan`, resolver entity shape, OS adapter, wire/persistence change
+or live mutation is included. The user explicitly approved this narrower
+sequencing exception. The lead implements and tests; the peer brainstorms and
+reviews. Domain caps are applied after identical-request conflicts so another
+lease's claims do not consume this lease's capacity. Operation/input bounds in
+these helpers are caller-supplied and are not the planner's prefix-work limit.
+No milestone is complete by this exception.
+
+Implementation is present in `RequestedPolicyClaims.swift` and
+`DNSCandidateSelection.swift`. Ordered, unique existing `LeaseID` values identify
+logical requests. Identical keys select the earlier request; later conflicts do
+not consume domain capacity, and excess domains are not reserved against later
+leases. Strict nested relationships are information only. The operation limit
+bounds raw rows/values, relationship comparisons and information records; it is
+not the prefix-work budget. Search values remain explicit and are never promoted
+into match-domain claims. Raw server/search counts are validated before output
+dedupe, not silently truncated.
+
+The candidate helper validates chosen literals using the existing metadata
+validity rule, then filters unavailable families, link-local, supplied system
+resolvers, excluded destinations and preclassified LAN subnets. It performs no
+OS lookup or effective-global route check. Positive results remain candidates.
+The initial restored normal run passed 17 tests / 2 suites; combined offline
+TSan passed 50 tests / 5 suites. Negative controls caught replacing the earlier
+route claimant, counting conflicts/special domains against the domain cap, and
+accepting supplied system resolvers. All mutations were restored. The lead and
+peer clarified `localhost` as a reserved namespace including descendants, per
+verified RFC 6761 section 6.3; lookalike domains remain allowed.
+
+Review F1 identified that a later invalid/search-over-budget request should not
+discard the earlier logical selection result. The revised API returns the
+completed earlier prefix plus the failed lease/index/reason, discards current
+partial claims/information, and stops with an explicit unevaluated-input cursor.
+It does not scan or allocate a failure list for remaining input. Negative limits
+and duplicate evaluated lease IDs are trusted-caller errors and still throw.
+No installed state exists or is changed by this helper. The revised normal suite
+passed 22 tests / 2 suites. Restoring the former whole-input throw made the
+failure-isolation regression fail; retaining partial nested information made the
+rollback regression fail. Both changes were restored immediately. Restored
+normal validation passed 22 tests / 2 suites in 0.023 seconds; combined offline
+TSan passed 55 tests / 5 suites in 3.057 seconds. The revision review approved
+F1's source/tests. The helper's stop rationale is explicit: handle the failed
+request separately and recompute, not continue past it with a reset budget.
+The complete gate passed for the reviewed replacement: 1,367 normal tests /
+159 suites; 14 launch-shim tests / 1 suite under TSan; then 1,353 tests /
+159 suites under TSan, with the existing known issue unchanged. App build,
+verifier controls and bundle verification passed. The named frozen measurement
+lane is unchanged at its recorded SHA-256. The approved offline phase is complete
+with G1/G2 explicitly deferred; this is not M1a/M1b/M2/M3 acceptance or a live
+networking result. No commit, push, merge or privileged rerun occurred.
+
+The user explicitly resolved G1/G2 on 2026-10-27: reject DNS candidates inside
+the existing static route-special table, and keep `home.arpa` plus descendants
+out of VPN domain requests. The candidate helper shares the route table through
+a read-only predicate rather than copying ranges. Its provisional rejection
+order is family, link-local, special-purpose, supplied system resolver, excluded,
+then eligible LAN. Structural literal/count validation still fails closed before
+selection. Domain matching uses label-boundary suffixes; lookalike names remain
+allowed, and user search suffixes are not promoted into match claims.
+
+The source, PRD decisions and tests are updated for both choices. Combined
+normal validation passed 55 tests / 5 suites in 1.657 seconds. Temporarily
+suppressing the shared server guard caused ten assertions to fail across five
+special-address cases; removing the home namespace guard caused six assertions
+to fail across three cases. Both guards were restored immediately. Restored
+normal validation passed 22 tests / 2 suites in 0.011 seconds; combined TSan
+passed 55 tests / 5 suites in 2.022 seconds. The peer explicitly reviewed and
+approved the restored G1/G2 source, tests and PRD with no findings. The complete
+gate passed against the final G1/G2 checkpoint: 1,367 normal tests / 159 suites;
+14 launch-shim tests / 1 suite under TSan; then 1,353 tests / 159 suites under
+TSan, with the existing known issue unchanged. App build, verifier controls and
+bundle verification passed. These are fresh results for both user-approved
+policies, not substitution of the earlier checkpoint. The named frozen
+measurement executable remains unchanged at its recorded SHA-256.
+
+The approved offline two-profile/DNS-candidate phase and its review findings
+are complete. These local results were obtained on an uncommitted worktree;
+publication is addressed below. No merge or privileged rerun is implied. No kernel resolver selection, effective-global
+feasibility, authoritative installed ownership or live DNS behavior is claimed.
+Any protection-snapshot/complete-planner or runtime integration work needs its
+own approved scope and the unresolved M1a evidence.
+
+### Publication preflight and authorized push
+
+The user authorized committing and pushing this feature branch, without merge
+or PR creation. Staging exposed that `check:public-content` examines the index;
+earlier working-tree gate passes did not cover the newly unstaged publication
+snapshot. It rejected intentional public loopback/link-local constants and
+negative fixtures. The user explicitly approved a narrow scanner correction,
+not bypassing or disabling that gate.
+
+The correction permits only exact canonical double-quoted literals in three
+reviewed source/test paths. The filter's own source can declare only the union
+of those same public tokens. Remaining text on every matched line is rechecked;
+no entire file or arbitrary subnet is ignored. NUL-framed Git records preserve
+exact paths even with colons/newlines; raw findings are not printed. Git and
+filter errors fail closed. The staged-index boundary is explicit in the script
+and Taskfile. CI and the local gate run the new temporary-repository controls.
+
+All 22 controls passed, including same-line private address/hostname data,
+unapproved tokens/paths, binary text, malformed records, index/worktree
+separation and Git/filter errors. A private-copy mutation weakening exact-path
+matching made the colon-filename regression fail; the real source/index were
+never mutated. The external private-pattern scan passed six patterns across
+645 commits and 90 controls. The final staged snapshot passed public-content
+checking. Final peer security review approved the scanner source, controls and
+CI integration with no findings. The complete staged gate passed: all publication
+controls, 1,367 normal tests / 159 suites, 14 launch-shim tests / 1 suite under
+TSan, then 1,353 tests / 159 suites under TSan, with the existing known issue
+unchanged. App build and both verification targets passed. Only documentation
+of these results changed after that gate; the final index is checked again
+before commit. Address detection is now case-insensitive, a deliberate tightening.
+The reviewer also proposed building reserved fixtures from octets without a
+scanner change. That alternative was not shown in the user prompt: the user
+chose the narrowly described scanner fix over stopping the push, not over that
+alternative. No rejection of the octet representation is attributed to them.
+Exact unused allowlist entries are not yet rejected (non-blocking drift check);
+findings intentionally use ordinals rather than echo potentially private paths.
+The user allows a per-command SSH-timeout retry if needed. Host-key verification
+must not be relaxed. Commit/push applies only to the feature branch; merge and
+PR creation are not authorized by this publication request.
 
 M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor and profile store; helper monitor; app probe); the lead integrates.
 
@@ -526,7 +812,223 @@ lane products between this checkpoint and that run. If cleanup fails again, read
 the `cleanupResults` record before changing code. Measurement 6 also needs the
 separate `helperKill` case. All 8 milestone boxes remain open.
 
+## Latest detach retry and allocation diagnostics (2026-10-26)
+
+The user-operated detach-only run at clean revision `8f51667` exited 70 before
+emitting any measurement or `cleanupResults` record. Its bounded worker failure
+reported `caseOperation` / `unexpected`, with a clean worker exit (not forced).
+The recovery path completed cleanup and baseline verification. Independent overall
+verification exited 0 with `manifest-resources-absent-and-baseline-restored`;
+stdout/stderr capture was complete. This does not establish that the earlier
+route-dump fix succeeded or that the prior cleanup failure recurred.
+
+Follow-up read-only interface inspection found every unit from 256 through 383
+occupied, exactly the spike selector's permitted range. Exhaustion throws
+`InterfaceCaseFailure.noUnit` before interface mutation; it previously bypassed
+the stage wrappers and mapped to `unexpected`. This matches the observed failure
+shape, but occupancy at the exact run time was not captured, so the cause remains
+a hypothesis. That initial inspection did not establish descriptor ownership.
+Follow-up unprivileged kernel socket inspection attributed all 128 control
+sockets in that range to the system Network Extension helper, with 255 tunnel
+sockets attributed to that process in total. The kernel control unit is the
+interface unit plus one. This is process attribution, not proof of current
+ownership: Apple's `network_cmds/netstat.tproj/main.c` prints `so_last_pid` in the
+`process:pid` column. That unprivileged snapshot did not identify current
+privileged descriptor holders. Recent readable session logs did not resolve
+the originating extension.
+
+A subsequent user-operated read-only privileged descriptor inspection completed
+with all command and capture statuses zero. It established that the system
+Network Extension session manager (`nesessionmanager`), not `nehelper`, held
+424 distinct tunnel-control descriptors, including every one of the 128 units
+in the spike's permitted range. `nehelper` had no listed tunnel descriptors. The
+active OpenConnect process held one separate tunnel outside that range. The
+originating Network Extension and the reason those session-manager descriptors
+remain open are still unidentified; this snapshot establishes current holders,
+not whether each descriptor is stale or which client caused it to be retained.
+A later accepted user-operated baseline snapshot on the same date recorded
+443 tunnel interfaces and 434 distinct descriptors held by the same session
+manager, ten more than the earlier inspection. All 128 spike units remained
+occupied; the active OpenConnect process still held one separate tunnel. The
+snapshot's interface set was unchanged across descriptor collection. This shows
+net accumulation between observations, not which provider caused it.
+The user then normally quit one disconnected VPN application. The first
+post-quit snapshot was rejected because unrelated bridge and virtual-Ethernet
+interfaces disappeared during collection; the tunnel-interface set itself was
+unchanged within that rejected capture. The collector now authenticates before
+the observation window, uses noninteractive authorization during observation,
+and still rejects any interface-set change. Synthetic controls cover collection
+order and rejection of unrelated interface churn.
+
+The accepted post-quit snapshot recorded 447 tunnels, with 438 distinct tunnel
+descriptors held by the same session manager. Compared with baseline, no tunnel
+interfaces were removed and four were added; all 128 spike units remained
+occupied. The selected application was no longer running and the separate
+OpenConnect process remained present. This establishes that quitting the app
+did not release the baseline tunnels, not when the four additions occurred or
+whether that app caused the accumulation. Historical creation records date the
+four additions to 18:05, 18:37, 19:05 and 19:10 (local time); the exact quit time
+was not captured, so none is attributed to the quit. The comparison is retained
+privately.
+No service was restarted and no interface was removed. Historical readable
+logs also show repeated session-manager interface creation before the latest
+spike run: six distinct high-numbered interfaces were created between 06:32 and
+09:33 on the run date. This establishes pre-existing interface creation, not the
+cause of all retained descriptors. Multiple session-status and configuration
+notifications appear around creation events; temporal proximity alone does not
+identify the responsible extension. Narrow creation-window queries completed:
+one earlier window returned no rows; two later windows show packet-tunnel IPC
+establishment, system default-drop policy processing and new interface creation,
+followed by notifications to multiple providers. These windows do not bind each
+retained descriptor to its originating session or prove which component failed
+to release it. The read-only pass is complete without a proven underlying cause;
+further causal testing would require an approved controlled provider shutdown
+or deeper privileged diagnostics, not another identical log query.
+
+The selector is now exercised through its production path with synthetic
+occupancy and reports `tunnelSelect` / `tunnelUnitsExhausted`. Controls cover full
+exhaustion and first-free selection at the beginning, middle and end of the range;
+framing tests verify the bounded diagnostic contains only allowlisted fields.
+The range, ownership checks and fail-closed cleanup are unchanged. No foreign
+interface was removed. Focused validation passed 81 tests / 9 suites and the
+normal debug lane self-test. Removing the new error mapping made that native
+control fail; restoring it passed. The initial complete gate stopped at
+`test:tsan`: the normal suite passed 1,311 tests / 154 suites with the existing
+known issue, and the isolated launch-shim TSan suite passed 14 tests / 1 suite.
+The remaining TSan run failed with 14 issues (including the known issue),
+including UI/runtime readiness timeouts and an integration-test missing temporary
+profile-store file. Their cause is unconfirmed. An unchanged TSan rerun passed
+the 14-test launch-shim suite again but failed the remaining 1,297 tests /
+154 suites with 149 issues (including the known issue), including widespread
+60-second test timeouts. No test deadlines were changed. At that checkpoint the
+complete gate was not green; the later focused diagnosis and passing full gate
+are recorded below. Both fail-fast invocations
+stopped before the app/lane checks. Those checks passed separately:
+`app:build`, `app:verifier-controls`, `app:verify`, the native route controls and
+81 tests / 9 suites in `privileged:network-spike:self-test`,
+`privileged:self-test`, and `privileged:network-spike:build`. The rebuilt named
+lane passed strict signature verification. Public-content and patch-format
+checks also passed. Those separate results did not override the then-red TSan
+gate. The changes remain uncommitted. No privileged retry, commit, push or merge
+was performed for this investigation.
+
+### Independent review and revised recommendation
+
+The accepted post-quit snapshot occupies every tunnel unit from 0 through 446,
+with no gaps. Foreign interfaces do not occupy only the spike range; units above
+and below it are occupied too. This is consistent with lowest-free allocation
+and retention growing upward, not proof that any client targeted the spike
+range or proof of the underlying leak's cause.
+
+The tunnel-unit range is not only a selector preference: `256...383` is checked
+by the spike manifest's interface-identity validator and by the separate root
+driver protocol used in helper-kill testing. It is the test lane's own validated
+resource limit, not an OS-imposed authorization boundary. A selector-only range
+expansion would nevertheless be inconsistent with the privileged lane's accepted
+resource contract. Any future change must cover the affected selectors,
+validators, recovery paths and negative controls together.
+
+The independent peer agreed to leave foreign interfaces and networking daemons
+untouched but recommended a user-operated reboot instead of changing allocation
+policy for a bounded M1a measurement. The lead accepts that simpler alternative.
+The separate TSan gate has since passed. If the user chooses a reboot before
+the next root window, verify the post-boot interface state and prerequisites
+before testing. A reboot resets the retained kernel state, but normal system
+services and providers may recreate interfaces; neither an entirely empty range
+nor a fixed period of headroom is promised. This is a recommendation, not user
+approval to reboot or rerun the privileged lane. The diagnostic-only changes
+remain; no allocation policy was changed.
+
+### Separate production exhaustion risk
+
+Production's `TunnelInterfaceName.unitRange` is `256...1023`
+(`Sources/PrivilegedIPC/EngineOperations.swift`). `EngineSupervisor` selects a
+free journal unit and, after `EBUSY`, journals another candidate before retrying
+(`Sources/ZeoVPNHelper/Engine/EngineSupervisor.swift`). In the accepted snapshot,
+191 of those units were occupied and 577 were free. Continued host-side retention
+could eventually exhaust production's range too, causing `interfaceUnavailable`;
+this is a product resilience risk separate from completing M1a. The observed
+counts do not justify a reliable exhaustion-date forecast.
+
+Postpone allocation-policy hardening until it has a concrete production design,
+or exhaustion recurs within a bounded measurement window. A policy change must
+preserve exact unit/index ownership verification, journal-before-mutation,
+fail-closed recovery and busy-unit collision handling. Do not expand beyond a
+verified kernel limit or silently weaken the lane's validators.
+
+### TSan gate diagnosis and passing complete gate (2026-10-27)
+
+Focused, unprivileged TSan diagnosis followed the two failed full-suite attempts.
+The changed `NetworkSpikeWorkerFailureTests` suite passed under TSan separately
+(4 tests / 1 suite, 2026-10-27). That focused result cannot substitute for the
+complete sanitizer gate. The exact integration test that reported the missing
+temporary profile-store file passed alone under TSan (1 test, 10.987 seconds);
+that run did not reproduce the file failure and does not disprove the potential
+audit-versus-atomic-rename race. The affected connection-details UI suite also
+passed alone under TSan (4 tests / 1 suite, 0.425 seconds). These isolated passes
+do not explain or clear the broad full-suite failures.
+
+The read-only trace identified a concrete test-ordering defect: helper-child and
+interface shutdown is not a persistence-quiescence barrier, but the invalidation
+test audited files before awaiting its final coordinator disconnect. Runtime
+disconnect awaits teardown completion, including the lease-intent persistence
+attempt. A narrow test-only ordering fix and regression control are implemented.
+The actual invalidation test and the new regression use the same finalizer, which
+awaits disconnect before the unchanged full file audit and gateway completion.
+The regression pauses a real cleanup write with the existing atomic-writer hook.
+The observed disconnect operation releases that write; the audit requires both
+disconnect entry and completed rename. Final review coupled the observation to
+the awaited operation so it cannot be independently reordered. Focused normal
+checks passed (2 tests / 1 suite); the final coupled version passed both tests
+under TSan in 43.366 seconds. Temporarily moving the entire disconnect operation
+after the audit made the regression fail under TSan in 15.565 seconds with three
+expected assertions: disconnect entry absent, rename unfinished, and audit
+already started. The correct ordering was restored immediately. This proves
+ordering, not a reproduction of the original enumerated-path missing-file
+interleaving. The complete quality gate then passed against the restored fix:
+1,312 tests / 154 suites in the normal run, 14 launch-shim tests / 1 suite under
+TSan, then 1,298 tests / 154 suites under TSan, with the existing known issue
+unchanged. App build, verifier controls and bundle verification passed too.
+That passing run clears the current gate; it does not prove the ordering defect
+caused the earlier broad UI/runtime timeouts or establish host contention as
+their cause. Final preparation checks passed separately:
+`privileged:network-spike:self-test` (81 tests / 9 suites and native route
+controls), `privileged:self-test`, `privileged:network-spike:build`, and strict
+signature verification of the rebuilt named lane. Its SHA-256 is
+`3f739dff1ebec84c30dd7495cb4531b8b978f685fc09f8f8b2a33b65e95c7400`.
+Do not rebuild these lane products between this checkpoint and the approved
+root run without recording a new preparation checkpoint. No file is excluded
+and unexpected read errors still fail the audit. No production runtime behavior,
+deadlines, gate selections or failure assertions have been weakened. Current host load is only current context, not evidence of
+resource contention during the earlier failures.
+
+**User-requested deferral (2026-10-27):** reboot and privileged measurements are
+postponed because downtime is not available. The passing desktop gate and named
+lane checkpoint above are retained; no milestone is marked complete by this
+deferral. The user subsequently kept OpenVPN work parked and selected routing
+and DNS as the current priority. Offline networking preparation may continue,
+but M1b's contract freeze/production implementation and PRD #5 remain gated on
+the unresolved measurements, except for the explicitly approved pure-arithmetic
+slice recorded after the milestone table. Test-only models and isolated prefix
+arithmetic must not be reported as a delivered production planner.
+Do not reopen a root window or rebuild the frozen lane products merely because
+other work proceeds.
+
+When the user chooses to resume: agree on downtime, verify post-boot tunnel
+availability and all online prerequisites, then allow only the explicitly
+approved user-operated `detach` run. Do not repeat the root failure while the
+allocation range is full. Measurement 6 still also needs the separate
+`helperKill` case; no root run is authorized by these passing desktop checks.
+Any host remediation or allocation-policy change needs a separately agreed plan;
+never infer permission to remove existing interfaces. A future root run still
+requires fresh user-chosen downtime and explicit preflight confirmation.
+
 ## Open questions
+
+D2 was resolved by the user on 2026-10-27: exclude only the unspecified IPv6
+host `::/128`. The table, offline code and regression controls are updated;
+focused normal/TSan tests and the full gate passed for this final rule. No
+default route or general IPv6 exclusion was added.
 
 Measurements 1-4 and 6-8 remain unresolved. Two 2026-10-22 runs support
 `routePurged` after a normal detach but are not accepted evidence until a clean

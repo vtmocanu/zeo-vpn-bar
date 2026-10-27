@@ -14,7 +14,22 @@ func networkSpikeWorkerFailureControls() throws {
     struct PrivateError: Error, CustomStringConvertible {
         var description: String { "sentinel-private-identity" }
     }
-    for stage in [NetworkSpikeWorkerStage.tunnelOpen, .tunnelConfigure, .routeAdd, .descriptorDuplicate, .responderStart] {
+    // Exercise the production selector with synthetic occupancy, never a live interface.
+    var visited: [Int] = []
+    do {
+        _ = try networkSpikeTunnelIntent { visited.append($0); return false }
+        throw NetworkSpikeWorkerControlFailure.stage
+    } catch let failure as NetworkSpikeWorkerFailure {
+        guard failure == .init(stage: .tunnelSelect, errorID: .tunnelUnitsExhausted),
+              visited == Array(256...383) else { throw NetworkSpikeWorkerControlFailure.stage }
+    }
+    for available in [256, 319, 383] {
+        visited.removeAll()
+        let intent = try networkSpikeTunnelIntent { visited.append($0); return $0 == available }
+        guard intent.unit == UInt16(available), intent.index == 0, intent.kind == .tunnel,
+              visited == Array(256...available) else { throw NetworkSpikeWorkerControlFailure.stage }
+    }
+    for stage in [NetworkSpikeWorkerStage.tunnelSelect, .tunnelOpen, .tunnelConfigure, .routeAdd, .descriptorDuplicate, .responderStart] {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
         defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }

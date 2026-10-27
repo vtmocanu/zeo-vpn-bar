@@ -26,6 +26,18 @@ struct NetworkSpikeWorkerFailureTests {
         #expect(NetworkSpikeWorkerFailure(stage: .dispatch, errorID: .posix, errnoCode: -1).errnoCode == nil)
     }
 
+    @Test("exhausted tunnel selection has a bounded diagnostic frame")
+    func tunnelSelectionFailure() throws {
+        let failure = NetworkSpikeWorkerFailure(stage: .tunnelSelect, errorID: .tunnelUnitsExhausted)
+        let frame = try NetworkSpikeWorkerMessage.failed(failure).frame()
+        #expect(frame.encoded().count < 512)
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .failed(failure))
+        let fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(failure)) as? [String: Any])
+        #expect(Set(fields.keys) == ["stage", "errorID"])
+        #expect(fields["stage"] as? String == "tunnelSelect")
+        #expect(fields["errorID"] as? String == "tunnelUnitsExhausted")
+    }
+
     @Test("failure never acknowledges an outstanding mutation or authorizes cleanup")
     func pendingIntent() throws {
         let manifest = try manifest()
