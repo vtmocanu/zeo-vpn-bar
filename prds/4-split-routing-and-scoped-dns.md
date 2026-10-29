@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-27): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. After two earlier TSan failures, the complete gate passed, and passed again for the reviewed offline route-preprocessing slice (latest offline two-profile/DNS-candidate checkpoint: 1,367 normal tests; 14 plus 1,353 TSan tests, existing known issue unchanged). Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
+- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline protection/composition checkpoint passed the complete gate on 2026-10-29: 1,420 normal tests and 14 plus 1,406 TSan tests, existing known issue unchanged, including a separately user-approved metadata-before-connected ordering fix. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -473,8 +473,176 @@ The approved offline two-profile/DNS-candidate phase and its review findings
 are complete. These local results were obtained on an uncommitted worktree;
 publication is addressed below. No merge or privileged rerun is implied. No kernel resolver selection, effective-global
 feasibility, authoritative installed ownership or live DNS behavior is claimed.
-Any protection-snapshot/complete-planner or runtime integration work needs its
-own approved scope and the unresolved M1a evidence.
+Further offline protection/planner work needs its own explicit sequencing
+exception. Runtime integration and contract freezing remain blocked by the
+unresolved M1a evidence.
+
+### Approved offline protection and combined calculation (2026-10-28)
+
+The user approved protected-input modelling and complete proposed-plan
+calculation conditional on peer agreement. The peer agreed subject to the
+boundaries below. This extends the earlier offline exceptions only; M1a, M1b,
+M2 and M3 remain incomplete, and this is not a delivered production planner.
+
+Use internal provisional names, never `NetworkPlan`. Accept immutable supplied
+route, gateway, system-resolver, eligible LAN and helper-interface values only.
+No routing-socket, SystemConfiguration, metadata/policy adapter, `usePushed`
+mapping, wire, journal, status, monitor, reconcile or runtime entry point is
+included. Ownership exclusions come from a supplied trusted ownership set, not
+`RTF_PROTO1`. Foreign host-route reuse grants no ownership. Resolver entity
+shape, foreign-resolver diagnostics and OS selection semantics remain deferred.
+
+Review checkpoints under this same approval:
+
+1. S1: protection coverage and underlying-route selection over a supplied global
+   candidate set, including every live gateway and the first eight raw system
+   resolver slots. An address first appearing as a resolver beyond slot eight
+   makes covering candidates unprotectable; a later duplicate cannot revoke an
+   earlier resolver slot. An address seen only as a gateway before its first
+   late resolver occurrence still triggers that conservative skip. Exclude proven helper routes and all helper-tunnel interfaces;
+   most-specific reject/down/blackhole routes do not fall back to a default.
+   Underlying lookups default to unscoped routes; ambiguous equal-best rows are
+   unprotectable. This is a conservative prototype assumption, not a measured
+   assertion about the kernel. IPv6 link-local next hops require an explicit
+   interface. An exact protected host candidate is unprotectable: it cannot
+   coexist with a physical host route for the same address. Emit protection only
+   if another surviving broader candidate still needs it. Review before S2.
+2. S2: ordered-lease composition using the existing special/exclude/LAN helpers,
+   foreign exact-route checks and requested claims, then protection and DNS on
+   the resulting global table, domain filtering and caps. Test that protection
+   skips are monotone and need no fixed point. A valid later lease may change an
+   earlier DNS result; a failed later request must preserve the earlier result
+   exactly and stop with an explicit unevaluated-input cursor.
+
+The user chose **count each reference**: own-gateway protection is referenced by
+its gateway owner, system-resolver protection by the leases whose routes cover
+it. Count each protection against every referencing lease's 512-route cap and
+once against the helper-wide 2,048-route cap. Reject only the newly evaluated
+lease if its addition would exceed any candidate cap, including an earlier
+lease's cap; retain the previously completed plan unchanged. Never silently
+accept an earlier lease above its cap. Bound prefix work at 4,096 per lease;
+caller-supplied snapshot-input and operation limits are separate bounds.
+
+Open M2/M5 item: runtime policy when a recompute or takeover would push an
+already connected lease over a cap. This pure calculation reports failure and
+ends no lease. A DNS server equal to a live gateway is unusable by the existing
+physical-protection and effective-route rules, not a new policy exception.
+
+The lead implements and tests; the peer brainstorms and reviews only. No sudo,
+reboot, networking interruption, OpenVPN work, commit or push is authorized by
+this exception. Record test and review results before claiming completion.
+
+S1 local evidence: 20 focused tests / 1 suite passed normally and under TSan
+in separate `.build/offline-normal` and `.build/offline-tsan` scratch directories.
+Fourteen private-copy guard mutations were each caught by the actual S1 test
+suite; unmodified and restored-copy baselines passed. The real source/index were
+not mutated. Coverage includes exact-host collisions in both families, first
+resolver-slot retention, late gateway/resolver overlap, raw duplicate slot costs,
+trusted interface-set completeness, owned-row filtering, marker non-authority,
+scopes, ties, unusable next hops and explicit resource bounds. Three harness
+startup failures (Testing search paths, overload selection and runtime framework
+path) were corrected and are not counted as regression detections. The earlier
+interrupted shared-cache run failed linking TSan symbols before tests; no shared
+build cleanup or frozen measurement rebuild was used. Final S1 peer clearance
+was explicitly cleared with no open findings. S2 implementation may proceed.
+
+S2 joint clarifications: cache each lease's preprocessing and charge it once to
+its own 4,096 budget. Statically reserve its own DNS candidates (at most three),
+its own gateway and the unique system resolvers covered by its own routes;
+reservation does not depend on later claims or coverage. Repeated global work
+and later protection materialization use only the separate operation allowance.
+DNS fallback hosts must not equal any live gateway or system resolver, so they
+cannot introduce protection demand. Fallback is permitted only over a usable,
+unambiguous foreign default or no route, never over another client's split
+route. Static host eligibility needs a non-special requested match domain, not
+a finally selected domain. A winning host remains and counts even if its lease
+later loses all domains; removing it would feed back into host ownership.
+Domain claims occur after final effective-route DNS usability. Valid later
+leases can release earlier domains; failed ones return the stored prior result.
+All live context gateways remain dependencies even when their owner has no
+selected policy yet; protection references can therefore name an owner absent
+from the selected lease array. Caller-contract errors throw for the whole call;
+policy/resource failures return the evaluated lease's failure and stored prefix.
+A server equal to any supplied helper tunnel host is unusable, both for host
+fallback and through a broader tunnel route. Search suffixes that cannot be
+selected are reported separately, with `serversUnreachable` or `noMatchDomains`,
+never silently dropped or promoted into match-domain ownership.
+
+S2 initial combined normal coverage passed 70 tests / 4 suites. The expanded
+pre-review offline runs passed 103 normal and 104 TSan tests / 7 suites (the
+latter included the subsequently added scoped-copy case). Nineteen private-copy
+S2 mutations were each caught by the real S2 suite; baseline/restored copies
+passed and no real source/index was mutated. These precede the local-host and
+search-skip review fixes; final reruns and four added mutations are pending.
+The 2,048-route boundary took 74.5 s initially, then 91.4 s with cached intervals
+alone. Pruning distinct equal-length canonical comparisons reduced the measured
+boundary to 3.3 s without reducing logical operation charges or changing nested
+order. A 3,844-pair interval/containment oracle and old exact-budget tests passed.
+After the local-tunnel-host and explicit-search-skip fixes, the complete offline
+suite passed 107 tests / 7 suites normally (2.537 s) and under TSan (14.159 s).
+Peer source re-review approved both fixes and the documentation with no open
+source findings. The expanded 23-control mutation run passed: every weakened
+guard failed its target regression, and unmodified/restored-copy suites passed;
+real source files were unchanged. The exact staged public/private-content
+checks passed (six patterns, 646 history commits, 90 controls). The complete
+repository-wide gate failed in the remaining TSan phase: 1,419 normal tests /
+161 suites passed (232.826 s, existing known issue); isolated launch TSan passed
+14 tests / 1 suite (9.319 s); the remaining 1,405 TSan tests / 161 suites failed
+with 121 issues including that known issue (419.574 s). Failures span runner
+I/O, lifecycle assertions and many 60-second UI timeouts; the log contains no
+ThreadSanitizer data-race report. App build/verification stages did not run.
+The cause is not established; an unchanged TSan-remainder retry is diagnostic,
+not acceptance or permission to weaken tests. The unchanged retry also failed:
+1,405 tests / 161 suites, 107.881 s, four issues including the known issue. Its
+three new assertions were confined to one existing password-journey test reading
+nil metadata after connected state; broad timeout failures did not recur.
+Read-only post-retry inspection found 1,049 user processes below a 5,333 limit,
+no matching leftover test/build processes, and the tunnel count unchanged at 447.
+These are current observations, not proof of conditions during either failure.
+A detached `e1adda8` baseline worktree with independent scratch products is
+running the original two-phase TSan check; no default build cleanup, foreign
+process termination or networking change was performed. Full-gate validation
+is incomplete. The isolated baseline `e1adda8` subsequently passed its unchanged
+TSan launch stage (14 tests, 2.243 s) and remainder (1,353 tests / 159 suites,
+109.602 s, existing known issue). This single baseline pass does not establish
+causality for the intermittent head failures.
+
+**Separately authorized gate fix (2026-10-29):** source review established that
+OpenConnect's first up status already carries metadata, but the session emits
+`tunnelUp` before `metadataReceived`. The runtime publishes connected state on
+the first event, so details can still be nil until the next event is consumed.
+The user explicitly chose publishing metadata first, rather than deferring the
+runtime fix. Swap that first-up publication order and add a deterministic
+session-order regression, with a failing original-order control. Keep the real
+end-to-end metadata assertions and all deadlines unchanged. This narrowly
+changes existing connection-event ordering; it does not authorize route/DNS
+runtime integration, milestone acceptance, commit or push. It is not claimed to
+explain every earlier timeout. The new session-order regression failed against
+the original code with metadata index 2 after tunnel-up index 1. The source now
+publishes metadata first from the same validated status; peer review approved
+this change and the deterministic test, with reconnect/duplicate behavior and
+strict end-to-end assertions unchanged. Focused normal validation passed 20 tests
+/ 2 suites (148.303 s), and TSan passed the same 20 / 2 (236.907 s). No other
+session-started compiler or test process remained at the pre-gate check. Host
+load was still elevated (1/5/15-minute averages 26.36/45.20/39.74), so this is not
+claimed as a quiet-host result. A fresh full gate runs serially with no other
+work started by this session. No gate composition or deadline has changed.
+
+The fresh complete gate passed on the unchanged staged source snapshot:
+1,420 normal tests / 161 suites (183.968 s), isolated launch TSan 14 / 1
+(3.597 s), remaining TSan 1,406 / 161 (231.800 s), with the same existing known
+issue; app build, verifier controls and final app verification also passed.
+The named measurement binary still matches its recorded SHA-256. This closes
+the local validation for S1/S2 and the separately approved ordering fix, not
+M1a/M1b/M2/M3 acceptance. Earlier failed runs remain recorded above; the single
+baseline pass and ordering regression do not prove every earlier timeout's cause.
+
+The user separately authorized committing and pushing this checkpoint to the
+existing feature branch. No merge or PR was requested. Result-only documentation
+is updated after the gate and rescanned before publication; source/test files
+remain the exact tested versions. The diagnostic baseline worktree is disposable,
+not another implementation branch. The local-address case is reported
+as an unreachable server without widening the earlier candidate-filter API.
 
 ### Publication preflight and authorized push
 

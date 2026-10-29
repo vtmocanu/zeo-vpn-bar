@@ -45,6 +45,17 @@ enum RoutePreprocessing {
         tunnelHosts: [IPAddressLiteral], localNetworks: [IPPrefix], workLimit: Int
     ) throws -> [Decision] {
         var budget = try RoutePrefixArithmetic.WorkBudget(limit: workLimit)
+        return try preprocess(includes: includes, excludes: excludes, families: families,
+            tunnelHosts: tunnelHosts, localNetworks: localNetworks, budget: &budget)
+    }
+
+    /// Composition retains this lease's remaining budget for static host
+    /// reservations; the original workLimit entry point keeps its semantics.
+    static func preprocess(
+        includes: [IPPrefix], excludes: [IPPrefix], families: Families,
+        tunnelHosts: [IPAddressLiteral], localNetworks: [IPPrefix],
+        budget: inout RoutePrefixArithmetic.WorkBudget
+    ) throws -> [Decision] {
         try budget.consume(includes.count)
         try budget.consume(excludes.count)
         try budget.consume(tunnelHosts.count)

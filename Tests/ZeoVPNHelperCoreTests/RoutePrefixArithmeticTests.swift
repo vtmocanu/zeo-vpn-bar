@@ -153,6 +153,28 @@ struct RoutePrefixArithmeticTests {
         }
     }
 
+    @Test
+    func preparedIntervalsAgreeWithCanonicalContainment() throws {
+        var prefixes: [IPPrefix] = []
+        for length in 28...32 {
+            for suffix in stride(from: 0, to: 16, by: 1 << (32 - length)) {
+                prefixes.append(try prefix("192.0.2.\(suffix)/\(length)"))
+            }
+        }
+        for length in 124...128 {
+            for suffix in stride(from: 0, to: 16, by: 1 << (128 - length)) {
+                let bytes: [UInt8] = [0x20, 1, 0x0D, 0xB8] + Array(repeating: 0, count: 11) + [UInt8(suffix)]
+                prefixes.append(try RoutePrefixArithmetic.prefix(bytes: bytes, length: length, family: .ipv6))
+            }
+        }
+        for first in prefixes {
+            for second in prefixes {
+                #expect(RoutePrefixArithmetic.PreparedPrefix(first).contains(.init(second))
+                    == RoutePrefixArithmetic.contains(first, prefix: second))
+            }
+        }
+    }
+
     private func prefix(_ text: String) throws -> IPPrefix {
         try #require(IPPrefix(rawValue: text))
     }

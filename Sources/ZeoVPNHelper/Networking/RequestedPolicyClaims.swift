@@ -86,11 +86,17 @@ enum RequestedPolicyClaims {
     /// leases, and info records. It bounds quadratic relationship work, not the
     /// planner's 4,096-prefix budget. Stopping avoids an unbounded failure list.
     static func resolve(_ requests: [Request], operationLimit: Int) throws -> Result {
+        try resolveMetered(requests, operationLimit: operationLimit).result
+    }
+
+    /// Lets composition retain one operation allowance across repeated phases.
+    /// The existing resolve entry point and its failure isolation are unchanged.
+    static func resolveMetered(_ requests: [Request], operationLimit: Int) throws -> (result: Result, remainingOperations: Int) {
         var budget = try OperationBudget(limit: operationLimit)
         var seenLeases: Set<LeaseID> = []
         var routeOwners: [IPPrefix: LeaseID] = [:]
         var domainOwners: [DNSDomain: LeaseID] = [:]
-        var priorRoutes: [(LeaseID, IPPrefix)] = []
+        var priorRoutes: [(LeaseID, RoutePrefixArithmetic.PreparedPrefix)] = []
         var priorDomains: [(LeaseID, DNSDomain)] = []
         var selections: [Selection] = []
         var nested: [Nested] = []
@@ -104,6 +110,7 @@ enum RequestedPolicyClaims {
                 try budget.consume(request.domains.count)
                 try budget.consume(request.searchDomains.count)
                 let earlierRoutes = priorRoutes
+                let earlierLengths = earlierRoutes.map { $0.1.prefix.length }
                 let earlierDomains = priorDomains
                 var routes: [IPPrefix] = []
                 var domains: [DNSDomain] = []
@@ -114,16 +121,25 @@ enum RequestedPolicyClaims {
                         routeConflicts.append(RouteConflict(prefix: prefix, earlierLease: owner))
                         continue
                     }
-                    for (lease, previous) in earlierRoutes {
-                        try budget.consume()
-                        if RoutePrefixArithmetic.overlaps(previous, prefix) {
+                    let prepared = RoutePrefixArithmetic.PreparedPrefix(prefix)
+                    // Preserve logical comparison charges. Distinct canonical
+                    // equal-length prefixes cannot nest; identical keys already
+                    // took the ownership branch. Avoid interval work for them.
+                    if earlierRoutes.count > budget.remaining {
+                        try budget.consume(budget.remaining)
+                        throw Failure.operationLimitExceeded
+                    }
+                    try budget.consume(earlierRoutes.count)
+                    for index in earlierRoutes.indices where earlierLengths[index] != prefix.length {
+                        let (lease, previous) = earlierRoutes[index]
+                        if previous.contains(prepared) || prepared.contains(previous) {
                             try budget.consume()
-                            nested.append(.route(lease, previous, request.leaseID, prefix))
+                            nested.append(.route(lease, previous.prefix, request.leaseID, prefix))
                         }
                     }
                     routeOwners[prefix] = request.leaseID
                     routes.append(prefix)
-                    priorRoutes.append((request.leaseID, prefix))
+                    priorRoutes.append((request.leaseID, prepared))
                 }
                 for domain in unique(request.domains) {
                     if let reason = specialDomainReason(domain) {
@@ -153,12 +169,12 @@ enum RequestedPolicyClaims {
                 nested.removeSubrange(completedInfoCount..<nested.count)
                 // Owner maps and record arrays are local and die here. No
                 // partial current selection was appended or can escape.
-                return Result(selections: selections, nested: nested,
+                return (Result(selections: selections, nested: nested,
                     failure: LeaseFailure(leaseID: request.leaseID, requestIndex: index, reason: failure),
-                    notEvaluatedFrom: index + 1 < requests.count ? index + 1 : nil)
+                    notEvaluatedFrom: index + 1 < requests.count ? index + 1 : nil), budget.remaining)
             }
         }
-        return Result(selections: selections, nested: nested)
+        return (Result(selections: selections, nested: nested), budget.remaining)
     }
 
     private struct OperationBudget {
@@ -180,7 +196,7 @@ enum RequestedPolicyClaims {
         return values.filter { seen.insert($0).inserted }
     }
 
-    private static func specialDomainReason(_ domain: DNSDomain) -> DomainReason? {
+    static func specialDomainReason(_ domain: DNSDomain) -> DomainReason? {
         let name = domain.rawValue
         if name == "local" || name.hasSuffix(".local") || name == "localhost" || name.hasSuffix(".localhost")
             || name == "home.arpa" || name.hasSuffix(".home.arpa") || name == "arpa"

@@ -184,6 +184,17 @@ struct RequestedPolicyClaimsTests {
         #expect(result.notEvaluatedFrom == 1)
     }
 
+    @Test
+    func meteredEntryPreservesResultsAndReportsTheSharedRemainder() throws {
+        let input = try request(1, routes: ["192.0.2.0/24"], domains: ["work.test"])
+        let metered = try RequestedPolicyClaims.resolveMetered([input], operationLimit: 100)
+        #expect(metered.result == (try RequestedPolicyClaims.resolve([input], operationLimit: 100)))
+        #expect(metered.remainingOperations == 97)
+        let failed = try RequestedPolicyClaims.resolveMetered([input], operationLimit: 2)
+        #expect(failed.result.failure?.reason == .operationLimitExceeded)
+        #expect(failed.remainingOperations <= 2)
+    }
+
     private func resolve(_ requests: [RequestedPolicyClaims.Request], limit: Int = 100_000) throws -> RequestedPolicyClaims.Result {
         let result = try RequestedPolicyClaims.resolve(requests, operationLimit: limit)
         #expect(result.failure == nil && result.notEvaluatedFrom == nil)

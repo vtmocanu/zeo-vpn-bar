@@ -74,7 +74,8 @@ extension RoutePrefixArithmetic {
         }
     }
 
-    private struct PreparedPrefix {
+    /// Cached canonical interval, also reused by logical overlap scans.
+    struct PreparedPrefix {
         let prefix: IPPrefix
         let bytes: [UInt8]
         let end: [UInt8]
