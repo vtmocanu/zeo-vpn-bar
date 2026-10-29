@@ -286,10 +286,12 @@ actor OpenConnectSession: EngineSession {
                     guard let name = status.interfaceName, let metadata = status.metadata else {
                         emit(.failed(.engineCrashed)); return
                     }
-                    if !wasUp { emit(.tunnelUp(interfaceName: name)); wasUp = true }
+                    // The same validated status supplies both values. Publish
+                    // details before tunnelUp can make the runtime connected.
                     if lastStatus?.engineState != .up || lastStatus?.metadata != metadata {
                         emit(.metadataReceived(metadata))
                     }
+                    if !wasUp { emit(.tunnelUp(interfaceName: name)); wasUp = true }
                 case .starting: break
                 case .reconnecting:
                     if lastStatus?.engineState != .reconnecting { emit(.reconnecting) }
