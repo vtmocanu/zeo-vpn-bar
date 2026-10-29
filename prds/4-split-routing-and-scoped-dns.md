@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline protection/composition checkpoint passed the complete gate on 2026-10-29: 1,420 normal tests and 14 plus 1,406 TSan tests, existing known issue unchanged, including a separately user-approved metadata-before-connected ordering fix. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
+- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -641,8 +641,90 @@ The user separately authorized committing and pushing this checkpoint to the
 existing feature branch. No merge or PR was requested. Result-only documentation
 is updated after the gate and rescanned before publication; source/test files
 remain the exact tested versions. The diagnostic baseline worktree is disposable,
-not another implementation branch. The local-address case is reported
-as an unreachable server without widening the earlier candidate-filter API.
+not another implementation branch.
+
+### Approved offline whole-batch apply simulation (2026-10-29)
+
+The user approved an offline apply/rollback prototype backed entirely by fakes;
+the peer agreed to the narrowed whole-batch boundary. The lead implements and
+tests; the peer brainstorms and reviews only. Record this exception before code.
+Use internal provisional types, not a production applier or `NetworkPlan`.
+
+Compile a complete successful requested composition and supplied interface map
+into bounded symbolic protection, tunnel and per-lease DNS operations. DNS
+values remain semantic values, not resolver entities/keys. Execute only against
+an in-memory world, in protection/tunnel/resolver order with symbolic begin and
+commit checkpoints. Inject failure and cancellation at every boundary, including
+before commit; rollback/cleanup reverses acknowledged completed writes.
+
+An in-memory receipt means only that this batch's add was acknowledged, analogous
+to applied evidence. Removal requires that receipt plus a fresh match of every
+observable field/value. A marker or matching value alone grants no ownership.
+No invented OS generation/CAS primitive is permitted. An identical foreign
+replacement is not detectable, and a replacement between read and delete is
+also the existing documented race; tests must demonstrate these limitations,
+not falsely claim stronger ownership. Changed fields observed by the fresh read
+are preserved and reported. An ambiguous write with no acknowledgement is left
+and reported without ownership.
+
+Known foreign protection reuse is read-only; a new protection-add collision is
+also reused without ownership or later deletion, per the existing PRD rule.
+A new tunnel-route collision conservatively aborts and rolls back the batch in
+this prototype, rather than implementing production's partial conflict skip and
+DNS re-plan. That deliberate simulation boundary does not amend production
+conflict policy. Resolver collisions never overwrite foreign values.
+
+Choose simple conservative cleanup: stop on the first removal error, keep the
+remaining receipts and original failure cause, and permit one bounded idempotent
+retry per call; already-absent resources count as success. Do not remove a
+protection while a batch-owned or ambiguous tunnel route may remain. Never
+report committed/ready after failure or incomplete rollback. Validate input,
+resource, action and trace bounds before any simulated effect; refuse further
+apply work for a cancelled/finished attempt.
+
+This is whole-batch only: no per-lease transitions, shared-reference release,
+reconcile, interface-purge assumption, journal, serialization, restart/crash
+recovery, store-session behavior or post-commit ambiguity contract. No OS calls,
+root, sudo, VPN interruption, production integration, wire/status changes,
+contract freeze, milestone acceptance, commit or push are authorized by this
+exception. M1a and every production networking milestone remain unresolved.
+
+Code-review blocker H1: caller-held residual/stale handles must not delete a
+resource needed or newly created by a later helper attempt. Keep a bounded
+helper-local resource-to-attempt claim map (not an OS generation). Refuse an
+apply whose keys are claimed by another attempt, and let cleanup act only on
+its own still-current claims. Release claims only after absence/removal;
+changed/unacknowledged rows remain reported, non-deletable residual claims.
+This also protects stale-handle replay after another attempt creates an identical
+value. Retain the documented indistinguishable *foreign* replacement limitation.
+The simulation retains at most 128 finished attempts per World; action bounds
+are checked upfront, not dynamically metered. Tunnel removal is explicitly
+simulated, not proof of the pending interface-detach behavior.
+
+The initial 20-test/20-mutation evidence preceded H1 and is not final acceptance.
+After the claim-map fix, 23 focused tests passed normally (0.014 s) and under
+TSan (0.086 s). The peer approved the changed source and three cross-attempt
+regressions. All 23 post-H1 private-copy mutation controls failed their intended
+regressions, with unmodified/restored suites passing and real source untouched.
+Combined offline validation passed 130 tests / 8 suites normally (8.202 s) and
+under TSan (29.029 s). Current simulation source/test hashes are recorded in the
+local validation handoff. No session-started test/compiler job remained before
+the repository-wide gate; the load precheck was 70.34/99.72/90.11 and the actual
+start was 114.07/106.62/93.38, so no quiet-host claim is made. Peer final approval
+accepted the post-H1 source hashes, tests and mutation evidence.
+
+The complete gate passed on the exact staged source: 1,443 normal tests /
+162 suites (142.956 s), launch-shim TSan 14 / 1 (4.497 s), remaining TSan
+1,429 / 162 (231.154 s), with the existing known issue unchanged. App build,
+verifier controls and final app verification passed. The named measurement
+binary remains unchanged at its recorded SHA-256. Only this result documentation
+changed after the gate; publication-index checks are rerun after staging it.
+No real networking or journal code was added. This completes the approved
+offline whole-batch simulation, not a production applier or M1a/M1b/M2/M3
+acceptance. These results were obtained before publication. The user subsequently
+authorized committing and pushing this validated checkpoint to the existing
+feature branch, without merge or PR creation. Only this publication record was
+updated after validation; source and test files remain the gate-tested versions.
 
 ### Publication preflight and authorized push
 
