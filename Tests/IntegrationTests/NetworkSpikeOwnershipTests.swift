@@ -37,6 +37,7 @@ struct NetworkSpikeOwnershipTests {
         #expect(throws: LaneMessageError.unknownKind) { try NetworkSpikeWorkerMessage.decode(.init(kind: .progress)) }
         #expect(throws: NetworkSpikeOwnershipError.interface) { try NetworkSpikeInterfaceIdentity(kind: .fakeEthernet, unit: 256) }
         #expect(throws: NetworkSpikeOwnershipError.interface) { try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 255) }
+        #expect(throws: NetworkSpikeOwnershipError.interface) { try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 1_024) }
         #expect(throws: NetworkSpikeOwnershipError.route) {
             try NetworkSpikeRouteIdentity(prefix: .firstServer, interface: .init(kind: .tunnel, unit: 256))
         }
@@ -45,6 +46,27 @@ struct NetworkSpikeOwnershipTests {
         }
         #expect(throws: NetworkSpikeOwnershipError.storeSlot) { try NetworkSpikeStoreIdentity(slot: 8, entity: .dns, valueDigest: digest()) }
         #expect(throws: NetworkSpikeOwnershipError.digest) { try NetworkSpikeDigest("host.test") }
+    }
+
+    @Test("tunnel identities accept production units; the allocation window lies inside them, above the old window")
+    func tunnelUnitBounds() throws {
+        let accepted = NetworkSpikeInterfaceIdentity.tunnelUnits, window = NetworkSpikeInterfaceIdentity.tunnelAllocationUnits
+        #expect(accepted == 256...1_023)
+        #expect(accepted.contains(window.lowerBound) && accepted.contains(window.upperBound))
+        #expect(window.lowerBound > 383)
+        for unit: UInt16 in [256, 383, 463, 767, 768, 895, 896, 1_023] {
+            #expect(try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: unit, index: 7).name == "utun\(unit)")
+        }
+    }
+
+    @Test("a manifest recorded under the old 256...383 window still decodes for recovery")
+    func oldWindowManifest() throws {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        let old = try NetworkSpikeResource.interface(.init(kind: .tunnel, unit: 383))
+        let sequence = try ledger.prepare(old, save: { _ in })
+        let applied = try NetworkSpikeResource.interface(.init(kind: .tunnel, unit: 383, index: 9))
+        try ledger.applied(sequence: sequence, resource: applied, save: { _ in })
+        #expect(try NetworkSpikeManifest.decode(ledger.manifest.encoded()) == ledger.manifest)
     }
 
     @Test("no mutation grant before hello or durable intent; failed saves leave the protocol unchanged")

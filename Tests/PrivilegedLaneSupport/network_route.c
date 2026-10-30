@@ -31,19 +31,24 @@ static int target_for(int id, struct target *t) {
     return 0;
 }
 
-static int root_target(const char *name, unsigned index, int id, struct target *t) {
-    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
-    if (!name || strnlen(name, IFNAMSIZ) >= IFNAMSIZ || strncmp(name, "utun", 4) || index == 0 || index > USHRT_MAX) {
-        errno = EINVAL; return -1;
-    }
+/* Accepted identities span the production unit range, wider than the spike's
+ * own allocation window: helper-created tunnels are allocated by production.
+ * Ownership is the exact name/index check below, never the range. */
+static int spike_tunnel_name(const char *name) {
+    if (!name || strnlen(name, IFNAMSIZ) >= IFNAMSIZ || strncmp(name, "utun", 4)) return -1;
     unsigned unit = 0;
     const char *p = name + 4;
-    if (!*p) { errno = EINVAL; return -1; }
+    if (!*p || *p == '0') return -1;
     for (; *p; ++p) {
-        if (*p < '0' || *p > '9' || unit > 383) { errno = EINVAL; return -1; }
+        if (*p < '0' || *p > '9' || unit > 1023) return -1;
         unit = unit * 10 + (unsigned)(*p - '0');
     }
-    if (unit < 256 || unit > 383) { errno = EINVAL; return -1; }
+    return unit < 256 || unit > 1023 ? -1 : 0;
+}
+
+static int root_target(const char *name, unsigned index, int id, struct target *t) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (spike_tunnel_name(name) || index == 0 || index > USHRT_MAX) { errno = EINVAL; return -1; }
     unsigned current = if_nametoindex(name);
     if (current && current != index) { errno = EACCES; return -1; }
     char indexed[IFNAMSIZ];

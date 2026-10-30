@@ -25,8 +25,16 @@ public struct NetworkSpikeInterfaceIdentity: Codable, Equatable, Sendable {
     /// Zero means the interface creation outcome is still unknown.
     public let index: UInt32
     public var name: String { (kind == .tunnel ? "utun" : "feth") + String(unit) }
+    /// Accepted tunnel identities match production's unit range: the helper-kill
+    /// case records a tunnel the production allocator chose, and older manifests
+    /// hold units from the earlier 256...383 window. Ownership is proven by exact
+    /// unit and index checks, never by the range.
+    public static let tunnelUnits = 256...1_023
+    /// The spike's own allocation window, above retained foreign tunnels that
+    /// fill the low units (observed contiguous through 462 on 2026-10-30).
+    public static let tunnelAllocationUnits = 768...895
     public init(kind: NetworkSpikeInterfaceKind, unit: UInt16, index: UInt32 = 0) throws {
-        guard (kind == .tunnel ? 256...383 : 4_096...4_223).contains(Int(unit)), index <= 65_535 else {
+        guard (kind == .tunnel ? Self.tunnelUnits : 4_096...4_223).contains(Int(unit)), index <= 65_535 else {
             throw NetworkSpikeOwnershipError.interface
         }
         self.kind = kind; self.unit = unit; self.index = index

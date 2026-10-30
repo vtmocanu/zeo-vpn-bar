@@ -21,13 +21,22 @@ func networkSpikeWorkerFailureControls() throws {
         throw NetworkSpikeWorkerControlFailure.stage
     } catch let failure as NetworkSpikeWorkerFailure {
         guard failure == .init(stage: .tunnelSelect, errorID: .tunnelUnitsExhausted),
-              visited == Array(256...383) else { throw NetworkSpikeWorkerControlFailure.stage }
+              visited == Array(768...895) else { throw NetworkSpikeWorkerControlFailure.stage }
     }
-    for available in [256, 319, 383] {
+    for available in [768, 831, 895] {
         visited.removeAll()
         let intent = try networkSpikeTunnelIntent { visited.append($0); return $0 == available }
         guard intent.unit == UInt16(available), intent.index == 0, intent.kind == .tunnel,
-              visited == Array(256...available) else { throw NetworkSpikeWorkerControlFailure.stage }
+              visited == Array(768...available) else { throw NetworkSpikeWorkerControlFailure.stage }
+    }
+    // Free units outside the window, including the old 256...383 one, are never chosen.
+    visited.removeAll()
+    do {
+        _ = try networkSpikeTunnelIntent { visited.append($0); return !(768...895).contains($0) }
+        throw NetworkSpikeWorkerControlFailure.stage
+    } catch let failure as NetworkSpikeWorkerFailure {
+        guard failure == .init(stage: .tunnelSelect, errorID: .tunnelUnitsExhausted),
+              visited == Array(768...895) else { throw NetworkSpikeWorkerControlFailure.stage }
     }
     for stage in [NetworkSpikeWorkerStage.tunnelSelect, .tunnelOpen, .tunnelConfigure, .routeAdd, .descriptorDuplicate, .responderStart] {
         var pair: [Int32] = [-1, -1]

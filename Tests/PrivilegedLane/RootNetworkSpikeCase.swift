@@ -10,7 +10,7 @@ import VPNCore
 
 func networkSpikeTunnelIntent(isAvailable: (Int) -> Bool) throws -> NetworkSpikeInterfaceIdentity {
     try networkSpikeWorkerStage(.tunnelSelect) {
-        guard let unit = (256...383).first(where: isAvailable) else { throw InterfaceCaseFailure.noUnit }
+        guard let unit = NetworkSpikeInterfaceIdentity.tunnelAllocationUnits.first(where: isAvailable) else { throw InterfaceCaseFailure.noUnit }
         return try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: UInt16(unit))
     }
 }

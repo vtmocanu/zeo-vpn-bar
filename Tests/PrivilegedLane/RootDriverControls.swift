@@ -20,7 +20,14 @@ func rootDriverControls() throws {
     guard bytes.count <= LaneMessageKind.progress.maximumBytes else { throw LaneMessageError.oversized }
     _ = try RootDriverSnapshot.decode(bytes)
     let snapshotFields = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
-    for (key, value) in [("p", 0 as Any), ("u", 501), ("s", -1), ("m", 1_000_000), ("t", 255), ("l", "invalid"), ("extra", true)] {
+    // Production allocates helper tunnels; the driver accepts its whole unit range.
+    for unit in [383, 463, 768, 1_023] {
+        var accepted = snapshotFields; accepted["t"] = unit
+        guard try RootDriverSnapshot.decode(JSONSerialization.data(withJSONObject: accepted)).interface == "utun\(unit)" else {
+            throw LaneMessageError.ioFailure
+        }
+    }
+    for (key, value) in [("p", 0 as Any), ("u", 501), ("s", -1), ("m", 1_000_000), ("t", 255), ("t", 1_024), ("l", "invalid"), ("extra", true)] {
         var invalid = snapshotFields; invalid[key] = value
         do { _ = try RootDriverSnapshot.decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
         catch LaneMessageError.malformedHeader {}

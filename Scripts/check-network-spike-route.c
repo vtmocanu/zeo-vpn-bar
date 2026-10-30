@@ -130,10 +130,20 @@ static void dump_retries(void) {
     puts("PASS route dump: slack, ENOMEM resize, bounded retries, other errors, empty and oversized tables");
 }
 
+static void tunnel_names(void) {
+    const char *accepted[] = {"utun256", "utun383", "utun463", "utun768", "utun895", "utun1023"};
+    for (unsigned i = 0; i < sizeof(accepted) / sizeof(accepted[0]); ++i) CHECK(spike_tunnel_name(accepted[i]) == 0);
+    const char *refused[] = {NULL, "", "utun", "utun255", "utun1024", "utun0256", "utun00256", "utun25a",
+        "utun-256", "utun 256", "tun256", "UTUN256", "feth256", "utun99999999999999"};
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) CHECK(spike_tunnel_name(refused[i]) == -1);
+    puts("PASS tunnel names: production unit bounds, no leading zero, closed syntax");
+}
+
 int main(void) {
     CHECK(getuid() != 0 && geteuid() != 0);
     /* Root guard must still precede even malformed mutation inputs. */
     CHECK(zeovpn_lane_spike_route_write(NULL, 0, -1, 1) == -1 && errno == EPERM);
+    tunnel_names();
     kernel_delivery();
     reply_fixtures();
     dump_retries();

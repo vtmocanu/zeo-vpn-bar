@@ -37,7 +37,7 @@ struct RootDriverSnapshot: Codable {
               Set(fields.keys) == ["p", "u", "s", "m", "t", "l"] else { throw LaneMessageError.malformedHeader }
         let value = try JSONDecoder().decode(Self.self, from: body)
         guard value.p > 1, EngineIdentityRange.all.contains(Int(value.u)), value.s >= 0,
-              (0..<1_000_000).contains(value.m), (256...383).contains(value.t), LeaseID(rawValue: value.l) != nil else {
+              (0..<1_000_000).contains(value.m), TunnelInterfaceName.unitRange.contains(value.t), LeaseID(rawValue: value.l) != nil else {
             throw LaneMessageError.malformedHeader
         }
         return value
