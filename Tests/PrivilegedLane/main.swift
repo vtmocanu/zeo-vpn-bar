@@ -158,6 +158,30 @@ func laneFailureLabel(_ error: any Error) -> String {
         case .unexpectedName: return "TunnelInterfaceError.unexpectedName"
         case .failed(let code): return "TunnelInterfaceError.failed-" + RootScopedRoute.errnoName(code)
         }
+    case let failure as RunnerVerificationFailure:
+        switch failure {
+        case .identityNotInstalled: return "RunnerVerificationFailure.identityNotInstalled"
+        case .teamIDMissing: return "RunnerVerificationFailure.teamIDMissing"
+        case .requirementInvalid: return "RunnerVerificationFailure.requirementInvalid"
+        case .codeInvalid: return "RunnerVerificationFailure.codeInvalid"
+        case .hardenedRuntimeMissing: return "RunnerVerificationFailure.hardenedRuntimeMissing"
+        case .entitlementsPresent: return "RunnerVerificationFailure.entitlementsPresent"
+        case .processUnavailable: return "RunnerVerificationFailure.processUnavailable"
+        }
+    case let failure as NetworkSpikeOwnershipError:
+        switch failure {
+        case .digest: return "NetworkSpikeOwnershipError.digest"
+        case .interface: return "NetworkSpikeOwnershipError.interface"
+        case .route: return "NetworkSpikeOwnershipError.route"
+        case .storeSlot: return "NetworkSpikeOwnershipError.storeSlot"
+        case .schema: return "NetworkSpikeOwnershipError.schema"
+        case .bounds: return "NetworkSpikeOwnershipError.bounds"
+        case .sequence: return "NetworkSpikeOwnershipError.sequence"
+        case .baseline: return "NetworkSpikeOwnershipError.baseline"
+        case .transition: return "NetworkSpikeOwnershipError.transition"
+        case .duplicate: return "NetworkSpikeOwnershipError.duplicate"
+        case .targetChanged: return "NetworkSpikeOwnershipError.targetChanged"
+        }
     case is DecodingError: return "DecodingError"
     case is EncodingError: return "EncodingError"
     case is CocoaError: return "CocoaError"
@@ -177,9 +201,14 @@ func failureLabelControls() throws {
         laneFailureLabel(RootPreflightFailure.processInspection), laneFailureLabel(GuardFailure.rootRequired),
         laneFailureLabel(LaneMessageError.truncated), laneFailureLabel(TunnelInterfaceError.failed(errno: EEXIST)),
         laneFailureLabel(CarriesValue.value("sentinel-payload")), laneFailureLabel(Hidden()),
+        laneFailureLabel(RunnerVerificationFailure.identityNotInstalled), laneFailureLabel(RunnerVerificationFailure.codeInvalid(status: -67_050)),
+        laneFailureLabel(NetworkSpikeOwnershipError.targetChanged),
     ]
     guard labels == ["RootPreflightFailure.processInspection", "GuardFailure.rootRequired", "LaneMessageError.truncated",
-                     "TunnelInterfaceError.failed-errno-EEXIST", "unexpected-error", "unexpected-error"],
+                     "TunnelInterfaceError.failed-errno-EEXIST", "unexpected-error", "unexpected-error",
+                     "RunnerVerificationFailure.identityNotInstalled", "RunnerVerificationFailure.codeInvalid",
+                     "NetworkSpikeOwnershipError.targetChanged"],
+          !labels.contains(where: { $0.contains("67050") || $0.contains("-67") }),
           !labels.contains(where: { $0.contains("sentinel") }) else { throw LaneMessageError.ioFailure }
 }
 

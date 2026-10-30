@@ -16,6 +16,9 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         networkBeforeKill: ((RootDriverSnapshot, RootDriverConnection) throws -> Void)? = nil,
                         networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil) throws {
     try RootPreflight.check()
+    // Installed here, not by each caller: the network spike role reaches this
+    // case without the root-cases setup. Reinstalling the same pins is a no-op.
+    _ = try installDevelopmentRunnerIdentity(at: runner)
     let identity = try RunnerVerifier.installed()
     guard let pins = RunnerIdentityRegistry.installed,
           let arm64 = pins.codeDirectoryHashes[.arm64], let x86 = pins.codeDirectoryHashes[.x86_64] else {
