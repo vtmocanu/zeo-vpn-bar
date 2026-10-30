@@ -49,11 +49,20 @@ interactive commands are implemented. Root evidence is partial: the store-lifeti
 cases completed. Later detach retries observed route purging but failed before
 acceptance; the latest retry failed before any measurement, then completed cleanup
 and independent baseline verification. Follow-up read-only inspection found every
-unit in the spike's permitted `utun256` through `utun383` range occupied. This is a
-candidate cause, not proof of occupancy at the time of that run. Exhaustion now
+unit in the spike's then-permitted `utun256` through `utun383` range occupied. This
+is a candidate cause, not proof of occupancy at the time of that run. Exhaustion
 reports `tunnelSelect` / `tunnelUnitsExhausted` instead of `caseOperation` /
-`unexpected`. The selector still refuses existing interfaces; it neither removes
-them nor expands its allocation range. Do not retry while that range is full.
+`unexpected`.
+
+That range is historical. Retained foreign tunnels kept growing upward, so the
+spike now allocates its own tunnels from `utun768` through `utun895`. Recorded
+tunnel identities (manifest, root driver snapshot and native route guard) accept
+production's `utun256` through `utun1023`: helper kill records a unit chosen by
+the production allocator, and manifests from the old window stay recoverable.
+Ownership is still proven by exact unit and index checks, never by the range.
+The selector refuses existing interfaces and never removes them. When every unit
+in `utun768` through `utun895` is occupied it refuses with
+`tunnelUnitsExhausted`; do not retry until units are free again.
 See the PRD for the run history and current validation status. The
 supervisor owns and reaps the fixed system peer tool before cleanup. Helper
 kill extends the existing parent-owned driver fixture, with attested interface

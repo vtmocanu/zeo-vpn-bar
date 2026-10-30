@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. Do not retry while the allocation range is exhausted; a user-chosen reboot followed by post-boot verification is the agreed recommendation, not an authorized action.
+- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. On 2026-10-30 the user declined a reboot and approved moving spike allocation to `768...895` while accepted tunnel identities span production's `256...1023`; see "Allocation window moved without reboot". A privileged retry still needs explicit user approval.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1188,6 +1188,28 @@ services and providers may recreate interfaces; neither an entirely empty range
 nor a fixed period of headroom is promised. This is a recommendation, not user
 approval to reboot or rerun the privileged lane. The diagnostic-only changes
 remain; no allocation policy was changed.
+
+### Allocation window moved without reboot (2026-10-30)
+
+A read-only check found 463 tunnel interfaces occupying units 0 through 462
+contiguously (boot 2026-10-02), so `256...383` remained full and retention kept
+growing. The user declined a reboot and approved the peer-reviewed alternative:
+
+- Spike-owned tunnels allocate from `768...895`, inside production's range so
+  production name validation still applies.
+- Accepted tunnel identities (manifest, root driver snapshot, native route
+  guard) span `256...1023`. Helper kill records a unit chosen by the production
+  allocator, which may fall outside the spike window; old-window manifests stay
+  recoverable. Ownership is still proven by exact unit and index checks.
+- The native guard also refuses leading zeros, matching production names.
+- `rootRouteCase` and `rootInterfaceCases` keep `256...383`; they run only
+  under `--root-cases`, not on the M1a measurement path.
+
+Controls cover window boundaries, exhaustion with free units outside the window,
+driver snapshots at 383/463/768/1023 and refusal at 255/1024, old-window
+manifest decoding and native name syntax. Reverting each of the three guards
+made its control fail; each was restored. This unblocks allocation attempts
+only; it does not establish that measurements 1-4 and 6-8 will pass.
 
 ### Separate production exhaustion risk
 
