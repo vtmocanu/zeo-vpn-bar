@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The latest detach retry failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. On 2026-10-30 the user declined a reboot and approved moving spike allocation to `768...895` while accepted tunnel identities span production's `256...1023`; see "Allocation window moved without reboot". The approved `detach,helper-kill` run at `5b59f90` (2026-10-30) measured `normalDetach` (`routePurged` for all four variants) but `helperKill` failed before measurement; the fix at `5b276b5` passed the complete gate and peer review. A helper-kill-only retry needs explicit user approval and VPN downtime; see "First run in the moved window (2026-10-30)".
+- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The last detach retry before moving the allocation window failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. On 2026-10-30 the user declined a reboot and approved moving spike allocation to `768...895` while accepted tunnel identities span production's `256...1023`; see "Allocation window moved without reboot". The approved `detach,helper-kill` run at `5b59f90` (2026-10-30) measured `normalDetach` (`routePurged` for all four variants) but `helperKill` failed before measurement; the fix at `5b276b5` passed the complete gate and peer review. A helper-kill-only retry needs explicit user approval and VPN downtime; see "First run in the moved window (2026-10-30)".
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1226,10 +1226,10 @@ absent, baseline restored).
   failed with `lane-operation-failed:unexpected-error`, with no measurement or
   `cleanupResults` record.
 
-Diagnosis, agreed with the peer reviewer from the code path: only the
-root-cases setup and the self-test installed the Development runner's identity
-pins; the `--network-spike` role never did, so `RunnerVerifier.installed()` in
-`rootHelperKillCase` threw an unlabelled error. Fix `5b276b5`: the case installs
+Diagnosis, agreed with the peer reviewer from the code path: the spike parent
+had not installed the Development runner's identity pins before calling
+`rootHelperKillCase` (root-cases performed that initialization in its caller),
+so `RunnerVerifier.installed()` threw an unlabelled error. Fix `5b276b5`: the case installs
 the pins itself after root preflight (identical reinstall is a no-op), and
 `laneFailureLabel` now names every `RunnerVerificationFailure` (status payload
 dropped) and `NetworkSpikeOwnershipError` case, with controls. Removing a

@@ -50,7 +50,7 @@ cases completed, and on 2026-10-30 `normalDetach` was measured in the moved
 window (`routePurged` for all four variants). `helperKill` then failed before
 measurement because the spike role had not installed the runner identity pins;
 that is fixed and awaits a helper-kill-only retry. Earlier detach retries observed
-route purging but failed before acceptance; the latest retry failed before any measurement, then completed cleanup
+route purging but failed before acceptance; the last retry before moving the allocation window failed before any measurement, then completed cleanup
 and independent baseline verification. Follow-up read-only inspection found every
 unit in the spike's then-permitted `utun256` through `utun383` range occupied. This
 is a candidate cause, not proof of occupancy at the time of that run. Exhaustion
