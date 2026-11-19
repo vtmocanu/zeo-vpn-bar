@@ -83,8 +83,10 @@ struct MetadataRenderContractTests {
         let picker = try #require(source.range(of: "Picker(\"GlobalProtect entry\""))
         let hint = try #require(source.range(of: "Text(verbatim: Self.portalHint)"))
         #expect(picker.lowerBound < hint.lowerBound)
-        #expect(OpenConnectSettingsSection.portalHint.contains("every gateway"))
-        #expect(OpenConnectSettingsSection.portalHint.contains("host is not listed"))
+        // Typed binding: Swift 6.4 times out type-checking `contains` inline in #expect.
+        let portalHint: String = OpenConnectSettingsSection.portalHint
+        #expect(portalHint.contains("every gateway"))
+        #expect(portalHint.contains("host is not listed"))
         let editor = try Self.source("Views/ProfileEditorView.swift")
         #expect(editor.contains("switch editor.draft.backend"))
         #expect(editor.contains("case .openConnect: OpenConnectSettingsSection(editor: editor)"))

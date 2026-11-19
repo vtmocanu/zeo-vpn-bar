@@ -10,12 +10,24 @@ fail() {
 
 # `--release-package BUILD_DIR`: after `swift build -c release`, the RunnerTrust
 # objects must not carry the ad hoc verifier's marker. The type names are the
-# positive control that the scan reads the right objects.
+# positive control that the scan reads the right objects. The native build
+# system leaves per-file objects in `release/RunnerTrust.build/`; Swift Build
+# (the default from Swift 6.4) leaves one `release/RunnerTrust.o`. Exactly one
+# layout must be present, so a stale tree from the other cannot satisfy it.
 if [[ "${1:-}" == '--release-package' ]]; then
     [[ "$#" -eq 2 ]] || fail 'usage: verify-app-bundle.sh --release-package BUILD_DIR'
-    objects="$2/release/RunnerTrust.build"
-    [[ -f "$objects/RunnerVerifier.swift.o" ]] || fail "no release RunnerTrust objects under $objects"
-    text="$(strings -a "$objects"/*.o)"
+    native="$2/release/RunnerTrust.build"
+    swiftbuild="$2/release/RunnerTrust.o"
+    if [[ -f "$native/RunnerVerifier.swift.o" && -f "$swiftbuild" ]]; then
+        fail "both release RunnerTrust layouts are present under $2/release"
+    elif [[ -f "$native/RunnerVerifier.swift.o" ]]; then
+        objects=("$native"/*.o)
+    elif [[ -f "$swiftbuild" ]]; then
+        objects=("$swiftbuild")
+    else
+        fail "no release RunnerTrust objects under $2/release"
+    fi
+    text="$(strings -a "${objects[@]}")"
     grep -F -- 'RunnerVerificationFailure' <<<"$text" >/dev/null \
         || fail 'release RunnerTrust objects lack positive control RunnerVerificationFailure'
     if grep -F -- "$adhoc_marker" <<<"$text" >/dev/null; then

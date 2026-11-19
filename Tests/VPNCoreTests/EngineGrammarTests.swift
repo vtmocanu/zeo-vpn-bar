@@ -32,7 +32,9 @@ struct ServerPinGrammarTests {
         #expect(try pin(encoded).digest == digest)
     }
 
-    @Test(arguments: [
+    // A typed list: Swift 6.4 cannot type-check these concatenations inline
+    // in the @Test macro expansion in reasonable time.
+    static let rejectedForms: [String] = [
         "pin-sha256:" + String(repeating: "A", count: 42) + "=",   // truncated
         "pin-sha256:AAAA",                                          // four characters
         "pin-sha256:" + String(repeating: "A", count: 42) + "B=",  // non-canonical last character
@@ -42,7 +44,9 @@ struct ServerPinGrammarTests {
         "PIN-SHA256:" + String(repeating: "A", count: 43) + "=",   // prefix case
         "pin-sha256:" + String(repeating: "A", count: 42) + "-=",  // base64url alphabet
         "",
-    ])
+    ]
+
+    @Test(arguments: rejectedForms)
     func rejectsEveryOtherForm(_ raw: String) {
         #expect(ServerPin(rawValue: raw) == nil)
     }
