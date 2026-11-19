@@ -5,7 +5,9 @@ import Testing
 /// `App/` names one of the console and stdio-stream, unified-logging, or
 /// process- and app-launch APIs the rules below list. Each would be a channel
 /// for a credential or lease capability that no in-process sentinel test can
-/// observe. The scan matches source text, so it holds for every build
+/// observe. Routing-socket access is confined to the helper's routing client,
+/// dynamic-store writes have no production writer yet, and network setup keys
+/// are never named. The scan matches source text, so it holds for every build
 /// configuration, including ones CI never compiles; it does not see an API
 /// the rules do not name. The stdio rule flags `fputs`, `fwrite` and the like
 /// to any handle, not only to stdout and stderr.
@@ -35,6 +37,8 @@ struct RepositorySourceScanTests {
     static let launchRule = "process or app launch"
     static let adHocRule = "debug-only verifier condition"
     static let reflectiveRule = "reflective lookup"
+    static let routeRule = "routing table access"
+    static let storeWriteRule = "dynamic store write"
 
     static let rules: [Rule] = [
         Rule(
@@ -66,6 +70,12 @@ struct RepositorySourceScanTests {
             ]
         ),
         Rule(name: adHocRule, patterns: [#"\bZEOVPN_ADHOC_RUNNER\b"#]),
+        // Route changes and dumps go only through the helper's routing client.
+        Rule(name: routeRule, patterns: [#"\b(RTM_ADD|RTM_DELETE|RTM_CHANGE|PF_ROUTE|AF_ROUTE|NET_RT_DUMP|NET_RT_FLAGS)\b"#]),
+        // No production writer exists yet; the resolver store adds its own entry.
+        Rule(name: storeWriteRule, patterns: [#"\bSCDynamicStore(SetValue|AddValue|AddTemporaryValue|RemoveValue|SetMultiple)\b"#]),
+        // Setup keys are never touched, read or written.
+        Rule(name: "network setup key", patterns: [#""Setup:"#]),
         // Any mention: a looked-up symbol or class defeats every name rule above.
         Rule(
             name: reflectiveRule,
@@ -98,6 +108,9 @@ struct RepositorySourceScanTests {
         ],
         adHocRule: [
             "Sources/RunnerTrust/RunnerVerifier.swift": ["ZEOVPN_ADHOC_RUNNER"],
+        ],
+        routeRule: [
+            "Sources/ZeoVPNHelperLaunch/route.c": ["RTM_ADD", "RTM_DELETE", "RTM_CHANGE", "PF_ROUTE", "NET_RT_DUMP"],
         ],
     ]
 
@@ -354,6 +367,13 @@ struct RepositorySourceScanTests {
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawn(&pid, p, &fa, &attr, a, e); posix_spawn_file_actions_init(&fa); var attr: posix_spawnattr_t? = nil", []),
         ("Sources/ZeoVPNHelperLaunch/launch.c", "pid_t child = fork(); if (child == 0) { execve(path, argv, envp); }", []),
         ("Sources/RunnerTrust/RunnerVerifier.swift", "#if ZEOVPN_ADHOC_RUNNER", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "int fd = socket(PF_ROUTE, SOCK_RAW, 0);", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "h.rtm_type = RTM_GET;", []),
+        ("Sources/ZeoVPNHelperLaunch/route.c", "int mib[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, 0};", ["routing table access"]),
+        ("Sources/ZeoVPNHelperLaunch/interface.c", "int fd = socket(PF_ROUTE, SOCK_RAW, 0);", ["routing table access"]),
+        ("Sources/ZeoVPNHelper/Engine/EngineSupervisor.swift", "let kind = RTM_ADD", ["routing table access"]),
+        ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "SCDynamicStoreSetValue(store, key, value)", ["dynamic store write"]),
+        ("Sources/ZeoVPNHelper/Networking/Resolver.swift", "let key = \"Setup:/Network/Service\"", ["network setup key"]),
     ]
 
     @Test("control: the launch allowlist is exact per path and per token", arguments: launchAllowlistCases)
