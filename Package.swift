@@ -113,7 +113,9 @@ let package = Package(
                 "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust",
                 "ZeoVPNHelperLaunch",
             ],
-            path: "Sources/ZeoVPNHelper"
+            path: "Sources/ZeoVPNHelper",
+            // Read-only use: the system resolvers in State:/Network/Global/DNS.
+            linkerSettings: [.linkedFramework("SystemConfiguration")]
         ),
         .target(
             name: "VPNRuntime",

@@ -13,6 +13,13 @@ ALLOWED = {
         "169.254.1.53", "169.254.255.53", "fe80::53", "febf::53",
         "127.0.0.53", "169.254.0.0/16",
     }),
+    "Tests/ZeoVPNHelperCoreTests/RouteTableTests.swift": frozenset({
+        "127.0.0.1/32", "fe80::1",
+    }),
+    "Tests/ZeoVPNHelperCoreTests/SystemNetworkSnapshotTests.swift": frozenset({
+        "127.0.0.1", "127.0.0.0", "169.254.3.4", "fe80::1", "fe80::1%en0",
+        "fe80::1%", "fe80::1%en-0", "fe80::1%en0%x",
+    }),
     "Tests/ZeoVPNHelperCoreTests/RoutePreprocessingTests.swift": frozenset({
         "127.0.0.0/8", "127.0.0.1/32", "169.254.0.0/16", "169.254.1.0/24",
         "fe80::/10", "fe80::/16", "febf::/16", "169.254.0.0/15",
