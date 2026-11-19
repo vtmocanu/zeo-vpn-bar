@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-10-29): measurement 5 recorded; measurement 6 remains unaccepted. The last detach retry before moving the allocation window failed before any measurement, with successful cleanup and independent baseline verification. Follow-up inspection found all spike units occupied by system session-manager descriptors; the underlying accumulation cause is unproven. Exhaustion diagnostics and a test-only audit-quiescence fix have regression coverage. The latest reviewed offline whole-batch apply-simulation checkpoint passed the complete gate on 2026-10-29: 1,443 normal tests and 14 plus 1,429 TSan tests, existing known issue unchanged. The prior protection/composition checkpoint and separately user-approved metadata-before-connected ordering fix are committed. This is not live route/DNS integration or milestone acceptance. Final focused spike controls, lane self-tests, named signed build and strict signature verification passed. On 2026-10-30 the user declined a reboot and approved moving spike allocation to `768...895` while accepted tunnel identities span production's `256...1023`; see "Allocation window moved without reboot". The approved `detach,helper-kill` run at `5b59f90` (2026-10-30) measured `normalDetach` (`routePurged` for all four variants) but `helperKill` failed before measurement; the fix at `5b276b5` passed the complete gate and peer review. A helper-kill-only retry needs explicit user approval and VPN downtime; see "First run in the moved window (2026-10-30)".
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded; measurements 1-4, 7 and 8 remain. The user-approved `helper-kill` retry at `894069a` (macOS build `26B131`) measured `helperKill` → `routePurged` for all four variants with complete cleanup and passing independent verification; the `normalDetach` half was measured at `5b59f90` on build `25G229`, before a macOS upgrade. See "Helper-kill run (2026-11-19)". Earlier history: the allocation window moved to `768...895` (2026-10-30); offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29), which is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -59,7 +59,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Default policy | Pushed include routes and pushed domains (split domains plus the default domain) through pushed servers; no search domains |
 | Policy location | The engine-neutral `networkPolicyExtension` slot, with its own extension schema version. The profile schema stays 1: an older app already refuses a non-null extension (`ProfilesCodec`), and never rewrites the primary file |
 | Tunnel routes | Unscoped interface routes: gateway is the tunnel's link-level address, flags `RTF_UP`, `RTF_STATIC`, `RTF_PROTO1`; no `RTF_GATEWAY`, no `RTF_IFSCOPE`; installed only after host addresses |
-| Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (to be confirmed by M1a measurement 6). Live ownership is held in memory |
+| Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (measured by M1a measurement 6: `routePurged` after normal detach and after helper kill, IPv4 and IPv6, host and network routes). Live ownership is held in memory |
 | Protection host routes | Owned host routes on the physical path for every live gateway and every system resolver covered by any installed route; journaled; shared by reference count across leases; re-pointed with `RTM_CHANGE`. The next hop (gateway, interface, scope, on-link flag) comes from the **underlying route**: the longest-prefix match in a bounded kernel route dump after removing every helper-owned route (tunnel, protection and, in PRD #5, half-default, reject and physical-exclude routes) and every route on a helper tunnel interface, so a stale protection route is never its own source. An existing foreign host route for the destination is reused without ownership or mutation. With no usable underlying route, the covering route is skipped (`unprotectable`) instead of installed |
 | System resolver limit | The planner considers the first 8 system resolvers from `State:/Network/Global/DNS`; any route that would cover a system resolver beyond the 8th, or one that cannot be protected, is skipped (`unprotectable`), so a covered system resolver is never left unprotected |
 | Excludes | Prefix subtraction in the pure planner (include minus exclude) |
@@ -208,6 +208,13 @@ measurement result. Per-case cleanup passed, as did independent overall
 verification (`manifest-resources-absent-and-baseline-restored`). No measurement 6
 result is established; tunnel-route purge remains unconfirmed. Measurements
 1-4 and 6-8 remain unresolved.
+
+**Measurement 6, 2026-10-30 and 2026-11-19:** `normalDetach` at `5b59f90`
+(build `25G229`) and `helperKill` at `894069a` (build `26B131`) each observed
+`routePurged` for IPv4 and IPv6 host and network routes, with an unchanged
+resolver baseline and passing independent verification. This confirms the
+tunnel-route ownership decision; a `detach` rerun on the current build is
+planned. Measurements 1-4, 7 and 8 remain unresolved.
 
 If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
 
@@ -784,7 +791,7 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`, not pushed). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
+M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
 
 Non-root preparation on 2026-10-15 addressed the two deferred nits: genuine settle expiry followed by an unchanged guarded baseline is restored, while observation errors propagate; routed `serverUnreachable` is documented as the silent-endpoint control. Independent corrected-source review found no remaining correctness findings. The corrected full gate passed with 1,295 tests / 153 suites normally and under ThreadSanitizer; harness self-tests, desktop lane controls, build/signature checks and command printing passed. This is preparation evidence, not root measurement or production route/DNS acceptance.
 
@@ -1249,6 +1256,31 @@ previous run's staged binaries under the lane's `bin.*` directory can be removed
 afterwards. Measurements 1-4, 7 and 8 remain outstanding; all milestone boxes
 stay open.
 
+### Helper-kill run (2026-11-19)
+
+With system VPNs and the local resolver-rewriting watch stopped, the user ran
+`task privileged:network-spike:run BATCHES=helper-kill
+ONLINE_PREFLIGHT_CONFIRMED=1` at revision `894069a` with no tracked changes (the
+launcher recorded one unrelated untracked file; lane products built after
+`5b276b5`; later commits are documentation only). macOS 27.2.1, build
+`26B131`. The batch, the per-case cleanup and the independent overall
+verification each exited 0.
+
+- `helperKill`: measured. All four variants (`ipv4Host`, `ipv4Network`,
+  `ipv6Host`, `ipv6Network`) observed `routePurged`, resolver baseline
+  unchanged, interface set unchanged. This case runs no lookup capture, so its
+zero capture and fixture counters are default fields, not traffic evidence.
+  `helper-crash-retained-state` and `helper-kill-and-restart` passed.
+- Session result `owned-state-and-resolver-baseline-restored`; independent
+  verify `manifest-resources-absent-and-baseline-restored`.
+
+Measurement 6 is recorded: tunnel interface routes are purged when the
+interface detaches, both after a normal detach and after the helper is killed.
+The two halves ran on different macOS builds (`25G229` and `26B131`), so the
+next root session reruns `detach` on the current build alongside the remaining
+batches; a contradicting result reopens the tunnel-route ownership decision.
+Measurements 1-4, 7 and 8 remain outstanding; all milestone boxes stay open.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`
@@ -1340,9 +1372,8 @@ host `::/128`. The table, offline code and regression controls are updated;
 focused normal/TSan tests and the full gate passed for this final rule. No
 default route or general IPv6 exclusion was added.
 
-Measurements 1-4 and 6-8 remain unresolved. Two 2026-10-22 runs support
-`routePurged` after a normal detach but are not accepted evidence until a clean
-detach-only rerun; the `helperKill` half of measurement 6 has not run. The
-first-pass cleanup failure's cause is unconfirmed. A root retry needs fresh
-explicit downtime/prerequisite approval; it is not authorized automatically. M1b
-contracts remain unfrozen pending M1a evidence and review.
+Measurements 1-4, 7 and 8 remain unresolved. Measurement 6 is recorded
+(normal detach at `5b59f90` on build `25G229`, helper kill at `894069a` on build
+`26B131`); a `detach` rerun on the current build is planned with the next root
+session. A root run needs fresh explicit downtime/prerequisite approval; it is
+not authorized automatically. M1b contracts remain unfrozen pending M1a evidence and review.

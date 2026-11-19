@@ -48,8 +48,11 @@ interface adapters, UDP responder, capture, lookup clients, case dispatch and
 interactive commands are implemented. Root evidence is partial: the store-lifetime
 cases completed, and on 2026-10-30 `normalDetach` was measured in the moved
 window (`routePurged` for all four variants). `helperKill` then failed before
-measurement because the spike role had not installed the runner identity pins;
-that is fixed and awaits a helper-kill-only retry. Earlier detach retries observed
+measurement because the spike role had not installed the runner identity pins.
+After the fix, the 2026-11-19 helper-kill-only run on macOS build `26B131`
+measured `helperKill` (`routePurged` for all four variants) with passing cleanup
+and independent verification. The detach half ran on build `25G229`, so a
+`detach` rerun on the current build is planned. Earlier detach retries observed
 route purging but failed before acceptance; the last retry before moving the allocation window failed before any measurement, then completed cleanup
 and independent baseline verification. Follow-up read-only inspection found every
 unit in the spike's then-permitted `utun256` through `utun383` range occupied. This
