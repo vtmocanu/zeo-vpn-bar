@@ -377,12 +377,13 @@ private func rootNetworkSpikeLAN(_ c: RootNetworkSpikeCaseContext) throws {
         }
         try c.emit(connected ? .connectedRoutePresent : .connectedRouteAbsent, variant: variant, disposition: assigned ? .observed : .inconclusive)
         let result = try RootNetworkSpikeRead.output("/sbin/route", ["-n", "get", "192.0.2.30"], allowFailure: true)
-        let selected = result.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("interface:") }?
-            .split(separator: ":").last?.trimmingCharacters(in: .whitespaces)
-        try c.emit(selected == tunnel.name ? .tunnelSelected : selected == first.1.name ? .lanSelected : .otherRouteSelected, variant: variant, disposition: assigned ? .observed : .inconclusive)
+        let selected = networkSpikeRouteGetInterface(result)
+        // A failed `route get` or one without an interface line selects nothing;
+        // only a parsed interface other than the tunnel and LAN is "other".
+        try c.emit(networkSpikeLANSelection(selected, tunnel: tunnel.name, lan: first.1.name), variant: variant,
+                   disposition: assigned && selected != nil ? .observed : .inconclusive)
         let scopedResult = try RootNetworkSpikeRead.output("/sbin/route", ["-n", "get", "-ifscope", first.1.name, "192.0.2.30"], allowFailure: true)
-        let scoped = scopedResult.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("interface:") }?
-            .split(separator: ":").last?.trimmingCharacters(in: .whitespaces)
+        let scoped = networkSpikeRouteGetInterface(scopedResult)
         try c.emit(scoped == first.1.name ? .lanSelected : scoped == tunnel.name ? .tunnelSelected : .routeObservationUnavailable,
             variant: variant == .beforeRemoval ? .beforeRemovalScoped : .afterRemovalScoped,
             disposition: !assigned || scoped == nil ? .inconclusive : .observed)
@@ -397,5 +398,37 @@ private func rootNetworkSpikeLAN(_ c: RootNetworkSpikeCaseContext) throws {
         guard state == .absent || state == .changed else { throw RootNetworkSpikeFailure.worker }
     }
     try observe(.afterRemoval)
+}
+/// The interface named by `route -n get` output, or nil when the command
+/// failed, printed no interface line, or left the value empty.
+func networkSpikeRouteGetInterface(_ output: String) -> String? {
+    for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("interface:") else { continue }
+        let value = trimmed.dropFirst("interface:".count).trimmingCharacters(in: .whitespaces)
+        return value.isEmpty ? nil : value
+    }
+    return nil
+}
+
+func networkSpikeLANSelection(_ selected: String?, tunnel: String, lan: String) -> NetworkSpikeObservation {
+    guard let selected, !selected.isEmpty else { return .routeObservationUnavailable }
+    return selected == tunnel ? .tunnelSelected : selected == lan ? .lanSelected : .otherRouteSelected
+}
+
+/// Run without root: no parsed interface is never reported as another route.
+func networkSpikeLANSelectionControls() throws {
+    guard networkSpikeLANSelection(nil, tunnel: "utun800", lan: "feth1") == .routeObservationUnavailable,
+          networkSpikeLANSelection("", tunnel: "utun800", lan: "feth1") == .routeObservationUnavailable,
+          networkSpikeLANSelection("utun800", tunnel: "utun800", lan: "feth1") == .tunnelSelected,
+          networkSpikeLANSelection("feth1", tunnel: "utun800", lan: "feth1") == .lanSelected,
+          networkSpikeLANSelection("en0", tunnel: "utun800", lan: "feth1") == .otherRouteSelected,
+          networkSpikeRouteGetInterface("   route to: 192.0.2.30\n  interface: utun800\n") == "utun800",
+          networkSpikeRouteGetInterface("  interface:   \n") == nil,
+          networkSpikeRouteGetInterface("interface:") == nil,
+          networkSpikeRouteGetInterface("") == nil,
+          networkSpikeRouteGetInterface("route: writing to routing socket: not in table\n") == nil,
+          networkSpikeRouteGetInterface("  gateway: 192.0.2.1\n") == nil
+    else { throw RootNetworkSpikeFailure.protocolViolation }
 }
 #endif

@@ -55,6 +55,19 @@ struct NetworkSpikeLookupTests {
             } == expected)
         }
         #expect(zeovpn_lane_dns_reply_outcome(nil, 0) == 8)
+        // dns_query's synthesized buffer: same reduction with QR clear; the
+        // wire reducer still refuses it; a non-query opcode is refused either way.
+        for (mode, server, expected) in [(NetworkSpikeDNSMode.positive, NetworkSpikeDNSServer.first, Int32(0)),
+                                         (.positive, .second, 1), (.negative, .first, 6), (.serverFailure, .first, 5)] {
+            var response = [UInt8](try #require(NetworkSpikeDNS.response(to: question, mode: mode, nonce: nonce, zone: .a, server: server)))
+            #expect(zeovpn_lane_dns_query_outcome(response, response.count) == expected)
+            response[2] &= 0x7f
+            #expect(zeovpn_lane_dns_query_outcome(response, response.count) == expected)
+            #expect(zeovpn_lane_dns_reply_outcome(response, response.count) == 8)
+            response[2] |= 0x10
+            #expect(zeovpn_lane_dns_query_outcome(response, response.count) == 8)
+        }
+        #expect(zeovpn_lane_dns_query_outcome(nil, 0) == 8)
         // SDK h_errno values: HOST_NOT_FOUND=1, TRY_AGAIN=2, NO_DATA=4.
         #expect(zeovpn_lane_dns_failure_outcome(1) == 3)
         #expect(zeovpn_lane_dns_failure_outcome(2) == 4)

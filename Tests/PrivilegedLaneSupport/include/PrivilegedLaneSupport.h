@@ -96,6 +96,9 @@ int zeovpn_lane_dns_failure_outcome(int error);
 int zeovpn_lane_network_lookup(const char *name, int method);
 /* Pure DNS answer classification; no network access. */
 int zeovpn_lane_dns_reply_outcome(const unsigned char *bytes, size_t count);
+/* The same for dns_query's synthesized buffer, which on macOS build 26B131
+ * carries answers with QR clear; a standard query opcode is still required. */
+int zeovpn_lane_dns_query_outcome(const unsigned char *bytes, size_t count);
 pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_t gid, int channel);
 pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output);
 int zeovpn_lane_root_parent(int descriptor);

@@ -64,6 +64,41 @@ public struct NetworkSpikeDNSQuestion: Equatable, Sendable {
 public enum NetworkSpikeDNS {
     public static let maximumBytes = 512
 
+    /// Diagnostics for a refused question: the strict parser's reason, a
+    /// query type from a tolerant label walk, and whether the nonce label is
+    /// present. Never returns or retains the name.
+    public static func questionReject(_ data: Data, nonce: NetworkSpikeNonce) -> NetworkSpikeQuestionReject {
+        let b = [UInt8](data.prefix(maximumBytes + 1))
+        var underscore = false, offset = 12, type: UInt16?
+        if b.count >= 12 {
+            walk: while offset < b.count {
+                let length = Int(b[offset]); offset += 1
+                if length == 0 { if b.count - offset >= 2 { type = word(b, offset) }; break walk }
+                guard length & 0xc0 == 0, length <= 63, length <= b.count - offset else { break walk }
+                if b[offset..<offset + length].contains(95) { underscore = true }
+                offset += length
+            }
+        }
+        let reason: NetworkSpikeQuestionReject.Reason
+        do { _ = try question(data); reason = .other }
+        catch NetworkSpikeDNSError.header { reason = .header }
+        catch NetworkSpikeDNSError.question { reason = .question }
+        catch NetworkSpikeDNSError.compression { reason = .compression }
+        catch NetworkSpikeDNSError.label { reason = underscore ? .underscoreLabel : .label }
+        catch NetworkSpikeDNSError.size { reason = .size }
+        catch NetworkSpikeDNSError.trailing { reason = .trailing }
+        catch NetworkSpikeDNSError.opt { reason = .opt }
+        catch { reason = .other }
+        let queryType: NetworkSpikeQuestionReject.QueryType = switch type {
+            case 1: .a; case 28: .aaaa; case 6: .soa; case 12: .ptr; case 64: .svcb; case 65: .https
+            case nil: .unreadable; default: .other
+        }
+        let token = [UInt8](nonce.label.utf8)
+        let lowered = b.map { (65...90).contains($0) ? $0 + 32 : $0 }
+        let carries = token.count <= lowered.count && (0...(lowered.count - token.count)).contains { lowered[$0..<$0 + token.count].elementsEqual(token) }
+        return .init(reason: reason, queryType: queryType, carriesNonce: carries)
+    }
+
     public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion {
         let b = [UInt8](data)
         guard b.count <= maximumBytes else { throw NetworkSpikeDNSError.size }

@@ -261,6 +261,65 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(throws: NetworkSpikeDNSError.size) { try NetworkSpikeDNS.question(query(domain: withExtraLabel)) }
     }
 
+    @Test("a refused fixture question reports its parse reason, query type and nonce attribution, never the name",
+          arguments: [false, true])
+    func questionRejectDiagnostics(ipv6: Bool) throws {
+        // Resolver discovery probe: underscore labels, SVCB.
+        let probe = fixture().observe(packet(ipv6: ipv6, dns: query(64, domain: "_dns.resolver.arpa")))
+        #expect(probe.result == .ignored(.dnsQuestion) && probe.targetsFixture)
+        #expect(probe.questionReject == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false))
+        // A nonce-carrying question with a forbidden character in another label.
+        let odd = fixture().observe(packet(ipv6: ipv6, dns: query(65, domain: nonce.label + ".pr*be.a.test")))
+        #expect(odd.questionReject == .init(reason: .label, queryType: .https, carriesNonce: true))
+        // Compression stops the tolerant walk before the type.
+        var compressed = Array(query()); compressed[12] = 0xc0
+        let pointer = fixture().observe(packet(ipv6: ipv6, dns: Data(compressed)))
+        #expect(pointer.questionReject == .init(reason: .compression, queryType: .unreadable, carriesNonce: true))
+        // An unexpected header flag on an otherwise valid question.
+        var flagged = Array(query()); flagged[2] |= 0x80
+        let header = fixture().observe(packet(ipv6: ipv6, dns: Data(flagged)))
+        #expect(header.questionReject == .init(reason: .header, queryType: .a, carriesNonce: true))
+        // Accepted and other ignored packets carry no reject.
+        #expect(fixture().observe(packet(ipv6: ipv6)).questionReject == nil)
+        #expect(NetworkSpikePacketObservation(result: .ignored(.checksum), targetsFixture: true,
+                                              questionReject: probe.questionReject).questionReject == nil)
+        var counts = NetworkSpikeFixtureCounts()
+        try counts.account(probe); try counts.account(probe); try counts.account(odd)
+        let probeReject = try #require(probe.questionReject)
+        #expect(counts.criticalFixtureRejects == 3 && counts.questionRejects[probeReject] == 2)
+        let encoded = String(decoding: try JSONEncoder().encode(counts), as: UTF8.self)
+        #expect(!encoded.contains("resolver") && !encoded.contains(nonce.label))
+        #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: Data(encoded.utf8)) == counts)
+    }
+
+    @Test("question reject buckets are bounded, survive delta and sum, and decode only within the critical count")
+    func questionRejectBounds() throws {
+        var counts = NetworkSpikeFixtureCounts()
+        var made = 0
+        outer: for reason in NetworkSpikeQuestionReject.Reason.allCases {
+            for type in NetworkSpikeQuestionReject.QueryType.allCases {
+                let reject = NetworkSpikeQuestionReject(reason: reason, queryType: type, carriesNonce: false)
+                try counts.account(.init(result: .ignored(.dnsQuestion), targetsFixture: true, questionReject: reject))
+                made += 1
+                if made == NetworkSpikeFixtureCounts.maximumQuestionRejectBuckets + 3 { break outer }
+            }
+        }
+        #expect(counts.questionRejects.count == NetworkSpikeFixtureCounts.maximumQuestionRejectBuckets)
+        #expect(counts.questionRejectOverflow == 3 && counts.criticalFixtureRejects == UInt32(made))
+        let round = try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: JSONEncoder().encode(counts))
+        #expect(round == counts)
+        #expect(try counts.delta(from: NetworkSpikeFixtureCounts()) == counts)
+        #expect(try counts.delta(from: counts).questionRejects.isEmpty)
+        #expect(try NetworkSpikeFixtureCounts().adding(counts) == counts)
+        // A bucket total above the critical count is refused.
+        let inflated = String(decoding: try JSONEncoder().encode(counts), as: UTF8.self)
+            .replacingOccurrences(of: "\"questionRejectOverflow\":3", with: "\"questionRejectOverflow\":300")
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: Data(inflated.utf8)) }
+        // Records without the new keys still decode.
+        let plain = try JSONEncoder().encode(NetworkSpikeFixtureCounts())
+        #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: plain) == NetworkSpikeFixtureCounts())
+    }
+
     @Test("every ignored reason is counted; critical fixture rejections invalidate a case")
     func rejectionAccounting() throws {
         var counts = NetworkSpikeFixtureCounts()

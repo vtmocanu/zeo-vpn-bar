@@ -4,12 +4,38 @@ public enum NetworkSpikePacketIgnore: String, Codable, CaseIterable, Hashable, S
     case size, family, ipHeader, checksum, fragmented, transport, destination, dnsQuestion, unrelated
 }
 
+/// Why a DNS question aimed at the fixture was refused. Diagnostics only: the
+/// strict parser and the critical-reject rule are unchanged.
+public struct NetworkSpikeQuestionReject: Codable, Hashable, Sendable {
+    public enum Reason: String, Codable, CaseIterable, Sendable {
+        case header, question, compression, label, underscoreLabel, size, trailing, opt, other
+    }
+    /// From a tolerant walk of the question; never the name itself.
+    public enum QueryType: String, Codable, CaseIterable, Sendable { case a, aaaa, soa, ptr, svcb, https, other, unreadable }
+    public let reason: Reason
+    public let queryType: QueryType
+    /// A byte-substring heuristic: whether the case's nonce label appears
+    /// anywhere in the question bytes. Not parsed-question attribution.
+    public let carriesNonce: Bool
+    public init(reason: Reason, queryType: QueryType, carriesNonce: Bool) {
+        self.reason = reason; self.queryType = queryType; self.carriesNonce = carriesNonce
+    }
+}
+
 public struct NetworkSpikePacketObservation: Equatable, Sendable {
     public let result: NetworkSpikeTunnelDNSResult
     public let targetsFixture: Bool
-    public init(result: NetworkSpikeTunnelDNSResult, targetsFixture: Bool) {
+    public let questionReject: NetworkSpikeQuestionReject?
+    public init(result: NetworkSpikeTunnelDNSResult, targetsFixture: Bool, questionReject: NetworkSpikeQuestionReject? = nil) {
         self.result = result; self.targetsFixture = targetsFixture
+        self.questionReject = result == .ignored(.dnsQuestion) ? questionReject : nil
     }
+}
+
+/// One bucket of fixture-targeted question rejects.
+public struct NetworkSpikeQuestionRejectCount: Codable, Equatable, Sendable {
+    public let reject: NetworkSpikeQuestionReject
+    public let count: UInt32
 }
 
 /// Count every rejection without retaining any packet payload. Critical
@@ -21,6 +47,11 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
     public private(set) var criticalFixtureRejects: UInt32 = 0
     public private(set) var udpQueries: UInt32 = 0
     public private(set) var tcpSYNs: UInt32 = 0
+    /// Bounded breakdown of fixture-targeted `dnsQuestion` rejects; buckets
+    /// beyond the limit go to `questionRejectOverflow`.
+    public private(set) var questionRejects: [NetworkSpikeQuestionReject: UInt32] = [:]
+    public private(set) var questionRejectOverflow: UInt32 = 0
+    public static let maximumQuestionRejectBuckets = 16
     public var invalidatesCase: Bool { criticalFixtureRejects != 0 }
 
     public init() {}
@@ -36,6 +67,11 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
             next.ignored[reason] = try increment(next.ignored[reason] ?? 0)
             if observation.targetsFixture && [.checksum, .ipHeader, .fragmented, .dnsQuestion, .transport].contains(reason) {
                 next.criticalFixtureRejects = try increment(next.criticalFixtureRejects)
+                if reason == .dnsQuestion, let reject = observation.questionReject {
+                    if next.questionRejects[reject] != nil || next.questionRejects.count < Self.maximumQuestionRejectBuckets {
+                        next.questionRejects[reject] = try increment(next.questionRejects[reject] ?? 0)
+                    } else { next.questionRejectOverflow = try increment(next.questionRejectOverflow) }
+                }
             }
         case .udpQuery: next.udpQueries = try increment(next.udpQueries)
         case .tcpSYN: next.tcpSYNs = try increment(next.tcpSYNs)
@@ -52,6 +88,12 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         result.udpQueries = try subtract(udpQueries, before.udpQueries)
         result.tcpSYNs = try subtract(tcpSYNs, before.tcpSYNs)
         result.criticalFixtureRejects = try subtract(criticalFixtureRejects, before.criticalFixtureRejects)
+        for (reject, value) in questionRejects {
+            let delta = try subtract(value, before.questionRejects[reject] ?? 0)
+            if delta > 0 { result.questionRejects[reject] = delta }
+        }
+        guard before.questionRejects.keys.allSatisfy({ questionRejects[$0] != nil }) else { throw NetworkSpikeValidationError.count }
+        result.questionRejectOverflow = try subtract(questionRejectOverflow, before.questionRejectOverflow)
         return result
     }
     public func adding(_ other: Self) throws -> Self {
@@ -63,10 +105,16 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         result.udpQueries = try sum(udpQueries, other.udpQueries)
         result.tcpSYNs = try sum(tcpSYNs, other.tcpSYNs)
         result.criticalFixtureRejects = try sum(criticalFixtureRejects, other.criticalFixtureRejects)
+        result.questionRejectOverflow = try sum(questionRejectOverflow, other.questionRejectOverflow)
+        for (reject, value) in other.questionRejects {
+            if result.questionRejects[reject] != nil || result.questionRejects.count < Self.maximumQuestionRejectBuckets {
+                result.questionRejects[reject] = try sum(result.questionRejects[reject] ?? 0, value)
+            } else { result.questionRejectOverflow = try sum(result.questionRejectOverflow, value) }
+        }
         return result
     }
 
-    private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs }
+    private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs, questionRejects, questionRejectOverflow }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let raw = try c.decode([String: UInt32].self, forKey: .ignored)
@@ -79,6 +127,15 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         criticalFixtureRejects = try c.decode(UInt32.self, forKey: .criticalFixtureRejects)
         udpQueries = try c.decode(UInt32.self, forKey: .udpQueries)
         tcpSYNs = try c.decode(UInt32.self, forKey: .tcpSYNs)
+        let buckets = try c.decodeIfPresent([NetworkSpikeQuestionRejectCount].self, forKey: .questionRejects) ?? []
+        questionRejectOverflow = try c.decodeIfPresent(UInt32.self, forKey: .questionRejectOverflow) ?? 0
+        guard buckets.count <= Self.maximumQuestionRejectBuckets, buckets.allSatisfy({ $0.count > 0 }),
+              Set(buckets.map(\.reject)).count == buckets.count else { throw NetworkSpikeValidationError.count }
+        questionRejects = Dictionary(uniqueKeysWithValues: buckets.map { ($0.reject, $0.count) })
+        let rejectTotal = buckets.reduce(UInt64(questionRejectOverflow)) { $0 + UInt64($1.count) }
+        guard rejectTotal <= UInt64(criticalFixtureRejects), rejectTotal <= UInt64(ignored[.dnsQuestion] ?? 0) else {
+            throw NetworkSpikeValidationError.count
+        }
         let criticalTotal = [NetworkSpikePacketIgnore.checksum, .ipHeader, .fragmented, .dnsQuestion, .transport].reduce(UInt32(0)) { $0 + (ignored[$1] ?? 0) }
         guard [criticalFixtureRejects, udpQueries, tcpSYNs].allSatisfy({ $0 <= NetworkSpikeCaptureCounts.maximumCount }),
               criticalFixtureRejects <= criticalTotal else { throw NetworkSpikeValidationError.count }
@@ -91,6 +148,14 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         try c.encode(criticalFixtureRejects, forKey: .criticalFixtureRejects)
         try c.encode(udpQueries, forKey: .udpQueries)
         try c.encode(tcpSYNs, forKey: .tcpSYNs)
+        if !questionRejects.isEmpty {
+            let sorted = questionRejects.map { NetworkSpikeQuestionRejectCount(reject: $0.key, count: $0.value) }.sorted {
+                ($0.reject.reason.rawValue, $0.reject.queryType.rawValue, $0.reject.carriesNonce ? 1 : 0)
+                    < ($1.reject.reason.rawValue, $1.reject.queryType.rawValue, $1.reject.carriesNonce ? 1 : 0)
+            }
+            try c.encode(sorted, forKey: .questionRejects)
+        }
+        if questionRejectOverflow > 0 { try c.encode(questionRejectOverflow, forKey: .questionRejectOverflow) }
     }
 }
 
@@ -138,10 +203,31 @@ public struct NetworkSpikeTunnelDNS: Sendable {
         } else if prefix.count >= 44, prefix.prefix(4).elementsEqual([0, 0, 0, 30]) {
             targets = Array(prefix[28..<44]) == server.ipv6
         } else { targets = false }
-        return NetworkSpikePacketObservation(result: receive(packet), targetsFixture: targets)
+        let (result, reject) = receiveDetailed(packet)
+        return NetworkSpikePacketObservation(result: result, targetsFixture: targets, questionReject: reject)
     }
 
-    public func receive(_ packet: Data) -> NetworkSpikeTunnelDNSResult {
+    public func receive(_ packet: Data) -> NetworkSpikeTunnelDNSResult { receiveDetailed(packet).0 }
+
+    private func receiveDetailed(_ packet: Data) -> (NetworkSpikeTunnelDNSResult, NetworkSpikeQuestionReject?) {
+        let result = receiveStrict(packet)
+        guard result == .ignored(.dnsQuestion), let payload = Self.udpPayload(packet) else { return (result, nil) }
+        return (result, NetworkSpikeDNS.questionReject(payload, nonce: nonce))
+    }
+
+    /// The UDP payload of an already-validated IPv4/IPv6 packet, for diagnostics.
+    private static func udpPayload(_ packet: Data) -> Data? {
+        let b = Array(packet.dropFirst(4))
+        let tag = Array(packet.prefix(4))
+        let offset: Int
+        if tag == [0, 0, 0, 2], b.count >= 20 { offset = Int(b[0] & 15) * 4 }
+        else if tag == [0, 0, 0, 30], b.count >= 40 { offset = 40 }
+        else { return nil }
+        guard offset + 8 <= b.count else { return nil }
+        return Data(b[(offset + 8)...])
+    }
+
+    private func receiveStrict(_ packet: Data) -> NetworkSpikeTunnelDNSResult {
         guard packet.count <= Self.maximumPacketBytes, packet.count >= 4 else { return .ignored(.size) }
         let b = Array(packet.dropFirst(4))
         let tag = Array(packet.prefix(4))
