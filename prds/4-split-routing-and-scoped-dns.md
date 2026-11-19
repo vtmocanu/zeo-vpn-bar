@@ -95,6 +95,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-10-07 | Health never tears down | A probe cannot tell a connect in progress from a dead tunnel; removing state mid-connect broke live tunnels | Disconnect and engine exit still clean up | Lead |
 | 2026-10-07 | User-specified search domains only | Metadata keeps only one default domain (GlobalProtect extras are dropped with `overflow`); pushed search lists caused slow short-name lookups | `dns.searchDomains` list, default empty | Lead and buddy |
 | 2026-10-07 | Measurements first | Results change the journal record and PRD #5's feasibility | M1 starts with a root-lane spike | Lead, architect review |
+| 2026-11-19 | Route-only slice may start before M1a closes (partial reversal of "Measurements first") | Routing from the app depends on measurement 6, now recorded on the current build; the DNS contracts depend on measurements still open | Route applier, actor, single-profile route plan, protection routes and recovery proceed; DNS contracts, M3 and M5 acceptance keep their measurement gates | User, proposed by lead and peer reviewer |
 | 2026-10-07 | Reconnect needs no gateway re-resolution check | `TunnelSession.swift` installs `openconnect_override_getaddrinfo` returning the pinned numeric address | Regression test only | Lead, buddy and architect |
 | 2026-10-07 | Review round 2: DNS usability on the effective global plan; underlying-route selection ignores every helper route; ambiguous `intent` records and changed resolver values are left and reported; helper-wide 2,048-route cap restored; special ranges subtracted from enclosing prefixes; startup removes protection routes only after runners are reaped; attempt-scoped cancellation | Closes nested-prefix misrouting, stale next-hop reuse, unproven deletions, unbounded aggregate work and a startup routing loop | Planner, applier, journal and recovery contracts | Lead and buddy |
 | 2026-10-08 | Split M1 into M1a (measurement spike) and M1b (contracts and one profile's routes) | Measurements can amend the contracts; a docs-and-harness PR before the implementation PR keeps both reviewable | M1b blocked by M1a; M2 blocked by M1b | User |
@@ -239,6 +240,39 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
+
+**Approved sequencing exception (2026-11-19): route-only slice before M1a closes.**
+The user approved starting a one-profile route-only slice while M1a's DNS
+measurements continue. It may implement:
+
+- the routing-socket client and route applier, and the network actor with
+  attempt cancellation, rollback and apply-before-`markUp` ordering;
+- the single-profile plan for pushed includes with the broad, special-range,
+  family and local-network skips (local subnets from eligible interface
+  addresses and netmasks, not from connected-route presence; equal, narrower
+  and supernet prefixes and bridges tested);
+- protection host routes for the profile's gateway and covered system
+  resolvers with underlying-route selection, journaled with startup recovery;
+- the applied and skipped routes in the connection details view, and a
+  supervised app routing acceptance run.
+
+It must not publish resolver entries, add DNS-server host routes, probe DNS
+health or freeze the DNS parts of `NetworkPolicy`, journal v3, protocol v3 or
+`engine.status.network`. A profile whose metadata or policy requests DNS shows
+that DNS was not applied in this build; the slice never reports the full policy
+as applied.
+
+Gates are unchanged otherwise: the full M1b contract freeze and M3 wait for
+measurements 1 (offline) and 2-4 with any contradiction resolved; M5's LAN
+recovery and roam acceptance also wait for measurement 7; PRD #5's default
+resolver waits for measurement 8. Run 1 contradicts the "no search domains by
+default" decision (omitted and empty `SearchDomains` both produced
+`searchDomainPresent`); that decision is reopened for M3, not settled here.
+App tests with an installed helper and root spike runs need separate windows,
+since spike preflight refuses a registered or live helper; frozen spike
+products stay separate from app builds. M1a, M1b and every later milestone
+remain incomplete until their stated gates pass. The lead implements and runs
+tests; the peer brainstorms and reviews only.
 
 **Approved sequencing exception (2026-10-27):** while M1a's privileged runs are
 deferred, pure single-lease IPv4/IPv6 prefix arithmetic may be implemented and
