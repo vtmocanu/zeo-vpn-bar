@@ -86,9 +86,19 @@ static int same_prefix(const struct rt_msghdr *h, const struct sockaddr **sa, co
 
 /* Pure dump parser, also exercised with synthetic records as desktop user. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *dump, size_t count, unsigned index, int id) {
+    return zeovpn_lane_spike_route_snapshot_report(dump, count, index, id, NULL);
+}
+
+int zeovpn_lane_spike_route_snapshot_report(const unsigned char *dump, size_t count, unsigned index, int id,
+                                            struct zeovpn_lane_spike_route_report *report) {
+    if (report) memset(report, 0, sizeof(*report));
     struct target t;
-    if (target_for(id, &t)) return -1;
-    if ((!dump && count) || !index || index > USHRT_MAX || count > 4 * 1024 * 1024) { errno = EINVAL; return -1; }
+    int invalid = target_for(id, &t) ? errno
+        : (!dump && count) || !index || index > USHRT_MAX || count > 4 * 1024 * 1024 ? EINVAL : 0;
+    if (invalid) {
+        if (report) { report->state = -1; report->stage = ZEOVPN_LANE_ROUTE_STAGE_IDENTITY; report->error = invalid; }
+        errno = invalid; return -1;
+    }
     int result = 0, code = 0;
     size_t offset = 0;
     unsigned rows = 0;
@@ -111,10 +121,23 @@ int zeovpn_lane_spike_route_snapshot(const unsigned char *dump, size_t count, un
                 && ((const struct sockaddr_dl *)gateway)->sdl_index == index;
             if (owned) result = 1;
             else if (result != 1) result = 2;
+            if (report) {
+                if (report->matching < UINT_MAX) report->matching++;
+                if (report->recorded < ZEOVPN_LANE_ROUTE_REPORT_ROWS) {
+                    struct zeovpn_lane_spike_route_row *row = &report->rows[report->recorded++];
+                    row->index = h.rtm_index;
+                    row->flags = (unsigned)h.rtm_flags;
+                    row->gateway_family = gateway ? gateway->sa_family : AF_UNSPEC;
+                    row->gateway_index = gateway && gateway->sa_family == AF_LINK
+                        && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
+                        ? ((const struct sockaddr_dl *)gateway)->sdl_index : 0;
+                }
+            }
         }
         offset += h.rtm_msglen;
     }
 done:
+    if (report) { report->state = result; report->error = code; report->stage = result < 0 ? ZEOVPN_LANE_ROUTE_STAGE_PARSE : 0; }
     errno = code; return result;
 }
 
@@ -157,6 +180,23 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int id) {
     if (route_dump(t.family, system_route_sysctl, &dump, &count)) return -1;
     if (!dump) return 0;
     int result = zeovpn_lane_spike_route_snapshot(dump, count, index, id), code = errno;
+    free(dump); errno = code; return result;
+}
+
+int zeovpn_lane_spike_route_inspect(const char *name, unsigned index, int id,
+                                    struct zeovpn_lane_spike_route_report *report) {
+    memset(report, 0, sizeof(*report));
+    struct target t;
+    if (root_target(name, index, id, &t)) {
+        report->state = -1; report->stage = ZEOVPN_LANE_ROUTE_STAGE_IDENTITY; report->error = errno; return -1;
+    }
+    unsigned char *dump; size_t count;
+    if (route_dump(t.family, system_route_sysctl, &dump, &count)) {
+        int code = errno;
+        report->state = -1; report->stage = ZEOVPN_LANE_ROUTE_STAGE_DUMP; report->error = code; errno = code; return -1;
+    }
+    if (!dump) return 0;
+    int result = zeovpn_lane_spike_route_snapshot_report(dump, count, index, id, report), code = errno;
     free(dump); errno = code; return result;
 }
 

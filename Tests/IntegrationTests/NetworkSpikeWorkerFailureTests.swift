@@ -26,6 +26,68 @@ struct NetworkSpikeWorkerFailureTests {
         #expect(NetworkSpikeWorkerFailure(stage: .dispatch, errorID: .posix, errnoCode: -1).errnoCode == nil)
     }
 
+    private func conflictRow(_ flags: [NetworkSpikeRouteConflict.Flag] = [.up, .host, .gateway, .wascloned]) -> NetworkSpikeRouteConflict.Row {
+        .init(expectedInterface: false, interfaceKindNow: .ethernet, flags: flags, otherFlagBits: false,
+              gatewayFamily: .inet, gatewayIndexMatchesExpected: false)
+    }
+
+    @Test("a route refusal carries a bounded, allowlisted conflict that round-trips in the worker frame")
+    func routeConflictFraming() throws {
+        let rows = (0..<NetworkSpikeRouteConflict.maximumRows).map { _ in conflictRow(NetworkSpikeRouteConflict.Flag.allCases) }
+        let conflict = try #require(NetworkSpikeRouteConflict(prefix: .ipv6Server, state: .changed, stage: nil, errnoCode: nil,
+                                                              matchingRows: 70_000, rows: rows))
+        #expect(conflict.matchingRows == UInt16.max)
+        let failure = NetworkSpikeWorkerFailure(stage: .routeAdd, errorID: .routePresentBeforeAdd, routeConflict: conflict)
+        let frame = try NetworkSpikeWorkerMessage.failed(failure).frame()
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .failed(failure))
+        let encoded = try JSONEncoder().encode(failure)
+        let object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let fields = try #require(object["routeConflict"] as? [String: Any])
+        #expect(Set(fields.keys) == ["prefix", "state", "matchingRows", "rows"])
+        let row = try #require((fields["rows"] as? [[String: Any]])?.first)
+        #expect(Set(row.keys) == ["expectedInterface", "interfaceKindNow", "flags", "otherFlagBits", "gatewayFamily", "gatewayIndexMatchesExpected"])
+        // Older failures without a conflict still decode.
+        let plain = NetworkSpikeWorkerFailure(stage: .routeAdd, errorID: .baseline)
+        #expect(try JSONDecoder().decode(NetworkSpikeWorkerFailure.self, from: JSONEncoder().encode(plain)) == plain)
+    }
+
+    @Test("route conflicts reject excess rows, rows beyond the match count and invalid errno")
+    func routeConflictBounds() throws {
+        let row = conflictRow()
+        #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: .changed, stage: nil, errnoCode: nil, matchingRows: 9,
+                                          rows: Array(repeating: row, count: NetworkSpikeRouteConflict.maximumRows + 1)) == nil)
+        #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: .changed, stage: nil, errnoCode: nil, matchingRows: 0, rows: [row]) == nil)
+        #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: .unavailable, stage: .parse, errnoCode: EPROTO, matchingRows: 0, rows: [row]) == nil)
+        #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: .unavailable, stage: .parse, errnoCode: EPROTO, matchingRows: 1, rows: [row]) != nil)
+        for state in [NetworkSpikeRouteConflict.State.changed, .matches] {
+            #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: state, stage: .dump, errnoCode: nil, matchingRows: 1, rows: [row]) == nil)
+            #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: state, stage: nil, errnoCode: ENOMEM, matchingRows: 1, rows: [row]) == nil)
+        }
+        let changed = String(decoding: try JSONEncoder().encode(NetworkSpikeRouteConflict(prefix: .firstServer, state: .changed,
+            stage: nil, errnoCode: nil, matchingRows: 1, rows: [row])), as: UTF8.self)
+        for invalid in [changed.replacingOccurrences(of: "{\"", with: "{\"stage\":\"dump\",\""),
+                        changed.replacingOccurrences(of: "{\"", with: "{\"errnoCode\":12,\""),
+                        changed.replacingOccurrences(of: "\"changed\"", with: "\"unavailable\"").replacingOccurrences(of: "\"matchingRows\":1", with: "\"matchingRows\":0")] {
+            #expect(invalid != changed)
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeRouteConflict.self, from: Data(invalid.utf8)) }
+        }
+        let unavailable = try #require(NetworkSpikeRouteConflict(prefix: .firstServer, state: .unavailable, stage: .dump,
+                                                                 errnoCode: ENOMEM, matchingRows: 0, rows: []))
+        #expect(NetworkSpikeRouteConflict(prefix: .firstServer, state: .unavailable, stage: .dump, errnoCode: 999, matchingRows: 0, rows: [])?.errnoCode == nil)
+        let encoded = String(decoding: try JSONEncoder().encode(unavailable), as: UTF8.self)
+        for invalid in [encoded.replacingOccurrences(of: "\"errnoCode\":\(ENOMEM)", with: "\"errnoCode\":999999"),
+                        encoded.replacingOccurrences(of: "\"dump\"", with: "\"private\""),
+                        encoded.replacingOccurrences(of: "firstServer", with: "203.0.113.9")] {
+            #expect(invalid != encoded)
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeRouteConflict.self, from: Data(invalid.utf8)) }
+        }
+        let many = try JSONEncoder().encode(NetworkSpikeRouteConflict(prefix: .firstServer, state: .changed, stage: nil, errnoCode: nil,
+                                                                       matchingRows: 4, rows: Array(repeating: row, count: 4)))
+        let padded = String(decoding: many, as: UTF8.self).replacingOccurrences(of: "\"rows\":[", with: "\"rows\":[" +
+            String(decoding: try JSONEncoder().encode(row), as: UTF8.self) + ",")
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeRouteConflict.self, from: Data(padded.utf8)) }
+    }
+
     @Test("exhausted tunnel selection has a bounded diagnostic frame")
     func tunnelSelectionFailure() throws {
         let failure = NetworkSpikeWorkerFailure(stage: .tunnelSelect, errorID: .tunnelUnitsExhausted)

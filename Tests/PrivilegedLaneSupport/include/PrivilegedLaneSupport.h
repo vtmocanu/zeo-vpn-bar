@@ -50,6 +50,31 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 /* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
+/* Diagnostics for a route-state observation, taken from the same dump that
+ * decided the state. Up to four exact-prefix rows are summarized. */
+enum { ZEOVPN_LANE_ROUTE_REPORT_ROWS = 4 };
+enum { ZEOVPN_LANE_ROUTE_STAGE_NONE = 0, ZEOVPN_LANE_ROUTE_STAGE_IDENTITY = 1,
+       ZEOVPN_LANE_ROUTE_STAGE_DUMP = 2, ZEOVPN_LANE_ROUTE_STAGE_PARSE = 3 };
+struct zeovpn_lane_spike_route_row {
+    unsigned index;
+    unsigned flags;
+    int gateway_family;
+    unsigned gateway_index;
+};
+struct zeovpn_lane_spike_route_report {
+    int state;
+    int stage;
+    int error;
+    unsigned matching;
+    unsigned recorded;
+    struct zeovpn_lane_spike_route_row rows[ZEOVPN_LANE_ROUTE_REPORT_ROWS];
+};
+/* Same result as zeovpn_lane_spike_route_state, with `report` filled. */
+int zeovpn_lane_spike_route_inspect(const char *name, unsigned index, int prefix,
+                                    struct zeovpn_lane_spike_route_report *report);
+/* Pure parser variant of zeovpn_lane_spike_route_snapshot that fills `report`. */
+int zeovpn_lane_spike_route_snapshot_report(const unsigned char *bytes, size_t count, unsigned index, int prefix,
+                                            struct zeovpn_lane_spike_route_report *report);
 int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
 int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);

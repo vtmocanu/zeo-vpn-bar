@@ -18,7 +18,12 @@ enum RootNetworkSpikeRoutes {
         }
     }
     static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
-        guard observe(identity) == .absent else { throw RootNetworkSpikeFailure.baseline }
+        let (state, conflict) = inspect(identity)
+        guard state == .absent else {
+            // The refusal is unchanged; only its diagnostic is richer.
+            guard let conflict else { throw RootNetworkSpikeFailure.baseline }
+            throw RootNetworkSpikeRouteRefusal(conflict: conflict)
+        }
         return try channel.mutate(.route(identity)) {
             let status = zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 1)
             let code = errno
@@ -27,9 +32,96 @@ enum RootNetworkSpikeRoutes {
             return .route(identity)
         }
     }
+    /// One dump decides the state and supplies the diagnostic.
+    static func inspect(_ identity: NetworkSpikeRouteIdentity) -> (NetworkSpikeResourceState, NetworkSpikeRouteConflict?) {
+        var report = zeovpn_lane_spike_route_report()
+        let result = zeovpn_lane_spike_route_inspect(identity.interface.name, identity.interface.index, identity.prefix.nativeID, &report)
+        let state: NetworkSpikeResourceState = switch result { case 0: .absent; case 1: .matches; case 2: .changed; default: .unavailable }
+        guard state != .absent else { return (state, nil) }
+        return (state, networkSpikeRouteConflict(report, prefix: identity.prefix, expectedIndex: identity.interface.index,
+                                                 interfaceKind: networkSpikeInterfaceKind))
+    }
+
     static func remove(_ identity: NetworkSpikeRouteIdentity) -> Bool {
         guard observe(identity) == .matches else { return false }
         return zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 0) == 0
     }
+}
+struct RootNetworkSpikeRouteRefusal: Error { let conflict: NetworkSpikeRouteConflict }
+
+/// The kind of interface that currently holds `index`, from its name prefix only.
+func networkSpikeInterfaceKind(_ index: UInt32) -> NetworkSpikeRouteConflict.InterfaceKind {
+    var buffer = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+    guard index != 0, if_indextoname(index, &buffer) != nil else { return .absent }
+    let name = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    if name.hasPrefix("utun") { return .tunnel }
+    if name.hasPrefix("lo") { return .loopback }
+    if name.hasPrefix("bridge") { return .bridge }
+    if name.hasPrefix("en") || name.hasPrefix("feth") { return .ethernet }
+    return .other
+}
+
+let networkSpikeRouteFlagBits: [(NetworkSpikeRouteConflict.Flag, Int32)] = [
+    (.up, RTF_UP), (.gateway, RTF_GATEWAY), (.host, RTF_HOST), (.reject, RTF_REJECT), (.dynamic, RTF_DYNAMIC),
+    (.modified, RTF_MODIFIED), (.done, RTF_DONE), (.cloning, RTF_CLONING), (.xresolve, RTF_XRESOLVE),
+    (.llinfo, RTF_LLINFO), (.static, RTF_STATIC), (.blackhole, RTF_BLACKHOLE), (.proto2, RTF_PROTO2),
+    (.proto1, RTF_PROTO1), (.prcloning, RTF_PRCLONING), (.wascloned, RTF_WASCLONED), (.proto3, RTF_PROTO3),
+    (.local, RTF_LOCAL), (.broadcast, RTF_BROADCAST), (.multicast, RTF_MULTICAST), (.ifscope, RTF_IFSCOPE),
+    (.condemned, RTF_CONDEMNED), (.ifref, RTF_IFREF), (.proxy, RTF_PROXY), (.router, RTF_ROUTER),
+]
+
+/// Pure mapping of a native report; `interfaceKind` is injected for controls.
+func networkSpikeRouteConflict(_ report: zeovpn_lane_spike_route_report, prefix: NetworkSpikeRoutePrefix, expectedIndex: UInt32,
+                               interfaceKind: (UInt32) -> NetworkSpikeRouteConflict.InterfaceKind) -> NetworkSpikeRouteConflict? {
+    let state: NetworkSpikeRouteConflict.State
+    switch report.state { case 1: state = .matches; case 2: state = .changed; default: state = .unavailable }
+    let stage: NetworkSpikeRouteConflict.Stage? = switch Int(report.stage) {
+        case ZEOVPN_LANE_ROUTE_STAGE_IDENTITY: .identity
+        case ZEOVPN_LANE_ROUTE_STAGE_DUMP: .dump
+        case ZEOVPN_LANE_ROUTE_STAGE_PARSE: .parse
+        default: nil
+    }
+    let native = withUnsafeBytes(of: report.rows) { Array($0.bindMemory(to: zeovpn_lane_spike_route_row.self)) }
+    let rows = native.prefix(Int(min(report.recorded, UInt32(NetworkSpikeRouteConflict.maximumRows)))).map { row in
+        let known = networkSpikeRouteFlagBits.reduce(UInt32(0)) { $0 | UInt32(bitPattern: $1.1) }
+        let family: NetworkSpikeRouteConflict.GatewayFamily = switch Int32(row.gateway_family) {
+            case AF_LINK: .link; case AF_INET: .inet; case AF_INET6: .inet6; case AF_UNSPEC: .none; default: .other
+        }
+        return NetworkSpikeRouteConflict.Row(expectedInterface: row.index == expectedIndex, interfaceKindNow: interfaceKind(row.index),
+            flags: networkSpikeRouteFlagBits.filter { row.flags & UInt32(bitPattern: $0.1) != 0 }.map(\.0),
+            otherFlagBits: row.flags & ~known != 0, gatewayFamily: family,
+            gatewayIndexMatchesExpected: family == .link && row.gateway_index == expectedIndex)
+    }
+    return NetworkSpikeRouteConflict(prefix: prefix, state: state, stage: state == .unavailable ? stage : nil,
+                                     errnoCode: state == .unavailable ? report.error : nil,
+                                     matchingRows: report.matching, rows: Array(rows))
+}
+/// Run without root: the native report maps to allowlisted fields, and only an
+/// unavailable observation carries a stage and errno.
+func networkSpikeRouteConflictControls() throws {
+    var report = zeovpn_lane_spike_route_report()
+    report.state = 2; report.matching = 7; report.recorded = 2; report.error = EINVAL; report.stage = 3
+    report.rows.0 = .init(index: 8, flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_HOST | RTF_WASCLONED) | 0x4000_0000,
+                          gateway_family: AF_INET, gateway_index: 0)
+    report.rows.1 = .init(index: 7, flags: UInt32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST), gateway_family: AF_LINK, gateway_index: 7)
+    let kinds: (UInt32) -> NetworkSpikeRouteConflict.InterfaceKind = { $0 == 7 ? .tunnel : .ethernet }
+    guard let changed = networkSpikeRouteConflict(report, prefix: .firstServer, expectedIndex: 7, interfaceKind: kinds),
+          changed.state == .changed, changed.stage == nil, changed.errnoCode == nil, changed.matchingRows == 7,
+          changed.rows == [
+              .init(expectedInterface: false, interfaceKindNow: .ethernet, flags: [.up, .gateway, .host, .wascloned],
+                    otherFlagBits: true, gatewayFamily: .inet, gatewayIndexMatchesExpected: false),
+              .init(expectedInterface: true, interfaceKindNow: .tunnel, flags: [.up, .static, .proto1, .host],
+                    otherFlagBits: false, gatewayFamily: .link, gatewayIndexMatchesExpected: true),
+          ] else { throw RootNetworkSpikeFailure.protocolViolation }
+    var failed = zeovpn_lane_spike_route_report()
+    failed.state = -1; failed.stage = Int32(ZEOVPN_LANE_ROUTE_STAGE_DUMP); failed.error = ENOMEM
+    guard let unavailable = networkSpikeRouteConflict(failed, prefix: .ipv6Server, expectedIndex: 7, interfaceKind: kinds),
+          unavailable.state == .unavailable, unavailable.stage == .dump, unavailable.errnoCode == ENOMEM, unavailable.rows.isEmpty,
+          networkSpikeWorkerFailure(RootNetworkSpikeRouteRefusal(conflict: unavailable), stage: .routeAdd)
+              == .init(stage: .routeAdd, errorID: .routeObservationUnavailable, errnoCode: ENOMEM, routeConflict: unavailable),
+          networkSpikeWorkerFailure(RootNetworkSpikeRouteRefusal(conflict: changed), stage: .routeAdd)
+              == .init(stage: .routeAdd, errorID: .routePresentBeforeAdd, routeConflict: changed),
+          networkSpikeInterfaceKind(1) == .loopback, networkSpikeInterfaceKind(0) == .absent
+    else { throw RootNetworkSpikeFailure.protocolViolation }
 }
 #endif

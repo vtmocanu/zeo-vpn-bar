@@ -270,6 +270,7 @@ func selfTest() async throws {
     try await control("network-worker-failure-controls") { try networkSpikeWorkerFailureControls() }
     try await control("network-lookup-parent-controls") { try networkSpikeDesktopParentControls() }
     try await control("network-lookup-departure-controls") { try networkSpikeLookupClientDepartureControls() }
+    try await control("network-route-conflict-controls") { try networkSpikeRouteConflictControls() }
     try await control("failure-cause-controls") { try LaneFailureCause.selfTest() }
     try await control("agent-failure-controls") { try LaneAgentFailure.selfTest() }
     try await control("host-route-report-controls") { try hostRouteReportControls() }

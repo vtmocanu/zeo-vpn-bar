@@ -6,6 +6,10 @@ import PrivilegedLaneProtocol
 
 func networkSpikeWorkerFailure(_ error: any Error, stage: NetworkSpikeWorkerStage) -> NetworkSpikeWorkerFailure {
     if let failure = error as? NetworkSpikeWorkerFailure { return failure }
+    if let refusal = error as? RootNetworkSpikeRouteRefusal {
+        return .init(stage: stage, errorID: refusal.conflict.state == .unavailable ? .routeObservationUnavailable : .routePresentBeforeAdd,
+                     errnoCode: refusal.conflict.errnoCode, routeConflict: refusal.conflict)
+    }
     let id: NetworkSpikeWorkerErrorID
     var code: Int32?
     switch error {
