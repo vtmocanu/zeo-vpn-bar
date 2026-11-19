@@ -11,6 +11,7 @@ public enum NetworkSpikeWorkerErrorID: String, Codable, Sendable {
     case unexpected, protocolViolation, worker, baseline, cleanup, interrupted, identity
     case tunnelUnitsExhausted, tunnelBusy, tunnelName, tunnelSystem, posix
     case channelTruncated, channelIO, channelInvalid, encoding, decoding
+    case lookupClientRefused, lookupClientFailed
 }
 
 public struct NetworkSpikeWorkerFailure: Error, Codable, Equatable, Sendable {

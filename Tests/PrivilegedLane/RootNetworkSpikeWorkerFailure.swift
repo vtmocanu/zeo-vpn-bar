@@ -21,6 +21,8 @@ func networkSpikeWorkerFailure(_ error: any Error, stage: NetworkSpikeWorkerStag
     case RootNetworkSpikeFailure.worker: id = .worker
     case RootNetworkSpikeFailure.baseline: id = .baseline
     case RootNetworkSpikeFailure.cleanup: id = .cleanup
+    case RootNetworkSpikeFailure.lookupClientRefused: id = .lookupClientRefused
+    case RootNetworkSpikeFailure.lookupClientFailed: id = .lookupClientFailed
     case RootRunFailure.interrupted: id = .interrupted
     case GuardFailure.invokingIdentity: id = .identity
     case is EncodingError: id = .encoding

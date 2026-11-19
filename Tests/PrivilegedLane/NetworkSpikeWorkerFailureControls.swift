@@ -72,25 +72,7 @@ func networkSpikeWorkerFailureControls() throws {
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
         defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
         try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 1) }
-        var actions: posix_spawn_file_actions_t?
-        guard posix_spawn_file_actions_init(&actions) == 0 else { throw RootNetworkSpikeFailure.worker }
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        guard posix_spawn_file_actions_adddup2(&actions, pair[1], STDOUT_FILENO) == 0 else { throw RootNetworkSpikeFailure.worker }
-        var attributes: posix_spawnattr_t?
-        guard posix_spawnattr_init(&attributes) == 0 else { throw RootNetworkSpikeFailure.worker }
-        defer { posix_spawnattr_destroy(&attributes) }
-        var mask = sigset_t(), defaults = sigset_t()
-        sigemptyset(&mask); sigemptyset(&defaults); sigaddset(&defaults, SIGTERM)
-        guard posix_spawnattr_setsigmask(&attributes, &mask) == 0,
-              posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
-              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0 else { throw RootNetworkSpikeFailure.worker }
-        var pid: pid_t = 0
-        let arguments: [String] = ["/bin/sh", "-c", command]
-        let strings = arguments.map { strdup($0) }
-        defer { strings.forEach { free($0) } }
-        var argv = strings + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil]
-        guard posix_spawn(&pid, "/bin/sh", &actions, &attributes, &argv, &environment) == 0 else { throw RootNetworkSpikeFailure.worker }
-        let child = LaneChild(pid: pid)
+        let child = try networkSpikeControlShellChild(command, stdout: pair[1])
         defer { _ = try? child.stop(grace: .milliseconds(100)) }
         Darwin.close(pair[1]); pair[1] = -1
         do {
@@ -110,5 +92,29 @@ func networkSpikeWorkerFailureControls() throws {
     let hidden = networkSpikeWorkerFailure(PrivateError(), stage: .caseOperation)
     guard hidden.errorID == .unexpected, hidden.errnoCode == nil,
           !String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self).contains("sentinel") else { throw NetworkSpikeWorkerControlFailure.privacy }
+}
+
+/// A real `/bin/sh -c` child with `stdout` as its only extra descriptor and
+/// default signal handling, for controls that need native exits.
+func networkSpikeControlShellChild(_ command: String, stdout: Int32) throws -> LaneChild {
+    var actions: posix_spawn_file_actions_t?
+    guard posix_spawn_file_actions_init(&actions) == 0 else { throw RootNetworkSpikeFailure.worker }
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    guard posix_spawn_file_actions_adddup2(&actions, stdout, STDOUT_FILENO) == 0 else { throw RootNetworkSpikeFailure.worker }
+    var attributes: posix_spawnattr_t?
+    guard posix_spawnattr_init(&attributes) == 0 else { throw RootNetworkSpikeFailure.worker }
+    defer { posix_spawnattr_destroy(&attributes) }
+    var mask = sigset_t(), defaults = sigset_t()
+    sigemptyset(&mask); sigemptyset(&defaults); sigaddset(&defaults, SIGTERM)
+    guard posix_spawnattr_setsigmask(&attributes, &mask) == 0,
+          posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
+          posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0 else { throw RootNetworkSpikeFailure.worker }
+    var pid: pid_t = 0
+    let arguments: [String] = ["/bin/sh", "-c", command]
+    let strings = arguments.map { strdup($0) }
+    defer { strings.forEach { free($0) } }
+    var argv = strings + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil]
+    guard posix_spawn(&pid, "/bin/sh", &actions, &attributes, &argv, &environment) == 0 else { throw RootNetworkSpikeFailure.worker }
+    return LaneChild(pid: pid)
 }
 #endif

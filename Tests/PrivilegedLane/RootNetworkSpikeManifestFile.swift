@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedLaneProtocol
 
-enum RootNetworkSpikeFailure: String, Error { case manifest, unsafeManifest, protocolViolation, worker, baseline, cleanup }
+enum RootNetworkSpikeFailure: String, Error { case manifest, unsafeManifest, protocolViolation, worker, baseline, cleanup, lookupClientRefused, lookupClientFailed }
 extension RootNetworkSpikeFailure: LaneReportableFailure {}
 
 /// A fixed root-owned run directory, addressed only by a validated nonce.
