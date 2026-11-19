@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded; measurements 1-4, 7 and 8 remain. The user-approved `helper-kill` retry at `894069a` (macOS build `26B131`) measured `helperKill` → `routePurged` for all four variants with complete cleanup and passing independent verification; the `normalDetach` half was measured at `5b59f90` on build `25G229`, before a macOS upgrade. See "Helper-kill run (2026-11-19)". Earlier history: the allocation window moved to `768...895` (2026-10-30); offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29), which is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1280,6 +1280,61 @@ The two halves ran on different macOS builds (`25G229` and `26B131`), so the
 next root session reruns `detach` on the current build alongside the remaining
 batches; a contradicting result reopens the tunnel-route ownership decision.
 Measurements 1-4, 7 and 8 remain outstanding; all milestone boxes stay open.
+
+### Run 1 on the current build (2026-11-19)
+
+The user ran the online batches `publication, positive, store-lifetime, detach,
+lan-prefix, resolver-options, resolver-selection, negative-cache` in one
+launcher invocation on macOS build `26B131`. Four attempts were needed; the first three stopped early:
+
+- At `85fbf1d` the first API lookup failed with `channelTruncated`. A desktop
+  UID gets `EPERM` from `proc_pidinfo(PROC_PIDTBSDINFO)` for a root process on
+  this build, so the lookup client's parent check refused and the client exited
+  without replying. Fixed at `f89e67e` (parent credentials from the kernel
+  process table; departure classified by exit status). This was the first
+  recorded root run to reach an API lookup.
+- At `908a6f9` `dnsInterfaceScope` was refused at `routeAdd` with a bare
+  `baseline` error; `cd33701` made the refusal report what it saw.
+- At `cd33701` `nestedDomains` was refused: a kernel-cloned IPv4 host route to
+  the second fixture server, scoped to the physical interface through the
+  router (`up, gateway, host, wascloned, ifscope, ifref`). XNU keys scoped and
+  unscoped routes separately, so `8b78527` ignores and counts exactly that
+  shape; every other exact-prefix row still conflicts.
+
+At `8b78527` all 13 cases ran; batch, cleanup and independent verification
+exited 0. Twelve adds reported one ignored scoped clone each (`routeContext`).
+Interpretation, agreed by lead and peer reviewer; `observed` means the harness
+evidence gates passed, not that every adapter's reading is right:
+
+| # | Supported by this run | Not established |
+|---|---|---|
+| 1 | Online, a `DNS` entity alone publishes a supplemental resolver; `getaddrinfo` and `dscacheutil` answers carry fixture receipts; primary service, default route and other routes unchanged. The minimal `IPv4` entity is not needed online; its variants report `routesChanged` | The offline publication cases |
+| 2 | Answered half: a clean `getaddrinfo` primary reached the fixture with no matched physical UDP after a passing capture control | `dscacheutil` primary and every cached repeat (inconclusive); the failure matrix (run 2) |
+| 3 | Omitted and empty `SearchDomains` both leave the match domain in the search list (`searchDomainPresent`) and short names resolve; clean `dscacheutil` shows the more specific domain wins and `SupplementalMatchOrders` reverses equal domains | Every `InterfaceName`-present window (inconclusive) |
+| 4 | Nothing: every repeat-cache window is inconclusive, so the more-specific follow-ups lack their prerequisite | Whether a cached negative survives installing the resolver |
+| 5 | Re-confirmed on `26B131`: same-session replacement removes the key; another session's replacement persists | |
+| 6 | Normal detach on `26B131` purges all four owned variants; with the helper-kill run, both halves are on the current build. The harness does not deliberately delete foreign scoped clones; the pre-add context does not show whether they outlived the detach | |
+| 7 | While installed, the tunnel route is selected for the equal LAN prefix | Recovery after removal: `otherRouteSelected` can also come from a failed `route get` or missing parsed output, and both scoped variants are `routeObservationUnavailable` |
+
+Harness issues found by this run, to resolve before the remaining runs:
+
+1. `multiResolver` positive answers can be mislabeled `otherFailure`:
+   `dns_query` returns a synthesized answer with QR clear (reproduced without
+   root: `localhost.`, one answer, flags `0x0100`), which the reducer refuses.
+   Its `otherFailure` records are not evidence of resolver failure.
+2. Many windows carry exactly three critical `dnsQuestion` rejects aimed at the
+   fixture. That category collapses every question-parse error before nonce
+   matching, so the cause (underscore labels, compression, EDNS or header
+   constraints, or unrelated traffic) is not visible. This is a diagnostic gap,
+   not a proven parser defect; the verdicts stay inconclusive until the parse
+   reason, query type and attribution are reported.
+3. In the LAN case a failed `route get` or missing parsed output can be
+   reported as `otherRouteSelected`; this run does not distinguish which
+   occurred.
+
+Measurements 5 and 6 are recorded. Measurement 1 is recorded for the online
+case. Measurements 2-4, 7 and 8 and the offline part of 1 remain; all
+milestone boxes stay open.
 
 ### Separate production exhaustion risk
 
