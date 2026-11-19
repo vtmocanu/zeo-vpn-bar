@@ -228,17 +228,8 @@ candidate="$(mutant ChangedInventory)"
 printf '\n' >>"$candidate/Contents/Resources/ThirdPartyLicenses/LICENSES.md"
 expect_rejected "$candidate" 'bundled LICENSES.md is missing or differs' 'changed licence inventory'
 
-# Release RunnerTrust objects: planted object files stand in for a build.
-release_objects="$temp_dir/release-build/release/RunnerTrust.build"
-mkdir -p "$release_objects"
-planted_object() {
-    printf '__attribute__((used)) static const char planted[] = "%s";\n' "$1" >"$temp_dir/object.c"
-    xcrun clang -c -o "$release_objects/RunnerVerifier.swift.o" "$temp_dir/object.c"
-}
-planted_object 'RunnerVerificationFailure'
-"$root/Scripts/verify-app-bundle.sh" --release-package "$temp_dir/release-build" >/dev/null \
-    || fail 'clean release objects were rejected'
-planted_object "RunnerVerificationFailure $adhoc_marker"
+# Release RunnerTrust objects: planted object files stand in for a build, in
+# the native per-file layout and the Swift Build single-object layout.
 expect_rejected_release() {
     local message="$1"
     local label="$2"
@@ -247,9 +238,31 @@ expect_rejected_release() {
     fi
     grep -F -- "$message" "$log" >/dev/null || fail "$label failed outside the expected assertion: $(cat "$log")"
 }
-expect_rejected_release "contain $adhoc_marker" 'release objects with the ad hoc marker'
-planted_object 'RunnerVerifier'
-expect_rejected_release 'lack positive control RunnerVerificationFailure' 'release objects without the control'
+for layout in native swiftbuild; do
+    rm -rf "$temp_dir/release-build"
+    mkdir -p "$temp_dir/release-build/release/RunnerTrust.build"
+    if [[ "$layout" == native ]]; then
+        release_object="$temp_dir/release-build/release/RunnerTrust.build/RunnerVerifier.swift.o"
+    else
+        rmdir "$temp_dir/release-build/release/RunnerTrust.build"
+        release_object="$temp_dir/release-build/release/RunnerTrust.o"
+    fi
+    planted_object() {
+        printf '__attribute__((used)) static const char planted[] = "%s";\n' "$1" >"$temp_dir/object.c"
+        xcrun clang -c -o "$release_object" "$temp_dir/object.c"
+    }
+    expect_rejected_release 'no release RunnerTrust objects' "$layout layout with no objects"
+    planted_object 'RunnerVerificationFailure'
+    "$root/Scripts/verify-app-bundle.sh" --release-package "$temp_dir/release-build" >/dev/null \
+        || fail "clean $layout release objects were rejected"
+    planted_object "RunnerVerificationFailure $adhoc_marker"
+    expect_rejected_release "contain $adhoc_marker" "$layout release objects with the ad hoc marker"
+    planted_object 'RunnerVerifier'
+    expect_rejected_release 'lack positive control RunnerVerificationFailure' "$layout release objects without the control"
+done
+mkdir -p "$temp_dir/release-build/release/RunnerTrust.build"
+xcrun clang -c -o "$temp_dir/release-build/release/RunnerTrust.build/RunnerVerifier.swift.o" "$temp_dir/object.c"
+expect_rejected_release 'both release RunnerTrust layouts are present' 'both release layouts'
 
 # A failed inspection with no stdout must not look like a runner without an
 # entitlement blob. All other signature calls use the real platform tool.

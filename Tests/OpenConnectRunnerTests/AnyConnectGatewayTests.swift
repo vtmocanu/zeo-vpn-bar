@@ -1642,6 +1642,13 @@ func stressEligibleFailoverWithFixedTraces() async {
         pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
     }
     try #require(bound == 0)
+    // XNU disables SYN cookies for a listener explicitly bound to a loopback
+    // interface (among other cases). Without this, macOS 27 answers a full
+    // backlog with cookies or a reset instead of dropping the SYN, so no
+    // connect times out.
+    var loopback = if_nametoindex("lo0")
+    try #require(loopback != 0)
+    try #require(setsockopt(listener, IPPROTO_IP, IP_BOUND_IF, &loopback, socklen_t(MemoryLayout.size(ofValue: loopback))) == 0)
     try #require(listen(listener, 1) == 0)
     var length = socklen_t(MemoryLayout<sockaddr_in>.size)
     let named = withUnsafeMutablePointer(to: &address) { pointer in

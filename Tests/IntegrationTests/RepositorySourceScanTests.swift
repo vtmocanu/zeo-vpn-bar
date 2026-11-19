@@ -338,7 +338,9 @@ struct RepositorySourceScanTests {
     /// The two launch sites may use exactly their own tokens; any other launch
     /// token there, in call or value position, and every other rule, still
     /// fires.
-    @Test("control: the launch allowlist is exact per path and per token", arguments: [
+    // A typed list: Swift 6.4 cannot type-check these tuples inline in the
+    // @Test macro expansion in reasonable time.
+    static let launchAllowlistCases: [(String, String, [String])] = [
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawnp(&pid, p, &fa, &attr, a, e)", ["process or app launch"]),
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "let s = posix_spawnp", ["process or app launch"]),
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "let child = fork()", ["process or app launch"]),
@@ -352,7 +354,9 @@ struct RepositorySourceScanTests {
         ("Sources/OpenConnectEngine/AuthRunnerLauncher.swift", "posix_spawn(&pid, p, &fa, &attr, a, e); posix_spawn_file_actions_init(&fa); var attr: posix_spawnattr_t? = nil", []),
         ("Sources/ZeoVPNHelperLaunch/launch.c", "pid_t child = fork(); if (child == 0) { execve(path, argv, envp); }", []),
         ("Sources/RunnerTrust/RunnerVerifier.swift", "#if ZEOVPN_ADHOC_RUNNER", []),
-    ])
+    ]
+
+    @Test("control: the launch allowlist is exact per path and per token", arguments: launchAllowlistCases)
     func allowlistIsExact(path: String, line: String, expected: [String]) {
         let planted = [path: "\(line)\n"]
         #expect(Self.violations(planted) == expected.map { "\(path): \($0)" })
