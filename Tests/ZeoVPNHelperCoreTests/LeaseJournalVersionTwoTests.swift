@@ -56,7 +56,7 @@ struct LeaseJournalVersionTwoTests {
     @Test
     func aVersionOneJournalIsReadAsVersionTwo() throws {
         let snapshot = try decode(journal(version: 1, engines: [nil]))
-        #expect(snapshot.schemaVersion == 2)
+        #expect(snapshot.schemaVersion == LeaseJournalSnapshot.currentSchemaVersion)
         #expect(snapshot.leases.first?.engine == nil)
         #expect(snapshot.quarantinedIdentities.isEmpty)
     }
@@ -69,7 +69,7 @@ struct LeaseJournalVersionTwoTests {
 
     @Test
     func aFutureVersionIsUnsupported() {
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: 3, engines: [nil])) }
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: LeaseJournalSnapshot.currentSchemaVersion + 1, engines: [nil])) }
     }
 
     @Test
@@ -130,7 +130,7 @@ struct LeaseJournalVersionTwoTests {
         _ = try createLease(coordinator, profileB, operationID(50))
         let bytes = try #require(sandbox.journalBytes())
         let stored = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        #expect(stored["schemaVersion"] as? Int == 2)
+        #expect(stored["schemaVersion"] as? Int == LeaseJournalSnapshot.currentSchemaVersion)
         #expect(try journalSnapshot(sandbox).leases.map(\.leaseID).contains(syntheticLeaseID(1)))
     }
 

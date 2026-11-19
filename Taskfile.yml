@@ -74,6 +74,7 @@ tasks:
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
+      - task: test:route-slice
       - task: test:tsan
       - task: app:build
       - task: app:verifier-controls
@@ -127,6 +128,12 @@ tasks:
     cmds:
       - task: deps:openconnect
       - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
+
+  test:route-slice:
+    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
+    cmds:
+      - task: deps:openconnect
+      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'RouteSlice|LeaseJournal|LeaseCoordinator|LeaseStore|Bootstrap'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in

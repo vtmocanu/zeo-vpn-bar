@@ -193,6 +193,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Build modules and tests with the live XPC lane compiled in
         run: task build:live-xpc
+      - name: Run the route-slice suites with the opt-in slice compiled in
+        run: task test:route-slice
 
   thread-sanitizer:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private

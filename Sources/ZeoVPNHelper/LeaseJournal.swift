@@ -12,9 +12,19 @@ import VPNCore
 ///
 /// Schema v2 adds the engine record and the quarantine list. A v1 journal is
 /// read as v2 with neither, and the next write stores v2.
+///
+/// Schema v3 is provisional and route-only: an engine may carry the
+/// protection routes it owns. Only route-slice builds read or write it; other
+/// builds refuse a v3 file before interpreting it.
 struct LeaseJournalSnapshot: Codable, Equatable {
+    #if ZEOVPN_ROUTE_SLICE
+    static let currentSchemaVersion = 3
+    static let readableSchemaVersions: Set<Int> = [1, 2, 3]
+    #else
     static let currentSchemaVersion = 2
     static let readableSchemaVersions: Set<Int> = [1, 2]
+    #endif
+    static let maximumProtectionRoutesPerEngine = 16
     static let maximumLeases = Int(PrivilegedIPCWireContract.maximumActiveLeases)
     static let maximumTombstones = 1_024
     /// A journal larger than this is invalid; reads stop one byte past it.
@@ -32,9 +42,66 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         case removing
     }
 
+    /// A host route the helper adds on the physical path so a gateway or
+    /// system resolver stays reachable while a tunnel prefix covers it.
+    /// Journaled before every change: `intent` before the add, `applied` after
+    /// a verified add, `removing` before the delete. The next hop is either an
+    /// address gateway (with a scope only for an IPv6 link-local one) or an
+    /// on-link interface route (`gatewayIndex`). Addresses are stored as their
+    /// canonical text and validated on decode; unknown keys are refused.
+    struct ProtectionRoute: Codable, Equatable {
+        enum Phase: String, Codable { case intent, applied, removing }
+        enum GatewayKind: String, Codable { case address, link }
+        var destination: String
+        var gatewayKind: GatewayKind
+        var gateway: String?
+        var gatewayIndex: UInt32?
+        var gatewayScope: UInt32
+        var interfaceIndex: UInt32
+        var scoped: Bool
+        var phase: Phase
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case destination, gatewayKind, gateway, gatewayIndex, gatewayScope, interfaceIndex, scoped, phase
+        }
+
+        init(destination: String, gatewayKind: GatewayKind, gateway: String?, gatewayIndex: UInt32?, gatewayScope: UInt32,
+             interfaceIndex: UInt32, scoped: Bool, phase: Phase) {
+            self.destination = destination; self.gatewayKind = gatewayKind; self.gateway = gateway
+            self.gatewayIndex = gatewayIndex; self.gatewayScope = gatewayScope; self.interfaceIndex = interfaceIndex
+            self.scoped = scoped; self.phase = phase
+        }
+
+        init(from decoder: any Decoder) throws {
+            try JournalKeys.refuseUnknown(in: decoder, allowed: CodingKeys.allCases.map(\.rawValue))
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(destination: try c.decode(String.self, forKey: .destination),
+                      gatewayKind: try c.decode(GatewayKind.self, forKey: .gatewayKind),
+                      gateway: try c.decodeIfPresent(String.self, forKey: .gateway),
+                      gatewayIndex: try c.decodeIfPresent(UInt32.self, forKey: .gatewayIndex),
+                      gatewayScope: try c.decode(UInt32.self, forKey: .gatewayScope),
+                      interfaceIndex: try c.decode(UInt32.self, forKey: .interfaceIndex),
+                      scoped: try c.decode(Bool.self, forKey: .scoped), phase: try c.decode(Phase.self, forKey: .phase))
+        }
+
+        /// The kernel key: destination plus scope.
+        var key: String { "\(destination)|\(scoped ? interfaceIndex : 0)" }
+    }
+
+    struct Network: Codable, Equatable {
+        var protectionRoutes: [ProtectionRoute]
+        enum CodingKeys: String, CodingKey, CaseIterable { case protectionRoutes }
+        init(protectionRoutes: [ProtectionRoute]) { self.protectionRoutes = protectionRoutes }
+        init(from decoder: any Decoder) throws {
+            try JournalKeys.refuseUnknown(in: decoder, allowed: CodingKeys.allCases.map(\.rawValue))
+            protectionRoutes = try decoder.container(keyedBy: CodingKeys.self).decode([ProtectionRoute].self, forKey: .protectionRoutes)
+        }
+    }
+
     /// One lease's engine, journaled in two phases: the intent (attempt,
     /// interface unit and identity) before anything is created, then the
-    /// process ID and start time right after the launch.
+    /// process ID and start time right after the launch. Schema v3 adds the
+    /// engine's protection routes.
     struct Engine: Codable, Equatable {
         var attemptID: AttemptID
         var interfaceUnit: Int
@@ -43,6 +110,7 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         var processID: Int32?
         var processStartSeconds: Int64?
         var processStartMicroseconds: Int32?
+        var network: Network?
 
         enum CodingKeys: String, CodingKey {
             case attemptID
@@ -52,7 +120,19 @@ struct LeaseJournalSnapshot: Codable, Equatable {
             case processID
             case processStartSeconds
             case processStartMicroseconds
+            case network
         }
+
+        init(attemptID: AttemptID, interfaceUnit: Int, engineUID: UInt32, engineGID: UInt32, processID: Int32? = nil,
+             processStartSeconds: Int64? = nil, processStartMicroseconds: Int32? = nil, network: Network? = nil) {
+            self.attemptID = attemptID; self.interfaceUnit = interfaceUnit; self.engineUID = engineUID
+            self.engineGID = engineGID; self.processID = processID; self.processStartSeconds = processStartSeconds
+            self.processStartMicroseconds = processStartMicroseconds; self.network = network
+        }
+
+        /// Whether protection routes still need cleanup before this record
+        /// may be cleared.
+        var holdsNetworkState: Bool { !(network?.protectionRoutes.isEmpty ?? true) }
 
         /// The launched process, when phase 2 has been journaled.
         var process: EngineProcessIdentity? {
@@ -140,6 +220,22 @@ struct LeaseJournalSnapshot: Codable, Equatable {
     )
 }
 
+/// Strict key sets for the provisional v3 structures; older structures keep
+/// their established tolerance of unknown keys.
+enum JournalKeys {
+    private struct AnyKey: CodingKey {
+        let stringValue: String
+        init?(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+
+    static func refuseUnknown(in decoder: any Decoder, allowed: [String]) throws {
+        let keys = try decoder.container(keyedBy: AnyKey.self).allKeys.map(\.stringValue)
+        guard Set(keys).isSubset(of: Set(allowed)) else { throw LeaseJournalError.invalidContents }
+    }
+}
+
 /// A launched engine process as the kernel identifies it: the process ID and
 /// its start time, which together survive process ID reuse.
 struct EngineProcessIdentity: Equatable, Sendable {
@@ -162,10 +258,27 @@ enum LeaseJournalCodec {
         let schemaVersion: Int
     }
 
-    /// Top-level and lease keys that only schema v2 may carry.
+    /// Top-level and lease keys that only schema v2 may carry, and the engine
+    /// key only schema v3 may carry.
     private struct VersionTwoKeyProbe: Decodable {
+        struct EngineKeys: Decodable {
+            let network: AnyPresence?
+            private enum CodingKeys: String, CodingKey { case network }
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                // Presence, even of null or a wrongly typed value.
+                network = container.contains(.network) ? AnyPresence() : nil
+            }
+        }
         struct LeaseKeys: Decodable {
-            let engine: AnyPresence?
+            let engine: EngineKeys?
+            private enum CodingKeys: String, CodingKey { case engine }
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                engine = container.contains(.engine) ? try? container.decode(EngineKeys.self, forKey: .engine) : nil
+                hasEngineKey = container.contains(.engine)
+            }
+            let hasEngineKey: Bool
         }
 
         let quarantinedIdentities: AnyPresence?
@@ -174,13 +287,19 @@ enum LeaseJournalCodec {
 
     /// Decodes whatever value a key holds, to record only that it is present.
     private struct AnyPresence: Decodable {
+        init() {}
         init(from decoder: any Decoder) throws {}
     }
 
-    /// Always writes the current schema version.
+    /// Always writes the current schema version. A build that cannot write
+    /// v3 refuses network state rather than writing a v2 journal its own
+    /// decoder would reject.
     static func encode(_ snapshot: LeaseJournalSnapshot) throws -> Data {
         var current = snapshot
         current.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
+        guard current.schemaVersion >= 3 || current.leases.allSatisfy({ $0.engine?.network == nil }) else {
+            throw LeaseJournalError.invalidContents
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(current)
@@ -207,13 +326,21 @@ enum LeaseJournalCodec {
         do {
             snapshot = try decoder.decode(LeaseJournalSnapshot.self, from: data)
             keys = try decoder.decode(VersionTwoKeyProbe.self, from: data)
+        } catch let error as LeaseJournalError {
+            // A strict v3 structure refused its contents (an unknown key).
+            throw error
         } catch {
             throw LeaseJournalError.malformed
         }
         if probe.schemaVersion == 1 {
-            guard keys.quarantinedIdentities == nil, keys.leases.allSatisfy({ $0.engine == nil }) else {
+            guard keys.quarantinedIdentities == nil, keys.leases.allSatisfy({ !$0.hasEngineKey }) else {
                 throw LeaseJournalError.invalidContents
             }
+        }
+        if probe.schemaVersion < 3 {
+            guard keys.leases.allSatisfy({ $0.engine?.network == nil }) else { throw LeaseJournalError.invalidContents }
+        }
+        if probe.schemaVersion < LeaseJournalSnapshot.currentSchemaVersion {
             snapshot.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
         }
         try validate(snapshot)
@@ -267,6 +394,9 @@ enum LeaseJournalCodec {
                 }
             }
         }
+        for engine in engines {
+            try validateNetwork(engine.network)
+        }
         let processIDs = engines.compactMap(\.processID)
         guard Set(engines.map(\.interfaceUnit)).count == engines.count,
               Set(engines.map(\.engineUID)).count == engines.count,
@@ -281,6 +411,36 @@ enum LeaseJournalCodec {
               Set(quarantined).isDisjoint(with: engines.map(\.engineUID))
         else {
             throw LeaseJournalError.invalidContents
+        }
+    }
+
+    /// Every protection route a host prefix with a same-family gateway, a
+    /// scope only on an IPv6 link-local gateway (matching a nonzero interface
+    /// when one is set), a nonzero interface, bounded and unique by key.
+    private static func validateNetwork(_ network: LeaseJournalSnapshot.Network?) throws {
+        guard let routes = network?.protectionRoutes else { return }
+        guard routes.count <= LeaseJournalSnapshot.maximumProtectionRoutesPerEngine,
+              Set(routes.map(\.key)).count == routes.count else { throw LeaseJournalError.invalidContents }
+        for route in routes {
+            guard let destination = IPPrefix(rawValue: route.destination), destination.rawValue == route.destination,
+                  destination.length == destination.address.bitWidth, route.interfaceIndex != 0,
+                  route.interfaceIndex <= UInt32(UInt16.max)
+            else { throw LeaseJournalError.invalidContents }
+            if route.gatewayKind == .link {
+                // An on-link interface route: the link index names the outgoing interface.
+                guard route.gateway == nil, route.gatewayScope == 0, let index = route.gatewayIndex, index == route.interfaceIndex else {
+                    throw LeaseJournalError.invalidContents
+                }
+                continue
+            }
+            guard route.gatewayIndex == nil, let text = route.gateway, let gateway = IPAddressLiteral(rawValue: text),
+                  gateway.rawValue == text, gateway.family == destination.address.family
+            else { throw LeaseJournalError.invalidContents }
+            let bytes = gateway.bytes
+            let linkLocal = gateway.family == .ipv6 && bytes.count == 16 && bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
+            guard linkLocal ? route.gatewayScope != 0 && route.gatewayScope == route.interfaceIndex : route.gatewayScope == 0 else {
+                throw LeaseJournalError.invalidContents
+            }
         }
     }
 }

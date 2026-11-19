@@ -13,6 +13,9 @@ ALLOWED = {
         "169.254.1.53", "169.254.255.53", "fe80::53", "febf::53",
         "127.0.0.53", "169.254.0.0/16",
     }),
+    "Tests/ZeoVPNHelperCoreTests/RouteSliceJournalTests.swift": frozenset({
+        "fe80::1", "fe80::ffff:ffff:ffff:ffff",
+    }),
     "Tests/ZeoVPNHelperCoreTests/RouteTableTests.swift": frozenset({
         "127.0.0.1/32", "fe80::1",
     }),
