@@ -52,6 +52,11 @@ final class RootNetworkSpikeWorkerChannel {
         return next
     }
 
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ context: NetworkSpikeRouteContext) throws {
+        try NetworkSpikeWorkerMessage.routeContext(context).frame().write(to: 3)
+    }
+
     func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)
         guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {

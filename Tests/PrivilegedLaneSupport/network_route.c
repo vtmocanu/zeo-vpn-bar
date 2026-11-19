@@ -119,7 +119,15 @@ int zeovpn_lane_spike_route_snapshot_report(const unsigned char *dump, size_t co
             int owned = h.rtm_index == index && ((unsigned)h.rtm_flags & semantic) == wanted
                 && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
                 && ((const struct sockaddr_dl *)gateway)->sdl_index == index;
+            /* Only the observed host-cache shape; bookkeeping bits outside
+             * `semantic` are ignored here as they are for ownership. */
+            int scoped_clone = !owned && t.family == AF_INET && t.bits == t.width * 8
+                && h.rtm_index != 0 && h.rtm_index != index
+                && ((unsigned)h.rtm_flags & semantic) == (RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE)
+                && ((unsigned)h.rtm_flags & RTF_WASCLONED)
+                && gateway && gateway->sa_family == AF_INET && gateway->sa_len >= sizeof(struct sockaddr_in);
             if (owned) result = 1;
+            else if (scoped_clone) { if (report && report->ignored < UINT_MAX) report->ignored++; }
             else if (result != 1) result = 2;
             if (report) {
                 if (report->matching < UINT_MAX) report->matching++;
@@ -131,6 +139,7 @@ int zeovpn_lane_spike_route_snapshot_report(const unsigned char *dump, size_t co
                     row->gateway_index = gateway && gateway->sa_family == AF_LINK
                         && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
                         ? ((const struct sockaddr_dl *)gateway)->sdl_index : 0;
+                    row->ignored_scoped_clone = scoped_clone;
                 }
             }
         }

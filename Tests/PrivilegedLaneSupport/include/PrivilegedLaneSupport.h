@@ -45,7 +45,12 @@ int zeovpn_lane_wait_readable(int descriptor, int milliseconds);
 pid_t zeovpn_lane_spawn_root_helper(const char *path, int channel);
 /* Fixed network-spike worker role, same root/AS-safe descriptor policy. */
 pid_t zeovpn_lane_spawn_root_network_spike(const char *path, int channel);
-/* Root-only spike primitives, closed documentation-prefix IDs 0...7. */
+/* Root-only spike primitives, closed documentation-prefix IDs 0...7.
+ * States: 0 absent, 1 owned route present, 2 another exact-prefix row, -1
+ * unavailable. "Absent" means no conflicting exact-prefix row: a kernel-cloned
+ * IPv4 host route scoped to another interface (UP|HOST|GATEWAY|IFSCOPE plus
+ * WASCLONED, no other semantic flag, IPv4 gateway) is a distinct radix key
+ * that the spike neither creates nor removes, so it is ignored and counted. */
 int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 /* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
@@ -60,6 +65,7 @@ struct zeovpn_lane_spike_route_row {
     unsigned flags;
     int gateway_family;
     unsigned gateway_index;
+    int ignored_scoped_clone;
 };
 struct zeovpn_lane_spike_route_report {
     int state;
@@ -67,6 +73,7 @@ struct zeovpn_lane_spike_route_report {
     int error;
     unsigned matching;
     unsigned recorded;
+    unsigned ignored;
     struct zeovpn_lane_spike_route_row rows[ZEOVPN_LANE_ROUTE_REPORT_ROWS];
 };
 /* Same result as zeovpn_lane_spike_route_state, with `report` filled. */

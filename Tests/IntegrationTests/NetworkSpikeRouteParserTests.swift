@@ -95,6 +95,61 @@ struct NetworkSpikeRouteParserTests {
         #expect(unknown == -1 && prefix.stage == Int32(ZEOVPN_LANE_ROUTE_STAGE_IDENTITY) && prefix.error == EINVAL)
     }
 
+    /// An exact host row for prefix 0 (198.51.100.53/32), or prefix 5
+    /// (2001:db8::53/128) when `ipv6`, with an IP or link-layer gateway.
+    private func hostRow(flags: Int32, index: UInt16, linkGateway: UInt16? = nil, ipv6: Bool = false) -> Data {
+        var header = rt_msghdr()
+        header.rtm_version = UInt8(RTM_VERSION)
+        header.rtm_type = UInt8(RTM_GET)
+        header.rtm_index = index
+        header.rtm_flags = flags
+        header.rtm_addrs = Int32(RTA_DST | RTA_GATEWAY)
+        let dst: [UInt8] = ipv6
+            ? [28, UInt8(AF_INET6), 0, 0, 0, 0, 0, 0, 0x20, 0x01, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x53] + Array(repeating: 0, count: 4)
+            : [16, UInt8(AF_INET), 0, 0, 198, 51, 100, 53] + Array(repeating: 0, count: 8)
+        var gateway: [UInt8]
+        if let linkGateway {
+            gateway = [12, UInt8(AF_LINK), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            withUnsafeBytes(of: linkGateway) { gateway.replaceSubrange(2..<4, with: $0) }
+        } else {
+            gateway = ipv6 ? [28, UInt8(AF_INET6)] + Array(repeating: 0, count: 26) : [16, UInt8(AF_INET), 0, 0, 192, 0, 2, 1] + Array(repeating: 0, count: 8)
+        }
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + dst.count + gateway.count)
+        return withUnsafeBytes(of: header) { Data($0) } + Data(dst + gateway)
+    }
+    private let clone = Int32(RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE | RTF_WASCLONED | RTF_IFREF)
+    private let owned = Int32(RTF_UP | RTF_HOST | RTF_STATIC | RTF_PROTO1)
+
+    @Test("a kernel-cloned IPv4 host route scoped to another interface is ignored and counted, never owned")
+    func scopedCloneIsIgnored() throws {
+        let other = hostRow(flags: clone, index: 4)
+        let mine = hostRow(flags: owned, index: 7, linkGateway: 7)
+        // Clone alone, and after the owned route is removed: absent.
+        let (alone, aloneReport) = report(other, prefix: 0)
+        #expect(alone == 0 && aloneReport.ignored == 1 && aloneReport.matching == 1)
+        #expect(rows(aloneReport).first?.ignored_scoped_clone == 1)
+        // Clone plus the owned route, in either order: matches.
+        #expect(report(other + mine, prefix: 0).0 == 1)
+        #expect(report(mine + other, prefix: 0).0 == 1)
+        #expect(report(mine + other, prefix: 0).1.ignored == 1)
+        // A malformed dump stays unavailable even with a clone first.
+        #expect(report(other + Data([0]), prefix: 0).0 == -1)
+    }
+
+    @Test("rows outside the observed clone shape still conflict")
+    func scopedCloneShapeIsNarrow() {
+        func state(_ data: Data, prefix: Int32 = 0) -> Int32 { report(data, prefix: prefix).0 }
+        #expect(state(hostRow(flags: clone, index: 7)) == 2)                                     // expected interface
+        #expect(state(hostRow(flags: clone & ~Int32(RTF_IFSCOPE), index: 4)) == 2)               // unscoped
+        #expect(state(hostRow(flags: clone & ~Int32(RTF_WASCLONED), index: 4)) == 2)             // not cloned
+        for extra in [RTF_STATIC, RTF_PROTO1, RTF_REJECT, RTF_BLACKHOLE, RTF_LOCAL, RTF_DYNAMIC, RTF_MODIFIED] {
+            #expect(state(hostRow(flags: clone | Int32(extra), index: 4)) == 2)
+        }
+        #expect(state(hostRow(flags: clone, index: 4, linkGateway: 4)) == 2)                     // link gateway
+        #expect(state(hostRow(flags: clone, index: 0)) == 2)                                     // no index
+        #expect(state(hostRow(flags: clone, index: 4, ipv6: true), prefix: 5) == 2)              // IPv6 not exempted
+    }
+
     @Test("the root-only inspect entry point refuses a desktop caller as an identity failure")
     func inspectRequiresRoot() {
         guard getuid() != 0 else { return }

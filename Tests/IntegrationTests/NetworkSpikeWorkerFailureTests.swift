@@ -45,10 +45,31 @@ struct NetworkSpikeWorkerFailureTests {
         let fields = try #require(object["routeConflict"] as? [String: Any])
         #expect(Set(fields.keys) == ["prefix", "state", "matchingRows", "rows"])
         let row = try #require((fields["rows"] as? [[String: Any]])?.first)
-        #expect(Set(row.keys) == ["expectedInterface", "interfaceKindNow", "flags", "otherFlagBits", "gatewayFamily", "gatewayIndexMatchesExpected"])
+        #expect(Set(row.keys) == ["expectedInterface", "interfaceKindNow", "flags", "otherFlagBits", "gatewayFamily", "gatewayIndexMatchesExpected", "ignoredAsScopedClone"])
         // Older failures without a conflict still decode.
         let plain = NetworkSpikeWorkerFailure(stage: .routeAdd, errorID: .baseline)
         #expect(try JSONDecoder().decode(NetworkSpikeWorkerFailure.self, from: JSONEncoder().encode(plain)) == plain)
+    }
+
+    @Test("a route context reports only a positive count of ignored scoped clones and frames within bounds")
+    func routeContext() throws {
+        #expect(NetworkSpikeRouteContext(prefix: .secondServer, ignoredScopedClones: 0) == nil)
+        let context = try #require(NetworkSpikeRouteContext(prefix: .secondServer, ignoredScopedClones: 70_000))
+        #expect(context.ignoredScopedClones == UInt16.max)
+        let frame = try NetworkSpikeWorkerMessage.routeContext(context).frame()
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .routeContext(context))
+        let zero = String(decoding: try JSONEncoder().encode(context), as: UTF8.self)
+            .replacingOccurrences(of: "\"ignoredScopedClones\":65535", with: "\"ignoredScopedClones\":0")
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeRouteContext.self, from: Data(zero.utf8)) }
+        let record = NetworkSpikeRouteContextRecord(caseID: .nestedDomains, method: .dscacheutil, context: context)
+        let object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        #expect(Set(object.keys) == ["schemaVersion", "scope", "caseID", "method", "context"])
+        #expect(object["scope"] as? String == "routeContext")
+        // The supervisor accepts a context only while ready, and it changes nothing.
+        var supervisor = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try supervisor.receive(.hello(supervisor.ledger.manifest.nonce), save: { _ in })
+        #expect(try supervisor.receive(.routeContext(context), save: { _ in Issue.record("saved") }) == nil)
+        #expect(supervisor.phase == .ready)
     }
 
     @Test("route conflicts reject excess rows, rows beyond the match count and invalid errno")

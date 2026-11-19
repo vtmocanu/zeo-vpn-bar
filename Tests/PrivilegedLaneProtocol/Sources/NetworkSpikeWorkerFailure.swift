@@ -28,6 +28,7 @@ public struct NetworkSpikeRouteConflict: Codable, Equatable, Sendable {
     public enum Flag: String, Codable, Sendable, CaseIterable {
         case up, gateway, host, reject, dynamic, modified, done, cloning, xresolve, llinfo, `static`, blackhole
         case proto2, proto1, prcloning, wascloned, proto3, local, broadcast, multicast, ifscope, condemned, ifref, proxy, router
+        case delclone, noifref, pinned, dead, global
     }
     public struct Row: Codable, Equatable, Sendable {
         public let expectedInterface: Bool
@@ -37,8 +38,12 @@ public struct NetworkSpikeRouteConflict: Codable, Equatable, Sendable {
         public let otherFlagBits: Bool
         public let gatewayFamily: GatewayFamily
         public let gatewayIndexMatchesExpected: Bool
+        /// A kernel-cloned host route scoped to another interface: a distinct
+        /// radix key, counted but not treated as a conflict.
+        public let ignoredAsScopedClone: Bool
         public init(expectedInterface: Bool, interfaceKindNow: InterfaceKind, flags: [Flag], otherFlagBits: Bool,
-                    gatewayFamily: GatewayFamily, gatewayIndexMatchesExpected: Bool) {
+                    gatewayFamily: GatewayFamily, gatewayIndexMatchesExpected: Bool, ignoredAsScopedClone: Bool = false) {
+            self.ignoredAsScopedClone = ignoredAsScopedClone
             self.expectedInterface = expectedInterface; self.interfaceKindNow = interfaceKindNow
             self.flags = Array(Set(flags)).sorted { $0.rawValue < $1.rawValue }; self.otherFlagBits = otherFlagBits
             self.gatewayFamily = gatewayFamily; self.gatewayIndexMatchesExpected = gatewayIndexMatchesExpected
@@ -74,6 +79,39 @@ public struct NetworkSpikeRouteConflict: Codable, Equatable, Sendable {
                                rows: try values.decode([Row].self, forKey: .rows))
         else { throw DecodingError.dataCorruptedError(forKey: .rows, in: values, debugDescription: "invalid route conflict") }
         self = value
+    }
+}
+
+/// Context for a fixture route add: the number of kernel-cloned scoped host
+/// routes for the same address observed before the add, emitted only after the
+/// add succeeds. It does not prove they remained at acknowledgement.
+/// Diagnostics only.
+public struct NetworkSpikeRouteContext: Codable, Equatable, Sendable {
+    public let prefix: NetworkSpikeRoutePrefix
+    public let ignoredScopedClones: UInt16
+    public init?(prefix: NetworkSpikeRoutePrefix, ignoredScopedClones: UInt32) {
+        guard ignoredScopedClones > 0 else { return nil }
+        self.prefix = prefix; self.ignoredScopedClones = UInt16(min(ignoredScopedClones, UInt32(UInt16.max)))
+    }
+    private enum CodingKeys: String, CodingKey { case prefix, ignoredScopedClones }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard let value = Self(prefix: try values.decode(NetworkSpikeRoutePrefix.self, forKey: .prefix),
+                               ignoredScopedClones: UInt32(try values.decode(UInt16.self, forKey: .ignoredScopedClones)))
+        else { throw DecodingError.dataCorruptedError(forKey: .ignoredScopedClones, in: values, debugDescription: "no ignored rows") }
+        self = value
+    }
+}
+
+/// The parent's stdout form of a route context, with its case and method.
+public struct NetworkSpikeRouteContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "routeContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeRouteContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeRouteContext) {
+        self.caseID = caseID; self.method = method; self.context = context
     }
 }
 

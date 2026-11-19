@@ -96,6 +96,8 @@ final class RootNetworkSpikeSupervisor {
             if case .record(let record) = message {
                 guard record.caseID == request.caseID else { throw RootNetworkSpikeFailure.protocolViolation }
                 try report(record)
+            } else if case .routeContext(let context) = message {
+                networkSpikeReportRouteContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished { return }
         }
     }
