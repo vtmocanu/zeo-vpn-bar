@@ -105,8 +105,12 @@ int zeovpn_route_encode(const struct zeovpn_route_spec *spec, int type, pid_t pi
             link_sockaddr(spec->gateway_index, &link);
             if (append(out, capacity, &offset, &link, sizeof(link))) { errno = EMSGSIZE; return -1; }
         } else {
-            unsigned scope = spec->family == AF_INET6 && link_local(spec->gateway) ? spec->gateway_scope : 0;
-            if (spec->family == AF_INET6 && link_local(spec->gateway) && !scope) { errno = EINVAL; return -1; }
+            int scoped_hop = spec->family == AF_INET6 && link_local(spec->gateway);
+            unsigned scope = spec->gateway_scope;
+            /* Only an IPv6 link-local next hop carries a scope, and it must. */
+            if (scoped_hop ? !scope || (spec->interface_index && spec->interface_index != scope) : scope != 0) {
+                errno = EINVAL; return -1;
+            }
             ip_sockaddr(spec->family, spec->gateway, scope, &gateway);
             if (append(out, capacity, &offset, &gateway, sockaddr_length(spec->family))) { errno = EMSGSIZE; return -1; }
         }
