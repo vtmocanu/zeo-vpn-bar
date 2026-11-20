@@ -57,8 +57,14 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     func writeEngineIdentityFile(leaseID: LeaseID, bytes: UnsafeRawBufferPointer, uid: UInt32, gid: UInt32) throws -> Int32
     /// Unlinks `client.p12` by its fixed name; an absent file is success.
     func removeEngineIdentityFile(leaseID: LeaseID) -> Bool
+    /// Replaces the engine's protection routes in one journal write; an
+    /// empty list removes its network state. `false` when the lease or
+    /// attempt does not match or the write did not commit (the previous
+    /// state is kept).
+    func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool
     /// Clears the engine record. A UID whose sweep found survivors is
-    /// quarantined in the same write.
+    /// quarantined in the same write. Refused while the record still holds
+    /// network state.
     func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool
     func isQuarantined(_ uid: UInt32) -> Bool
     /// Keeps a UID out of the pool until a later sweep finds it empty.

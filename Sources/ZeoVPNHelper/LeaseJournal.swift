@@ -417,7 +417,7 @@ enum LeaseJournalCodec {
     /// Every protection route a host prefix with a same-family gateway, a
     /// scope only on an IPv6 link-local gateway (matching a nonzero interface
     /// when one is set), a nonzero interface, bounded and unique by key.
-    private static func validateNetwork(_ network: LeaseJournalSnapshot.Network?) throws {
+    static func validateNetwork(_ network: LeaseJournalSnapshot.Network?) throws {
         guard let routes = network?.protectionRoutes else { return }
         guard routes.count <= LeaseJournalSnapshot.maximumProtectionRoutesPerEngine,
               Set(routes.map(\.key)).count == routes.count else { throw LeaseJournalError.invalidContents }

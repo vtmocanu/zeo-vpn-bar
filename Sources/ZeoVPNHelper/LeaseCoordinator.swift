@@ -695,13 +695,33 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return (try? store.removeEngineIdentityFile(leaseID)) != nil
     }
 
+    func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID,
+              (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: routes))) != nil
+        else {
+            return false
+        }
+        leases[index].engine?.network = routes.isEmpty ? nil : .init(protectionRoutes: routes)
+        guard persist(store) else {
+            leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
     func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let store = operationalStore(),
               let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
               let previous = leases[index].engine,
-              previous.attemptID == attemptID
+              previous.attemptID == attemptID,
+              !previous.holdsNetworkState
         else {
             return false
         }
