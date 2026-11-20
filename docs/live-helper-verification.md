@@ -288,3 +288,120 @@ and approval states, trusted XPC outcome, Keychain statuses, concurrent profile
 and interface counts, independent disconnects and cleanup. This run does not
 establish macOS 14 coverage, dedicated-account negative controls, notarized
 distribution or any unexecuted acceptance item.
+
+## Route-slice helper: replace and restore
+
+PRD #4's route-only slice is tested with a signed route-slice run
+(`ZEOVPN_ROUTE_SLICE=1`; see [Signing configurations](../Configurations/README.md)).
+That helper replaces the normal one for the test and is replaced again
+afterwards. Each step below needs the user's own authorization for that run;
+privileged-lane runs and installed-app runs are authorized separately and use
+separate downtime windows. Record sanitized results only.
+
+The helper's journal is
+`/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper/journal.json`
+(root-owned). A route-slice helper writes schema 3 while any engine record
+exists, and schema 2 once none remains. A normal helper reads schema 2.
+It refuses schema 3 before interpreting it, keeps the bytes and stays quiescing.
+Never delete, edit or replace the journal by hand.
+
+Read-only checks used below print nothing secret. `journal_check` is a
+structural prerequisite check, not a full journal validation: it reads the
+journal as root and requires an integer schema 2 or 3, a `leases` array of at
+most 128 entries and a dictionary for each lease, then counts the leases that
+carry an `engine` dictionary. It prints the schema and that count, or `STOP:`
+with the reason. A missing, unreadable or malformed journal is a stop, never an
+acceptance. Paste the function into the terminal (bash or zsh).
+
+```sh
+journal_check() {
+    local journal='/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper/journal.json'
+    local kind version count engines=0 i
+    jtype() { sudo /usr/bin/plutil -type "$1" "$journal" 2>&1; }
+    kind="$(jtype schemaVersion)" && [[ "$kind" == integer ]] \
+        && version="$(sudo /usr/bin/plutil -extract schemaVersion raw -o - "$journal" 2>&1)" \
+        && [[ "$version" == 2 || "$version" == 3 ]] \
+        || { printf 'STOP: schemaVersion missing or invalid: %s %s\n' "$kind" "$version"; return 1; }
+    kind="$(jtype leases)" && [[ "$kind" == array ]] \
+        && count="$(sudo /usr/bin/plutil -extract leases raw -o - "$journal" 2>&1)" \
+        && [[ "$count" =~ ^[0-9]+$ ]] && ((count <= 128)) \
+        || { printf 'STOP: leases missing or invalid: %s %s\n' "$kind" "$count"; return 1; }
+    for ((i = 0; i < count; i++)); do
+        kind="$(jtype "leases.$i")" && [[ "$kind" == dictionary ]] \
+            || { printf 'STOP: lease %s is not a dictionary: %s\n' "$i" "$kind"; return 1; }
+        if kind="$(jtype "leases.$i.engine")"; then
+            [[ "$kind" == dictionary ]] || { printf 'STOP: lease %s engine is not a dictionary: %s\n' "$i" "$kind"; return 1; }
+            engines=$((engines + 1))
+        elif [[ "$kind" != *'No value at that key path'* ]]; then
+            # In a lease dictionary, only "no value at that key path" means no engine.
+            printf 'STOP: read failed: %s\n' "$kind"; return 1
+        fi
+    done
+    printf 'schema %s, leases %s, engine records %s\n' "$version" "$count" "$engines"
+}
+journal_check
+launchctl print system/io.github.vtmocanu.zeo-vpn-bar.helper 2>&1 | head -2
+netstat -rn -f inet; netstat -rn -f inet6
+```
+
+"The service is absent" below means `launchctl print` reports exactly
+`Could not find service "io.github.vtmocanu.zeo-vpn-bar.helper" in domain for system`.
+Any other output, including a permission error, is not absence.
+
+### 1. Install the route-slice helper
+
+1. No connection is active and the app shows no "Route cleanup not confirmed"
+   line. Use **Remove Helper**: it requires helper cleanup and a fresh
+   quiescing health reply with zero leases. Quit the app, then confirm the
+   service is absent.
+2. Build and verify one reviewed commit, with its SHA, run name and mode pinned
+   in both commands:
+
+   ```sh
+   slice_sha='FULL_REVIEWED_SHA'      # replace with the reviewed commit
+   slice_run='FRESH_RUN_NAME'         # replace with a new run name
+   ZEOVPN_LIVE_SHA="$slice_sha" ZEOVPN_LIVE_RUN="$slice_run" ZEOVPN_ROUTE_SLICE=1 task app:build-live
+   ZEOVPN_LIVE_SHA="$slice_sha" ZEOVPN_LIVE_RUN="$slice_run" ZEOVPN_ROUTE_SLICE=1 task app:verify-live
+   ```
+
+   Both must report `in route-slice mode`. Verification refuses a run recorded
+   in another mode.
+3. Check the destination, install the verified app in `/Applications`, launch
+   it and use **Install Helper**. Approve in Login Items if asked.
+4. A reinstalled helper starts quiescing, because Remove Helper leaves that mode
+   in place. Quiescing alone is expected and does not mean routes were kept. Use
+   **Resume Helper** only when health is quiescing with zero leases and
+   `journal_check` prints schema 2 with 0 engine records. Otherwise diagnose the reported
+   cause before going on.
+
+### 2. After the test: restore a normal helper
+
+1. Disconnect. The app must show the ended attempt's summary without
+   "Route cleanup not confirmed". If the warning is shown, use the cleanup
+   retry while the route-slice helper is still installed. Do not replace the
+   helper while the warning remains.
+2. Record the route tables. The tunnel routes and protection host routes must
+   be gone.
+3. Use **Remove Helper**. It is refused while any engine record, and so any
+   protection route, remains. Quit the app and confirm the service is absent.
+4. `journal_check` must print schema 2 with 0 engine records. On `STOP:`, stop
+   and diagnose. If it prints schema 3, the
+   route-slice helper still holds state: reinstall that same verified
+   route-slice run, let it recover, and repeat from step 1. A normal helper must
+   never be installed over a schema 3 journal.
+5. Build, verify and install a normal run. Pin normal mode explicitly, since an
+   exported `ZEOVPN_ROUTE_SLICE=1` would otherwise be inherited:
+
+   ```sh
+   normal_sha='FULL_REVIEWED_SHA'     # replace with the reviewed commit
+   normal_run='FRESH_RUN_NAME'        # replace with a new run name
+   ZEOVPN_LIVE_SHA="$normal_sha" ZEOVPN_LIVE_RUN="$normal_run" ZEOVPN_ROUTE_SLICE=0 task app:build-live
+   ZEOVPN_LIVE_SHA="$normal_sha" ZEOVPN_LIVE_RUN="$normal_run" ZEOVPN_ROUTE_SLICE=0 task app:verify-live
+   ```
+
+   Both must report `in normal mode`. The helper starts quiescing.
+   **Resume Helper** under the same condition as above.
+
+Record the reviewed SHA, run names and modes, the journal schema and engine
+count before and after each replacement, the route tables before and after,
+the helper health states, and any refusal with its reported cause.
