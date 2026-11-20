@@ -187,7 +187,7 @@ tasks:
       - Scripts/test-live-app-snapshot.sh
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
     cmds:
       - Scripts/build-live-app.sh
 

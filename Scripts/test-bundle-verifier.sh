@@ -82,6 +82,58 @@ expect_rejected "$double_app" 'x86_64 slice of' 'in-memory Keychain double in on
 grep -F 'contains InMemoryCredentialBackend' "$log" >/dev/null \
     || fail 'in-memory Keychain double failed outside the absence assertion'
 
+# Route-slice marker controls. The app executable is planted; the helper keeps
+# its real bytes (the verifier reads its embedded Info.plist), with a project
+# string of its own replaced, same length, by the marker in chosen slices.
+helper_path='Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper'
+helper_string='runner identity already installed with a different value'
+helper_marker='ZEOVPN-ROUTE-SLICE-BUILD-v1 xxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+marked_helper() {
+    local destination="$1" slices="$2" arch
+    for arch in arm64 x86_64; do
+        lipo -thin "$arch" "$app/$helper_path" -output "$temp_dir/helper-$arch"
+        if [[ " $slices " == *" $arch "* ]]; then
+            [[ "${#helper_string}" -eq "${#helper_marker}" ]] || fail 'helper marker patch differs in length'
+            grep -F -- "$helper_string" "$temp_dir/helper-$arch" >/dev/null || fail 'helper patch source is missing'
+            FROM="$helper_string" TO="$helper_marker" perl -0777 -pi -e 's/\Q$ENV{FROM}\E/$ENV{TO}/g' "$temp_dir/helper-$arch"
+        fi
+    done
+    lipo -create "$temp_dir/helper-arm64" "$temp_dir/helper-x86_64" -output "$destination"
+}
+# The default mode refuses the marker in any app or helper slice.
+cp -R "$app" "$temp_dir/RouteSlice-app.app"
+planted_executable "$temp_dir/RouteSlice-app.app/Contents/MacOS/ZeoVPNBar" "$controls" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1"
+cp -R "$app" "$temp_dir/RouteSlice-helper.app"
+marked_helper "$temp_dir/RouteSlice-helper.app/$helper_path" arm64
+for role in app helper; do
+    expect_rejected "$temp_dir/RouteSlice-$role.app" 'contains ZEOVPN-ROUTE-SLICE-BUILD-v1' "route-slice marker in the $role"
+done
+# The real child verifier in its route-slice mode, on the real built bundle:
+# the marker is then required in every app and helper slice.
+slice_app="$temp_dir/RouteSlice.app"
+cp -R "$app" "$slice_app"
+planted_executable "$slice_app/Contents/MacOS/ZeoVPNBar" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1"
+marked_helper "$slice_app/$helper_path" 'arm64 x86_64'
+"$root/Scripts/verify-app-bundle.sh" --route-slice "$slice_app" >"$log" 2>&1 \
+    || fail "route-slice bundle with every marker was rejected: $(cat "$log")"
+grep -Fx 'Bundle verification passed (route slice: YES).' "$log" >/dev/null || fail 'route-slice bundle did not report success'
+expect_rejected "$slice_app" 'contains ZEOVPN-ROUTE-SLICE-BUILD-v1' 'route-slice bundle verified in the default mode'
+expect_slice_gap() {
+    local candidate="$1" label="$2"
+    if "$root/Scripts/verify-app-bundle.sh" --route-slice "$candidate" >"$log" 2>&1; then
+        fail "route-slice verification accepted $label"
+    fi
+    grep -F 'lacks positive control ZEOVPN-ROUTE-SLICE-BUILD-v1' "$log" >/dev/null \
+        || fail "$label failed outside the marker assertion: $(cat "$log")"
+}
+expect_slice_gap "$app" 'a bundle without markers'
+cp -R "$slice_app" "$temp_dir/RouteSlice-gap-app.app"
+planted_executable "$temp_dir/RouteSlice-gap-app.app/Contents/MacOS/ZeoVPNBar" "$controls ZEOVPN-ROUTE-SLICE-BUILD-v1" "$controls"
+expect_slice_gap "$temp_dir/RouteSlice-gap-app.app" 'an app x86_64 slice without the marker'
+cp -R "$slice_app" "$temp_dir/RouteSlice-gap-helper.app"
+marked_helper "$temp_dir/RouteSlice-gap-helper.app/$helper_path" x86_64
+expect_slice_gap "$temp_dir/RouteSlice-gap-helper.app" 'a helper arm64 slice without the marker'
+
 blind_app="$temp_dir/Blind.app"
 cp -R "$app" "$blind_app"
 planted_executable "$blind_app/Contents/MacOS/ZeoVPNBar" 'PrivilegedHelperClient' 'PrivilegedHelperClient'
