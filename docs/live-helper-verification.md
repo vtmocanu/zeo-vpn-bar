@@ -145,8 +145,48 @@ renewed for further valid signed verification. Follow the
 the expected profile. Helper and runner privileges are unchanged.
 
 PRD #4's harness is approved, but root measurement is **PENDING**. The passing
-DNS fixture is not live DNS acceptance. Production scoped DNS and route
-application are not implemented, and this result does not close PRD #1, #3 or #4.
+DNS fixture is not live DNS acceptance. Scoped DNS is not implemented. Route
+application exists only in the opt-in route-slice build (see the route-slice
+result below). None of this closes PRD #1, #3 or #4.
+
+## Route-slice live result (2026-11-20)
+
+On macOS 27.2.1 with an Apple Development signed build, the user ran PRD #4's
+route-only slice on this Mac. The build was reviewed commit `f5ec8e5` as run
+`route-slice-1` (`ZEOVPN_ROUTE_SLICE=1`). `app:build-live` and
+`app:verify-live` both reported route-slice mode. The installed app's CDHash
+matched the frozen bundle, and the helper carried the route-slice marker. The
+helper journal was schema 2 with no leases or engine records before install.
+
+- **Connect.** One AnyConnect client-certificate profile, IPv4 only, pushed six
+  split includes from `/8` to `/32`. All six were installed as unscoped interface
+  routes through the profile's tunnel interface. No protection route was
+  needed, because no include covered the gateway. The connection details read
+  "Last attempt applied: 6 tunnel routes, 0 protection routes, 0 reused host
+  routes" and "DNS not applied: 2 servers, 1 domain". The user reached an
+  internal service by address through the tunnel.
+- **Disconnect.** The six routes and the tunnel interface were removed and no
+  runner remained. The IPv4 and IPv6 route tables matched the pre-connect
+  baseline apart from ARP aging, and the app showed no cleanup warning.
+- **Helper crash.** With the tunnel up, the helper was killed with SIGKILL.
+  launchd relaunched it (second run, last signal `Killed: 9`). Its startup
+  recovery left no tunnel route, no tunnel interface numbered 256 or above and
+  no runner; the IPv4 table matched the baseline apart from ARP aging. The app
+  reported "the helper stopped the engine", showed the last attempt's summary
+  with cleanup confirmed, and showed the helper ready with 0 leases.
+  `helper-journal-check.sh` then read schema 2, 0 leases, 0 engine records.
+  Recovery after an engine record existed thus wrote the engine-free journal
+  as v2, as designed.
+- **Keychain.** In this provisioned build the profile's login password and
+  certificate passphrase show "Saved in Keychain". The earlier `947be7c`
+  credential-save failure did not recur; its root cause was never captured.
+
+Not established by this run: protection-route install and recovery (no include
+covered the gateway or a system resolver), IPv6 routes, two concurrent profiles,
+local-network precedence, DNS, sleep, wake and roaming. The privileged-lane
+cases (`network-apply-remove`, `network-crash-recovery`, `network-lan-precedence`)
+remain pending. The route-slice helper stayed installed after the run; the
+replace and restore procedure below restores a normal helper.
 
 ## Build a frozen app
 

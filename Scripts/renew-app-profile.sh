@@ -104,8 +104,9 @@ if [[ "$update" == NO ]]; then
     printf '%s\n' 'Local signing unchanged. Rerun with --update (task app:renew-profile UPDATE=1) to set ZEO_APP_PROVISIONING_PROFILE.'
     exit 0
 fi
-# Replace only the UUID token, in the profile line's uncommented part, so
-# every other byte (comments included) is kept.
+# Replace only the UUID token, in the profile line's uncommented part. Every
+# other byte, comments included, is kept, except that a missing final newline
+# is added.
 updated="$temporary/LocalSigning.xcconfig"
 : >"$updated"
 while IFS= read -r line || [[ -n "$line" ]]; do
