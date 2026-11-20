@@ -292,6 +292,48 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: Data(encoded.utf8)) == counts)
     }
 
+    @Test("only a strictly valid DNS-SD domain-enumeration PTR without the lookup nonce is non-critical", arguments: [false, true])
+    func serviceDiscoveryProbes(ipv6: Bool) throws {
+        let owner = try NetworkSpikeNonce(hex: "0123456789abcdee").label  // the case owner, as published
+        func observe(_ dns: Data) -> NetworkSpikePacketObservation { fixture().observe(packet(ipv6: ipv6, dns: dns)) }
+        for prefix in ["b", "db", "r", "dr", "lb", "LB"] {
+            let probe = observe(query(12, domain: prefix + "._dns-sd._UDP." + owner + ".a.test"))
+            #expect(probe.result == .ignored(.serviceDiscovery) && probe.targetsFixture && probe.questionReject == nil)
+            var counts = NetworkSpikeFixtureCounts()
+            try counts.account(probe)
+            #expect(counts.criticalFixtureRejects == 0 && counts.ignored[.serviceDiscovery] == 1 && !counts.invalidatesCase)
+            #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: try JSONEncoder().encode(counts)) == counts)
+        }
+        var edns = Array(query(12, domain: "lb._dns-sd._udp.a.test")); edns[11] = 1
+        edns += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(0)
+        #expect(observe(Data(edns)).result == .ignored(.serviceDiscovery))
+        let critical: [Data] = [
+            query(12, domain: "lb._dns-sd._udp." + nonce.label + ".a.test"),  // carries the lookup nonce
+            query(12, domain: "lb._dns-sd._udp"),                            // empty domain
+            query(12, domain: "x._dns-sd._udp.a.test"),                      // not an enumeration prefix
+            query(12, domain: "_http._tcp.a.test"),                          // service browse, not enumeration
+            query(12, domain: "lb._udp._dns-sd.a.test"),                     // labels out of order
+            query(12, domain: "lb._dns-sd._udp._x.a.test"),                  // underscore in the domain
+            query(12, domain: "lb._dns-sd._udp.pr*be.a.test"),               // invalid domain label
+            query(1, domain: "lb._dns-sd._udp.a.test"),                      // not PTR
+            query(64, domain: "_dns.resolver.arpa"),
+        ]
+        for dns in critical { #expect(observe(dns).result == .ignored(.dnsQuestion)) }
+        let valid = Array(query(12, domain: "lb._dns-sd._udp.a.test"))
+        var chaos = valid; chaos[chaos.count - 1] = 3                      // class CH
+        var response = valid; response[2] |= 0x80                          // QR set
+        var twoQuestions = valid; twoQuestions[5] = 2
+        var compressed = valid; compressed[12] = 0xc0
+        var badOPT = valid; badOPT[11] = 1; badOPT += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(4)
+        for dns in [chaos, response, twoQuestions, compressed, badOPT, valid + [0], Array(valid.dropLast())] {
+            #expect(observe(Data(dns)).result == .ignored(.dnsQuestion))
+        }
+        // Envelope checks still come first: a corrupted checksum stays critical.
+        var corrupted = Array(packet(ipv6: ipv6, dns: query(12, domain: "lb._dns-sd._udp.a.test")))
+        corrupted[corrupted.count - 1] ^= 0xff
+        #expect(fixture().observe(Data(corrupted)).result == .ignored(.checksum))
+    }
+
     @Test("question reject buckets are bounded, survive delta and sum, and decode only within the critical count")
     func questionRejectBounds() throws {
         var counts = NetworkSpikeFixtureCounts()

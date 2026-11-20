@@ -99,7 +99,24 @@ public enum NetworkSpikeDNS {
         return .init(reason: reason, queryType: queryType, carriesNonce: carries)
     }
 
-    public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion {
+    /// RFC 6763 section 11 browse and registration domain enumeration labels.
+    public static let serviceDiscoveryPrefixes: Set<String> = ["b", "db", "r", "dr", "lb"]
+
+    /// True only for a complete, strictly valid IN PTR domain-enumeration
+    /// query (`b|db|r|dr|lb._dns-sd._udp.<domain>`, nonempty domain) that does
+    /// not carry the lookup nonce as a label. The strict parser is the same as
+    /// `question`, except that exactly `_dns-sd` and `_udp` are accepted as the
+    /// second and third labels.
+    public static func isServiceDiscovery(_ data: Data, excluding nonce: NetworkSpikeNonce) -> Bool {
+        guard let question = try? parse(data, serviceDiscovery: true) else { return false }
+        let labels = question.labels
+        return question.type == 12 && labels.count >= 4 && serviceDiscoveryPrefixes.contains(labels[0])
+            && labels[1] == "_dns-sd" && labels[2] == "_udp" && !labels.contains(nonce.label)
+    }
+
+    public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion { try parse(data, serviceDiscovery: false) }
+
+    private static func parse(_ data: Data, serviceDiscovery: Bool) throws -> NetworkSpikeDNSQuestion {
         let b = [UInt8](data)
         guard b.count <= maximumBytes else { throw NetworkSpikeDNSError.size }
         guard b.count >= 12 else { throw NetworkSpikeDNSError.header }
@@ -116,6 +133,12 @@ public enum NetworkSpikeDNS {
             if length == 0 { break }
             guard length <= b.count - offset else { throw NetworkSpikeDNSError.question }
             let label = Array(b[offset..<offset + length])
+            let lowered = String(decoding: label, as: UTF8.self).lowercased()
+            if serviceDiscovery && (labels.count == 1 && lowered == "_dns-sd" || labels.count == 2 && lowered == "_udp") {
+                labels.append(lowered)
+                offset += length
+                continue
+            }
             guard label.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 }),
                   label.first != 45, label.last != 45 else { throw NetworkSpikeDNSError.label }
             labels.append(String(decoding: label, as: UTF8.self).lowercased())

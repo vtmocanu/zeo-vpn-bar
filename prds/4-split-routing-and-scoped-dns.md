@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1b (2026-11-20) found the `dnsQuestion` rejects consistent with DNS-SD domain enumeration (unconfirmed until a classifier-enabled rerun); the LAN classification still needs a diagnostic run. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1369,6 +1369,41 @@ Harness issues found by this run, to resolve before the remaining runs:
 Measurements 5 and 6 are recorded. Measurement 1 is recorded for the online
 case. Measurements 2-4, 7 and 8 and the offline part of 1 remain; all
 milestone boxes stay open.
+
+### Run 1b: rerun after the harness fixes (2026-11-20)
+
+The user reran `publication, positive, lan-prefix, resolver-options,
+resolver-selection, negative-cache` at `b8092fa` (products from `1747971`).
+The first attempt is discarded: a standalone VPN client was connected, and the
+preflight, which only reads the system VPN list, let it pass. `cf7fe13`
+refuses a live `openconnect` or `openvpn` executable. The clean attempt ran
+every case; batch, cleanup and verification exited 0, with 231 records
+`observed` and 25 `inconclusive`.
+
+- Issue 2: of the 25, 19 lookup windows were invalidated directly, each by
+  exactly three critical fixture rejects, all `{ptr, underscoreLabel, nonce
+  absent}`; 4 `cachedNegative` follow-ups failed their prerequisite; 2 are the
+  LAN windows below. The retained buckets are consistent with DNS-SD domain
+  enumeration (RFC 6763 section 11, `b|db|r|dr|lb._dns-sd._udp.<domain>`) sent
+  to a newly published resolver, but do not establish full names or the
+  sending process; a rerun with the classifier below confirms or refutes it.
+  The fixture now counts a strictly valid IN PTR enumeration query that does
+  not carry the lookup nonce as a separate, non-critical `serviceDiscovery`
+  ignore and never answers it; every other malformed or underscore question
+  stays critical. If confirmed, scoped resolvers the helper publishes will
+  receive these queries.
+- `cachedNegative`/`bindBypass` also fails its own seed prerequisite (no
+  fixture receipt), so its follow-up stays inconclusive after this change.
+- Issue 3 is not settled. Both scoped LAN lookups found no interface and the
+  connected-route check reported absent before and after removal, but the
+  harness keeps no raw route output, so a missing connected route and a
+  misread one are indistinguishable. The next LAN run needs bounded
+  exact-prefix summaries, `route get` status, the fake-Ethernet address result
+  (`0` or tolerated `EEXIST`), interface flags and mask, and a control without
+  the equal tunnel prefix.
+
+These verdicts stay as recorded; measurements 2-4 are read only from a rerun
+with the fixture change.
 
 ### Separate production exhaustion risk
 

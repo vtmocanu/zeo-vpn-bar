@@ -2,6 +2,10 @@ import Foundation
 
 public enum NetworkSpikePacketIgnore: String, Codable, CaseIterable, Hashable, Sendable {
     case size, family, ipHeader, checksum, fragmented, transport, destination, dnsQuestion, unrelated
+    /// A valid DNS-SD domain-enumeration PTR query without the lookup nonce.
+    /// macOS sends these to newly published resolvers; counted, never
+    /// answered, and not critical.
+    case serviceDiscovery
 }
 
 /// Why a DNS question aimed at the fixture was refused. Diagnostics only: the
@@ -275,7 +279,10 @@ public struct NetworkSpikeTunnelDNS: Sendable {
         guard (!ipv6 && udpChecksum == 0) || (udpChecksum != 0
             && Self.checksum(Self.pseudoHeader(source, destination, protocolNumber, transport.count, ipv6) + transport) == 0)
         else { return .ignored(.checksum) }
-        guard let question = try? NetworkSpikeDNS.question(Data(transport.dropFirst(8))) else { return .ignored(.dnsQuestion) }
+        let payload = Data(transport.dropFirst(8))
+        guard let question = try? NetworkSpikeDNS.question(payload) else {
+            return NetworkSpikeDNS.isServiceDiscovery(payload, excluding: nonce) ? .ignored(.serviceDiscovery) : .ignored(.dnsQuestion)
+        }
         guard question.matches(nonce: nonce, zone: zone) else { return .ignored(.unrelated) }
         let answer = NetworkSpikeDNS.response(to: question, mode: mode, nonce: nonce, zone: zone, server: server)
         let response = answer.map { Self.reply($0, sourcePort: NetworkSpikeDNS.word(transport, 0),
