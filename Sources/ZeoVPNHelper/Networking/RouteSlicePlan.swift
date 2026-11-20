@@ -1,0 +1,205 @@
+import PrivilegedIPC
+import VPNCore
+
+/// Route slice S3: the single-lease route plan. Pure: every system read is
+/// done by the caller and passed in, an unknown read as nil, distinct from a
+/// known empty one. Nothing here touches the kernel; S4 executes the plan
+/// after freshly validating the underlying routes it names.
+enum RouteSlicePlan {
+    static let maximumTunnelRoutes = 512
+    static let maximumKernelRoutes = 16_384
+    static let preprocessingWorkLimit = 200_000
+    static let operationLimit = 4_000_000
+    /// Fixed context bounds, checked before any scan.
+    static let maximumJournaledProtections = LeaseJournalSnapshot.maximumLeases * LeaseJournalSnapshot.maximumProtectionRoutesPerEngine
+    static let maximumHelperTunnels = 64
+    static let maximumHelperTunnelHosts = 128
+    static let maximumLocalNetworks = 256
+    static let maximumSystemResolvers = 64
+
+    enum Refusal: Error, Equatable, Sendable {
+        case localNetworksUnknown, resolversUnknown, routesUnknown
+        case metadataOverflow
+        /// The caller's tunnel facts are inconsistent (for example the
+        /// lease's own addresses are missing from the helper's host list).
+        case invalidInput
+        /// More protections than one engine record may journal.
+        case tooManyProtections
+        /// An input or computation bound was exceeded.
+        case limitExceeded
+    }
+
+    enum SkipReason: Equatable, Sendable {
+        case requiresFullTunnel, specialPurpose, excluded, localNetwork, familyUnavailable
+        /// Covers the gateway or a system resolver that cannot be protected.
+        case unprotectable
+        /// Beyond `maximumTunnelRoutes`.
+        case overCap
+    }
+
+    struct Skipped: Equatable, Sendable {
+        let prefix: IPPrefix
+        let reason: SkipReason
+    }
+
+    struct Input: Sendable {
+        let leaseID: LeaseID
+        let metadata: EngineNetworkMetadata
+        let tunnelIndex: UInt32
+        /// Every helper tunnel, including retained or stale ones; contains
+        /// `tunnelIndex`.
+        let helperTunnelInterfaces: Set<UInt32>
+        /// Every helper tunnel host address, this lease's included.
+        let helperTunnelHosts: [IPAddressLiteral]
+        let localNetworks: [IPPrefix]?
+        let systemResolvers: [IPAddressLiteral]?
+        /// Both families in one array, so snapshot-local IDs never collide.
+        let kernelRoutes: [KernelRoute]?
+        /// Every journaled protection route of every engine. A kernel row
+        /// matching one is excluded from the underlying table; that is a
+        /// conservative exclusion, never an ownership claim.
+        let journaledProtections: [LeaseJournalSnapshot.ProtectionRoute]
+    }
+
+    struct Plan: Equatable, Sendable {
+        enum Outcome: Equatable, Sendable {
+            /// The metadata carried no split includes.
+            case noSplitRoutes
+            /// Includes were received; `tunnelRoutes` may still be empty when
+            /// every prefix was skipped.
+            case planned
+        }
+        let outcome: Outcome
+        /// Interface routes through the tunnel, unscoped, in input order.
+        let tunnelRoutes: [RouteRequest]
+        /// Host protections to install first, as `intent` records.
+        let protections: [LeaseJournalSnapshot.ProtectionRoute]
+        /// Protected addresses whose existing foreign host route is reused,
+        /// never acquired or mutated.
+        let reusedHostRoutes: [IPAddressLiteral]
+        let skipped: [Skipped]
+        let dnsServersNotApplied: Int
+        let dnsDomainsNotApplied: Int
+    }
+
+    static func make(_ input: Input, maximumTunnelRoutes cap: Int = maximumTunnelRoutes,
+                     operationLimit: Int = operationLimit) throws(Refusal) -> Plan {
+        guard (0...maximumTunnelRoutes).contains(cap), operationLimit >= 0 else { throw .invalidInput }
+        let metadata = input.metadata
+        guard !metadata.overflow else { throw .metadataOverflow }
+        let dnsServers = metadata.dnsServers.count
+        let dnsDomains = metadata.splitDNSDomains.count + (metadata.defaultDomain == nil ? 0 : 1)
+        let includes = metadata.ipv4SplitInclude + metadata.ipv6SplitInclude
+        guard !includes.isEmpty else {
+            return Plan(outcome: .noSplitRoutes, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
+                        dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
+        }
+        guard let localNetworks = input.localNetworks else { throw .localNetworksUnknown }
+        guard let resolvers = input.systemResolvers else { throw .resolversUnknown }
+        guard let kernelRoutes = input.kernelRoutes else { throw .routesUnknown }
+        guard kernelRoutes.count <= maximumKernelRoutes, input.journaledProtections.count <= maximumJournaledProtections,
+              input.helperTunnelInterfaces.count <= maximumHelperTunnels, input.helperTunnelHosts.count <= maximumHelperTunnelHosts,
+              localNetworks.count <= maximumLocalNetworks, resolvers.count <= maximumSystemResolvers else { throw .limitExceeded }
+        let ownHosts = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
+        let validIndex = 1...UInt32(UInt16.max)
+        guard validIndex.contains(input.tunnelIndex), input.helperTunnelInterfaces.allSatisfy(validIndex.contains),
+              input.helperTunnelInterfaces.contains(input.tunnelIndex),
+              ownHosts.allSatisfy(input.helperTunnelHosts.contains) else { throw .invalidInput }
+        var requests: [RouteRequest] = []
+        for protection in input.journaledProtections {
+            // Each record as the journal would validate it (one record at a
+            // time, so one engine's bound is not applied to the whole list).
+            guard (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: [protection]))) != nil,
+                  let request = protection.request else { throw .invalidInput }
+            requests.append(request)
+        }
+
+        // 1. Preprocessing: families, broad, special, excludes, tunnel hosts, LAN.
+        let decisions: [RoutePreprocessing.Decision]
+        do {
+            decisions = try RoutePreprocessing.preprocess(
+                includes: includes, excludes: metadata.ipv4SplitExclude + metadata.ipv6SplitExclude,
+                families: .init(ipv4: metadata.ipv4 != nil, ipv6: metadata.ipv6 != nil),
+                tunnelHosts: input.helperTunnelHosts, localNetworks: localNetworks, workLimit: preprocessingWorkLimit)
+        } catch { throw .limitExceeded }
+        var skipped: [Skipped] = []
+        var candidates: [IPPrefix] = []
+        var seen: Set<IPPrefix> = []
+        for decision in decisions {
+            for skip in decision.skipped { skipped.append(Skipped(prefix: skip.prefix, reason: reason(skip.reason))) }
+            // Different includes can leave identical fragments: keep the first.
+            for route in decision.routes where seen.insert(route).inserted { candidates.append(route) }
+        }
+
+        // 2. Protection of the gateway and covered system resolvers.
+        let rows = KernelRouteSnapshot.routes(kernelRoutes)
+        // Matching and both evaluations share one operation budget.
+        var budget: ProtectedRouteModel.OperationBudget
+        do { budget = try .init(limit: operationLimit) } catch { throw .invalidInput }
+        var owned: Set<UInt64> = []
+        for (index, row) in kernelRoutes.enumerated() {
+            for request in requests {
+                do { try budget.consume() } catch { throw .limitExceeded }
+                if ProtectionRouteMatcher.observe(request, in: [row]) == .matching { owned.insert(rows[index].id); break }
+            }
+        }
+        let snapshot = ProtectedRouteModel.Snapshot(
+            routes: rows, helperOwnedRouteIDs: owned, helperTunnelInterfaces: input.helperTunnelInterfaces,
+            gateways: [.init(leaseID: input.leaseID, address: metadata.gatewayAddress)], systemResolvers: resolvers)
+        let inputLimit = rows.count + owned.count + input.helperTunnelInterfaces.count + resolvers.count + candidates.count + 1
+        func evaluate(_ prefixes: [IPPrefix]) throws(Refusal) -> ProtectedRouteModel.Result {
+            do {
+                return try ProtectedRouteModel.evaluate(prefixes.map { .init(leaseID: input.leaseID, prefix: $0) }, snapshot: snapshot,
+                                                        inputLimit: inputLimit, budget: &budget)
+            } catch { throw .limitExceeded }
+        }
+        let first = try evaluate(candidates)
+        for candidate in first.unprotectable { skipped.append(Skipped(prefix: candidate.prefix, reason: .unprotectable)) }
+        let survivors = first.routes.map(\.prefix)
+        let capped = Array(survivors.prefix(cap))
+        for prefix in survivors.dropFirst(cap) { skipped.append(Skipped(prefix: prefix, reason: .overCap)) }
+        // Protections only for what will actually be installed.
+        let final = try evaluate(capped)
+        guard final.routes.map(\.prefix) == capped, final.unprotectable.isEmpty else { throw .invalidInput }
+
+        var protections: [LeaseJournalSnapshot.ProtectionRoute] = []
+        var reused: [IPAddressLiteral] = []
+        for protection in final.protections {
+            if protection.reusesForeignHost { reused.append(protection.address); continue }
+            protections.append(try record(protection))
+        }
+        do { try LeaseJournalCodec.validateNetwork(.init(protectionRoutes: protections)) } catch {
+            throw protections.count > LeaseJournalSnapshot.maximumProtectionRoutesPerEngine ? .tooManyProtections : .invalidInput
+        }
+        let tunnelRoutes = capped.map { RouteRequest(prefix: $0, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false) }
+        return Plan(outcome: .planned, tunnelRoutes: tunnelRoutes, protections: protections, reusedHostRoutes: reused, skipped: skipped,
+                    dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
+    }
+
+    /// An unscoped host route to the protected address over its selected
+    /// underlying route, so it wins over the tunnel's routes globally.
+    private static func record(_ protection: ProtectedRouteModel.Protection) throws(Refusal) -> LeaseJournalSnapshot.ProtectionRoute {
+        let underlying = protection.underlying
+        guard let interface = underlying.interfaceIndex, interface != 0 else { throw .invalidInput }
+        let host = "\(protection.address.rawValue)/\(protection.address.bitWidth)"
+        switch underlying.nextHop {
+        case .address(let gateway):
+            let linkLocal = gateway.family == .ipv6 && gateway.bytes.count == 16 && gateway.bytes[0] == 0xfe && gateway.bytes[1] & 0xc0 == 0x80
+            return .init(destination: host, gatewayKind: .address, gateway: gateway.rawValue, gatewayIndex: nil,
+                         gatewayScope: linkLocal ? interface : 0, interfaceIndex: interface, scoped: false, phase: .intent)
+        case .link, .interface:
+            return .init(destination: host, gatewayKind: .link, gateway: nil, gatewayIndex: interface, gatewayScope: 0,
+                         interfaceIndex: interface, scoped: false, phase: .intent)
+        }
+    }
+
+    private static func reason(_ reason: RoutePreprocessing.SkipReason) -> SkipReason {
+        switch reason {
+        case .requiresFullTunnel: .requiresFullTunnel
+        case .specialPurpose: .specialPurpose
+        case .excluded: .excluded
+        case .localNetwork: .localNetwork
+        case .familyUnavailable: .familyUnavailable
+        }
+    }
+}
