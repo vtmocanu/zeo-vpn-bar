@@ -15,6 +15,9 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     struct Selection: Hashable { let prefix: IPPrefix; let scope: UInt32? }
     /// The route a GET for (prefix, scope) selects; absent means none.
     var selections: [Selection: KernelRoute] = [:]
+    /// Runs inside every add, before it takes effect, outside the lock: a
+    /// test can block, stop or race the caller there.
+    var onAdd: (@Sendable (RouteRequest) -> Void)?
 
     init(rows: [KernelRoute] = []) { self.rows = rows }
 
@@ -38,6 +41,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func add(_ request: RouteRequest) throws {
         try record(.add(request))
+        lock.withLock { onAdd }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
             guard !rows.contains(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.exists }
@@ -68,6 +72,9 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         var flags = UInt32(RTF_UP | RTF_STATIC | RTF_PROTO1)
         if host { flags |= UInt32(RTF_HOST) }
         if request.scoped { flags |= UInt32(RTF_IFSCOPE) }
+        // As measured (`US1c`): the kernel adds RTF_PRCLONING to a network
+        // interface route.
+        if !host, case .link = request.gateway { flags |= UInt32(RTF_PRCLONING) }
         let gateway: KernelRoute.Gateway
         switch request.gateway {
         case .link(let index): gateway = .link(index: index)

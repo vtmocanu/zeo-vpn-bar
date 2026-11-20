@@ -159,6 +159,8 @@ enum InterfacePresence: Equatable, Sendable {
 
 protocol InterfacePresenceObserver: Sendable {
     func observe(_ name: String) -> InterfacePresence
+    /// The interface index for a name, or nil when it cannot be read.
+    func index(of name: String) -> UInt32?
 }
 
 /// `if_nametoindex`, with errno read immediately after a zero result.
@@ -169,6 +171,11 @@ struct POSIXInterfacePresenceObserver: InterfacePresenceObserver {
         let code = errno
         if index != 0 { return .present }
         return code == ENXIO || code == ENODEV ? .absent : .unknown(errno: code)
+    }
+
+    func index(of name: String) -> UInt32? {
+        let index = if_nametoindex(name)
+        return index == 0 ? nil : index
     }
 }
 
@@ -184,6 +191,7 @@ struct UnavailableRouteTable: RouteTable {
 
 struct UnknownInterfacePresenceObserver: InterfacePresenceObserver {
     func observe(_ name: String) -> InterfacePresence { .unknown(errno: EPERM) }
+    func index(of name: String) -> UInt32? { nil }
 }
 
 struct EngineEnvironment: Sendable {
@@ -203,6 +211,11 @@ struct EngineEnvironment: Sendable {
     /// Protection-route cleanup; only route-slice builds journal routes.
     var routes: any RouteTable = UnavailableRouteTable()
     var interfacePresence: any InterfacePresenceObserver = UnknownInterfacePresenceObserver()
+    /// Local networks and system resolvers for the route plan.
+    var networkSnapshot: any NetworkSnapshotReader = UnknownNetworkSnapshotReader()
+    /// The progress deadline for applying one engine's route plan, checked
+    /// between operations and at publication.
+    var networkApplyTimeout: Duration = .seconds(10)
 }
 
 /// A thread per engine; delayed work on a global queue.

@@ -46,6 +46,25 @@ enum ProtectionRouteMatcher {
         return flags
     }
 
+    /// Flags the kernel adds to a network (non-host) interface route on its
+    /// own: measurement 7 observed `RTF_PRCLONING` ("c") on such a route.
+    static let kernelAddedTunnelNetworkFlags = UInt32(RTF_PRCLONING)
+
+    /// A tunnel route's identity: as strict as a protection, except that the
+    /// kernel-added flags may be present on a network route. Host
+    /// protections never use this.
+    static func observeTunnelRoute(_ request: RouteRequest, in rows: [KernelRoute]) -> ProtectionRouteObservation {
+        let host = request.prefix.length == request.prefix.address.bitWidth
+        guard !host else { return observe(request, in: rows) }
+        let normalized = rows.map { row in
+            atKey(request, row)
+                ? KernelRoute(prefix: row.prefix, gateway: row.gateway, interfaceIndex: row.interfaceIndex,
+                              flags: row.flags & ~kernelAddedTunnelNetworkFlags)
+                : row
+        }
+        return observe(request, in: normalized)
+    }
+
     static func atKey(_ request: RouteRequest, _ row: KernelRoute) -> Bool {
         row.prefix == request.prefix && row.isScoped == request.scoped
             && (!request.scoped || row.interfaceIndex == request.interfaceIndex)

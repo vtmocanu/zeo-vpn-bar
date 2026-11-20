@@ -750,6 +750,12 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return engine.network?.protectionRoutes ?? []
     }
 
+    func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.flatMap { $0.engine?.network?.protectionRoutes ?? [] }
+    }
+
     func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID) {
         lock.lock()
         defer { lock.unlock() }

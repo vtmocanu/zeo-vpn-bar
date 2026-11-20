@@ -618,6 +618,22 @@ final class EngineSupervisor: @unchecked Sendable {
                     end(engine, .interfaceUnavailable)
                     return
                 }
+                #if ZEOVPN_ROUTE_SLICE
+                if engine.routeSlice {
+                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    guard let report = applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    // Up only if no stop or outcome arrived and the deadline has
+                    // not passed; otherwise the attempt ends through teardown.
+                    guard engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: environment.now) else {
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    continue
+                }
+                #endif
                 engine.markUp(metadata: metadata)
             case .reconnecting:
                 engine.markReconnecting()
@@ -631,6 +647,18 @@ final class EngineSupervisor: @unchecked Sendable {
                     end(engine, .ipChangedOnReconnect)
                     return
                 }
+                #if ZEOVPN_ROUTE_SLICE
+                // The installed plan holds only while the facts it came from do.
+                if engine.routeSlice {
+                    guard let previous = engine.currentMetadata, Self.sameRoutePolicy(previous, metadata),
+                          let report = engine.networkReport else {
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    guard engine.markRoutedUp(metadata: metadata, report: report) else { return }
+                    continue
+                }
+                #endif
                 engine.markUp(metadata: metadata)
             case .exited(let code):
                 engine.decide(Self.exitReason(for: code))
@@ -643,6 +671,53 @@ final class EngineSupervisor: @unchecked Sendable {
     private func violation(_ engine: SupervisedEngine) {
         end(engine, .engineCrashed)
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// Applies a route-slice engine's plan before it is reported up. Returns
+    /// the report, or nil on any refusal or failure (recorded as the engine's
+    /// network failure); the caller ends the engine and its teardown removes
+    /// whatever was installed.
+    private func applyRoutes(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, interface: any TunnelInterface,
+                             deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) -> RouteSliceApplier.Report? {
+        guard let tunnelIndex = environment.interfacePresence.index(of: interface.name.rawValue) else {
+            engine.networkFailure = .unreadable
+            return nil
+        }
+        let hosts = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
+        let leaseID = engine.leaseID
+        let routes = environment.routes, snapshot = environment.networkSnapshot
+        // The route-slice engine runs alone (admission), so its tunnel and
+        // host addresses are the only helper-owned ones.
+        let inputs = {
+            // The routing table is read last, so it is the freshest input.
+            let lans = snapshot.localNetworks(), resolvers = snapshot.systemResolvers(), journaled = ledger.allProtectionRoutes()
+            let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
+            return RouteSlicePlan.Input(
+                leaseID: leaseID, metadata: metadata, tunnelIndex: tunnelIndex, helperTunnelInterfaces: [tunnelIndex],
+                helperTunnelHosts: hosts, localNetworks: lans, systemResolvers: resolvers,
+                kernelRoutes: v4.flatMap { a in v6.map { a + $0 } }, journaledProtections: journaled)
+        }
+        let now = environment.now
+        let applier = RouteSliceApplier(
+            leaseID: leaseID, attemptID: engine.attemptID, table: routes, ledger: ledger, inputs: inputs,
+            deadline: deadline, now: now, stopRequested: { engine.shouldAbandon })
+        do {
+            return try applier.apply()
+        } catch {
+            engine.networkFailure = error
+            return nil
+        }
+    }
+
+    /// Whether two metadata values would yield the same route plan inputs
+    /// (includes, excludes, assignments, gateway). DNS-only changes are not
+    /// route-affecting.
+    static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
+        Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
+            && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
+            && a.ipv4 == b.ipv4 && a.ipv6 == b.ipv6 && a.gatewayAddress == b.gatewayAddress && a.overflow == b.overflow
+    }
+    #endif
 
     private func end(_ engine: SupervisedEngine, _ reason: EngineExitReason) {
         engine.decide(reason)

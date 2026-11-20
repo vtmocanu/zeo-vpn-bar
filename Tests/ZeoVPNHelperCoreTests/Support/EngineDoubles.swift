@@ -557,6 +557,7 @@ struct EngineHarness {
     let routes = RouteTableDouble()
     /// Absent unless a test says otherwise.
     let presence = FakeInterfacePresence()
+    let snapshot = FakeNetworkSnapshot()
 
     init() {
         processes = FakeProcesses(channels: channels)
@@ -576,6 +577,7 @@ struct EngineHarness {
         environment.reapTimeout = .milliseconds(500)
         environment.routes = routes
         environment.interfacePresence = presence
+        environment.networkSnapshot = snapshot
         if let now { environment.now = now }
         return environment
     }
@@ -650,4 +652,23 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
     func observe(_ name: String) -> InterfacePresence {
         lock.withLock { observed.append(name); return rule(name) }
     }
+    /// Every fake tunnel is interface index 9.
+    func index(of name: String) -> UInt32? { 9 }
+}
+
+/// Known-empty local networks and resolvers unless a test says otherwise;
+/// `onRead` runs on every local-network read (once per replan), so a test can
+/// change the world between checkpoints.
+final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
+    let lock = NSLock()
+    var lans: [IPPrefix]? = []
+    var resolvers: [IPAddressLiteral]? = []
+    var onRead: (@Sendable (Int) -> Void)?
+    private(set) var reads = 0
+    func localNetworks() -> [IPPrefix]? {
+        let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
+        hook?(count)
+        return value
+    }
+    func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

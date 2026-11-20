@@ -49,6 +49,12 @@ final class SupervisedEngine: @unchecked Sendable {
     private var diagnostics: [EngineDiagnosticLine] = []
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
+    private var networkReportValue: RouteSliceApplier.Report?
+    /// What the route plan installed, for a route-slice engine that is up.
+    var networkReport: RouteSliceApplier.Report? {
+        get { lock.withLock { networkReportValue } }
+        set { lock.withLock { networkReportValue = newValue } }
+    }
 
     init(
         leaseID: LeaseID,
@@ -81,6 +87,8 @@ final class SupervisedEngine: @unchecked Sendable {
     var currentInterface: (any TunnelInterface)? { lock.withLock { interface } }
 
     var currentChannel: (any TunnelChannel)? { lock.withLock { channel } }
+
+    var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
@@ -176,6 +184,29 @@ final class SupervisedEngine: @unchecked Sendable {
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if stage != .exited { stage = .up }
         }
+    }
+
+    /// Publishes a route-slice engine as up with its report, atomically with
+    /// the stop, outcome and deadline checks: refused (false) once a stop was
+    /// requested, an outcome decided, or `deadline` (when given) passed.
+    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report,
+                      deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return false }
+            if let deadline, now() >= deadline { return false }
+            self.metadata = metadata
+            applied = (metadata.ipv4?.address, metadata.ipv6?.address)
+            networkReportValue = report
+            stage = .up
+            return true
+        }
+    }
+
+    private var networkFailureValue: RouteSliceApplier.Failure?
+    /// Why applying the route plan failed, for diagnostics.
+    var networkFailure: RouteSliceApplier.Failure? {
+        get { lock.withLock { networkFailureValue } }
+        set { lock.withLock { networkFailureValue = newValue } }
     }
 
     func markReconnecting() {

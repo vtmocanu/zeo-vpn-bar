@@ -45,6 +45,7 @@ extension EngineEnvironment {
         )
         environment.routes = POSIXRouteTable()
         environment.interfacePresence = POSIXInterfacePresenceObserver()
+        environment.networkSnapshot = SystemNetworkSnapshotReader()
         return environment
     }
 }
