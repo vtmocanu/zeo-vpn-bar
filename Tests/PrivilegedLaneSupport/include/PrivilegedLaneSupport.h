@@ -85,6 +85,20 @@ int zeovpn_lane_spike_route_snapshot_report(const unsigned char *bytes, size_t c
 int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
 int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);
+/* Removes exactly the fixture LAN address (192.0.2.20) from the feth unit. */
+int zeovpn_lane_feth_remove_address(unsigned unit, unsigned index);
+/* Reads the unit's interface flags and the prefix length of its primary IPv4
+ * netmask (-1 in *mask_length when no IPv4 address is assigned). */
+int zeovpn_lane_feth_state(unsigned unit, unsigned index, int *flags, int *mask_length);
+/* RTM_GET for the fixture LAN host 192.0.2.30, optionally within one
+ * interface's scope (0 for none). On success *index is the reply's interface
+ * index; ESRCH in errno means the kernel reported no route. */
+int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
+/* Waits on a routing descriptor for the RTM_GET reply matching pid and seq,
+ * for at most deadline_ms. 0 with *index set on success; -1 with errno:
+ * the reply's rtm_errno (ESRCH: no route), EPROTO for a malformed matching
+ * reply, ENXIO for a success naming no interface, ETIMEDOUT, EOVERFLOW. */
+int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline_ms, unsigned *index);
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);

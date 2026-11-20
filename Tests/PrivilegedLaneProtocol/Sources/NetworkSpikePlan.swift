@@ -2,7 +2,7 @@ import Foundation
 
 public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case physicalControl, withoutServerRoute, writerClosed
-    case beforeRemovalScoped, afterRemovalScoped
+    case beforeRemovalScoped, afterRemovalScoped, afterReassign, afterReassignScoped
     case ipv4Host, ipv4Network, ipv6Host, ipv6Network
     case primary, reversed, interfaceOmitted, interfacePresent, seed, repeatCached, moreSpecific, ipv4, ipv6, beforeRemoval, afterRemoval
 }

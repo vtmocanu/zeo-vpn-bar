@@ -22,6 +22,7 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case finished
     case failed(NetworkSpikeWorkerFailure)
     case routeContext(NetworkSpikeRouteContext)
+    case lanContext(NetworkSpikeLANContext)
 
     public func frame() throws -> LaneMessage {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(self))
@@ -72,7 +73,7 @@ public struct NetworkSpikeSupervisorProtocol {
             return nil
         case (.ready, .baseline):
             return nil
-        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext): return nil
+        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext): return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
                 throw NetworkSpikeOwnershipError.targetChanged

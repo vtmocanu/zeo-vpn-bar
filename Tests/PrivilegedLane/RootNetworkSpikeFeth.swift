@@ -80,6 +80,30 @@ enum RootNetworkSpikeFeth {
         return false
     }
 
+    /// Whether 192.0.2.20 is on the interface, and under which mask.
+    static func lanAddressState(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeLANContext.AddressState {
+        guard identity.kind == .fakeEthernet, if_nametoindex(identity.name) == identity.index else { return .unreadable }
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return .unreadable }
+        defer { if let list { freeifaddrs(list) } }
+        var state = NetworkSpikeLANContext.AddressState.absent
+        var cursor = list
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            guard String(cString: entry.pointee.ifa_name) == identity.name, let address = entry.pointee.ifa_addr,
+                  Int32(address.pointee.sa_family) == AF_INET else { continue }
+            let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            guard withUnsafeBytes(of: value, { Array($0) }) == [192, 0, 2, 20] else { continue }
+            guard let mask = entry.pointee.ifa_netmask else { return .unreadable }
+            // Netmasks may be compressed (short sa_len); missing bytes are zero.
+            let offset = MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!, length = Int(mask.pointee.sa_len)
+            let raw = UnsafeRawPointer(mask)
+            let bytes = (0..<4).map { offset + $0 < length ? raw.load(fromByteOffset: offset + $0, as: UInt8.self) : 0 }
+            state = bytes == [255, 255, 255, 0] ? .expected : .changed
+        }
+        return state
+    }
+
     static func observe(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeResourceState {
         observeDetailed(identity).0
     }

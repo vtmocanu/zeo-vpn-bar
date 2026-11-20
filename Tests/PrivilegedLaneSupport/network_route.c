@@ -281,3 +281,63 @@ int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int 
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }
+
+int zeovpn_lane_lan_route_await(int fd, pid_t pid, int seq, int deadline_ms, unsigned *index) {
+    if (!index || deadline_ms <= 0) { errno = EINVAL; return -1; }
+    long long started = milliseconds();
+    if (started < 0) return -1;
+    for (unsigned replies = 0; replies < 64; ++replies) {
+        long long now = milliseconds();
+        if (now < 0) return -1;
+        if (now - started >= deadline_ms) { errno = ETIMEDOUT; return -1; }
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        int result = poll(&ready, 1, (int)(deadline_ms - (now - started)));
+        if (result < 0 && errno == EINTR) { --replies; continue; }
+        if (result < 0) return -1;
+        if (result == 0) { errno = ETIMEDOUT; return -1; }
+        unsigned char response[2048];
+        ssize_t n = read(fd, response, sizeof(response));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) { --replies; continue; }
+        if (n < 0) return -1;
+        if (n < (ssize_t)sizeof(struct rt_msghdr)) continue;
+        struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
+        if (reply.rtm_pid != pid || reply.rtm_seq != seq) continue;
+        if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != n || reply.rtm_type != RTM_GET) { errno = EPROTO; return -1; }
+        if (reply.rtm_errno) { errno = reply.rtm_errno; return -1; }
+        if (!reply.rtm_index) { errno = ENXIO; return -1; }
+        *index = reply.rtm_index;
+        return 0;
+    }
+    errno = EOVERFLOW;
+    return -1;
+}
+
+int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (!index || scope > 0xffff) { errno = EINVAL; return -1; }
+    unsigned char packet[256] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = RTM_GET;
+    h.rtm_flags = RTF_UP | RTF_HOST | (scope ? RTF_IFSCOPE : 0);
+    h.rtm_index = (unsigned short)scope;
+    h.rtm_addrs = RTA_DST;
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET };
+    const unsigned char host[] = {192, 0, 2, 30};
+    memcpy(&dst.sin_addr, host, 4);
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int result = -1, code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    /* A missing route is refused by the write itself with ESRCH. */
+    ssize_t written = write(fd, packet, offset);
+    if (written < 0) { code = errno; goto close_fd; }
+    if (written != (ssize_t)offset) { code = EIO; goto close_fd; }
+    result = zeovpn_lane_lan_route_await(fd, h.rtm_pid, h.rtm_seq, 1000, index);
+    code = result ? errno : 0;
+close_fd:
+    close(fd); errno = code; return result;
+}

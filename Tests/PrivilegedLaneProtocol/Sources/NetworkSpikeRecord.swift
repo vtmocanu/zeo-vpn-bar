@@ -40,7 +40,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case firstResolver, secondResolver, keyRemoved, keyPersisted
     case addressAssigned, addressRejected
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
-    case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, constraintDisqualification
+    case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged
     case userSkipped
 }

@@ -366,29 +366,60 @@ private func rootNetworkSpikeLAN(_ c: RootNetworkSpikeCaseContext) throws {
     }
     let status = try RootNetworkSpikeFeth.address(first.1, sequence: first.0, channel: c.channel)
     guard status == 0 || status == EEXIST else { throw RootNetworkSpikeFailure.worker }
-    func observe(_ variant: NetworkSpikeVariant) throws {
-        let assigned = try RootNetworkSpikeFeth.hasLANAddress(first.1)
-        try c.emit(assigned ? .addressAssigned : .addressRejected, variant: variant)
-        let rows = try LaneRoutes.capture(interface: tunnel.name)
-        let connected = rows.contains { row in
-            let fields = row.split(separator: " ")
-            return fields.count >= 4 && ["192.0.2", "192.0.2/24", "192.0.2.0/24"].contains(String(fields[0]))
-                && fields[3] == first.1.name && !fields[2].contains("1")
-        }
-        try c.emit(connected ? .connectedRoutePresent : .connectedRouteAbsent, variant: variant, disposition: assigned ? .observed : .inconclusive)
-        let result = try RootNetworkSpikeRead.output("/sbin/route", ["-n", "get", "192.0.2.30"], allowFailure: true)
-        let selected = networkSpikeRouteGetInterface(result)
-        // A failed `route get` or one without an interface line selects nothing;
-        // only a parsed interface other than the tunnel and LAN is "other".
-        try c.emit(networkSpikeLANSelection(selected, tunnel: tunnel.name, lan: first.1.name), variant: variant,
-                   disposition: assigned && selected != nil ? .observed : .inconclusive)
-        let scopedResult = try RootNetworkSpikeRead.output("/sbin/route", ["-n", "get", "-ifscope", first.1.name, "192.0.2.30"], allowFailure: true)
-        let scoped = networkSpikeRouteGetInterface(scopedResult)
-        try c.emit(scoped == first.1.name ? .lanSelected : scoped == tunnel.name ? .tunnelSelected : .routeObservationUnavailable,
-            variant: variant == .beforeRemoval ? .beforeRemovalScoped : .afterRemovalScoped,
-            disposition: !assigned || scoped == nil ? .inconclusive : .observed)
+    func kind(_ index: UInt32) -> NetworkSpikeLANContext.InterfaceKind {
+        index == tunnel.index ? .tunnel : index == first.1.index ? .lan : index == second.1.index ? .peer : .other
     }
-    try observe(.beforeRemoval)
+    func lookup(scope: UInt32) -> NetworkSpikeLANContext.RouteGet {
+        var index: UInt32 = 0
+        if zeovpn_lane_lan_route_get(scope, &index) == 0 { return .init(lookup: .selected, interface: kind(index), errnoCode: nil) }
+        let code = errno
+        return code == ESRCH ? .init(lookup: .notInTable, interface: nil, errnoCode: nil) : .init(lookup: .failed, interface: nil, errnoCode: code)
+    }
+    func state(_ interface: NetworkSpikeInterfaceIdentity) -> NetworkSpikeLANContext.InterfaceState? {
+        var flags: Int32 = 0, mask: Int32 = 0
+        guard zeovpn_lane_feth_state(UInt32(interface.unit), interface.index, &flags, &mask) == 0 else { return nil }
+        return .init(up: flags & IFF_UP != 0, running: flags & IFF_RUNNING != 0, maskLength: mask == -1 ? nil : Int8(truncatingIfNeeded: mask))
+    }
+    func observe(_ variant: NetworkSpikeVariant, addressStatus: Int32?, removalStatus: Int32? = nil,
+                 afterRemoval: NetworkSpikeLANContext.AddressState? = nil, prerequisites: Bool = true) throws {
+        // Fixture state first: every conclusion below depends on it.
+        let lanState = state(first.1), peerState = state(second.1)
+        let fixtureReady = [lanState, peerState].allSatisfy { $0?.up == true && $0?.running == true } && lanState?.maskLength == 24
+        let assigned = try RootNetworkSpikeFeth.hasLANAddress(first.1)
+        try c.emit(assigned ? .addressAssigned : .addressRejected, variant: variant,
+                   disposition: lanState != nil && prerequisites ? .observed : .inconclusive)
+        let valid = assigned && fixtureReady && prerequisites
+        // One table snapshot and one parse serve both the summary and the
+        // connected-route classification.
+        let dump = try? RootNetworkSpikeRead.output("/usr/sbin/netstat", ["-rn", "-f", "inet"], maximumBytes: 4 * 1_024 * 1_024)
+        let summary = dump.flatMap { NetworkSpikeLANContext.summarize($0, tunnel: tunnel.name, lan: first.1.name, peer: second.1.name) }
+        try c.emit(summary.map { $0.connected ? .connectedRoutePresent : .connectedRouteAbsent } ?? .routeObservationUnavailable,
+                   variant: variant, disposition: valid && summary != nil ? .observed : .inconclusive)
+        let unscoped = lookup(scope: 0), scoped = lookup(scope: first.1.index)
+        func observation(_ get: NetworkSpikeLANContext.RouteGet) -> NetworkSpikeObservation {
+            switch (get.lookup, get.interface) {
+            case (.selected, .tunnel): .tunnelSelected
+            case (.selected, .lan): .lanSelected
+            case (.selected, _): .otherRouteSelected
+            case (.notInTable, _): .noRouteSelected
+            case (.failed, _): .routeObservationUnavailable
+            }
+        }
+        try c.emit(observation(unscoped), variant: variant, disposition: valid && unscoped.lookup != .failed ? .observed : .inconclusive)
+        let scopedVariant: NetworkSpikeVariant = switch variant {
+            case .beforeRemoval: .beforeRemovalScoped
+            case .afterRemoval: .afterRemovalScoped
+            default: .afterReassignScoped
+        }
+        try c.emit(observation(scoped), variant: scopedVariant, disposition: valid && scoped.lookup != .failed ? .observed : .inconclusive)
+        guard let context = NetworkSpikeLANContext(
+            variant: variant, addressStatus: addressStatus, removalStatus: removalStatus, afterRemoval: afterRemoval,
+            lanState: lanState, peerState: peerState, matchingRows: summary?.count, rows: summary?.rows ?? [],
+            unscoped: unscoped, scoped: scoped)
+        else { throw RootNetworkSpikeFailure.protocolViolation }
+        try c.channel.note(context)
+    }
+    try observe(.beforeRemoval, addressStatus: status)
     try c.channel.remove(sequence: routeSequence, resource: .route(route)) {
         guard RootNetworkSpikeRoutes.remove(route) else { throw RootNetworkSpikeFailure.worker }
         let state = RootNetworkSpikeRoutes.observe(route)
@@ -397,38 +428,44 @@ private func rootNetworkSpikeLAN(_ c: RootNetworkSpikeCaseContext) throws {
         // exact owned identity remains; it never authorizes a foreign delete.
         guard state == .absent || state == .changed else { throw RootNetworkSpikeFailure.worker }
     }
-    try observe(.afterRemoval)
-}
-/// The interface named by `route -n get` output, or nil when the command
-/// failed, printed no interface line, or left the value empty.
-func networkSpikeRouteGetInterface(_ output: String) -> String? {
-    for line in output.split(separator: "\n", omittingEmptySubsequences: true) {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("interface:") else { continue }
-        let value = trimmed.dropFirst("interface:".count).trimmingCharacters(in: .whitespaces)
-        return value.isEmpty ? nil : value
+    try observe(.afterRemoval, addressStatus: nil)
+    // Control: remove and re-add the LAN address with the tunnel route gone.
+    // Success shows recovery after reassignment, not automatic restoration.
+    var removal: Int32? = nil
+    try c.channel.configure(sequence: first.0, resource: .interface(first.1)) {
+        guard first.1.kind == .fakeEthernet, if_nametoindex(first.1.name) == first.1.index else { throw RootNetworkSpikeFailure.worker }
+        removal = networkSpikeRemoveLANAddress(state: { RootNetworkSpikeFeth.lanAddressState(first.1) }) {
+            zeovpn_lane_feth_remove_address(UInt32(first.1.unit), first.1.index) == 0 ? 0 : errno
+        }
     }
-    return nil
+    // Both results are reported; the address is re-added only after its
+    // absence is verified, and the control counts only when both succeed.
+    let afterRemoval = RootNetworkSpikeFeth.lanAddressState(first.1)
+    guard let removal, removal == 0, afterRemoval == .absent else {
+        try observe(.afterReassign, addressStatus: nil, removalStatus: removal, afterRemoval: afterRemoval, prerequisites: false)
+        return
+    }
+    let readded = try RootNetworkSpikeFeth.address(first.1, sequence: first.0, channel: c.channel)
+    try observe(.afterReassign, addressStatus: readded, removalStatus: removal, afterRemoval: afterRemoval, prerequisites: readded == 0)
 }
 
-func networkSpikeLANSelection(_ selected: String?, tunnel: String, lan: String) -> NetworkSpikeObservation {
-    guard let selected, !selected.isEmpty else { return .routeObservationUnavailable }
-    return selected == tunnel ? .tunnelSelected : selected == lan ? .lanSelected : .otherRouteSelected
+/// Deletes the fixture LAN address only while it is exactly the spike's own
+/// 192.0.2.20/24; any other state skips the mutation (nil).
+func networkSpikeRemoveLANAddress(state: () -> NetworkSpikeLANContext.AddressState, remove: () -> Int32) -> Int32? {
+    guard state() == .expected else { return nil }
+    return remove()
 }
 
-/// Run without root: no parsed interface is never reported as another route.
-func networkSpikeLANSelectionControls() throws {
-    guard networkSpikeLANSelection(nil, tunnel: "utun800", lan: "feth1") == .routeObservationUnavailable,
-          networkSpikeLANSelection("", tunnel: "utun800", lan: "feth1") == .routeObservationUnavailable,
-          networkSpikeLANSelection("utun800", tunnel: "utun800", lan: "feth1") == .tunnelSelected,
-          networkSpikeLANSelection("feth1", tunnel: "utun800", lan: "feth1") == .lanSelected,
-          networkSpikeLANSelection("en0", tunnel: "utun800", lan: "feth1") == .otherRouteSelected,
-          networkSpikeRouteGetInterface("   route to: 192.0.2.30\n  interface: utun800\n") == "utun800",
-          networkSpikeRouteGetInterface("  interface:   \n") == nil,
-          networkSpikeRouteGetInterface("interface:") == nil,
-          networkSpikeRouteGetInterface("") == nil,
-          networkSpikeRouteGetInterface("route: writing to routing socket: not in table\n") == nil,
-          networkSpikeRouteGetInterface("  gateway: 192.0.2.1\n") == nil
-    else { throw RootNetworkSpikeFailure.protocolViolation }
+/// Run without root: only the expected address state reaches the delete.
+func networkSpikeLANRemovalControls() throws {
+    for state in [NetworkSpikeLANContext.AddressState.changed, .absent, .unreadable] {
+        var called = false
+        guard networkSpikeRemoveLANAddress(state: { state }, remove: { called = true; return 0 }) == nil, !called else {
+            throw RootNetworkSpikeFailure.protocolViolation
+        }
+    }
+    guard networkSpikeRemoveLANAddress(state: { .expected }, remove: { EBUSY }) == EBUSY else {
+        throw RootNetworkSpikeFailure.protocolViolation
+    }
 }
 #endif

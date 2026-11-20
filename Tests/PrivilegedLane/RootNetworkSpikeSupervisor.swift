@@ -98,6 +98,9 @@ final class RootNetworkSpikeSupervisor {
                 try report(record)
             } else if case .routeContext(let context) = message {
                 networkSpikeReportRouteContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .lanContext(let context) = message {
+                guard request.caseID == .equalLANPrefix else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportLANContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished { return }
         }
     }
