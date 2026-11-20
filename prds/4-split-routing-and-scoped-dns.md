@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; the failure matrix and the LAN classification remain. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (LAN classification), 8 and the offline part of 1 remain. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1430,6 +1430,35 @@ established.
 Measurements 2 (answered half), 3 and 4 are recorded. The failure matrix
 (run 2), measurements 7 and 8 and the offline part of 1 remain; all
 milestone boxes stay open.
+
+### Run 2: failure matrix (2026-11-20)
+
+At `3b3a8a1` the user ran `silent, failure, negative, unreachable,
+truncation`. Batch, cleanup and verification exited 0: 180 records
+`observed`, 24 `inconclusive`, no critical fixture rejects or capture
+invalidations, 312 `serviceDiscovery` queries counted. Results below are for
+`getaddrinfo`, `dscacheutil` and `multiResolver`; every `bindBypass` primary
+and repeat is `inconclusive` because its seed has no fixture receipt by
+design (its control and seed records are observed).
+
+| Case | Supported by this run | Not established |
+|---|---|---|
+| Silent server | Retries reach only the fixture (5/11/5 receipts, no matched physical query); `getaddrinfo` returns `noSuchHost` and `multiResolver` `temporaryFailure` after about 30 s; `dscacheutil` reaches the 60 s harness deadline. A repeat sends new queries | That silent failures are never cached; that `noSuchHost` reflects an actual NXDOMAIN |
+| SERVFAIL | The initial lookup reaches the fixture (1/2/1 receipts), then fails, no matched physical query. The repeat returns the same outcome with no receipt | Whether that is a cached SERVFAIL or resolver/server-health suppression (repeats stay `inconclusive`) |
+| NXDOMAIN | Same shape; the repeat returns the same negative with no receipt, consistent with negative caching | Cache attribution |
+| Unreachable server | With the route to the server present, the shape matches the silent case. After that route is withdrawn (`withoutServerRoute`), the fixture receives nothing and 5/11/5 outgoing UDP/53 packets carrying the lookup nonce and the private domain suffix leave by the physical path. `dscacheutil`'s repeat and route-withdrawal windows reach the 60 s deadline and stay `inconclusive` as API results; its 11 packets remain valid exposure evidence | Destination addresses or responses of those packets (the counters record neither), so not proven public-DNS fallback or a public answer; `dscacheutil`'s outcome in those windows |
+| UDP truncation | A truncated answer is followed by TCP SYNs to the fixture through the tunnel (20/45/20 packets including retries); no physical TCP SYNs are recorded. `dscacheutil`'s repeat reaches the 60 s deadline and stays `inconclusive` | Completed TCP DNS fallback (the fixture never accepts TCP); `dscacheutil`'s repeat outcome |
+
+Product consequence, a lifetime path-confinement invariant: a published
+scoped resolver must stay reachable only through its tunnel for as long as it
+is published. Planned teardown removes the resolver entries before withdrawing
+their routes; unexpected route or interface loss needs its own immediate
+handling, since a delayed reconcile leaves the demonstrated exposure window. A
+reject route for resolver addresses is an unmeasured candidate, not a proven
+mitigation.
+
+Measurement 2 is recorded, with the qualifications above. Measurements 7 and
+8 and the offline part of 1 remain; all milestone boxes stay open.
 
 ### Separate production exhaustion risk
 
