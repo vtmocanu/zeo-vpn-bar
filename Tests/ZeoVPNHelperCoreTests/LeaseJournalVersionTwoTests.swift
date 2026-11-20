@@ -130,7 +130,9 @@ struct LeaseJournalVersionTwoTests {
         _ = try createLease(coordinator, profileB, operationID(50))
         let bytes = try #require(sandbox.journalBytes())
         let stored = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        #expect(stored["schemaVersion"] as? Int == LeaseJournalSnapshot.currentSchemaVersion)
+        // Engine-free, so v2 in every build (a route-slice build writes v3 only
+        // while an engine record exists).
+        #expect(stored["schemaVersion"] as? Int == 2)
         #expect(try journalSnapshot(sandbox).leases.map(\.leaseID).contains(syntheticLeaseID(1)))
     }
 

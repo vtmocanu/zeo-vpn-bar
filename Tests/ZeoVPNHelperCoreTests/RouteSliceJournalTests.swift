@@ -5,7 +5,8 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 // Journal schema v3 (provisional, route-only). Every build refuses the v3
-// engine key in a v1 or v2 file; only route-slice builds read and write v3.
+// engine key in a v1 or v2 file; only route-slice builds read and write v3,
+// and they write it only while an engine record exists.
 // Values are synthetic documentation addresses.
 
 private let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000003")!
@@ -33,6 +34,20 @@ private func journal(version: Int, network: String?) -> String {
 
 private func decode(_ text: String) throws -> LeaseJournalSnapshot { try LeaseJournalCodec.decode(Data(text.utf8)) }
 
+/// An engine-free journal's exact bytes. Route-slice builds must write
+/// exactly these; every build must read them.
+private func engineFreeFixture() -> String {
+    "{\"leases\":[{\"createOperationID\":\"\(operationID(1).rawValue)\",\"leaseID\":\"\(syntheticLeaseID(1).rawValue)\","
+        + "\"phase\":\"removing\",\"profileID\":\"\(profileA.rawValue)\"}],\"mode\":\"quiescing\",\"quarantinedIdentities\":[34001],"
+        + "\"schemaVersion\":2,\"tombstones\":[{\"createOperationID\":\"\(operationID(9).rawValue)\",\"profileID\":\"\(profileA.rawValue)\"}]}"
+}
+
+private func engineFreeSnapshot() -> LeaseJournalSnapshot {
+    LeaseJournalSnapshot(schemaVersion: LeaseJournalSnapshot.currentSchemaVersion, mode: .quiescing,
+                         leases: [.init(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1), phase: .removing)],
+                         tombstones: [.init(createOperationID: operationID(9), profileID: profileA)], quarantinedIdentities: [34_001])
+}
+
 @Suite("Route slice: lease journal schema v3")
 struct RouteSliceJournalTests {
     @Test("a v1 or v2 journal carrying the v3 engine key is invalid, whatever the key holds", arguments: [1, 2])
@@ -56,6 +71,12 @@ struct RouteSliceJournalTests {
         #expect(throws: (any Error).self) {
             try decode(journal(version: 3, network: "{\"protectionRoutes\":[],\"resolver\":{}}"))
         }
+    }
+
+    @Test("every build reads, and writes byte for byte, the engine-free fixture")
+    func engineFreeFixtureAcrossBuilds() throws {
+        #expect(try decode(engineFreeFixture()) == engineFreeSnapshot())
+        #expect(String(decoding: try LeaseJournalCodec.encode(engineFreeSnapshot()), as: UTF8.self) == engineFreeFixture())
     }
 
     @Test("an engine without network state still writes no network key")
@@ -118,7 +139,7 @@ struct RouteSliceJournalTests {
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
     }
 
-    @Test("route-slice builds read v1, v2 and v3, write v3, and keep protection routes")
+    @Test("route-slice builds read v1, v2 and v3, write v3 while an engine exists, and keep protection routes")
     func versionThreeRoundTrip() throws {
         #expect(LeaseJournalSnapshot.currentSchemaVersion == 3)
         let snapshot = try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route()),\(route("2001:db8::9/128", gateway: "fe80::1", scope: 4, phase: "removing"))]}"))
@@ -127,6 +148,48 @@ struct RouteSliceJournalTests {
         let reread = try LeaseJournalCodec.decode(try LeaseJournalCodec.encode(snapshot))
         #expect(reread == snapshot && reread.schemaVersion == 3)
         #expect(try decode(journal(version: 2, network: nil)).schemaVersion == 3)
+    }
+
+    @Test("an engine-free journal is written as v2, readable by every build, with every other member kept")
+    func engineFreeWritesVersionTwo() throws {
+        let tombstones = [LeaseJournalSnapshot.Tombstone(createOperationID: operationID(9), profileID: profileA)]
+        let leases = [LeaseJournalSnapshot.Lease(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1),
+                                                 phase: .removing)]
+        let snapshot = LeaseJournalSnapshot(schemaVersion: 3, mode: .quiescing, leases: leases, tombstones: tombstones,
+                                            quarantinedIdentities: [34_001])
+        let data = try LeaseJournalCodec.encode(snapshot)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["schemaVersion"] as? Int == 2)
+        // The exact members an unflagged helper writes for the same contents.
+        #expect(Set(object.keys) == ["leases", "mode", "quarantinedIdentities", "schemaVersion", "tombstones"])
+        #expect(try LeaseJournalCodec.decode(data) == snapshot)
+        let empty = LeaseJournalSnapshot(schemaVersion: 3, mode: .active, leases: [], tombstones: [], quarantinedIdentities: [])
+        #expect(LeaseJournalCodec.writtenSchemaVersion(empty) == 2)
+    }
+
+    @Test("any engine record keeps v3: without network state, and in every protection phase", arguments: [nil, "intent", "applied", "removing"])
+    func engineKeepsVersionThree(phase: String?) throws {
+        let network = phase.map { "{\"protectionRoutes\":[\(route(phase: $0))]}" }
+        let snapshot = try decode(journal(version: 3, network: network))
+        let data = try LeaseJournalCodec.encode(snapshot)
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["schemaVersion"] as? Int == 3)
+        #expect(try LeaseJournalCodec.decode(data) == snapshot)
+    }
+
+    @Test("repeated engine and engine-free writes move 2 → 3 → 2 → 3 without losing state")
+    func repeatedTransitions() throws {
+        let withEngine = try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route())]}"))
+        var engineFree = withEngine
+        engineFree.leases[0].engine = nil
+        var versions: [Int] = []
+        for snapshot in [engineFree, withEngine, engineFree, withEngine] {
+            let data = try LeaseJournalCodec.encode(snapshot)
+            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            versions.append(try #require(object["schemaVersion"] as? Int))
+            #expect(try LeaseJournalCodec.decode(data) == snapshot)
+        }
+        #expect(versions == [2, 3, 2, 3])
     }
 
     @Test("protection routes must be valid host routes with consistent gateways and unique keys")

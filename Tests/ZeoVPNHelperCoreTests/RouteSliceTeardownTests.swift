@@ -40,6 +40,12 @@ private func start(_ text: String, _ harness: EngineHarness) throws -> (LeaseSto
     return (sandbox, coordinator)
 }
 
+/// The schema version actually on disk (decoding normalizes it in memory).
+private func writtenVersion(_ sandbox: LeaseStoreSandbox) throws -> Int? {
+    let data = try Data(contentsOf: URL(fileURLWithPath: sandbox.journalPath))
+    return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["schemaVersion"] as? Int
+}
+
 private func intent(_ lease: CreatedLease, unit: Int = 257, uid: UInt32 = 34_001) -> EngineIntent {
     EngineIntent(leaseID: lease.leaseID, attemptID: attempt(1), interfaceUnit: unit, uid: uid, gid: uid)
 }
@@ -54,6 +60,8 @@ struct RouteSliceTeardownTests {
         let (sandbox, coordinator) = try start(journal(version: 3, routes: [route()]), harness)
         #expect(harness.routes.rows.isEmpty)
         #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
+        // The final clear leaves no engine record: the file is v2 again.
+        #expect(try writtenVersion(sandbox) == 2)
         #expect(coordinator.currentHealth().mode == .active)
         #expect(harness.presence.observed == ["utun256"])
     }
@@ -185,6 +193,8 @@ struct RouteSliceTeardownTests {
         _ = fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
         #expect(try journalSnapshot(fixture.sandbox).leases.first?.engine != nil)
+        // The engine record stays, so the file stays v3 for an older helper to refuse.
+        #expect(try writtenVersion(fixture.sandbox) == 3)
         #expect(fixture.coordinator.currentHealth().mode == .quiescing)
         let other = try fixture.lease(profileB, 2)
         #expect(fixture.coordinator.reserveEngine(intent(other)) == .leaseUnavailable)

@@ -15,7 +15,9 @@ import VPNCore
 ///
 /// Schema v3 is provisional and route-only: an engine may carry the
 /// protection routes it owns. Only route-slice builds read or write it; other
-/// builds refuse a v3 file before interpreting it.
+/// builds refuse a v3 file before interpreting it. A route-slice build writes
+/// v3 only while an engine record exists (see `LeaseJournalCodec.encode`), so
+/// an engine-free journal stays readable by every build.
 struct LeaseJournalSnapshot: Codable, Equatable {
     #if ZEOVPN_ROUTE_SLICE
     static let currentSchemaVersion = 3
@@ -291,18 +293,29 @@ enum LeaseJournalCodec {
         init(from decoder: any Decoder) throws {}
     }
 
-    /// Always writes the current schema version. A build that cannot write
-    /// v3 refuses network state rather than writing a v2 journal its own
+    /// Writes the current schema version while any engine record exists, and
+    /// v2 otherwise. In a route-slice build any engine record, even one with no
+    /// network state, may stand for an unreaped process or an interface not yet
+    /// proven absent, which only this build's recovery guards; keeping it v3
+    /// makes an older helper refuse the file rather than recover it with its
+    /// own v2 rules. With no engine record the contents are exactly what a v2
+    /// helper writes (nil members are omitted), so restoring a normal helper
+    /// after a clean route-slice run needs no extra step. A build that cannot
+    /// write v3 refuses network state rather than writing a v2 journal its own
     /// decoder would reject.
     static func encode(_ snapshot: LeaseJournalSnapshot) throws -> Data {
         var current = snapshot
-        current.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
+        current.schemaVersion = writtenSchemaVersion(snapshot)
         guard current.schemaVersion >= 3 || current.leases.allSatisfy({ $0.engine?.network == nil }) else {
             throw LeaseJournalError.invalidContents
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(current)
+    }
+
+    static func writtenSchemaVersion(_ snapshot: LeaseJournalSnapshot) -> Int {
+        snapshot.leases.contains { $0.engine != nil } ? LeaseJournalSnapshot.currentSchemaVersion : 2
     }
 
     /// Decodes a snapshot and validates its contents: canonical identifiers,
