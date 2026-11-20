@@ -105,7 +105,7 @@ private func fakeHelper(
             result = PayloadEncoders.engineStartResultPayload(try EngineStartResult(engineState: .starting))
         case .engineStatus:
             let fallback = try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: nil, exitReason: nil, diagnostics: [])
-            result = PayloadEncoders.engineStatusResultPayload(status ?? fallback)
+            result = PayloadEncoders.engineStatusResultPayload(status ?? fallback, routeSlice: PrivilegedIPCWireContract.isRouteSlice(selected))
         case .engineStop:
             result = PayloadEncoders.engineStopResultPayload(try EngineStopResult(engineState: .stopping))
         default:

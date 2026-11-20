@@ -109,6 +109,15 @@ public enum PrivilegedIPCOperation: String, CaseIterable, Sendable {
         }
     }
 
+    /// The success keys on a session negotiated at `protocolVersion`: a
+    /// route-slice session's `engine.status` adds `network`.
+    public func successResultKeys(protocolVersion: UInt16) -> [String]? {
+        guard self == .engineStatus, PrivilegedIPCWireContract.isRouteSlice(protocolVersion), let keys = successResultKeys else {
+            return successResultKeys
+        }
+        return (keys + ["network"]).sorted()
+    }
+
     public var successResultKeys: [String]? {
         switch self {
         case .negotiate:

@@ -16,13 +16,13 @@ private let defaultV4 = KernelRoute(prefix: prefix("0.0.0.0/0"), gateway: .addre
 private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(address("fe80::1"), scope: 4), interfaceIndex: 4,
                                     flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_STATIC))
 
-private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] = [], gateway: IPAddressLiteral = gateway,
+private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] = [], v6Exclude: [String] = [], gateway: IPAddressLiteral = gateway,
                       ipv6: Bool = true, overflow: Bool = false) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
         dnsServers: [address("198.51.100.53")], defaultDomain: nil, splitDNSDomains: [],
-        ipv4SplitInclude: v4.map(prefix), ipv4SplitExclude: v4Exclude.map(prefix), ipv6SplitInclude: v6.map(prefix), ipv6SplitExclude: [],
+        ipv4SplitInclude: v4.map(prefix), ipv4SplitExclude: v4Exclude.map(prefix), ipv6SplitInclude: v6.map(prefix), ipv6SplitExclude: v6Exclude.map(prefix),
         gatewayAddress: gateway, overflow: overflow)
 }
 
@@ -193,4 +193,20 @@ struct RouteSlicePlanTests {
         #expect(throws: RouteSlicePlan.Refusal.limitExceeded) { try RouteSlicePlan.make(input(m), operationLimit: firstCost) }
         _ = try RouteSlicePlan.make(input(m), operationLimit: 2 * firstCost)
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("a valid plan can skip far more than 1,024 prefixes; the report carries the exact overflow, within the wire bound")
+    func exactOverflow() throws {
+        // 32 disjoint /48 includes, each excluding one /128: 80 fragments each.
+        let blocks = (0..<32).map { "2001:db8:\(String(0x100 + $0, radix: 16))::" }
+        let plan = try RouteSlicePlan.make(input(try metadata(v6: blocks.map { "\($0)/48" }, v6Exclude: blocks.map { "\($0)1/128" })))
+        #expect(plan.tunnelRoutes.count == RouteSlicePlan.maximumTunnelRoutes)
+        #expect(plan.skipped.count == 2_560 - 512 && plan.skipped.allSatisfy { $0.reason == .overCap })
+        let report = RouteSliceApplier.Report(plan: plan, installed: plan.tunnelRoutes, foreignRoutes: [])
+        let wire = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: try metadata(), retained: 0))
+        #expect(wire.skipped.count == EngineNetworkReport.maximumSkipped && wire.skippedOverflow == 2_016 && wire.installedRouteCount == 512)
+        // Every skipped prefix is charged to the preprocessing budget.
+        #expect(RouteSlicePlan.preprocessingWorkLimit <= Int(EngineNetworkReport.maximumSkippedOverflow))
+    }
+    #endif
 }

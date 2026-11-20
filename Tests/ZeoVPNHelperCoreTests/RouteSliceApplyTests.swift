@@ -67,6 +67,9 @@ struct RouteSliceApplyTests {
         #expect(adds == [defaultRoute, protection, gatewayNet, otherNet])
         let journaled = try #require(try fixture.journalEngine(lease)?.network?.protectionRoutes)
         #expect(journaled.map(\.phase) == [.applied] && journaled.first?.request == protection)
+        let network = try #require(sliceStatus(fixture, lease)?.network)
+        #expect(network.installedRouteCount == 2 && network.protectionRouteCount == 1 && network.retainedProtectionCount == 1)
+        #expect(network.skipped.isEmpty && network.failure == nil && network.dnsServersNotApplied == 1)
     }
 
     @Test("a tunnel route whose key a foreign route holds is skipped, never adopted; the rest apply")
@@ -77,6 +80,7 @@ struct RouteSliceApplyTests {
         let (lease, _) = try await startSlice(fixture, metadata: try routedMetadata())
         #expect(sliceStatus(fixture, lease)?.engineState == .up)
         #expect(fixture.harness.routes.rows.contains(RouteTableDouble.row(for: foreign)))
+        #expect(sliceStatus(fixture, lease)?.network?.skipped == [.init(prefix: prefix("198.51.100.0/25"), reason: .foreignRoute)])
     }
 
     @Test("a refused protection add ends the engine with networkApplyFailed and teardown leaves no protection")
@@ -85,8 +89,13 @@ struct RouteSliceApplyTests {
         fixture.harness.routes.failures[.add(protection)] = .unavailable(errno: EPERM)
         let (lease, _) = try await startSlice(fixture, metadata: try routedMetadata())
         #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
+        // No apply succeeded: zero counts, but the pushed DNS facts are known.
+        let failed = try #require(sliceStatus(fixture, lease)?.network)
+        #expect(failed.failure == .routeWrite && failed.installedRouteCount == 0 && failed.protectionRouteCount == 0)
+        #expect(failed.dnsServersNotApplied == 1)
         #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
         #expect(!fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
+        #expect(sliceStatus(fixture, lease)?.network?.retainedProtectionCount == 0)
     }
 
     @Test("an installed protection removed before the next checkpoint fails the apply, though the replan is unchanged")
@@ -285,6 +294,24 @@ struct RouteSliceApplyTests {
         let fresh = try engine()
         #expect(fresh.markRoutedUp(metadata: try routedMetadata(), report: report, deadline: now.advanced(by: .seconds(5)), now: { now }))
         #expect(fresh.networkReport == report)
+        // A refused publication still keeps the historical report and the first failure.
+        expired.recordNetworkFailure(.deadline, report: report)
+        expired.recordNetworkFailure(.changed)
+        #expect(expired.networkFacts.report == report && expired.networkFacts.failure == .deadline)
+    }
+
+    @Test("a failure after a successful apply keeps the apply counts beside the failure")
+    func historicalCounts() throws {
+        let plan = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [gatewayNet, otherNet], protections: [], reusedHostRoutes: [],
+                                       skipped: [], dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let report = RouteSliceApplier.Report(plan: plan, installed: [gatewayNet], foreignRoutes: [otherNet])
+        let wire = try #require(EngineSupervisor.networkReport(report, failure: .deadline, metadata: try routedMetadata(dns: ["198.51.100.53", "198.51.100.54"]),
+                                                               retained: 0))
+        #expect(wire.installedRouteCount == 1 && wire.failure == .deadline && wire.dnsServersNotApplied == 2)
+        #expect(wire.skipped == [.init(prefix: otherNet.prefix, reason: .foreignRoute)])
+        // Nothing to report before metadata, or while applying is unfinished.
+        #expect(EngineSupervisor.networkReport(report, failure: nil, metadata: nil, retained: 0) == nil)
+        #expect(EngineSupervisor.networkReport(nil, failure: nil, metadata: try routedMetadata(), retained: 0) == nil)
     }
 
     @Test("a reconnect that changes route policy ends the engine; a DNS-only change keeps it up")
@@ -292,12 +319,18 @@ struct RouteSliceApplyTests {
         let fixture = try routedFixture()
         let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
         runner.push(.reconnecting)
-        runner.push(.metadata(try routedMetadata(dns: ["198.51.100.54"])))
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+        runner.push(.metadata(try routedMetadata(dns: ["198.51.100.54", "198.51.100.55"])))
+        // A DNS-only reconnect refreshes the DNS facts and keeps the apply counts.
+        #expect(await eventually { sliceStatus(fixture, lease)?.network?.dnsServersNotApplied == 2 })
+        let kept = try #require(sliceStatus(fixture, lease))
+        #expect(kept.engineState == .up && kept.network?.installedRouteCount == 2 && kept.network?.failure == nil)
         runner.push(.reconnecting)
-        runner.push(.metadata(try routedMetadata(includes: ["203.0.113.0/24"])))
+        runner.push(.metadata(try routedMetadata(includes: ["203.0.113.0/24"], dns: [])))
         #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
+        // The policy change is the failure; the historical counts and the latest DNS facts remain.
+        let ended = try #require(sliceStatus(fixture, lease)?.network)
+        #expect(ended.failure == .changed && ended.installedRouteCount == 2 && ended.protectionRouteCount == 1)
+        #expect(ended.dnsServersNotApplied == 0)
     }
 }
 #endif

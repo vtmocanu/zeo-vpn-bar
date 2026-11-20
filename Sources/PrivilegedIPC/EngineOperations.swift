@@ -262,6 +262,8 @@ public struct EngineStatusResult: Equatable, Sendable {
     public let exitReason: EngineExitReason?
     /// At most 16 lines.
     public let diagnostics: [EngineDiagnosticLine]
+    /// Route-slice sessions only.
+    public let network: EngineNetworkReport?
 
     /// An exit reason requires `exited`; metadata is absent while `starting`.
     public init(
@@ -269,7 +271,8 @@ public struct EngineStatusResult: Equatable, Sendable {
         interfaceName: TunnelInterfaceName?,
         metadata: EngineNetworkMetadata?,
         exitReason: EngineExitReason?,
-        diagnostics: [EngineDiagnosticLine]
+        diagnostics: [EngineDiagnosticLine],
+        network: EngineNetworkReport? = nil
     ) throws {
         guard exitReason == nil || engineState == .exited,
               metadata == nil || engineState != .starting
@@ -284,5 +287,6 @@ public struct EngineStatusResult: Equatable, Sendable {
         self.metadata = metadata
         self.exitReason = exitReason
         self.diagnostics = diagnostics
+        self.network = network
     }
 }

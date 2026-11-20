@@ -50,10 +50,31 @@ final class SupervisedEngine: @unchecked Sendable {
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
     private var networkReportValue: RouteSliceApplier.Report?
-    /// What the route plan installed, for a route-slice engine that is up.
-    var networkReport: RouteSliceApplier.Report? {
-        get { lock.withLock { networkReportValue } }
-        set { lock.withLock { networkReportValue = newValue } }
+    /// What the route plan installed in this attempt. Kept once applying
+    /// succeeded, even if publication or a later reconnect then failed.
+    var networkReport: RouteSliceApplier.Report? { lock.withLock { networkReportValue } }
+    private var networkMetadataValue: EngineNetworkMetadata?
+    private var networkFailureValue: RouteSliceApplier.Failure?
+
+    /// The report facts, read together: the historical apply report, the
+    /// first network failure, and the latest metadata pushed to the plan.
+    var networkFacts: (report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?, metadata: EngineNetworkMetadata?) {
+        lock.withLock { (networkReportValue, networkFailureValue, networkMetadataValue) }
+    }
+
+    /// The latest metadata the server pushed (at up or reconnect), recorded
+    /// before it is checked, so a failure still reports its DNS facts.
+    func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
+        lock.withLock { networkMetadataValue = metadata }
+    }
+
+    /// Records why applying or keeping the route plan failed; the first
+    /// failure wins. A report, when given, is kept as the historical result.
+    func recordNetworkFailure(_ failure: RouteSliceApplier.Failure, report: RouteSliceApplier.Report? = nil) {
+        lock.withLock {
+            if networkFailureValue == nil { networkFailureValue = failure }
+            if let report { networkReportValue = report }
+        }
     }
 
     init(
@@ -200,13 +221,6 @@ final class SupervisedEngine: @unchecked Sendable {
             stage = .up
             return true
         }
-    }
-
-    private var networkFailureValue: RouteSliceApplier.Failure?
-    /// Why applying the route plan failed, for diagnostics.
-    var networkFailure: RouteSliceApplier.Failure? {
-        get { lock.withLock { networkFailureValue } }
-        set { lock.withLock { networkFailureValue = newValue } }
     }
 
     func markReconnecting() {

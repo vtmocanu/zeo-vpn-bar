@@ -87,8 +87,7 @@ enum RouteSlicePlan {
         guard (0...maximumTunnelRoutes).contains(cap), operationLimit >= 0 else { throw .invalidInput }
         let metadata = input.metadata
         guard !metadata.overflow else { throw .metadataOverflow }
-        let dnsServers = metadata.dnsServers.count
-        let dnsDomains = metadata.splitDNSDomains.count + (metadata.defaultDomain == nil ? 0 : 1)
+        let (dnsServers, dnsDomains) = dnsNotApplied(metadata)
         let includes = metadata.ipv4SplitInclude + metadata.ipv6SplitInclude
         guard !includes.isEmpty else {
             return Plan(outcome: .noSplitRoutes, tunnelRoutes: [], protections: [], reusedHostRoutes: [], skipped: [],
@@ -174,6 +173,12 @@ enum RouteSlicePlan {
         let tunnelRoutes = capped.map { RouteRequest(prefix: $0, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false) }
         return Plan(outcome: .planned, tunnelRoutes: tunnelRoutes, protections: protections, reusedHostRoutes: reused, skipped: skipped,
                     dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
+    }
+
+    /// The pushed DNS values this slice does not apply: servers, and split
+    /// domains plus the default domain.
+    static func dnsNotApplied(_ metadata: EngineNetworkMetadata) -> (servers: Int, domains: Int) {
+        (metadata.dnsServers.count, metadata.splitDNSDomains.count + (metadata.defaultDomain == nil ? 0 : 1))
     }
 
     /// An unscoped host route to the protected address over its selected

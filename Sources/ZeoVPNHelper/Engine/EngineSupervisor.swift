@@ -126,6 +126,18 @@ final class EngineSupervisor: @unchecked Sendable {
             guard routeSliceSession || !engine.routeSlice else { return .failure(.conflict) }
             guard let status = engine.status() else { return .failure(.internalFailure) }
             if !routeSliceSession, status.exitReason?.isRouteSliceOnly == true { return .failure(.conflict) }
+            #if ZEOVPN_ROUTE_SLICE
+            if routeSliceSession, engine.routeSlice, let ledger {
+                let retained = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).count
+                let facts = engine.networkFacts
+                guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained),
+                      let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
+                                                               metadata: status.metadata, exitReason: status.exitReason,
+                                                               diagnostics: status.diagnostics, network: report)
+                else { return .success(status) }
+                return .success(withReport)
+            }
+            #endif
             return .success(status)
         }
     }
@@ -620,6 +632,7 @@ final class EngineSupervisor: @unchecked Sendable {
                 }
                 #if ZEOVPN_ROUTE_SLICE
                 if engine.routeSlice {
+                    engine.recordNetworkMetadata(metadata)
                     let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
                     guard let report = applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
                         end(engine, .networkApplyFailed)
@@ -628,6 +641,7 @@ final class EngineSupervisor: @unchecked Sendable {
                     // Up only if no stop or outcome arrived and the deadline has
                     // not passed; otherwise the attempt ends through teardown.
                     guard engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: environment.now) else {
+                        engine.recordNetworkFailure(engine.shouldAbandon ? .stopped : .deadline, report: report)
                         end(engine, .networkApplyFailed)
                         return
                     }
@@ -650,8 +664,10 @@ final class EngineSupervisor: @unchecked Sendable {
                 #if ZEOVPN_ROUTE_SLICE
                 // The installed plan holds only while the facts it came from do.
                 if engine.routeSlice {
+                    engine.recordNetworkMetadata(metadata)
                     guard let previous = engine.currentMetadata, Self.sameRoutePolicy(previous, metadata),
                           let report = engine.networkReport else {
+                        engine.recordNetworkFailure(.changed)
                         end(engine, .networkApplyFailed)
                         return
                     }
@@ -680,7 +696,7 @@ final class EngineSupervisor: @unchecked Sendable {
     private func applyRoutes(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, interface: any TunnelInterface,
                              deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) -> RouteSliceApplier.Report? {
         guard let tunnelIndex = environment.interfacePresence.index(of: interface.name.rawValue) else {
-            engine.networkFailure = .unreadable
+            engine.recordNetworkFailure(.unreadable)
             return nil
         }
         let hosts = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
@@ -704,8 +720,62 @@ final class EngineSupervisor: @unchecked Sendable {
         do {
             return try applier.apply()
         } catch {
-            engine.networkFailure = error
+            engine.recordNetworkFailure(error)
             return nil
+        }
+    }
+
+    /// The wire report for a route-slice engine: the historical apply counts
+    /// (zero if applying never succeeded), the first failure, and the DNS
+    /// facts of the latest pushed metadata. Nil before any metadata arrived
+    /// and while applying has neither succeeded nor failed.
+    static func networkReport(_ report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?,
+                              metadata: EngineNetworkMetadata?, retained: Int) -> EngineNetworkReport? {
+        guard let metadata, report != nil || failure != nil else { return nil }
+        let dns = RouteSlicePlan.dnsNotApplied(metadata)
+        var all: [EngineNetworkReport.Skipped] = []
+        if let report {
+            all = report.plan.skipped.map { .init(prefix: $0.prefix, reason: wireReason($0.reason)) }
+            all += report.foreignRoutes.map { .init(prefix: $0.prefix, reason: .foreignRoute) }
+        }
+        let shown = Array(all.prefix(EngineNetworkReport.maximumSkipped))
+        return try? EngineNetworkReport(
+            installedRouteCount: report?.installed.count ?? 0, protectionRouteCount: report?.plan.protections.count ?? 0,
+            reusedHostRouteCount: report?.plan.reusedHostRoutes.count ?? 0, retainedProtectionCount: retained,
+            skipped: shown, skippedOverflow: all.count - shown.count,
+            dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains, failure: failure.map(wireFailure))
+    }
+
+    static func wireReason(_ reason: RouteSlicePlan.SkipReason) -> EngineNetworkReport.SkipReason {
+        switch reason {
+        case .requiresFullTunnel: .requiresFullTunnel
+        case .specialPurpose: .specialPurpose
+        case .excluded: .excluded
+        case .localNetwork: .localNetwork
+        case .familyUnavailable: .familyUnavailable
+        case .unprotectable: .unprotectable
+        case .overCap: .overCap
+        }
+    }
+
+    static func wireFailure(_ failure: RouteSliceApplier.Failure) -> EngineNetworkReport.Failure {
+        switch failure {
+        case .refused(let refusal):
+            switch refusal {
+            case .localNetworksUnknown: .localNetworksUnknown
+            case .resolversUnknown: .resolversUnknown
+            case .routesUnknown: .routesUnknown
+            case .metadataOverflow: .metadataOverflow
+            case .invalidInput: .invalidInput
+            case .tooManyProtections: .tooManyProtections
+            case .limitExceeded: .limitExceeded
+            }
+        case .changed: .changed
+        case .deadline: .deadline
+        case .stopped: .stopped
+        case .journalWrite: .journalWrite
+        case .routeWrite: .routeWrite
+        case .unreadable: .unreadable
         }
     }
 

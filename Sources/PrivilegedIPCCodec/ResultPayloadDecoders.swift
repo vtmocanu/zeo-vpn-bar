@@ -127,8 +127,18 @@ public enum ResultPayloadDecoders {
         }
     }
 
-    public static func decodeEngineStatus(_ value: JSONValue) throws -> EngineStatusResult {
-        try requireExactKeys(value, .engineStatus)
+    /// A route-slice session requires `network` (object or null); any other
+    /// session refuses it, null included.
+    public static func decodeEngineStatus(_ value: JSONValue, routeSlice: Bool = false) throws -> EngineStatusResult {
+        let version = routeSlice ? PrivilegedIPCWireContract.routeSliceProtocolVersion : 2
+        guard let keys = PrivilegedIPCOperation.engineStatus.successResultKeys(protocolVersion: version), value.objectKeys == Set(keys) else {
+            throw ResponseDecodeError.malformed
+        }
+        var network: EngineNetworkReport?
+        if routeSlice, let raw = value.member("network"), raw != .null {
+            guard let report = EngineNetworkReportCodec.decode(raw) else { throw ResponseDecodeError.malformed }
+            network = report
+        }
         let state = try engineState(value)
         guard let interfaceValue = value.member("interfaceName"),
               let interfaceName = nullable(interfaceValue, { CodecScalars.string(from: $0).flatMap(TunnelInterfaceName.init(rawValue:)) }),
@@ -155,7 +165,8 @@ public enum ResultPayloadDecoders {
                 interfaceName: interfaceName,
                 metadata: metadata,
                 exitReason: exitReason,
-                diagnostics: diagnostics
+                diagnostics: diagnostics,
+                network: network
             )
         } catch {
             throw ResponseDecodeError.malformed
