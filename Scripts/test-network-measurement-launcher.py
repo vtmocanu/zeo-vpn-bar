@@ -89,6 +89,14 @@ class LauncherTests(unittest.TestCase):
         with patch.object(launcher.subprocess, "run", side_effect=self.preflight_results(processes="/example/" + launcher.HELPER)):
             with self.assertRaisesRegex(RuntimeError, "executable is live"):
                 launcher.preflight()
+        for client in ["/opt/example/bin/openconnect", "openvpn"]:
+            with patch.object(launcher.subprocess, "run", side_effect=self.preflight_results(processes="/usr/bin/sudo\n" + client + "\n")):
+                with self.assertRaisesRegex(RuntimeError, "standalone VPN client is running"):
+                    launcher.preflight()
+        # The app's own runner and argv text naming a client are not clients.
+        with patch.object(launcher.subprocess, "run", side_effect=self.preflight_results(
+                processes="/example/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner\n/usr/bin/openconnect-helper-notes\n")):
+            launcher.preflight()
         for state in ["Connected", "Connecting", "Disconnecting"]:
             with patch.object(launcher.subprocess, "run", side_effect=self.preflight_results(vpn="(" + state + ")")):
                 with self.assertRaisesRegex(RuntimeError, "VPN is active"):

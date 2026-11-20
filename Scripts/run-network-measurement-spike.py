@@ -16,6 +16,7 @@ import threading
 
 ONLINE = frozenset("publication positive silent failure negative unreachable truncation resolver-options resolver-selection negative-cache store-lifetime detach helper-kill lan-prefix".split())
 HELPER = "io.github.vtmocanu.zeo-vpn-bar.helper"
+FOREIGN_VPN_CLIENTS = {"openconnect", "openvpn"}
 CONSOLE_LOCK = threading.Lock()
 
 
@@ -156,8 +157,13 @@ def preflight(recorder=None, phase="preflight"):
         raise RuntimeError("Installed helper registered, or helper lookup failed.")
     result = inspect("executables", ["/bin/ps", "-axo", "comm="], check=True)
     # Executable identity, not argv text: orphan sudo wrappers are not helpers.
-    if any(Path(line.strip()).name == HELPER for line in result.stdout.splitlines()):
+    names = {Path(line.strip()).name for line in result.stdout.splitlines()}
+    if HELPER in names:
         raise RuntimeError("Installed helper executable is live.")
+    # Standalone VPN clients bypass the system VPN list below but own routes
+    # and resolvers that would contaminate every measurement.
+    if names & FOREIGN_VPN_CLIENTS:
+        raise RuntimeError("A standalone VPN client is running: " + ", ".join(sorted(names & FOREIGN_VPN_CLIENTS)) + ".")
     result = inspect("vpn-status", ["/usr/sbin/scutil", "--nc", "list"], check=True)
     if re.search(r"\((?:Connected|Connecting|Disconnecting)\)", result.stdout):
         raise RuntimeError("A system VPN is active or transitioning.")
