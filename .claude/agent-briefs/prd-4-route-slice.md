@@ -44,4 +44,4 @@ Root lane runs and installed-helper app runs use separate downtime windows. Each
 
 ## Open for review
 
-- None blocking. On `feature/prd-4-route-slice` (worktree `../zeo-vpn-bar-route-slice`), S1 to S6b have landed and S6c (the signed route-slice live build) is in review. Before S7: a written procedure for replacing the installed helper with a route-slice one and restoring a normal one, including cleanup acceptance and retained v3 state.
+- None blocking. On `feature/prd-4-route-slice` (worktree `../zeo-vpn-bar-route-slice`), S1 to S6c, S5c (journal v2 once engine-free) and the replace/restore procedure (`docs/live-helper-verification.md`) have landed. **S7 order (user decision 2026-11-20):** the supervised app run comes first, on a fresh pinned route-slice live run. It is blocked until the provisioning profile is renewed and the user's gitignored `LocalSigning.xcconfig` is in this worktree. Every privileged-lane case stays pending afterwards: `network-apply-remove`, `network-crash-recovery` and `network-lan-precedence`. They are not implemented yet and are recorded as regression evidence only after they run.
