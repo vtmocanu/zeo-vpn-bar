@@ -114,7 +114,7 @@ enum ProtectionCleanup {
             committed = next
             return true
         }
-        func dump(_ request: RouteRequest) -> ProtectionRouteObservation? {
+        func observe(_ request: RouteRequest) -> ProtectionRouteObservation? {
             guard let rows = try? table.routes(of: request.prefix.address.family) else { return nil }
             return ProtectionRouteMatcher.observe(request, in: rows)
         }
@@ -129,7 +129,7 @@ enum ProtectionCleanup {
         }
         for (route, request) in zip(routes, requests.compactMap { $0 }) {
             let key = route.key
-            guard let seen = dump(request) else { return stop(key, .unobservable) }
+            guard let seen = observe(request) else { return stop(key, .unobservable) }
             if seen == .absent {
                 guard commit(committed.filter { $0.key != key }) else { return stop(key, .notPersisted) }
                 continue
@@ -139,11 +139,11 @@ enum ProtectionCleanup {
             var removing = route
             removing.phase = .removing
             guard commit(committed.map { $0.key == key ? removing : $0 }) else { return stop(key, .notPersisted) }
-            guard dump(request) == .matching else { return stop(key, .unobservable) }
+            guard observe(request) == .matching else { return stop(key, .unobservable) }
             do { try table.delete(request) } catch RouteTableError.notFound {} catch {
                 return stop(key, .notRemoved)
             }
-            guard let after = dump(request) else { return stop(key, .unobservable) }
+            guard let after = observe(request) else { return stop(key, .unobservable) }
             guard after == .absent else { return stop(key, .notRemoved) }
             guard commit(committed.filter { $0.key != key }) else { return stop(key, .notPersisted) }
         }
