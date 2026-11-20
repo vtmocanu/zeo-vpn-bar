@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1b (2026-11-20) found the `dnsQuestion` rejects consistent with DNS-SD domain enumeration (unconfirmed until a classifier-enabled rerun); the LAN classification still needs a diagnostic run. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; the failure matrix and the LAN classification remain. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1404,6 +1404,32 @@ every case; batch, cleanup and verification exited 0, with 231 records
 
 These verdicts stay as recorded; measurements 2-4 are read only from a rerun
 with the fixture change.
+
+### Run 1c: rerun with the service-discovery classifier (2026-11-20)
+
+At `3b3a8a1`, with the spike rebuilt by `privileged:network-spike:build`, the
+same batches ran clean: batch, cleanup and verification
+exited 0, no standalone VPN client was live, 250 records `observed` and 6
+`inconclusive`. An earlier attempt was refused at entry before any network
+change because the lane had been built by the general lane build, which signs
+with `get-task-allow`; the spike's entitlement check refused it as intended.
+
+The fixture counted 60 `serviceDiscovery` queries (three in each of 20
+windows) and no critical fixture rejects in any lookup window. Every one
+passed the strict structural check for an IN PTR `b|db|r|dr|lb._dns-sd._udp.`
+enumeration name without the lookup nonce; the sending process is still not
+established.
+
+| # | Supported by this run | Not established |
+|---|---|---|
+| 2 | Answered half: `getaddrinfo`, `dscacheutil` and `multiResolver` primaries all reach the fixture with no matched physical UDP after a clean capture control; the `bindBypass` control leaves through the physical path. Repeating the same name without a flush answers positively with no fixture receipt, consistent with a cached answer | Cache attribution: the repeats stay `inconclusive` by the harness rule (a positive answer without a receipt cannot be attributed); the failure matrix (run 2) |
+| 3 | `getaddrinfo`, `dscacheutil` and `multiResolver`: omitted and empty `SearchDomains` leave short names resolving through the match domain; an `InterfaceName`-present entry still selects its resolver; the more specific domain wins; `SupplementalMatchOrders` reverses equal domains | |
+| 4 | `getaddrinfo`, `dscacheutil` and `multiResolver`: a negative answer reaches the fixture and its repeat returns the same negative with no receipt. After a more specific resolver is installed, the same name resolves through it without a flush: in this controlled transition the seeded negative did not prevent resolution | Cache eviction itself; public (non-fixture) cached negatives; the `bindBypass` follow-up (its seed has no fixture receipt by design) |
+| 7 | Unchanged from Run 1b | Unchanged: needs the diagnostic run described there |
+
+Measurements 2 (answered half), 3 and 4 are recorded. The failure matrix
+(run 2), measurements 7 and 8 and the offline part of 1 remain; all
+milestone boxes stay open.
 
 ### Separate production exhaustion risk
 
