@@ -28,6 +28,23 @@ Authority: PRD #4 "Approved sequencing exception (2026-11-19)". Lead implements 
 7. **System resolvers beyond the eighth.** Any route covering a system resolver the planner cannot protect (beyond the first eight, or with no usable underlying route) is skipped `unprotectable`, never installed.
 8. **Wire and UI.** Under the capability, `engine.status` carries a `network` report `{ installedRouteCount, protectionRouteCount, skipped <= 32 {item, reason}, skippedOverflow, dnsNotApplied {servers, domains} }`; connection details show "Routes applied", "Skipped" with reasons and "DNS not applied in this build".
 
+## DNS slice (S9, agreed with peer 2026-11-20; user chose this track)
+
+Still under `ZEOVPN_ROUTE_SLICE`, one engine at a time. Decision 2's "DNS never applied" holds until S9b publishes.
+
+- **Entry.** One `DNS` entity per lease (measurement 1: no `IPv4` entity), under `ResolverKey` (helper prefix plus an opaque per-publication token). Members: `ServerAddresses` (usable servers, at most 3), `SupplementalMatchDomains` (pushed split domains then the default domain, deduplicated, special and single-label names skipped, at most 64), one constant `SupplementalMatchOrders`. No `SearchDomains`; measurement 3 shows short names still expand through the match domains. `InterfaceName` is set only if S9m shows it confines queries. Measurement 4 is claimed only for the tested more-specific transition.
+- **Servers.** Usable only when this lease's tunnel carries them: covered by an installed tunnel route that no foreign route matches or beats, or, over nothing more specific than a default route, through a tunnel host route the lease adds (charged to the route cap). Never usable when excluded, local, special, a system resolver, the pinned gateway, a helper tunnel host, protected, or under more specific foreign policy. Selection is rechecked against what was actually installed. With no usable server, nothing is published and the domains are reported skipped.
+- **Confinement (blocking, S9m before any publisher).** Run 2 showed that withdrawing a published resolver's route sends its queries out the physical path. A watch reacts too late, so a fail-closed mechanism must be measured first. First candidate: `InterfaceName` binding queries to the tunnel. Each case keeps the publishing session alive while the server route is withdrawn or the tunnel holder is killed, separately from the helper-crash path. Cases: UDP, and TCP against a working controlled TCP endpoint; fresh nonce-qualified names through system APIs; physical-capture controls; an unscoped leak control; each server address family. Replacement on a DNS-only reconnect: measure remove-then-add and an overlapping second key; if overlap is adopted, both keys are bounded and journaled, and both server-route sets are kept until withdrawal. Reject or blackhole routes are a later candidate only if `InterfaceName` fails.
+- **Ownership.** Journal v4 with resolver phases (`intent`, `published`, `removing`): the key and a value digest (proof of equality, not of ownership). One store session per engine, closed after removal, then absence verified. At startup a present key is ambiguous: preserved and reported, pruned only when absent. A configd restart (empty changed-key callback) ends the engine. DNS state joins every cleanup, admission and unregister guard.
+- **Versions.** Protocol `0x7F02`; a DNS start against a `0x7F01` helper is refused before credentials; route-only sessions keep their behaviour. Journal v4 read and migrated from v3, written while any engine exists, v2 once engine-free.
+- **Deferred.** Health probe and Degraded (the UI says "not probed"), cross-profile domain ownership and takeover, configd re-add, PRD #5's default resolver.
+- **Steps.**
+  - S9a: pure plan (`RouteSliceDNSPlan`), resolver value, key and store seam, plus a fake store (no writer).
+  - S9m: the confinement measurements above; the user runs them.
+  - S9b: publisher, journal v4, recovery and `0x7F02`.
+  - S9c: wire report and UI.
+  - Then a live run covering fresh names, capture controls, UDP and TCP, disconnect, server and interface loss, and helper crash.
+
 ## Steps (each: code + tests + gate + peer review + commit; S5 lands before S4 mutates anything)
 
 | # | Step | Tests |
