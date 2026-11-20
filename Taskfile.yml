@@ -185,6 +185,16 @@ tasks:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
       - Scripts/test-live-app-snapshot.sh
+      - Scripts/test-renew-app-profile.sh
+      - Scripts/test-helper-journal-check.sh
+
+  app:renew-profile:
+    desc: Ask Xcode to fetch or create the app's Mac Development profile and report the newest valid one (UPDATE=1 writes its UUID to the local signing file)
+    preconditions:
+      - sh: test {{.UPDATE | default "0" | shellQuote}} = 0 || test {{.UPDATE | default "0" | shellQuote}} = 1
+        msg: UPDATE must be 0 or 1
+    cmds:
+      - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
     desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)

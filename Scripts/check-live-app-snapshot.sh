@@ -95,6 +95,8 @@ check_tree() {
 
 case "${1:-}" in
     --check-signing) [[ "$#" -eq 2 ]] || fail 'signing check requires file'; validate_signing "$2" ;;
+    # Prints the validated team and profile UUID, one per line.
+    --signing-values) [[ "$#" -eq 2 ]] || fail 'signing values require file'; validate_signing "$2"; printf '%s\n%s\n' "$signing_team" "$signing_profile" ;;
     --copy-profile)
         [[ "$#" -eq 3 ]] || fail 'profile copy requires signing config and destination'
         validate_signing "$2"
