@@ -1,0 +1,59 @@
+# PRD #8: Command-Line Control and Logs
+
+- **Issue:** [#8](https://github.com/vtmocanu/zeo-vpn-bar/issues/8)
+- **Priority:** Medium
+- **Status:** Draft, captured for later. Not started.
+- **Depends on:** nothing unfinished for M1. Route and DNS fields in `status` follow whatever PRD #4 has shipped when this starts.
+
+## Problem
+
+Every action and observation goes through the menu bar UI. A terminal user, a script or a coding agent cannot connect or disconnect a profile, read whether it is connected, see its connection details (interface, pushed settings, the route and DNS report), or read the diagnostics that explain a failure. Live verification runs today need a person to click and read the window, and failures are hard to capture exactly.
+
+## Outcome
+
+A `zeovpn` command, shipped inside the app bundle, controls and observes the running app from a terminal. Everything it can do, the UI can already do; it adds no new privilege.
+
+Acceptance examples (neutral profile names):
+
+1. `zeovpn status --json` with the app running prints every profile with its runtime state (for example `connected`, `failed` with its cause, `cleanupPending`). For a connected profile it includes the interface, the pushed settings and, when present, the route report. It prints no secret.
+2. `zeovpn connect "Profile A"` starts the attempt. When the profile needs input (a password the Keychain lacks, or a gateway challenge such as a second factor), the command says so and the user answers in the app's own prompt; the CLI never reads or prints a secret. `zeovpn disconnect "Profile A"` ends it, and the command exits once the state is final (disconnected, failed or cleanup pending), with a distinct exit status for each.
+3. `zeovpn logs --follow "Profile A"` prints the attempt's bounded, redacted diagnostics as they arrive (app, engine and helper lines, as the details view shows them). `zeovpn logs` without `--follow` prints what is retained and exits.
+4. With the app not running, every command fails fast with a clear message and its own exit status. It never starts the helper or talks to it directly.
+
+## Out of scope
+
+- Talking to the privileged helper directly. The helper trusts only the signed app by code requirement, and that stays so.
+- Entering or printing secrets on the command line (passwords, passphrases, challenge answers, cookies).
+- Creating, editing, importing or deleting profiles; helper install, removal or resume. These may be later additions once control and status exist.
+- Remote control (another user or another machine), and an HTTP API.
+- Persistent log files. Logs stay the app's bounded in-memory diagnostics; writing them to disk is a separate decision with its own retention and redaction rules.
+
+## Modules and seams
+
+- **App control endpoint**: the running app listens on a same-user local channel: an XPC Mach service in the user's session, or a Unix socket in the app's private container, owner-only. The decision is in M1. It accepts a closed set of requests (`status`, `connect`, `disconnect`, `logs`) as bounded, versioned frames, and refuses unknown operations. A peer is accepted only if it runs as the same user and, for XPC, only if its code requirement names the bundled CLI. Each request maps to the existing `RuntimeCoordinator` and `AppModel` calls the UI uses, so the CLI cannot reach a state the UI cannot. Resource bounds: one in-flight request per connection, a frame size cap, a small connection cap, and a bounded follow queue that drops with a marker instead of growing.
+- **CLI (`zeovpn`)**: a small executable in `Contents/MacOS` or `Contents/Helpers`, signed with the app. It holds no business logic: argument parsing, the request, rendering as text or `--json`, and exit statuses.
+- **Display text**: CLI text reuses the UI's fixed strings (`RuntimeText`, `UIText`, `RouteReportDisplay`), so wording stays consistent and gateway text is sanitized the same way.
+
+## Testing decisions
+
+- Control endpoint: in-process tests with a fake coordinator for every request, refusals (unknown operation, oversized frame, wrong user or code identity where testable), and follow-queue overflow. Follow the existing helper codec and router tests.
+- CLI: argument and exit-status tests against a fake endpoint, plus golden `--json` output.
+- Live: a signed-lane check that `zeovpn status` and `connect`/`disconnect` work against the installed app. It is recorded like the other live results, outside CI.
+
+## Milestones
+
+### M1: Read-only status and logs from the terminal
+Blocked by: none.
+The control endpoint (transport chosen and recorded) plus `zeovpn status [--json]` and `zeovpn logs [--follow] [PROFILE]`, in both the unsigned Development and the signed live builds, with docs (`docs/usage.md`) and the tests above. Acceptance: examples 1, 3 and 4.
+
+### M2: Connect and disconnect
+Blocked by: M1.
+`zeovpn connect` and `zeovpn disconnect`, including the "input needed in the app" path and final-state exit statuses, with docs and tests. Acceptance: example 2.
+
+## Decision Log
+
+| Decision | Reason | Rejected alternative |
+|---|---|---|
+| The CLI talks to the app, not to the helper | The helper's bilateral code requirement admits only the app; the app already owns the leases, Keychain access and the runtime state machine | A second helper client, which would widen the helper's trust boundary and duplicate the runtime |
+| No secrets on the command line | Arguments and terminals leak to history, process listings and logs; secrets are Keychain-only by project rule | `--password` flags or stdin prompts in the CLI |
+| Logs are the existing bounded, redacted diagnostics | They are already redacted and capped; a new log store needs its own retention and privacy design | Writing unified-log or file logs in this PRD |
