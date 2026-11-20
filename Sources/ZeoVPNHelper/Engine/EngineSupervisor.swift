@@ -24,6 +24,9 @@ final class EngineSupervisor: @unchecked Sendable {
     private var engines: [LeaseID: SupervisedEngine] = [:]
     /// Journaled engines being torn down without an in-memory record.
     private var recovering: Set<LeaseID> = []
+    /// The single route-slice engine's (lease, attempt), from its admission
+    /// until its journal record is cleared.
+    private var routeSliceSlot: (leaseID: LeaseID, attemptID: AttemptID)?
     /// Host addresses each engine holds, reserved when its `up` passes the
     /// cross-engine check and released at its teardown, so two engines can
     /// never both pass the check for one address.
@@ -51,7 +54,8 @@ final class EngineSupervisor: @unchecked Sendable {
 
     // MARK: Operations
 
-    func start(_ request: consuming EngineStartRequest, connection: EngineConnectionToken) -> EngineServiceAnswer<EngineStartResult> {
+    func start(_ request: consuming EngineStartRequest, connection: EngineConnectionToken,
+               routeSlice: Bool = false) -> EngineServiceAnswer<EngineStartResult> {
         guard let ledger else { return .failure(.internalFailure) }
         let profileID = request.profileID
         let leaseID = request.leaseID
@@ -73,19 +77,33 @@ final class EngineSupervisor: @unchecked Sendable {
             attemptID: attemptID,
             connection: connection,
             gatewayAddress: request.gatewayAddress,
-            handoff: EngineStartHandoff(request)
+            handoff: EngineStartHandoff(request),
+            routeSlice: routeSlice
         )
-        let registered: Bool = lock.withLock {
+        #if ZEOVPN_ROUTE_SLICE
+        let journaled = !ledger.journaledEngineIdentities().isEmpty
+        #endif
+        let registered: PrivilegedIPCErrorCode? = lock.withLock {
             // One engine per lease, and at most one live engine per profile.
-            if let existing = engines[leaseID], !existing.isExited { return false }
-            if recovering.contains(leaseID) { return false }
-            if engines.values.contains(where: { $0.profileID == profileID && !$0.isExited }) { return false }
+            if let existing = engines[leaseID], !existing.isExited { return .conflict }
+            if recovering.contains(leaseID) { return .conflict }
+            if engines.values.contains(where: { $0.profileID == profileID && !$0.isExited }) { return .conflict }
+            #if ZEOVPN_ROUTE_SLICE
+            // One route-slice engine at a time, alone: it may not start beside
+            // any live or journaled engine, and nothing starts while it holds
+            // the slot (until its record is cleared).
+            if routeSliceSlot != nil { return routeSlice ? .routeSliceBusy : .conflict }
+            if routeSlice {
+                if engines.values.contains(where: { !$0.isExited }) || !recovering.isEmpty || journaled { return .routeSliceBusy }
+                routeSliceSlot = (leaseID, attemptID)
+            }
+            #endif
             engines[leaseID] = engine
-            return true
+            return nil
         }
-        guard registered else {
+        if let refusal = registered {
             engine.handoff.drop()
-            return .failure(.conflict)
+            return .failure(refusal)
         }
         environment.scheduler.run { [self] in run(engine) }
         guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
@@ -96,13 +114,18 @@ final class EngineSupervisor: @unchecked Sendable {
         profileID: ProfileID,
         leaseID: LeaseID,
         attemptID: AttemptID,
-        capability: UnsafeRawBufferPointer
+        capability: UnsafeRawBufferPointer,
+        routeSliceSession: Bool = false
     ) -> EngineServiceAnswer<EngineStatusResult> {
         switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
         case .failure(let code):
             return .failure(code)
         case .success(let engine):
+            // A route-slice engine's status, which may carry slice-only
+            // values, is answered only on a route-slice session.
+            guard routeSliceSession || !engine.routeSlice else { return .failure(.conflict) }
             guard let status = engine.status() else { return .failure(.internalFailure) }
+            if !routeSliceSession, status.exitReason?.isRouteSliceOnly == true { return .failure(.conflict) }
             return .success(status)
         }
     }
@@ -214,6 +237,7 @@ final class EngineSupervisor: @unchecked Sendable {
         guard ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID) else {
             return
         }
+        releaseRouteSliceSlot(leaseID: leaseID, attemptID: record.attemptID)
         let (parked, previousCleared) = lock.withLock {
             let parked = parkedGenerations.removeValue(forKey: leaseID)
             let removed = previousHelperEngines.remove(leaseID) != nil
@@ -712,6 +736,7 @@ final class EngineSupervisor: @unchecked Sendable {
                                      reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
                 && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
+        if cleared { releaseRouteSliceSlot(leaseID: engine.leaseID, attemptID: engine.attemptID) }
         if let stagedRunner = resources.stagedRunner {
             if cleared {
                 environment.staging.releaseStagedRunner(at: stagedRunner)
@@ -721,6 +746,12 @@ final class EngineSupervisor: @unchecked Sendable {
             }
         }
         engine.markExited()
+    }
+
+    private func releaseRouteSliceSlot(leaseID: LeaseID, attemptID: AttemptID) {
+        lock.withLock {
+            if let slot = routeSliceSlot, slot.leaseID == leaseID, slot.attemptID == attemptID { routeSliceSlot = nil }
+        }
     }
 
     /// Whether an engine's record may be cleared: its protection routes are

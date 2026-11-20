@@ -3,7 +3,24 @@ import Foundation
 public enum PrivilegedIPCWireContract {
     public static let wireEnvelopeVersion: UInt16 = 1
     public static let negotiationProtocolVersion: UInt16 = 0
+    /// Provisional "v2 plus route slice" (PRD #4 route-only slice). Reserved
+    /// identifier: its numeric value implies no later protocol's features;
+    /// `operationProfile(of:)` maps it to the v2 operation set. Offered only by
+    /// route-slice builds.
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F01
+    #if ZEOVPN_ROUTE_SLICE
+    public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
+    #else
     public static let supportedProtocolVersions: [UInt16] = [1, 2]
+    #endif
+
+    /// The operation-protocol version whose operations a negotiated version
+    /// speaks.
+    public static func operationProfile(of version: UInt16) -> UInt16 {
+        version == routeSliceProtocolVersion ? 2 : version
+    }
+
+    public static func isRouteSlice(_ version: UInt16) -> Bool { version == routeSliceProtocolVersion }
     public static let maximumFrameBytes = 65_536
     public static let maximumNestingDepth = 8
     public static let maximumObjectMembers = 32
@@ -132,6 +149,20 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case notFound
     case quiescing
     case internalFailure
+    #if ZEOVPN_ROUTE_SLICE
+    /// A route-slice start while another engine or its cleanup holds the
+    /// single slot. Route-slice sessions only.
+    case routeSliceBusy
+    #endif
+
+    /// Values that exist only on route-slice sessions.
+    public var isRouteSliceOnly: Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        self == .routeSliceBusy
+        #else
+        false
+        #endif
+    }
 }
 
 public struct PrivilegedIPCErrorPayload: Equatable, Sendable {

@@ -108,6 +108,7 @@ public actor PrivilegedHelperClient {
         }
         guard response.requestID == requestID else { throw PrivilegedHelperClientError.requestIDMismatch }
         guard response.operation == operation else { throw PrivilegedHelperClientError.malformedResponse }
+        try rejectRouteSliceOnly(response.body)
         return response.body
     }
 
@@ -148,6 +149,14 @@ public actor PrivilegedHelperClient {
         guard frame.requestID == requestID else {
             throw PrivilegedHelperClientError.requestIDMismatch
         }
+        try rejectRouteSliceOnly(frame.body)
         return frame
+    }
+
+    /// A route-slice-only error code is malformed outside a route-slice
+    /// session.
+    func rejectRouteSliceOnly(_ body: ResponseBody) throws {
+        guard case .failure(let error) = body, error.code.isRouteSliceOnly else { return }
+        guard PrivilegedIPCWireContract.isRouteSlice(negotiatedVersion) else { throw PrivilegedHelperClientError.malformedResponse }
     }
 }

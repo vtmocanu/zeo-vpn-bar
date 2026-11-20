@@ -1,0 +1,188 @@
+import Foundation
+import PrivilegedIPC
+import PrivilegedIPCCodec
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+// Route slice S4a: the provisional "v2 plus route slice" protocol version,
+// engine mode capture, single-slot admission across both modes, and
+// cross-session status. Doubles only.
+
+private let requestIDString = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+private func raw(_ operation: String, _ payload: String, version: UInt16) -> Data {
+    Data("{\"operation\":\"\(operation)\",\"payload\":\(payload),\"protocolVersion\":\(version),\"requestID\":\"\(requestIDString)\",\"wireEnvelopeVersion\":1}".utf8)
+}
+private let profileC = ProfileID(rawValue: "cccccccc-0000-4000-8000-00000000000c")!
+private func profile(_ n: Int) -> ProfileID { ProfileID(rawValue: String(format: "dddddddd-0000-4000-8000-%012d", n))! }
+private func negotiate(_ router: HelperRequestRouter, _ versions: [UInt16]) throws -> UInt16? {
+    let list = versions.map(String.init).joined(separator: ",")
+    let pair = router.handle(raw("negotiate", "{\"supportedProtocolVersions\":[\(list)]}", version: 0))
+    let frame = try WireEnvelopeCodec.decodeResponseFrame(try #require(pair.0))
+    guard case .success(let value) = frame.body else { return nil }
+    return try ResultPayloadDecoders.decodeNegotiate(value).selectedProtocolVersion
+}
+
+#if ZEOVPN_ROUTE_SLICE
+/// A slice engine's state, read on a route-slice session.
+private func sliceState(_ fixture: EngineFixture, _ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID) -> EngineState? {
+    let answer = lease.capabilityBytes.withUnsafeBytes {
+        fixture.supervisor.status(profileID: profile, leaseID: lease.leaseID, attemptID: attemptID, capability: $0, routeSliceSession: true)
+    }
+    guard case .success(let status) = answer else { return nil }
+    return status.engineState
+}
+#endif
+
+@Suite("Route slice: provisional protocol version and admission")
+struct RouteSliceSessionTests {
+    @Test("the route-slice version speaks exactly the v2 operation profile")
+    func operationProfile() {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+        #expect(PrivilegedIPCWireContract.operationProfile(of: slice) == 2)
+        #expect(PrivilegedIPCWireContract.operationProfile(of: 2) == 2 && PrivilegedIPCWireContract.operationProfile(of: 1) == 1)
+        #expect(PrivilegedIPCWireContract.isRouteSlice(slice) && !PrivilegedIPCWireContract.isRouteSlice(2))
+        for operation in PrivilegedIPCOperation.allCases where operation.isRequestOperation {
+            #expect(operation.introducedInProtocolVersion <= 2)
+        }
+    }
+
+    #if ZEOVPN_ROUTE_SLICE
+    @Test("a route-slice helper negotiates the slice version only with a route-slice client")
+    func negotiation() throws {
+        let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
+        #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, slice])
+        #expect(try negotiate(HelperRequestRouter(), [1, 2, slice]) == slice)
+        // An older or unflagged app offers only v1 and v2.
+        #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
+    }
+
+    @Test("a route-slice start refuses beside any live engine; nothing starts while a slice engine holds the slot")
+    func admission() async throws {
+        let fixture = try EngineFixture()
+        let ordinary = try fixture.lease(profileA, 1)
+        _ = try await fixture.startUp(ordinary, profileA, attempt(1))
+        let slice = try fixture.lease(profileB, 2)
+        #expect(failureCode(fixture.supervisor.start(try startRequest(slice, profile: profileB, attempt: attempt(2)),
+                                                     connection: fixture.connection, routeSlice: true)) == .routeSliceBusy)
+        _ = fixture.stop(ordinary, profileA, attempt(1))
+        #expect(await eventually { fixture.state(ordinary, profileA, attempt(1)) == .exited })
+        // The ordinary engine is gone: the slice engine starts and holds the slot.
+        guard case .success = fixture.supervisor.start(try startRequest(slice, profile: profileB, attempt: attempt(2)),
+                                                       connection: fixture.connection, routeSlice: true) else {
+            Issue.record("slice start refused"); return
+        }
+        let third = try fixture.lease(profileC, 3)
+        #expect(failureCode(try fixture.start(third, profileC, attempt(3))) == .conflict)
+        #expect(failureCode(fixture.supervisor.start(try startRequest(third, profile: profileC, attempt: attempt(3)),
+                                                     connection: fixture.connection, routeSlice: true)) == .routeSliceBusy)
+    }
+
+    @Test("the slot is held until the slice engine's record is cleared, and released then")
+    func slotLifetime() async throws {
+        let fixture = try EngineFixture()
+        let slice = try fixture.lease(profileA, 1)
+        guard case .success = fixture.supervisor.start(try startRequest(slice, profile: profileA, attempt: attempt(1)),
+                                                       connection: fixture.connection, routeSlice: true) else {
+            Issue.record("slice start refused"); return
+        }
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try metadata()))
+        #expect(await eventually { sliceState(fixture, slice, profileA, attempt(1)) == .up })
+        // A failed final clear keeps the record and so the slot.
+        fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        _ = fixture.stop(slice, profileA, attempt(1))
+        #expect(await eventually { sliceState(fixture, slice, profileA, attempt(1)) == .exited })
+        let other = try fixture.lease(profileB, 2)
+        #expect(failureCode(try fixture.start(other, profileB, attempt(2))) != nil)
+        // Clearing the record (the lease removal retry) releases it.
+        _ = fixture.supervisor.stopForLeaseRemoval(slice.leaseID, journaled: try fixture.journalEngine(slice))
+        #expect(await eventually { (try? fixture.journalEngine(slice)) == nil })
+        #expect(await eventually { if case .success = (try? fixture.start(other, profileB, attempt(2))) { true } else { false } })
+    }
+
+    @Test("simultaneous slice starts admit exactly one")
+    func simultaneousStarts() throws {
+        let fixture = try EngineFixture()
+        let leases = try (1...6).map { (n: $0, lease: try fixture.lease(profile($0), $0)) }
+        let supervisor = fixture.supervisor, connection = fixture.connection
+        let admitted = NSLock()
+        nonisolated(unsafe) var results: [Bool] = []
+        DispatchQueue.concurrentPerform(iterations: leases.count) { index in
+            let entry = leases[index]
+            var ok = false
+            if let request = try? startRequest(entry.lease, profile: profile(entry.n), attempt: attempt(entry.n)),
+               case .success = supervisor.start(request, connection: connection, routeSlice: true) { ok = true }
+            admitted.withLock { results.append(ok) }
+        }
+        #expect(results.filter { $0 }.count == 1)
+    }
+
+    @Test("a slice engine's status is refused on a v2 session, and a slice-only exit reason never reaches one")
+    func crossSessionStatus() async throws {
+        let fixture = try EngineFixture()
+        let slice = try fixture.lease(profileA, 1)
+        guard case .success = fixture.supervisor.start(try startRequest(slice, profile: profileA, attempt: attempt(1)),
+                                                       connection: fixture.connection, routeSlice: true) else {
+            Issue.record("slice start refused"); return
+        }
+        let status = { (sliceSession: Bool) in
+            slice.capabilityBytes.withUnsafeBytes {
+                fixture.supervisor.status(profileID: profileA, leaseID: slice.leaseID, attemptID: attempt(1), capability: $0,
+                                          routeSliceSession: sliceSession)
+            }
+        }
+        #expect(failureCode(status(false)) == .conflict)
+        guard case .success = status(true) else { Issue.record("slice status refused"); return }
+        // Stop stays available for cleanup on any session.
+        guard case .success = fixture.stop(slice, profileA, attempt(1)) else { Issue.record("stop refused"); return }
+    }
+
+    @Test("through two negotiated routers: v2 status of a slice engine is a normal conflict, slice status succeeds, v2 stop works")
+    func twoRouters() async throws {
+        let fixture = try EngineFixture()
+        let slice = HelperRequestRouter(healthProvider: FoundationHealthProvider(), coordinator: fixture.coordinator, engineSupervisor: fixture.supervisor)
+        let legacy = HelperRequestRouter(healthProvider: FoundationHealthProvider(), coordinator: fixture.coordinator, engineSupervisor: fixture.supervisor)
+        let sliceVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
+        #expect(try negotiate(slice, [1, 2, sliceVersion]) == sliceVersion)
+        #expect(try negotiate(legacy, [1, 2]) == 2)
+        let lease = try fixture.lease(profileA, 1)
+        let started = try WireEnvelopeCodec.decodeResponseFrame(slice.startEngine(
+            try startRequest(lease, profile: profileA, attempt: attempt(1)), requestID: RequestID(), protocolVersion: sliceVersion))
+        guard case .success = started.body else { Issue.record("slice start refused"); return }
+        let capability = Data(lease.capabilityBytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        let tuple = "{\"attemptID\":\"\(attempt(1).rawValue)\",\"capability\":\"\(capability)\",\"leaseID\":\"\(lease.leaseID.rawValue)\",\"profileID\":\"\(profileA.rawValue)\"}"
+        func reply(_ router: HelperRequestRouter, _ operation: String, _ version: UInt16) throws -> DecodedResponseFrame {
+            try WireEnvelopeCodec.decodeResponseFrame(try #require(router.handle(raw(operation, tuple, version: version)).0))
+        }
+        let legacyStatus = try reply(legacy, "engine.status", 2)
+        guard case .failure(let refusal) = legacyStatus.body else { Issue.record("v2 status answered"); return }
+        #expect(refusal.code == .conflict && legacyStatus.protocolVersion == 2)
+        guard case .success = try reply(slice, "engine.status", sliceVersion).body else { Issue.record("slice status refused"); return }
+        guard case .success = try reply(legacy, "engine.stop", 2).body else { Issue.record("v2 stop refused"); return }
+        #expect(await eventually { sliceState(fixture, lease, profileA, attempt(1)) == .exited })
+    }
+
+    @Test("simultaneous mixed v2 and slice starts never admit a slice engine beside another engine")
+    func mixedSimultaneousStarts() throws {
+        let fixture = try EngineFixture()
+        let leases = try (1...8).map { (n: $0, lease: try fixture.lease(profile($0), $0)) }
+        let supervisor = fixture.supervisor, connection = fixture.connection
+        let lock = NSLock()
+        nonisolated(unsafe) var admitted: [Bool] = []  // routeSlice flag of each admitted start
+        DispatchQueue.concurrentPerform(iterations: leases.count) { index in
+            let entry = leases[index], routeSlice = index % 2 == 0
+            if let request = try? startRequest(entry.lease, profile: profile(entry.n), attempt: attempt(entry.n)),
+               case .success = supervisor.start(request, connection: connection, routeSlice: routeSlice) {
+                lock.withLock { admitted.append(routeSlice) }
+            }
+        }
+        #expect(!admitted.isEmpty)
+        // Either exactly one slice engine alone, or only ordinary engines.
+        #expect(admitted == [true] || !admitted.contains(true))
+    }
+#endif
+}

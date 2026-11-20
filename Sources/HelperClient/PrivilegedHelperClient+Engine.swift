@@ -11,6 +11,14 @@ import VPNCore
 extension PrivilegedHelperClient {
     public func startEngine(_ request: consuming EngineStartRequest) async throws -> EngineStartResult {
         try requireVersion(for: .engineStart)
+        #if ZEOVPN_ROUTE_SLICE
+        // A route-slice app never falls back to an ordinary connection: an
+        // older or unflagged helper negotiated below the slice version gets
+        // no start, and so no credentials.
+        guard PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) else {
+            throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .noCommonProtocolVersion))
+        }
+        #endif
         let requestID = RequestID()
         let frame = try Self.encoded {
             try WireEnvelopeCodec.encodeEngineStartRequest(
@@ -32,7 +40,12 @@ extension PrivilegedHelperClient {
         }
         _ = consume request
         let body = try await sendSecretFrame(frame, requestID: requestID, operation: .engineStatus)
-        return try Self.engineResult(body, ResultPayloadDecoders.decodeEngineStatus)
+        let status = try Self.engineResult(body, ResultPayloadDecoders.decodeEngineStatus)
+        // A route-slice-only exit reason is malformed outside a route-slice session.
+        if status.exitReason?.isRouteSliceOnly == true, !PrivilegedIPCWireContract.isRouteSlice(selectedProtocolVersion) {
+            throw PrivilegedHelperClientError.malformedResponse
+        }
+        return status
     }
 
     public func stopEngine(_ request: consuming EngineStopRequest) async throws -> EngineStopResult {
@@ -54,7 +67,7 @@ extension PrivilegedHelperClient {
         guard selectedProtocolVersion != PrivilegedIPCWireContract.negotiationProtocolVersion else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .notNegotiated))
         }
-        guard selectedProtocolVersion >= operation.introducedInProtocolVersion else {
+        guard PrivilegedIPCWireContract.operationProfile(of: selectedProtocolVersion) >= operation.introducedInProtocolVersion else {
             throw PrivilegedHelperClientError.protocolError(CodecErrorCatalog.payload(for: .unknownOperation))
         }
     }

@@ -60,10 +60,18 @@ private final class BridgingTransport: PrivilegedIPCTransport, @unchecked Sendab
     }
 }
 
+/// The engine protocol version this build's client starts engines on: a
+/// route-slice build starts only on the route-slice version.
+#if ZEOVPN_ROUTE_SLICE
+private let engineVersion = PrivilegedIPCWireContract.routeSliceProtocolVersion
+#else
+private let engineVersion: UInt16 = 2
+#endif
+
 /// A codec-level helper that negotiates `selected` and answers the engine
 /// operations through the real request decode.
 private func fakeHelper(
-    selected: UInt16 = 2,
+    selected: UInt16 = engineVersion,
     status: EngineStatusResult? = nil,
     override: (@Sendable (PrivilegedIPCOperation, RequestID) -> Data?)? = nil
 ) -> RetainingTransport.Responder {
@@ -88,7 +96,7 @@ private func fakeHelper(
         let result: JSONValue
         switch operation {
         case .negotiate:
-            let versions = try SupportedProtocolVersions([1, 2])
+            let versions = try SupportedProtocolVersions(PrivilegedIPCWireContract.supportedProtocolVersions)
             result = PayloadEncoders.negotiateResultPayload(
                 try NegotiateResult(selectedProtocolVersion: selected, supportedProtocolVersions: versions)
             )
@@ -187,18 +195,18 @@ struct EngineClientTests {
             switch operation {
             case .engineStart:
                 WireEnvelopeCodec.encodeResponseFrame(
-                    requestID: requestID, protocolVersion: 2, operation: .engineStart,
+                    requestID: requestID, protocolVersion: engineVersion, operation: .engineStart,
                     body: .failure(CodecErrorCatalog.payload(for: .conflict))
                 )
             case .engineStatus:
                 WireEnvelopeCodec.encodeResponseFrame(
-                    requestID: requestID, protocolVersion: 2, operation: .engineStatus,
+                    requestID: requestID, protocolVersion: engineVersion, operation: .engineStatus,
                     body: .success(.object(["engineState": .string("up")]))
                 )
             case .engineStop:
                 // Correlated to another request.
                 WireEnvelopeCodec.encodeResponseFrame(
-                    requestID: RequestID(), protocolVersion: 2, operation: .engineStop,
+                    requestID: RequestID(), protocolVersion: engineVersion, operation: .engineStop,
                     body: .success(.object(["engineState": .string("stopping")]))
                 )
             default:
@@ -263,7 +271,7 @@ struct EngineClientTests {
         let transport = RetainingTransport(responder: fakeHelper(override: { operation, requestID in
             guard operation == .engineStop else { return nil }
             return WireEnvelopeCodec.encodeResponseFrame(
-                requestID: requestID, protocolVersion: 2, operation: .engineStatus,
+                requestID: requestID, protocolVersion: engineVersion, operation: .engineStatus,
                 body: .success(.object(["engineState": .string("stopping")]))
             )
         }))

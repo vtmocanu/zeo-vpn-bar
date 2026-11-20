@@ -47,6 +47,8 @@ final class SupervisedEngine: @unchecked Sendable {
     private var metadata: EngineNetworkMetadata?
     private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Fixed at creation from the starting session's negotiated mode.
+    let routeSlice: Bool
 
     init(
         leaseID: LeaseID,
@@ -54,8 +56,10 @@ final class SupervisedEngine: @unchecked Sendable {
         attemptID: AttemptID,
         connection: EngineConnectionToken,
         gatewayAddress: IPAddressLiteral,
-        handoff: EngineStartHandoff
+        handoff: EngineStartHandoff,
+        routeSlice: Bool = false
     ) {
+        self.routeSlice = routeSlice
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID

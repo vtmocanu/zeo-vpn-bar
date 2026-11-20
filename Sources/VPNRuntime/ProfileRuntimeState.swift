@@ -128,6 +128,10 @@ public enum CleanupFailureCode: Int, CaseIterable, Sendable {
             case .protocolVersionMismatch: self = .protocolVersionMismatch
             case .noCommonProtocolVersion: self = .noCommonProtocolVersion
             case .unknownOperation: self = .unknownOperation
+            #if ZEOVPN_ROUTE_SLICE
+            // Until the route-slice UI (S6) reports it separately.
+            case .routeSliceBusy: self = .conflict
+            #endif
             }
         }
     }

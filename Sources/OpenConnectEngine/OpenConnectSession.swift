@@ -346,6 +346,10 @@ actor OpenConnectSession: EngineSession {
         case .engineCrashed: .engineCrashed
         case .engineExited: .engineExited
         case .helperStopped: .helperStopped
+        #if ZEOVPN_ROUTE_SLICE
+        // Until the route-slice UI (S6) names it.
+        case .networkApplyFailed: .engineExited
+        #endif
         }
     }
 
