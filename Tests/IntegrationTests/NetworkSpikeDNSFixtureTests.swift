@@ -428,6 +428,26 @@ struct NetworkSpikeDNSFixtureTests {
             nonce: nonce, matchDomains: [owner + ".a.test"]) == .otherUDP)
     }
 
+    @Test("absolute lookup names carry the same wire labels the capture and fixture match")
+    func absoluteNames() throws {
+        let owner = try NetworkSpikeNonce(hex: "1122334455667788")
+        for (kind, expected) in [(NetworkSpikeLookupName.base, NetworkSpikeCaptureObservation.matchedUDP), (.unmatched, .controlUDP)] {
+            let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: kind, method: .getaddrinfo)
+            #expect(request.queryName == request.hostname + "." && request.queryName.hasSuffix(".a.test."))
+            // The trailing dot is the root label, encoded as the terminating zero.
+            #expect(name(request.queryName) == name(request.hostname))
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: false, dns: query(domain: request.queryName)), link: .loop,
+                nonce: nonce, matchDomains: [owner.label + ".a.test"]) == expected)
+        }
+        let short = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .short, method: .getaddrinfo)
+        #expect(short.queryName == nonce.label)
+        let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .base, method: .getaddrinfo)
+        let observation = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .positive)
+            .observe(packet(ipv6: true, dns: query(domain: request.queryName), server: .second))
+        guard case .udpQuery(type: 1, response: .some) = observation.result else { Issue.record("fixture did not answer the absolute name"); return }
+        #expect(observation.targetsFixture)
+    }
+
     @Test("interleaved matched, control and other questions keep independent counts")
     func interleavedPhysicalQuestions() {
         let domain = "n1122334455667788.a.test"

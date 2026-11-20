@@ -17,15 +17,20 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
     public let matchOrder: UInt32
     public let search: NetworkSpikeSearch
     public let interface: NetworkSpikeInterfaceIdentity?
+    /// The product's resolver entry: no SearchOrder or SearchDomains, and
+    /// SupplementalMatchOrders fixed at 100000. Only measurement 9 uses it.
+    public let productShape: Bool
 
     public init(server: NetworkSpikeDNSServer = .first, family: NetworkSpikeDNSFamily = .ipv4,
                 match: NetworkSpikeDNSMatch = .base, order: UInt32 = 20_000, matchOrder: UInt32? = nil,
-                search: NetworkSpikeSearch = .omitted, interface: NetworkSpikeInterfaceIdentity? = nil) throws {
-        let matchOrder = matchOrder ?? order
-        guard matchOrder > 0, matchOrder <= 1_000_000, order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0) else {
+                search: NetworkSpikeSearch = .omitted, interface: NetworkSpikeInterfaceIdentity? = nil, productShape: Bool = false) throws {
+        let matchOrder = productShape ? 100_000 : matchOrder ?? order
+        guard matchOrder > 0, matchOrder <= 1_000_000, order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0),
+              !productShape || (match == .base && search == .omitted) else {
             throw NetworkSpikeOwnershipError.bounds
         }
         self.server = server; self.family = family; self.match = match; self.order = order; self.matchOrder = matchOrder; self.search = search; self.interface = interface
+        self.productShape = productShape
     }
 
     public func domain(nonce: NetworkSpikeNonce) -> String {
@@ -35,6 +40,11 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
     public func dictionary(nonce: NetworkSpikeNonce) -> [String: Any] {
         let address = family == .ipv4 ? server.ipv4.map(String.init).joined(separator: ".")
             : (server == .first ? "2001:db8::53" : "2001:db8::54")
+        if productShape {
+            var value: [String: Any] = ["ServerAddresses": [address], "SupplementalMatchDomains": [domain(nonce: nonce)], "SupplementalMatchOrders": [matchOrder]]
+            if let interface { value["InterfaceName"] = interface.name }
+            return value
+        }
         var value: [String: Any] = ["ServerAddresses": [address], "SearchOrder": order]
         if match != .omitted {
             value["SupplementalMatchDomains"] = [match == .emptyDefault ? "" : domain(nonce: nonce)]

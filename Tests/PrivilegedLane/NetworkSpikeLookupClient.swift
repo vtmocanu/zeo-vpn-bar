@@ -96,7 +96,7 @@ func runNetworkSpikeLookupClient() throws {
     let setup = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(15)))
     guard setup.kind == .setup else { throw LaneMessageError.unknownKind }
     let request = try JSONDecoder().decode(NetworkSpikeLookupRequest.self, from: setup.body)
-    let name = request.hostname + (request.name == .short ? "" : ".")
+    let name = request.queryName
     let outcome: NetworkSpikeLookupOutcome
     guard request.method != .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
     do {
@@ -150,7 +150,7 @@ func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: Invoki
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
     defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
     try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
-    let name = request.hostname + (request.name == .short ? "" : ".")
+    let name = request.queryName
     let pid: pid_t
     if request.method == .dscacheutil {
         let executable = try LaneFiles.openExecutable("/usr/bin/dscacheutil", invokingUID: 0)

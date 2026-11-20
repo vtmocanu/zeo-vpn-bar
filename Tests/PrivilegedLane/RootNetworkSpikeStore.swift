@@ -56,6 +56,14 @@ final class RootNetworkSpikeStore {
         return (sequence, identity)
     }
 
+    func remove(sequence: UInt32, identity: NetworkSpikeStoreIdentity, channel: RootNetworkSpikeWorkerChannel) throws {
+        guard let session, channel.nonce == nonce else { throw RootNetworkSpikeFailure.worker }
+        try channel.remove(sequence: sequence, resource: .store(identity)) {
+            guard Self.remove(nonce: nonce, identity: identity, session: session),
+                  Self.observe(nonce: nonce, identity: identity, session: session) == .absent else { throw RootNetworkSpikeFailure.worker }
+        }
+    }
+
     static func observe(nonce: NetworkSpikeNonce, identity: NetworkSpikeStoreIdentity, session: SCDynamicStore) -> NetworkSpikeResourceState {
         guard let value = SCDynamicStoreCopyValue(session, identity.key(nonce: nonce) as CFString) else {
             return SCError() == kSCStatusNoKey ? .absent : .unavailable

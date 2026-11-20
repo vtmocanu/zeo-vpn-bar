@@ -38,6 +38,107 @@ struct NetworkSpikeInterpretationTests {
         let gone = NetworkSpikeInterpretation.detach(state: .absent, interfaceGone: true)
         #expect(gone.0 == .routePurged && gone.1 == .observed)
     }
+    @Test("UDP confinement needs every scoped prerequisite and a quality-valid leaking control; any unknown stays undetermined")
+    func confinement() {
+        func phase(seeded: Bool = true, faultObserved: Bool = true, keyBracketed: Bool = true, publicationBracketed: Bool = true, lookupCompleted: Bool = true,
+                   captureValid: Bool = true, fixtureValid: Bool = true, matched: UInt32 = 0) -> NetworkSpikeConfinementPhase {
+            .init(seeded: seeded, faultObserved: faultObserved, keyBracketed: keyBracketed, publicationBracketed: publicationBracketed, lookupCompleted: lookupCompleted,
+                  captureValid: captureValid, fixtureValid: fixtureValid, matched: matched)
+        }
+        func verdict(_ scoped: NetworkSpikeConfinementPhase = phase(), _ unscoped: NetworkSpikeConfinementPhase = phase(matched: 3),
+                     covered: Bool = true) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+            NetworkSpikeInterpretation.confinement(scoped: scoped, unscoped: unscoped, captureCovered: covered)
+        }
+        #expect(verdict() == (.udpConfined, .observed))
+        // The control's packets are its evidence, so its own deadline is acceptable.
+        #expect(verdict(phase(), phase(lookupCompleted: false, matched: 3)) == (.udpConfined, .observed))
+        // A recognised scoped leak needs an effective entry, the intended fault and the exact key held
+        // around the window. Missing effective scope (the raw value ignored) and a deadline still count.
+        let degraded = phase(publicationBracketed: false, lookupCompleted: false, captureValid: false, fixtureValid: false, matched: 1)
+        for leak in [verdict(phase(matched: 1)), verdict(phase(publicationBracketed: false, matched: 1)),
+                     verdict(phase(lookupCompleted: false, matched: 1)),
+                     verdict(degraded, phase(seeded: false, faultObserved: false), covered: false)] {
+            #expect(leak == (.notConfined, .observed))
+        }
+        // The bracket the driver derives from its two reads gates attribution of the leak.
+        let good = NetworkSpikePublicationRead(key: .matches, scopedResolver: true)
+        let unscopedRead = NetworkSpikePublicationRead(key: .matches, scopedResolver: false)
+        for (before, after, attributable) in [(good, good, true), (unscopedRead, unscopedRead, true), (good, unscopedRead, true)]
+            + [NetworkSpikeResourceState.absent, .changed, .unavailable].flatMap({ state -> [(NetworkSpikePublicationRead, NetworkSpikePublicationRead, Bool)] in
+                let lost = NetworkSpikePublicationRead(key: state, scopedResolver: true)
+                return [(lost, good, false), (good, lost, false)] }) {
+            let leak = phase(keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after),
+                             publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after), matched: 2)
+            #expect(verdict(leak) == (attributable ? (.notConfined, .observed) : (.confinementUndetermined, .inconclusive)))
+        }
+        let undetermined: [(String, (NetworkSpikeObservation, NetworkSpikeDisposition))] = [
+            ("capture control", verdict(covered: false)),
+            ("scoped seed", verdict(phase(seeded: false))), ("scoped seed with leak", verdict(phase(seeded: false, matched: 1))),
+            ("scoped fault", verdict(phase(faultObserved: false))), ("scoped fault with leak", verdict(phase(faultObserved: false, matched: 1))),
+            ("scoped key with leak", verdict(phase(keyBracketed: false, publicationBracketed: false, matched: 1))),
+            ("scoped key with leak after a deadline", verdict(phase(keyBracketed: false, publicationBracketed: false, lookupCompleted: false, matched: 1))),
+            ("scoped publication", verdict(phase(publicationBracketed: false))), ("scoped lookup", verdict(phase(lookupCompleted: false))),
+            ("scoped capture", verdict(phase(captureValid: false))), ("scoped fixture", verdict(phase(fixtureValid: false))),
+            ("unscoped seed", verdict(phase(), phase(seeded: false, matched: 3))),
+            ("unscoped fault", verdict(phase(), phase(faultObserved: false, matched: 3))),
+            ("unscoped publication", verdict(phase(), phase(publicationBracketed: false, matched: 3))),
+            ("unscoped capture", verdict(phase(), phase(captureValid: false, matched: 3))),
+            ("unscoped fixture", verdict(phase(), phase(fixtureValid: false, matched: 3))),
+            ("unscoped leak", verdict(phase(), phase()))]
+        for (prerequisite, result) in undetermined {
+            #expect(result == (.confinementUndetermined, .inconclusive), "missing \(prerequisite) reached a verdict")
+        }
+    }
+    @Test("only both single reads around a fault lookup certify its publication")
+    func publicationBracket() {
+        let good = NetworkSpikePublicationRead(key: .matches, scopedResolver: true)
+        #expect(NetworkSpikeInterpretation.publicationBracketed(before: good, after: good))
+        let failures: [(String, NetworkSpikePublicationRead, NetworkSpikePublicationRead)] = [
+            ("missing key before", .init(key: .absent, scopedResolver: true), good),
+            ("missing key after", good, .init(key: .absent, scopedResolver: true)),
+            ("replaced key or value", good, .init(key: .changed, scopedResolver: true)),
+            ("unreadable key", .init(key: .unavailable, scopedResolver: true), good),
+            ("wrong scope or missing resolver before", .init(key: .matches, scopedResolver: false), good),
+            // Late reappearance: absent at the after read; a later poll is not an input.
+            ("missing resolver after", good, .init(key: .matches, scopedResolver: false))]
+        for (failure, before, after) in failures {
+            #expect(!NetworkSpikeInterpretation.publicationBracketed(before: before, after: after), "\(failure) certified the window")
+            // The key bracket ignores effective scope and fails exactly on a key that is not the written value.
+            #expect(NetworkSpikeInterpretation.keyBracketed(before: before, after: after) == (before.key == .matches && after.key == .matches), "\(failure)")
+        }
+        #expect(NetworkSpikeInterpretation.keyBracketed(before: good, after: good))
+    }
+    @Test("scoped resolver matching requires the exact interface index and name")
+    func resolverScope() throws {
+        let tunnel = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 41)
+        let text = """
+        DNS configuration
+        resolver #1
+          domain : n1.a.test
+          nameserver[0] : 203.0.113.53
+          if_index : 41 (utun800)
+          flags    : Supplemental, Scoped
+        resolver #2
+          domain : n2.a.test
+          nameserver[0] : 203.0.113.53
+          flags    : Supplemental
+        resolver #3
+          domain : n3.a.test
+          nameserver[0] : 203.0.113.53
+          if_index : 42 (utun800)
+        resolver #4
+          domain : n4.a.test
+          nameserver[0] : 203.0.113.53
+          if_index : 41 (utun801)
+        """
+        let snapshot = NetworkSpikeResolverSnapshot(text)
+        #expect(snapshot.count(domain: "n1.a.test", server: "203.0.113.53", interface: tunnel) == 1)
+        #expect(snapshot.count(domain: "n1.a.test", server: "2001:db8::54", interface: tunnel) == 0)
+        for unscoped in ["n2.a.test", "n3.a.test", "n4.a.test"] {
+            #expect(snapshot.count(domain: unscoped, server: "203.0.113.53", interface: tunnel) == 0)
+            #expect(snapshot.count(domain: unscoped, server: "203.0.113.53") == 1)
+        }
+    }
     @Test("interface absence requires ENXIO; lookup errors cannot authorize cleanup")
     func interfaceErrors() {
         #expect(NetworkSpikeInterpretation.interfaceState(index: 0, error: ENXIO, expected: 8) == .absent)

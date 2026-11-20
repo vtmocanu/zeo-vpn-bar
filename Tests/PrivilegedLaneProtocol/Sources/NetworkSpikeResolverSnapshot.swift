@@ -9,8 +9,17 @@ public struct NetworkSpikeResolverSnapshot: Sendable {
             block.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         }
     }
-    public func contains(domain: String?, server: String) -> Bool {
-        blocks.contains { lines in
+    public func contains(domain: String?, server: String) -> Bool { count(domain: domain, server: server) > 0 }
+    /// Matching resolver blocks across every section of the dump, including
+    /// the scoped-query section, so one entry can appear more than once.
+    /// With an interface, only blocks whose `if_index` line names exactly
+    /// that index and interface count.
+    public func count(domain: String?, server: String, interface: NetworkSpikeInterfaceIdentity? = nil) -> Int {
+        blocks.filter { lines in
+            let scoped = interface.map { expected in lines.contains { line in
+                let fields = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                return fields.count == 2 && fields[0] == "if_index" && fields[1] == "\(expected.index) (\(expected.name))"
+            } } ?? true
             let nameserver = lines.contains { line in
                 let fields = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 return fields.count == 2 && fields[0].hasPrefix("nameserver[") && fields[1] == server
@@ -19,8 +28,8 @@ public struct NetworkSpikeResolverSnapshot: Sendable {
                 let fields = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                 return fields.count == 2 && fields[0] == "domain" && fields[1] == domain
             }
-            return nameserver && match
-        }
+            return nameserver && match && scoped
+        }.count
     }
     public func containsSpikeState(nonces: [NetworkSpikeNonce], interfaces: Set<String>) -> Bool {
         let names = Set(nonces.map { $0.label }).union(interfaces.map { $0.lowercased() })

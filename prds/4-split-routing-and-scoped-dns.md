@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (scoped resolver confinement, UDP and descriptive) is prepared and not yet run; working TCP coverage is a separate prerequisite before the product publishes scoped resolvers. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -196,13 +196,18 @@ Measured in M1a's spike (a full root-lane run or independently restored selected
 6. That interface routes are purged when the tunnel interface detaches, including after the helper is killed.
 7. Kernel behaviour when a roam brings a LAN equal to an installed tunnel prefix, and whether the connected route returns after the helper removes its route.
 8. For PRD #5: which minimal entry makes a resolver the default without changing the default route or primary interface. Candidates: an entry with an empty-string match domain and a `SupplementalMatchOrders`/`SearchOrder` ahead of physical services; an entry with no match domains and a lower `SearchOrder`; an `IPv4` entity with `OverridePrimary`.
+9. Whether `InterfaceName` in the product-shaped resolver entry keeps match-domain queries off the physical path when the server route is withdrawn or the tunnel detaches (UDP, against an unscoped leak control in the same case), plus descriptive publisher-close and key-handover observations.
 
 **Measured partial results, 2026-10-17:** The user-operated first root batch at
 `f5eba78`, on macOS build `25G229`, recorded measurement 5:
 `sameSessionReplacement` → `keyRemoved`; `otherSessionReplacement` →
-`keyPersisted` in both primary and `writerClosed` variants. These measured
-results support temporary-key lifetime after same-session replacement and the
-documented different-session ownership boundary on this build; the successful
+`keyPersisted` in both primary and `writerClosed` variants. The case verifies
+the replacement value, then closes the owning session, then observes the key:
+`keyRemoved` shows that a same-session `SetValue` replacement left the key
+temporary, so closing its session removed it. It does not show that `SetValue`
+itself removes or re-creates the key. For another session's replacement the key
+remained after the original owner closed and again after the replacing session
+closed, the documented different-session ownership boundary on this build; the successful
 entitlement-free root writes answer the privilege question for this build only.
 `normalDetach` failed in the parent with `LaneMessageError.truncated` before a
 measurement result. Per-case cleanup passed, as did independent overall
@@ -1346,7 +1351,7 @@ evidence gates passed, not that every adapter's reading is right:
 | 2 | Answered half: a clean `getaddrinfo` primary reached the fixture with no matched physical UDP after a passing capture control | `dscacheutil` primary and every cached repeat (inconclusive); the failure matrix (run 2) |
 | 3 | Omitted and empty `SearchDomains` both leave the match domain in the search list (`searchDomainPresent`) and short names resolve; clean `dscacheutil` shows the more specific domain wins and `SupplementalMatchOrders` reverses equal domains | Every `InterfaceName`-present window (inconclusive) |
 | 4 | Nothing: every repeat-cache window is inconclusive, so the more-specific follow-ups lack their prerequisite | Whether a cached negative survives installing the resolver |
-| 5 | Re-confirmed on `26B131`: same-session replacement removes the key; another session's replacement persists | |
+| 5 | Re-confirmed on `26B131`: after a same-session replacement, closing that session removes the key (it stayed temporary); after another session's replacement, the key remains after either session closes | Whether `SetValue` itself removes or re-creates the key: the case observes only after the close |
 | 6 | Normal detach on `26B131` purges all four owned variants; with the helper-kill run, both halves are on the current build. The harness does not deliberately delete foreign scoped clones; the pre-add context does not show whether they outlived the detach | |
 | 7 | While installed, the tunnel route is selected for the equal LAN prefix | Recovery after removal: `otherRouteSelected` can also come from a failed `route get` or missing parsed output, and both scoped variants are `routeObservationUnavailable` |
 

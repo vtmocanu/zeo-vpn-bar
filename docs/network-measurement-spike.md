@@ -190,6 +190,7 @@ after Task's `--` separator are rejected before printer execution.
 | detach | normalDetach | No API lookups |
 | helper-kill | helperKill | No API lookups |
 | lan-prefix | equalLANPrefix | No API lookups |
+| confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -411,7 +412,7 @@ installing a more-specific positive resolver for the same name. If the seed
 and receipt-free repeat do not establish a cached negative, the installation
 interpretation is inconclusive.
 
-With no batch selection, the online matrix runs measurements 1-7 first, after a keypress confirming
+With no batch selection, the online matrix runs measurements 1-7 and 9 first, after a keypress confirming
 the plain-DNS preflight. Measurements 2-4 include
 retries, so the slowest matrix can take roughly two hours; typical timing is
 not established until the user run. Every API window has a 60-second harness
@@ -554,6 +555,127 @@ are hard failures. Read-command children have their own process groups so a
 terminal interrupt reaches the lane without terminating cleanup's scutil/netstat.
 Dscacheutil names cannot begin with an option-like hyphen.
 
+## Scoped resolver confinement (measurement 9)
+
+Run 2 showed that withdrawing the route to a published resolver sends its
+match-domain queries out the physical path. The `confinement` batch measures
+whether a scoped entry, a Service DNS entity carrying `InterfaceName` set to
+the fixture tunnel, keeps those queries off the physical network when the path
+to its server disappears. It is UDP only and adds no TCP endpoint; physical TCP
+SYNs still make a lookup inconclusive. The product keeps publishing scoped
+resolvers gated until working TCP coverage exists, and UDP-only results never
+mark a family confined: the strongest positive verdict is `udpConfined`.
+
+Every case uses one fixture tunnel whose responder answers as the second
+server, and an owned host route to that server for one family only. The
+resolver is a `DNS` entity alone, as the product publishes it (measurement 1),
+with no Service IPv4 entity, and it points at the second server. Its value has
+the product's exact shape: `ServerAddresses`, `SupplementalMatchDomains`,
+`SupplementalMatchOrders` of 100000 and, in scoped phases, `InterfaceName`; it
+has no `SearchOrder` or `SearchDomains`. The earlier measurements keep their
+own values. Every API is asked the absolute name with a trailing dot, so
+search-domain expansion cannot produce a name the capture would not match; the
+wire question carries the same labels. An unmatched physical capture control
+runs first and sets capture coverage, as in measurement 2; without it no lookup
+in the case is observed unless it saw a query. Each phase starts with a
+ten-second seed that must reach the fixture with a second-server answer. Every
+later lookup uses a fresh query nonce, so no cache can answer it. All four APIs
+run; the BIND bypass control may stay inconclusive by the existing rules,
+because it does not use the scoped entry its seed requires.
+
+- `scopedServerWithdrawn` (IPv4 server) and `scopedServerWithdrawnIPv6`: the
+  scoped phase publishes the entry with `InterfaceName`, seeds (`scopedSeed`),
+  withdraws that family's host route and looks up (`scopedWithdrawn`). The
+  leak-control phase re-adds the route, replaces the entry with the same
+  configuration without `InterfaceName`, seeds (`unscopedSeed`), withdraws the
+  route again and looks up (`unscopedWithdrawn`). One store session publishes
+  throughout.
+- `scopedTunnelDetached` (IPv4 server) and `scopedTunnelDetachedIPv6`: the same
+  two phases, but the fault closes the fixture tunnel itself while the store
+  session stays open (`scopedDetached`, `unscopedDetached`). Each detach
+  reports the route state with the detach rule. The control phase uses a fresh
+  tunnel on a unit not used before in the case.
+
+Each fault lookup is bracketed by two single-shot publication reads, one
+immediately before it and one immediately after it, both under the fault
+variant. A read checks the exact store key this phase wrote, through a session
+that never wrote it, against the full written value (`keyPersisted` when it
+matches, `keyRemoved` when absent, no record when changed or unreadable), then
+takes one `scutil --dns` snapshot (`resolverPresent` or `resolverAbsent`). In the
+scoped phase the resolver must carry the domain, the server and an `if_index`
+line naming exactly the fixture tunnel's index and name; in the unscoped phase
+any resolver with the domain and server counts, and the key check shows the
+entry is the unscoped one. A later publication poll (up to two seconds) is
+recorded as extra evidence and never feeds the verdict, so a resolver missing
+at the bracket that reappears later does not certify the window. That the
+scoped resolver appears with an `if_index` line is an expectation about
+`scutil --dns` output not yet observed on a root run; if it does not appear,
+the bracket fails and the verdict stays undetermined.
+
+- `scopedPublisherClosed` (descriptive): a separate store session publishes the
+  scoped entry, and the tunnel stays up throughout. In record order: the seed;
+  the key read through another session before the close (`publisherOpen`); the
+  close; one immediate key read with no lookup between (`publisherClosing`);
+  a lookup (`publisherClosing`); a key read that waits up to five seconds for
+  removal (`publisherClosed`); one more lookup (`publisherClosed`). The two key
+  records after the close carry the milliseconds since the close in
+  `elapsedMilliseconds`; lookup records carry their own duration instead.
+  Unpublication followed by normal system resolution is allowed. This is not a
+  helper-crash test.
+- `scopedReplacementHandover` (descriptive): after the seed, each step reads
+  the relevant store keys through another session in ascending slot order, then
+  takes one resolver snapshot, then runs one fresh lookup, all under the step's
+  variant:
+
+  | Step | Store change before it | Keys read, in order |
+  | --- | --- | --- |
+  | `handoverBeforeRemove` | none | slot 0 |
+  | `handoverRemoved` | slot 0 removed | slot 0 |
+  | `handoverAdded` | identical entry added at slot 1 | slot 0, slot 1 |
+  | `overlapBefore` | none | slot 1 |
+  | `overlapBoth` | identical entry added at slot 2 | slot 1, slot 2 |
+  | `overlapAfter` | slot 1 removed | slot 1, slot 2 |
+
+  Records carry no slot, so the order above identifies each key record
+  (`keyPersisted` means present at that read). The snapshot is one
+  `scutil --dns` read, not a poll: `resolverPresent` or `resolverAbsent` for a
+  resolver with the match domain and server, and when present
+  `singleResolver` or `multipleResolvers` for the number of matching resolver
+  blocks. The count covers every section of the dump, including the scoped-query
+  section, so one entry can be counted more than once; it shows how configd
+  rendered the entries, not which store key they came from. Identical entries
+  may coalesce, and identical servers cannot show which key answered a lookup.
+
+The fault lookups keep their per-lookup records, under which a failure with no
+fixture receipt and no matched physical packet stays inconclusive. The lane
+also emits one `confinementVerdict` record per API, family and fault for the
+four two-phase cases:
+
+- `notConfined` (observed) when the scoped seed succeeded, the intended fault
+  was observed, the scoped key bracket held (the exact key this phase wrote,
+  `InterfaceName` included, matched its full written value at both the read
+  before and the read after the fault lookup) and that window has a matched
+  physical UDP query. Effective scope is not required: a leak while the raw
+  value is still present shows the candidate being ignored. Reaching the API
+  deadline does not discard the packet evidence. A leak after the key was
+  missing, changed or unreadable at either read cannot be attributed and is
+  undetermined.
+- `udpConfined` (observed) only when all of these hold: the capture control is
+  valid; for the scoped phase, its seed succeeded, its fault was observed (route
+  absent after withdrawal, or interface gone and route purged after detach), its
+  publication was bracketed (the key bracket held and both resolver reads
+  showed the expected scope), its lookup returned before its deadline, its
+  capture was not invalidated, the fixture saw no critical rejects and it had
+  zero matched physical packets; and for the unscoped control, its seed
+  succeeded, its fault was observed, its publication was bracketed, its capture
+  was not invalidated, the fixture saw no critical rejects and it leaked
+  (matched physical UDP). The control may reach its API deadline, because its
+  packets are the evidence.
+- `confinementUndetermined` (inconclusive) otherwise, including any unknown
+  prerequisite.
+
+The publisher-closed and replacement-handover cases emit no verdict.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -575,7 +697,8 @@ Dscacheutil names cannot begin with an option-like hyphen.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix. Review the printed selection record. At each
+   hours in the slowest matrix; measurement 9 (`confinement`) adds up to its
+   own budget. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a
    questions unresolved. Never silently shorten a case or call omitted/skipped

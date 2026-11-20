@@ -82,6 +82,8 @@ struct NetworkSpikePlanTests {
             (.resolverSelection, [.nestedDomains, .equalDomainOrder]), (.negativeCache, [.cachedNegative]),
             (.storeLifetime, [.sameSessionReplacement, .otherSessionReplacement]), (.detach, [.normalDetach]),
             (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),
+            (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+                            .scopedPublisherClosed, .scopedReplacementHandover]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -238,6 +240,45 @@ struct NetworkSpikePlanTests {
         }
     }
 
+    @Test("confinement is online, runs every API and keeps its controls, seeds and fresh faults in one case")
+    func confinementStaysInCase() throws {
+        let cases = NetworkSpikeBatch.confinement.cases
+        #expect(Set(cases.map(\.measurement)) == [.resolverConfinement])
+        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .resolverConfinement }) == Set(cases))
+        #expect(cases.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
+        #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
+        let source = try laneSource("RootNetworkSpikeCase.swift")
+        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement].contains(request.caseID.measurement) && variant != .physicalControl"))
+        #expect(source.contains("if id.measurement == .resolverConfinement { try rootNetworkSpikeConfinement(c); return }"))
+        let start = try #require(source.range(of: "private func rootNetworkSpikeConfinement("))
+        let end = try #require(source.range(of: "private func rootNetworkSpikeLAN(", range: start.upperBound..<source.endIndex))
+        let block = String(source[start.upperBound..<end.lowerBound])
+        // No repeated query nonce anywhere in the batch: a cache cannot answer a fault lookup.
+        #expect(!block.contains("query:"))
+        for required in ["c.tunnel(server: .second, routes: [])", "NetworkSpikeRouteIdentity(prefix: prefix, interface: tunnel)",
+                         "_ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid",
+                         "NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true)",
+                         "NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)",
+                         "c.prerequisitesMet = c.lastLookupValid && control.outcome == .secondAnswer && control.fixtureReceiptCount > 0",
+                         "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } let before = try read(identity, configuration, variant: variant)",
+                         "observed = result == (.routePurged, .observed)", "observed = RootNetworkSpikeRoutes.observe(route) == .absent",
+                         "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
+                         "keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after)",
+                         "publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after)",
+                         "server: address, interface: configuration.interface) > 0",
+                         "let scopedPhase = try phase(entry.1, scoped, seed: .scopedSeed, fault: detach ? .scopedDetached : .scopedWithdrawn)",
+                         "let unscopedPhase = try phase(replaced.1, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)",
+                         "let gone = try c.detach(interface)", "(interface, routeSequence, route) = try fixture()",
+                         "try key(entry.1, variant: .publisherOpen) publisher.close() let closed = ContinuousClock.now try key(entry.1, variant: .publisherClosing, since: closed) _ = try c.lookup(variant: .publisherClosing) try key(entry.1, variant: .publisherClosed, awaitRemoval: true, since: closed) _ = try c.lookup(variant: .publisherClosed)",
+                         "for identity in slots { try key(identity, variant: variant) } let count = try c.publication(scoped, variant: variant, attempts: 1)",
+                         "store.add(slot: 1, value: .dns(scoped)", "store.add(slot: 2, value: .dns(scoped)",
+                         "try c.emit(verdict.0, variant: .confinementVerdict, disposition: verdict.1)"] {
+            #expect(block.contains(required), "confinement dependency missing: \(required)")
+        }
+        #expect(source.contains("!retiredUnits.contains($0)"))
+    }
+
     @Test("resolver publication requires domain and server in the same block and exact search names")
     func publication() {
         let text = """
@@ -260,6 +301,10 @@ struct NetworkSpikePlanTests {
         #expect(!snapshot.contains(domain: nil, server: "198.51.100.5"))
         #expect(snapshot.searches("lab.a.test"))
         #expect(!snapshot.searches("a.test"))
+        #expect(snapshot.count(domain: "a.test", server: "198.51.100.53") == 1)
+        #expect(snapshot.count(domain: "a.test", server: "203.0.113.53") == 0)
+        let repeated = NetworkSpikeResolverSnapshot(text + "\nresolver #4\n  domain : a.test\n  nameserver[0] : 198.51.100.53\n")
+        #expect(repeated.count(domain: "a.test", server: "198.51.100.53") == 2)
     }
 
     @Test("receipt deltas isolate repeated lookup windows and refuse decreasing counters")

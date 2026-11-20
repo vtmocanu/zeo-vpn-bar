@@ -363,4 +363,23 @@ struct NetworkSpikeOwnershipTests {
             try NetworkSpikeDNSConfiguration(interface: .init(kind: .fakeEthernet, unit: 4_096, index: 8))
         }
     }
+
+    @Test("confinement entries are exactly the product shape; historical defaults are unchanged")
+    func productShape() throws {
+        let interface = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 7)
+        func json(_ value: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: value, options: .sortedKeys), as: UTF8.self)
+        }
+        let scoped = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, interface: interface, productShape: true)
+        #expect(try json(scoped.dictionary(nonce: nonce)) == #"{"InterfaceName":"utun800","ServerAddresses":["203.0.113.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[100000]}"#)
+        let unscoped = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv6, productShape: true)
+        #expect(try json(unscoped.dictionary(nonce: nonce)) == #"{"ServerAddresses":["2001:db8::54"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[100000]}"#)
+        for invalid in [{ try NetworkSpikeDNSConfiguration(match: .nested, productShape: true) },
+                        { try NetworkSpikeDNSConfiguration(search: .empty, productShape: true) }] {
+            #expect(throws: NetworkSpikeOwnershipError.bounds) { try invalid() }
+        }
+        // Pinned so the opt-in cannot drift the earlier measurements' values.
+        #expect(try json(NetworkSpikeDNSConfiguration().dictionary(nonce: nonce)) == #"{"SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)
+        #expect(try json(NetworkSpikeDNSConfiguration(interface: interface).dictionary(nonce: nonce)) == #"{"InterfaceName":"utun800","SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)
+    }
 }

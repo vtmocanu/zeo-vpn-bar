@@ -2,7 +2,7 @@ import Foundation
 
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
-    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver
+    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -11,6 +11,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case implicitSearch, emptySearch, dnsInterfaceScope, nestedDomains, equalDomainOrder
     case cachedNegative, sameSessionReplacement, otherSessionReplacement
     case normalDetach, helperKill, equalLANPrefix, emptyMatchDefault, unmatchedDefault, overridePrimary
+    case scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6
+    case scopedPublisherClosed, scopedReplacementHandover
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -22,6 +24,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .normalDetach, .helperKill: .interfaceRoutePurge
         case .equalLANPrefix: .equalLANPrefix
         case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
+        case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+             .scopedPublisherClosed, .scopedReplacementHandover: .resolverConfinement
         }
     }
 }
@@ -42,6 +46,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
     case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged
+    case udpConfined, notConfined, confinementUndetermined, singleResolver, multipleResolvers
     case userSkipped
 }
 
@@ -203,7 +208,7 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// Run-level restoration event, separate from all eight measurement cases.
+/// Run-level restoration event, separate from every measurement case.
 public struct NetworkSpikeSessionRecord: Encodable, Sendable {
     public let schemaVersion = 1
     public let scope = "session"

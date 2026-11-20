@@ -5,6 +5,9 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case beforeRemovalScoped, afterRemovalScoped, afterReassign, afterReassignScoped
     case ipv4Host, ipv4Network, ipv6Host, ipv6Network
     case primary, reversed, interfaceOmitted, interfacePresent, seed, repeatCached, moreSpecific, ipv4, ipv6, beforeRemoval, afterRemoval
+    case scopedSeed, scopedWithdrawn, scopedDetached, unscopedSeed, unscopedWithdrawn, unscopedDetached, confinementVerdict
+    case publisherOpen, publisherClosing, publisherClosed
+    case handoverBeforeRemove, handoverRemoved, handoverAdded, overlapBefore, overlapBoth, overlapAfter
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -38,7 +41,9 @@ public enum NetworkSpikePlan {
     public static let online: [NetworkSpikeCase] = [.dnsOnlyOnline, .dnsWithIPv4Online,
         .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation,
         .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .cachedNegative,
-        .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix]
+        .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
+        .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+        .scopedPublisherClosed, .scopedReplacementHandover]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -48,7 +53,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case positive, silent, failure, negative, unreachable, truncation
     case resolverOptions = "resolver-options", resolverSelection = "resolver-selection"
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
-    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
+    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -68,6 +73,8 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .detach: [.normalDetach]
         case .helperKill: [.helperKill]
         case .lanPrefix: [.equalLANPrefix]
+        case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+                            .scopedPublisherClosed, .scopedReplacementHandover]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]
