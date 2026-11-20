@@ -78,5 +78,11 @@ private struct MenuProfileItems: View {
         case .unavailable:
             Text(verbatim: name + " · " + RuntimeText.state(state))
         }
+        #if ZEOVPN_ROUTE_SLICE
+        if let details = model.connectionDetails[profile.id], details.attemptID == nil,
+           let ended = details.endedNetwork, let warning = EndedRouteDisplay.cleanupWarning(ended) {
+            Text(verbatim: name + " · " + warning)
+        }
+        #endif
     }
 }

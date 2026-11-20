@@ -25,8 +25,14 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
     let receivedRows: [ConnectionDisplayRow]
     let overflow: Bool
     let diagnostics: [GatewayDisplayText]
+    #if ZEOVPN_ROUTE_SLICE
+    let network: RouteReportDisplay?
+    #endif
 
     init(_ details: RuntimeConnectionDetails) {
+        #if ZEOVPN_ROUTE_SLICE
+        network = details.network.map { RouteReportDisplay($0, ended: false) }
+        #endif
         interface = details.interfaceName.map { GatewayDisplayText($0.rawValue, maximumCharacters: 32) }
         isReconnecting = details.isReconnecting
         hostsApplied = details.interfaceName != nil

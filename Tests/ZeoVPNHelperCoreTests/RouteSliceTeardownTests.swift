@@ -109,6 +109,16 @@ struct RouteSliceTeardownTests {
         #expect(fixture.coordinator.currentHealth().mode == .active)
     }
 
+    @Test("a lease whose engine record holds protection routes is never confirmed removed (the app's cleanup confirmation)")
+    func removalRefusedWhileProtectionsHeld() throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        #expect(fixture.coordinator.reserveEngine(intent(lease, unit: 256, uid: 34_000)) == .reserved)
+        #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [protectionRoute()]))
+        #expect(errorCode(send(fixture.coordinator, .leaseRecover, recoverPayload(profileA, operationID(1)))) == .internalFailure)
+        #expect(try fixture.journalEngine(lease)?.network?.protectionRoutes.count == 1)
+    }
+
     @Test("a reservation re-checks cleanup pending under the lock after a passing lease check")
     func reservationRechecksPending() throws {
         let fixture = try EngineFixture()
