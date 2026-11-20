@@ -142,7 +142,7 @@ struct RouteSliceProtectionCleanupTests {
         let (outcome, journal) = run([first, second], table, failAt: failAt)
         let expected: [Route] = failAt == 0 ? [first, second] : [{ var r = first; r.phase = .removing; return r }(), second]
         #expect(outcome.remaining == expected && journal.commits.count == failAt)
-        #expect(outcome.holds[first.key] == .notPersisted && outcome.holds[second.key] == .notPersisted)
+        #expect(outcome.holds[first.key] == .notPersisted && outcome.holds[second.key] == .notAttempted)
         let deletes = table.operations.filter { if case .delete = $0 { true } else { false } }
         #expect(deletes.count == (failAt == 0 ? 0 : 1))
     }

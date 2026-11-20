@@ -66,6 +66,13 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// quarantined in the same write. Refused while the record still holds
     /// network state.
     func clearEngine(leaseID: LeaseID, attemptID: AttemptID, quarantining uid: UInt32?) -> Bool
+    /// The engine's committed protection routes; empty when it has none or
+    /// the lease or attempt does not match.
+    func protectionRoutes(leaseID: LeaseID, attemptID: AttemptID) -> [LeaseJournalSnapshot.ProtectionRoute]
+    /// Marks an engine whose teardown or protection cleanup is unproven.
+    /// Route-slice builds then refuse new engines and reactivation until
+    /// its record is cleared. Memory only: every startup re-derives it.
+    func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID)
     func isQuarantined(_ uid: UInt32) -> Bool
     /// Keeps a UID out of the pool until a later sweep finds it empty.
     func quarantine(_ uid: UInt32) -> Bool

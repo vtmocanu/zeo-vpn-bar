@@ -120,7 +120,7 @@ enum ProtectionCleanup {
         }
         func stop(_ key: String, _ reason: Hold) -> Outcome {
             holds[key] = reason
-            for route in committed where holds[route.key] == nil { holds[route.key] = reason == .notPersisted ? .notPersisted : .notAttempted }
+            for route in committed where holds[route.key] == nil { holds[route.key] = .notAttempted }
             return Outcome(remaining: committed, holds: holds)
         }
         let requests = routes.map(\.request)

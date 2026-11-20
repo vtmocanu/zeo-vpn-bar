@@ -176,7 +176,10 @@ func journalEncodingIsAnAllowlist() throws {
     ])
     let tombstone = try #require((object["tombstones"] as? [[String: Any]])?.first)
     #expect(Set(tombstone.keys) == ["createOperationID", "profileID"])
-    #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(snapshot)) == snapshot)
+    // The encoder always writes the current schema version.
+    var expected = snapshot
+    expected.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
+    #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(snapshot)) == expected)
 }
 
 /// The helper target must take its storage root only from the compiled-in

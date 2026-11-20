@@ -454,7 +454,15 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
         return lock.withLock { sweepers[processID] != nil ? .exited(0) : nil }
     }
 
+    /// A child that survives SIGKILL (for example stuck in the kernel).
+    var ignoresKill: Bool {
+        get { lock.withLock { ignoresKillValue } }
+        set { lock.withLock { ignoresKillValue = newValue } }
+    }
+    private var ignoresKillValue = false
+
     func killChild(_ processID: Int32) {
+        guard !ignoresKill else { return }
         runner(for: processID)?.end(.signaled(SIGKILL))
     }
 
@@ -546,6 +554,9 @@ struct EngineHarness {
     let directory = FakeDirectory()
     let channels = FakeChannels()
     let processes: FakeProcesses
+    let routes = RouteTableDouble()
+    /// Absent unless a test says otherwise.
+    let presence = FakeInterfacePresence()
 
     init() {
         processes = FakeProcesses(channels: channels)
@@ -563,6 +574,8 @@ struct EngineHarness {
         )
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
+        environment.routes = routes
+        environment.interfacePresence = presence
         if let now { environment.now = now }
         return environment
     }
@@ -626,4 +639,15 @@ func metadata(
         gatewayAddress: gateway,
         overflow: false
     )
+}
+
+/// Answers interface presence from a test-chosen rule; absent by default.
+final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendable {
+    let lock = NSLock()
+    private var rule: @Sendable (String) -> InterfacePresence = { _ in .absent }
+    private(set) var observed: [String] = []
+    func answer(_ rule: @escaping @Sendable (String) -> InterfacePresence) { lock.withLock { self.rule = rule } }
+    func observe(_ name: String) -> InterfacePresence {
+        lock.withLock { observed.append(name); return rule(name) }
+    }
 }

@@ -34,7 +34,7 @@ extension EngineEnvironment {
         let source = runnerSource
             ?? BundledRunnerLocation.currentHelperExecutable().flatMap(BundledRunnerLocation.runner(forHelperAt:))
             ?? ""
-        return EngineEnvironment(
+        var environment = EngineEnvironment(
             staging: RunnerStager(source: source, directory: RunnerStager.productionDirectory, owner: 0, group: 0),
             interfaces: POSIXTunnelInterfaces(),
             addresses: POSIXInterfaceAddressTable(),
@@ -43,5 +43,8 @@ extension EngineEnvironment {
             channels: SocketTunnelChannels(),
             scheduler: ThreadEngineScheduler()
         )
+        environment.routes = POSIXRouteTable()
+        environment.interfacePresence = POSIXInterfacePresenceObserver()
+        return environment
     }
 }

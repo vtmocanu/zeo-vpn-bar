@@ -197,11 +197,20 @@ final class EngineSupervisor: @unchecked Sendable {
     /// `client.p12` and clears the record (quarantining the UID if the sweep
     /// found survivors).
     private func tearDownJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, ledger: any EngineLeaseLedger) {
+        // Pending from the start: a record kept by any later failure, the
+        // final clear included, already blocks admission.
+        ledger.markCleanupPending(leaseID: leaseID, attemptID: record.attemptID)
         if let process = record.process {
             signalJournaledProcess(process, uid: record.engineUID)
         }
         let swept = sweep(uid: record.engineUID, gid: record.engineGID)
         _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
+        // An orphan from the previous helper is not this helper's child; the
+        // UID sweep is its reaping proof.
+        guard releaseNetwork(leaseID: leaseID, attemptID: record.attemptID, unit: record.interfaceUnit, reaped: true, swept: swept,
+                             ledger: ledger) else {
+            return
+        }
         guard ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID) else {
             return
         }
@@ -669,6 +678,9 @@ final class EngineSupervisor: @unchecked Sendable {
     /// applied addresses, close the interface, unlink `client.p12`, clear
     /// the journal record, and only then report `exited`.
     private func tearDown(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        if engine.currentReservation != nil {
+            ledger.markCleanupPending(leaseID: engine.leaseID, attemptID: engine.attemptID)
+        }
         engine.handoff.drop()
         let resources = engine.takeResources()
         resources.channel?.close()
@@ -694,7 +706,11 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         var cleared = true
         if let reservation = engine.currentReservation {
-            cleared = ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
+            // The helper's own descriptors are closed above, so the interface
+            // can disappear before its absence is checked.
+            cleared = releaseNetwork(leaseID: engine.leaseID, attemptID: engine.attemptID, unit: reservation.interfaceUnit,
+                                     reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
+                && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
         if let stagedRunner = resources.stagedRunner {
             if cleared {
@@ -705,6 +721,44 @@ final class EngineSupervisor: @unchecked Sendable {
             }
         }
         engine.markExited()
+    }
+
+    /// Whether an engine's record may be cleared: its protection routes are
+    /// removed by the guarded cleanup, and in route-slice builds only once
+    /// the helper's child is reaped, the UID sweep found no survivors and
+    /// the interface is proven absent.
+    /// Otherwise the record is kept (with whatever routes remain committed)
+    /// and marked cleanup pending; a later removal or startup retries.
+    /// Route I/O runs here, outside the coordinator lock.
+    private func releaseNetwork(leaseID: LeaseID, attemptID: AttemptID, unit: Int, reaped: Bool, swept: Bool,
+                                ledger: any EngineLeaseLedger) -> Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        guard reaped, swept, interfaceAbsent(unit: unit) else {
+            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
+            return false
+        }
+        #endif
+        let routes = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
+        guard !routes.isEmpty else { return true }
+        let outcome = ProtectionCleanup.run(routes, table: environment.routes) {
+            ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
+        }
+        guard outcome.isClean else {
+            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
+            return false
+        }
+        return true
+    }
+
+    /// Polls for the interface's absence until the reap timeout. A present
+    /// name or an unknown result at the deadline is not absence.
+    private func interfaceAbsent(unit: Int) -> Bool {
+        let deadline = environment.now().advanced(by: environment.reapTimeout)
+        while true {
+            if environment.interfacePresence.observe("utun\(unit)") == .absent { return true }
+            guard environment.now() < deadline else { return false }
+            Thread.sleep(forTimeInterval: Self.pollInterval)
+        }
     }
 
     /// A child that ended with one of the launch shim's fixed statuses
