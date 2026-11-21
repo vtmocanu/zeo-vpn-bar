@@ -139,9 +139,10 @@ struct NetworkSpikeDNSFixtureTests {
         source + destination + (ipv6 ? [0, 0] + word(UInt16(length)) + [0, 0, 0, proto] : [0, proto] + word(UInt16(length)))
     }
 
-    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil, server: NetworkSpikeDNSServer = .first) -> Data {
+    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil, server: NetworkSpikeDNSServer = .first,
+                        destination override: [UInt8]? = nil) -> Data {
         let source: [UInt8] = ipv6 ? [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x10] : [192, 0, 2, 10]
-        let destination = ipv6 ? server.ipv6 : server.ipv4
+        let destination = override ?? (ipv6 ? server.ipv6 : server.ipv4)
         var transport: [UInt8]
         let proto: UInt8 = tcp ? 6 : 17
         if tcp {
@@ -476,6 +477,36 @@ struct NetworkSpikeDNSFixtureTests {
         // Attribution still follows the query nonce, not a checksum verdict.
         var offloaded = Array(packet(ipv6: ipv6)); offloaded[ipv6 ? 50 : 30] ^= 1
         #expect(NetworkSpikeCapturedPacket.classify(Data(offloaded), link: .loop, nonce: nonce) == .matchedUDP)
+    }
+
+    @Test("matched queries are split by whether they target a fixture server", arguments: [false, true])
+    func matchedDestination(ipv6: Bool) throws {
+        for server in [NetworkSpikeDNSServer.first, .second] {
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, server: server), link: .loop, nonce: nonce) == .matchedUDP)
+        }
+        // Documentation addresses that are not fixture servers, including a
+        // neighbour of each server address.
+        let elsewhere: [[UInt8]] = ipv6
+            ? [[0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x55], [0x20, 1, 0x0d, 0xb9] + Array(repeating: 0, count: 11) + [0x53]]
+            : [[203, 0, 113, 52], [198, 51, 100, 54], [192, 0, 2, 53]]
+        for address in elsewhere {
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, destination: address), link: .loop, nonce: nonce) == .matchedUDPElsewhere)
+            // Destination never affects unmatched or control questions.
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, dns: query(domain: "foreign.test"), destination: address),
+                link: .loop, nonce: nonce) == .otherUDP)
+        }
+        let counts = try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 3, matchedElsewherePhysicalUDPQueries: 3)
+        #expect(counts.matchedElsewherePhysicalUDPQueries == 3 && !counts.invalidatesCase)
+        #expect(throws: NetworkSpikeValidationError.count) {
+            try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 1, matchedElsewherePhysicalUDPQueries: 2)
+        }
+        // A record written before the counter existed decodes as unknown, not zero.
+        let legacy = #"{"matchedPhysicalUDPQueries":2,"controlPhysicalUDPQueries":0,"otherPhysicalUDPQueries":0,"physicalTCPSYNs":0,"#
+            + #""ownedTunnelTCPSYNs":0,"droppedPackets":0,"uninspectablePackets":0,"interfaceSetChanged":false}"#
+        let decoded = try JSONDecoder().decode(NetworkSpikeCaptureCounts.self, from: Data(legacy.utf8))
+        #expect(decoded.matchedPhysicalUDPQueries == 2 && decoded.matchedElsewherePhysicalUDPQueries == nil)
+        let current = try JSONDecoder().decode(NetworkSpikeCaptureCounts.self, from: JSONEncoder().encode(counts))
+        #expect(current.matchedElsewherePhysicalUDPQueries == 3)
     }
 
     @Test("Ethernet and bounded VLAN headers locate the same question", arguments: [false, true])

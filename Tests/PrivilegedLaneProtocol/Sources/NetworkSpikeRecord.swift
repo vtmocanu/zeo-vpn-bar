@@ -82,6 +82,9 @@ public struct NetworkSpikeBuild: Codable, Equatable, Sendable {
 public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public static let maximumCount: UInt32 = 1_000_000
     public let matchedPhysicalUDPQueries: UInt32
+    /// The subset of matched queries not addressed to a fixture server. Nil
+    /// only for records written before the counter existed: unknown, not zero.
+    public let matchedElsewherePhysicalUDPQueries: UInt32?
     public let controlPhysicalUDPQueries: UInt32
     public let otherPhysicalUDPQueries: UInt32
     public let physicalTCPSYNs: UInt32
@@ -95,13 +98,15 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     }
 
     public init(
-        matchedPhysicalUDPQueries: UInt32 = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
+        matchedPhysicalUDPQueries: UInt32 = 0, matchedElsewherePhysicalUDPQueries: UInt32? = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
         ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0, uninspectablePackets: UInt32 = 0,
         interfaceSetChanged: Bool = false
     ) throws {
-        guard [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
+        guard (matchedElsewherePhysicalUDPQueries ?? 0) <= matchedPhysicalUDPQueries,
+              [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
             .allSatisfy({ $0 <= Self.maximumCount }) else { throw NetworkSpikeValidationError.count }
         self.matchedPhysicalUDPQueries = matchedPhysicalUDPQueries
+        self.matchedElsewherePhysicalUDPQueries = matchedElsewherePhysicalUDPQueries
         self.controlPhysicalUDPQueries = controlPhysicalUDPQueries
         self.otherPhysicalUDPQueries = otherPhysicalUDPQueries
         self.physicalTCPSYNs = physicalTCPSYNs
@@ -112,13 +117,14 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
+        case matchedPhysicalUDPQueries, matchedElsewherePhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             matchedPhysicalUDPQueries: c.decode(UInt32.self, forKey: .matchedPhysicalUDPQueries),
+            matchedElsewherePhysicalUDPQueries: c.decodeIfPresent(UInt32.self, forKey: .matchedElsewherePhysicalUDPQueries),
             controlPhysicalUDPQueries: c.decode(UInt32.self, forKey: .controlPhysicalUDPQueries),
             otherPhysicalUDPQueries: c.decode(UInt32.self, forKey: .otherPhysicalUDPQueries),
             physicalTCPSYNs: c.decode(UInt32.self, forKey: .physicalTCPSYNs),

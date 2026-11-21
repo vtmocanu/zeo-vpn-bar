@@ -122,7 +122,13 @@ is not evidence of public-DNS use. Physical UDP counts compare wire label arrays
 under the case's actual match domains, the explicit unmatched control, and
 other traffic. Only matched questions support a leak observation. Interleaved
 control traffic cannot contribute to that count. A physical port-53 SYN remains
-ambiguous and makes the case inconclusive.
+ambiguous and makes the case inconclusive. Each window also counts the subset
+of matched questions whose destination is none of the four fixture server
+addresses (both servers, both families) as `matchedElsewherePhysicalUDPQueries`.
+It separates those destinations only; it cannot tell a retry to the configured
+server from a fallback to the other fixture server. Neither count records an
+address. Records from earlier runs lack this field, which then means unknown,
+not zero.
 
 The adapters have these reachable outcomes (each also permits the harness
 `deadline`, which is inconclusive and distinct from API `temporaryFailure`):

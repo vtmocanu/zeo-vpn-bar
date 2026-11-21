@@ -13,7 +13,7 @@ final class RootNetworkSpikeCapture {
     private let interfaces: Set<String>
     private var handles: [OpaquePointer] = []
     private var initialDrops: UInt64 = 0
-    private var matched: UInt32 = 0, controls: UInt32 = 0, other: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
+    private var matched: UInt32 = 0, elsewhere: UInt32 = 0, controls: UInt32 = 0, other: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
 
     init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = []) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
@@ -42,6 +42,7 @@ final class RootNetworkSpikeCapture {
                 }
                 switch NetworkSpikeCapturedPacket.classify(Data(buffer.prefix(count)), link: link, nonce: nonce, matchDomains: matchDomains) {
                 case .matchedUDP: try increment(&matched)
+                case .matchedUDPElsewhere: try increment(&matched); try increment(&elsewhere)
                 case .controlUDP: try increment(&controls)
                 case .otherUDP: try increment(&other)
                 case .tcpSYN: try increment(&syns)
@@ -59,7 +60,7 @@ final class RootNetworkSpikeCapture {
             throw RootNetworkSpikeFailure.worker
         }
         let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
-        return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
+        return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, matchedElsewherePhysicalUDPQueries: elsewhere, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
             ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
             uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces)
     }

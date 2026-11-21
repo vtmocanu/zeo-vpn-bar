@@ -1,12 +1,17 @@
 import Foundation
 
 public enum NetworkSpikeCaptureLink: Int32, Sendable { case null = 0, ethernet = 1, raw = 12, loop = 108 }
-public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUDP, controlUDP, otherUDP, tcpSYN, unrelated, uninspectable }
+/// `matchedUDPElsewhere` is a matched query whose destination is not one of
+/// the fixture's server addresses; the address itself is never reported.
+public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUDP, matchedUDPElsewhere, controlUDP, otherUDP, tcpSYN, unrelated, uninspectable }
 
 /// Physical capture reducer. No checksums are trusted at NIC offload points.
 /// The entire uncompressed question is classified; an EDNS tail is unnecessary.
 /// Match domains use label boundaries. TCP is SYN-only.
 public enum NetworkSpikeCapturedPacket {
+    private static let fixtureServers: Set<[UInt8]> = [
+        NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4, NetworkSpikeDNSServer.first.ipv6, NetworkSpikeDNSServer.second.ipv6,
+    ]
     public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce, matchDomains: [String] = ["a.test"]) -> NetworkSpikeCaptureObservation {
         guard frame.count <= 2_048 else { return .uninspectable }
         let b = Array(frame)
@@ -38,6 +43,7 @@ public enum NetworkSpikeCapturedPacket {
         let version = b[offset] >> 4
         guard expectedVersion == nil || expectedVersion == version else { return .uninspectable }
         var proto: UInt8
+        var destination: [UInt8] = []
         let declaredEnd: Int
         if version == 4 {
             guard b.count - offset >= 20 else { return .uninspectable }
@@ -45,11 +51,12 @@ public enum NetworkSpikeCapturedPacket {
             let total = Int(NetworkSpikeDNS.word(b, offset + 2))
             guard length >= 20, total >= length, length <= b.count - offset else { return .uninspectable }
             guard NetworkSpikeDNS.word(b, offset + 6) & 0x3fff == 0 else { return .uninspectable }
-            proto = b[offset + 9]; declaredEnd = offset + total; offset += length
+            proto = b[offset + 9]; declaredEnd = offset + total
+            destination = Array(b[(offset + 16)..<(offset + 20)]); offset += length
         } else if version == 6 {
             guard b.count - offset >= 40 else { return .uninspectable }
             declaredEnd = offset + 40 + Int(NetworkSpikeDNS.word(b, offset + 4))
-            proto = b[offset + 6]; offset += 40
+            proto = b[offset + 6]; destination = Array(b[(offset + 24)..<(offset + 40)]); offset += 40
             var headers = 0
             while [UInt8(0), 43, 44, 60].contains(proto) {
                 guard headers < 4, b.count - offset >= 8, declaredEnd - offset >= 8 else { return .uninspectable }
@@ -101,6 +108,6 @@ public enum NetworkSpikeCapturedPacket {
         return matchDomains.contains(where: { domain in
             let suffix = domain.lowercased().split(separator: ".").map(String.init)
             return suffix.isEmpty || (labels.count >= suffix.count && labels.suffix(suffix.count).elementsEqual(suffix))
-        }) ? .matchedUDP : .otherUDP
+        }) ? (fixtureServers.contains(destination) ? .matchedUDP : .matchedUDPElsewhere) : .otherUDP
     }
 }
