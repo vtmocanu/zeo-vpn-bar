@@ -208,6 +208,153 @@ struct NetworkSpikeOwnershipTests {
         #expect(result.first?.outcome == .preservedTunnelDescriptor && calls == 0)
     }
 
+    private func guardRoute(loopback: UInt32 = 1) throws -> NetworkSpikeResource {
+        try .guardRoute(.init(prefix: .secondServerPair, loopbackIndex: loopback))
+    }
+
+    @Test("a guard is a closed loopback identity that round trips and shares one kernel key whatever the index")
+    func guardIdentity() throws {
+        let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
+        #expect(identity.flags == UInt32(0x8809) && identity.prefix.nativeID == 8 && identity.prefix.prefixLength == 31)
+        #expect(identity.prefix.destination == "203.0.113.52" && identity.prefix.server == .secondServer)
+        for index: UInt32 in [0, 65_536] {
+            #expect(throws: NetworkSpikeOwnershipError.route) { try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: index) }
+        }
+        let resource = try guardRoute()
+        #expect(try JSONDecoder().decode(NetworkSpikeResource.self, from: JSONEncoder().encode(resource)) == resource)
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(NetworkSpikeResource.self, from: Data(#"{"guardRoute":{"_0":{"prefix":"secondServerPair","loopbackIndex":0}}}"#.utf8))
+        }
+        let other = try guardRoute(loopback: 2), tunnelRoute = try route()
+        #expect(resource.sameTarget(as: other) && !resource.sameTarget(as: tunnelRoute))
+        var ledger = try applied(resource)
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try ledger.prepare(try guardRoute(loopback: 2), save: { _ in }) }
+    }
+
+    /// Applied store, route and guard, in that order.
+    private func guarded() throws -> NetworkSpikeMutationLedger {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        for resource in [try store(), try route(), try guardRoute()] {
+            let sequence = try ledger.prepare(resource, save: { _ in })
+            try ledger.applied(sequence: sequence, resource: resource, save: { _ in })
+        }
+        return ledger
+    }
+
+    @Test("the guard is removed last and only after every DNS publication is freshly observed absent")
+    func guardDependency() throws {
+        var ledger = try guarded()
+        #expect(NetworkSpikeCleanup.orderedEntries(ledger.manifest).map(\.sequence) == [1, 2, 3])
+        var live: Set<String> = ["store", "route", "guard"]
+        func key(_ resource: NetworkSpikeResource) -> String {
+            switch resource { case .store: "store"; case .route: "route"; case .guardRoute: "guard"; case .interface: "interface" }
+        }
+        var removed: [String] = []
+        let results = ledger.cleanup(observe: { live.contains(key($0)) ? .matches : .absent },
+                                     remove: { live.remove(key($0)); removed.append(key($0)); return true }, save: { _ in })
+        #expect(results.map(\.outcome) == [.removed, .removed, .removed] && removed == ["store", "route", "guard"])
+        // Each way a publication can fail to be confirmed absent preserves the guard.
+        for failure in [NetworkSpikeResourceState.matches, .changed, .unavailable] {
+            for removal in [true, false] {
+                var ledger = try guarded()
+                var guardRemoved = false
+                let results = ledger.cleanup(observe: { resource in
+                    if case .store = resource { return failure }
+                    if case .guardRoute = resource { return guardRemoved ? .absent : .matches }
+                    return .matches
+                }, remove: { resource in
+                    if case .guardRoute = resource { guardRemoved = true }
+                    return removal
+                }, save: { _ in })
+                #expect(!guardRemoved && results.last?.outcome == .preservedDependency)
+                #expect(ledger.manifest.entries[2].phase == .applied)
+            }
+        }
+        // Failed persistence of the store removal leaves its key live: preserved.
+        var failing = try guarded()
+        var saves = 0
+        var storeLive = true
+        let saved = failing.cleanup(observe: { resource in
+            if case .store = resource { return storeLive ? .matches : .absent }
+            return .matches
+        }, remove: { resource in
+            if case .store = resource { storeLive = false }
+            if case .guardRoute = resource { Issue.record("guard removed after failed persistence") }
+            return true
+        }, save: { _ in saves += 1; if saves == 1 { throw SaveError.failed } })
+        #expect(saved.first?.outcome == .persistenceFailed && saved.last?.outcome == .preservedDependency)
+        // A removed store entry still counts: a key that reappeared preserves the guard.
+        var reappeared = try guarded()
+        _ = reappeared.cleanup(observe: { resource in
+            if case .guardRoute = resource { return .changed }
+            if case .store = resource { return .absent }
+            return .matches
+        }, remove: { _ in true }, save: { _ in })
+        let recheck = reappeared.cleanup(observe: { resource in
+            if case .store = resource { return .matches }
+            return .matches
+        }, remove: { _ in Issue.record("guard removed while a recorded key is live"); return true }, save: { _ in })
+        #expect(recheck.map(\.outcome) == [.preservedIntent, .preservedDependency])  // the route kept its interrupted removal
+    }
+
+    @Test("the dependency is rechecked after the guard's durable removal intent and before its delete")
+    func guardDependencyRecheck() throws {
+        for late in [NetworkSpikeResourceState.matches, .changed, .unavailable] {
+            var ledger = try guarded()
+            var storeState = NetworkSpikeResourceState.matches
+            var persisted: NetworkSpikeManifest?
+            var deletes = 0
+            let results = ledger.cleanup(observe: { resource in
+                switch resource { case .store: storeState; case .guardRoute: .matches; default: .absent }
+            }, remove: { resource in
+                if case .store = resource { storeState = .absent }
+                if case .guardRoute = resource { deletes += 1 }
+                return true
+            }, save: { manifest in
+                // The key reappears (or becomes unreadable) while the guard's removal intent is saved.
+                if manifest.entries.last?.phase == .removalIntent, case .guardRoute = manifest.entries.last!.resource { storeState = late }
+                persisted = manifest
+            })
+            #expect(deletes == 0 && results.last?.outcome == .preservedDependency)
+            let reloaded = try NetworkSpikeManifest.decode(try #require(persisted).encoded())
+            #expect(reloaded.entries.last?.phase == .removalIntent && ledger.manifest.entries.last?.phase == .removalIntent)
+            var again = NetworkSpikeMutationLedger(reloaded)
+            #expect(again.cleanup(observe: { _ in .matches }, remove: { _ in deletes += 1; return true }, save: { _ in }).last?.outcome == .preservedIntent)
+            #expect(deletes == 0)
+        }
+    }
+
+    @Test("an interrupted guard intent or removal is never adopted from flags alone")
+    func guardAmbiguity() throws {
+        var intent = NetworkSpikeMutationLedger(try manifest())
+        _ = try intent.prepare(try guardRoute(), save: { _ in })
+        var calls = 0
+        #expect(intent.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in }).map(\.outcome) == [.preservedIntent])
+        var removal = try applied(try guardRoute())
+        try removal.prepareRemoval(sequence: 1, save: { _ in })
+        let decoded = NetworkSpikeMutationLedger(try NetworkSpikeManifest.decode(removal.manifest.encoded()))
+        var reloaded = decoded
+        #expect(reloaded.cleanup(observe: { _ in .matches }, remove: { _ in calls += 1; return true }, save: { _ in }).map(\.outcome) == [.preservedIntent])
+        #expect(calls == 0)
+        // Absence prunes either way.
+        #expect(intent.cleanup(observe: { _ in .absent }, remove: { _ in calls += 1; return true }, save: { _ in }).map(\.outcome) == [.alreadyAbsent])
+        #expect(reloaded.cleanup(observe: { _ in .absent }, remove: { _ in calls += 1; return true }, save: { _ in }).map(\.outcome) == [.alreadyAbsent])
+        #expect(calls == 0)
+    }
+
+    @Test("the worker cannot request removal of a guard")
+    func guardWorkerRemoval() throws {
+        var state = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        let resource = try guardRoute()
+        #expect(try state.receive(.willMutate(sequence: 1, resource: resource), save: { _ in }) == .grant(sequence: 1))
+        _ = try state.receive(.applied(sequence: 1, resource: resource), save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.transition) {
+            try state.receive(.willRemove(sequence: 1, resource: resource), save: { _ in })
+        }
+        #expect(state.phase == .ready && state.ledger.manifest.entries[0].phase == .applied)
+    }
+
     @Test("manifest bounds and decoding enforce sequence, phase, schema and identity validation")
     func manifestValidation() throws {
         var ledger = NetworkSpikeMutationLedger(try manifest())

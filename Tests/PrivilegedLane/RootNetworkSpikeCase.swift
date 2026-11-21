@@ -204,7 +204,7 @@ private final class RootNetworkSpikeCaseContext {
         let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: fixture.tcpSYNs)
         let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
             matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
-            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement].contains(request.caseID.measurement) && variant != .physicalControl)
+            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement].contains(request.caseID.measurement) && variant != .physicalControl)
         let record = try NetworkSpikeRecord(caseID: request.caseID, method: request.method, confidence: .measured,
             disposition: disposition, observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
             capture: counts, fixture: fixture, lookup: evidence, variant: variant)
@@ -277,7 +277,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         return
     }
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
-    if id.measurement == .resolverConfinement { try rootNetworkSpikeConfinement(c); return }
+    if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
         .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative]
     let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable)
@@ -380,6 +380,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
 private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throws {
     let id = c.request.caseID, channel = c.channel
     let trusted = [NetworkSpikeCase.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)
+    // Measurement 10: the plain product entry, a no-guard control, then the same entry under the loopback reject guard.
+    let guarded = id.measurement == .guardConfinement
     let family: NetworkSpikeDNSFamily = [NetworkSpikeCase.scopedServerWithdrawnIPv6, .scopedTunnelDetachedIPv6,
                                          .trustedServerWithdrawnIPv6, .trustedTunnelDetachedIPv6].contains(id) ? .ipv6 : .ipv4
     let prefix: NetworkSpikeRoutePrefix = family == .ipv4 ? .secondServer : .ipv6SecondServer
@@ -424,7 +426,8 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     // service entity that could itself change how queries are scoped.
     _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
     c.captureCovered = c.lastControlValid
-    let scoped = try NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true, confirmedService: trusted)
+    let scoped = guarded ? try NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)
+        : try NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true, confirmedService: trusted)
     // A separate session, so closing it unpublishes while the tunnel holder stays alive.
     let publisher = id == .scopedPublisherClosed ? try c.store() : store
     _ = try paths(.beforePublication, variant: .scopedSeed)
@@ -494,14 +497,24 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         try step(.overlapAfter)
         return
     }
-    let detach = [NetworkSpikeCase.scopedTunnelDetached, .scopedTunnelDetachedIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)
+    let detach = [NetworkSpikeCase.scopedTunnelDetached, .scopedTunnelDetachedIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
+                  .guardTunnelDetached].contains(id)
+    // Restores this family's fixture path after a fault: a fresh tunnel after a detach.
+    func restore() throws {
+        if detach {
+            (interface, routeSequence, route) = try fixture()
+            fixtures.append(interface)
+        } else {
+            routeSequence = try RootNetworkSpikeRoutes.add(route, channel: channel)
+        }
+    }
     let address = family == .ipv4 ? NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".") : "2001:db8::54"
     // A scoped entry must name its own fixture tunnel. A trusted case's control
     // must render unscoped, with no matching block on any fixture tunnel of
     // this case; the original measurement 9 control accepts any matching block.
     func scope(_ configuration: NetworkSpikeDNSConfiguration) -> NetworkSpikeResolverScope {
         if let scoped = configuration.interface { return .interface(scoped) }
-        return trusted ? .unscoped(excluding: fixtures) : .any
+        return trusted || guarded ? .unscoped(excluding: fixtures) : .any
     }
     func snapshot() throws -> NetworkSpikeResolverSnapshot {
         NetworkSpikeResolverSnapshot(try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"]))
@@ -525,8 +538,10 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         return rendered
     }
     // The fault, its lookup bracketed by publication reads, as verdict evidence.
+    // `around` runs immediately before the first and after the last publication read of the fault lookup.
     func phase(_ identity: NetworkSpikeStoreIdentity, _ configuration: NetworkSpikeDNSConfiguration, seed seedVariant: NetworkSpikeVariant,
-               fault variant: NetworkSpikeVariant) throws -> NetworkSpikeConfinementPhase {
+               fault variant: NetworkSpikeVariant,
+               around: ((NetworkSpikeGuardContext.Point) throws -> Void)? = nil) throws -> NetworkSpikeConfinementPhase {
         let seeded = try seed(seedVariant)
         let rendered = try rendering(configuration, variant: seedVariant)
         _ = try paths(.afterSeed, variant: seedVariant)
@@ -554,10 +569,12 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         try c.emit(selected, method: .routingSocket, variant: variant, disposition: entering.unscoped == .unavailable ? .inconclusive : .observed)
         if entering.tunnelPathSurvives { observed = false }
         if !observed { c.prerequisitesMet = false }
+        try around?(.beforeLookup)
         let before = try read(identity, configuration, variant: variant)
         let lookup = try c.lookup(variant: variant)
         let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid
         let after = try read(identity, configuration, variant: variant)
+        try around?(.afterLookup)
         let leaving = try paths(.afterLookup, variant: variant)
         if leaving.tunnelPathSurvives { observed = false }
         // Extra evidence only: a later poll never certifies the window.
@@ -568,14 +585,44 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
                      lookupCompleted: lookup.outcome != .deadline,
                      captureValid: captureValid, fixtureValid: fixtureValid, matched: lookup.matchedPhysicalCount)
     }
+    // Control first, then the guard: absence, a leaking no-guard control of the
+    // continuously published plain entry, a restored path with a fresh healthy
+    // seed under the guard, and the same fault. The guard is never removed
+    // here; supervisor cleanup releases it only after the entry is gone.
+    func guardPhases(_ identity: NetworkSpikeStoreIdentity) throws {
+        let guardIdentity = try RootNetworkSpikeGuard.identity(.secondServerPair)
+        func select(_ target: Int32) -> NetworkSpikeGuardSelection {
+            var selection = zeovpn_lane_spike_selection()
+            let status = zeovpn_lane_spike_guard_select(target, &selection), code = errno
+            let d = selection.destination
+            return .classify(lookupError: status == 0 ? nil : code, replyError: selection.error, valid: selection.valid == 1,
+                             index: selection.index, flags: selection.flags, destination: [d.0, d.1, d.2, d.3],
+                             prefixLength: selection.prefix_length, gatewayFamily: selection.gateway_family,
+                             gatewayIndex: selection.gateway_index, guardIdentity: guardIdentity, fixtures: fixtures.map(\.index))
+        }
+        func snapshot(_ point: NetworkSpikeGuardContext.Point, variant: NetworkSpikeVariant) throws -> NetworkSpikeGuardContext {
+            let context = NetworkSpikeGuardContext(variant: variant, point: point, guardState: .init(RootNetworkSpikeGuard.observe(guardIdentity)),
+                                                   server: select(0), neighbour: select(1))
+            try channel.note(context)
+            return context
+        }
+        guard try snapshot(.beforeInstall, variant: .guardBeforeInstall).guardState == .absent else { throw RootNetworkSpikeFailure.baseline }
+        let control = try phase(identity, scoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)
+        try restore()
+        _ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)
+        _ = try snapshot(.healthy, variant: .guardedSeed)
+        let fault: NetworkSpikeVariant = detach ? .guardedDetached : .guardedWithdrawn
+        var bracket: [NetworkSpikeGuardContext] = []
+        let guardedPhase = try phase(identity, scoped, seed: .guardedSeed, fault: fault) { bracket.append(try snapshot($0, variant: fault)) }
+        let bracketed = bracket.count == 2 && NetworkSpikeInterpretation.guardBracketed(before: bracket[0], after: bracket[1])
+        let verdict = NetworkSpikeInterpretation.guardConfinement(guarded: guardedPhase, control: control, guardBracketed: bracketed,
+                                                                  captureCovered: c.captureCovered)
+        try c.emit(verdict.0, variant: .confinementVerdict, disposition: verdict.1)
+    }
+    if guarded { try guardPhases(entry.1); return }
     let scopedPhase = try phase(entry.1, scoped, seed: .scopedSeed, fault: detach ? .scopedDetached : .scopedWithdrawn)
     // Leak control: the same entry without InterfaceName, on a fresh tunnel after a detach.
-    if detach {
-        (interface, routeSequence, route) = try fixture()
-        fixtures.append(interface)
-    } else {
-        routeSequence = try RootNetworkSpikeRoutes.add(route, channel: channel)
-    }
+    try restore()
     let unscoped = try NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)
     let control: NetworkSpikeStoreIdentity
     // Same-session replacement keeps measurement 9's original control.

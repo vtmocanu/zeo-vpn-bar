@@ -85,6 +85,7 @@ struct NetworkSpikePlanTests {
             (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]),
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
+            (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -256,8 +257,20 @@ struct NetworkSpikePlanTests {
         let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
         #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
         let source = try laneSource("RootNetworkSpikeCase.swift")
-        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement].contains(request.caseID.measurement) && variant != .physicalControl"))
-        #expect(source.contains("if id.measurement == .resolverConfinement { try rootNetworkSpikeConfinement(c); return }"))
+        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement].contains(request.caseID.measurement) && variant != .physicalControl"))
+        #expect(source.contains("if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }"))
+        let guards = NetworkSpikeBatch.guardConfinement.cases
+        #expect(guards == [.guardServerWithdrawn, .guardTunnelDetached] && Set(guards.map(\.measurement)) == [.guardConfinement])
+        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .guardConfinement }) == Set(guards))
+        #expect(guards.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let guardSelection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-confinement", "--online-preflight-confirmed"])
+        #expect(guardSelection.online == guards && guardSelection.offline.isEmpty && guardSelection.defaults.isEmpty)
+        // Control first, guard installed only after the path is restored, never removed by the worker.
+        let control = try #require(source.range(of: "let control = try phase(identity, scoped, seed: .unscopedSeed"))
+        let install = try #require(source.range(of: "_ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)"))
+        let restored = try #require(source.range(of: "try restore()", range: control.upperBound..<source.endIndex))
+        #expect(control.upperBound < restored.lowerBound && restored.upperBound < install.lowerBound)
+        #expect(!source.contains("RootNetworkSpikeGuard.remove"))
         let start = try #require(source.range(of: "private func rootNetworkSpikeConfinement("))
         let end = try #require(source.range(of: "private func rootNetworkSpikeLAN(", range: start.upperBound..<source.endIndex))
         let block = String(source[start.upperBound..<end.lowerBound])
@@ -275,14 +288,14 @@ struct NetworkSpikePlanTests {
                          "_ = try paths(.afterSeed, variant: seedVariant)",
                          "scoped: live ? lookup(scope: interface.index) : nil",
                          "(interface, routeSequence, route) = try fixture() fixtures.append(interface)",
-                         "return trusted ? .unscoped(excluding: fixtures) : .any",
+                         "return trusted || guarded ? .unscoped(excluding: fixtures) : .any",
                          "separated = !lingering", "controlSeparated: separated)",
                          "try store.remove(sequence: entry.0, identity: entry.1, channel: channel) try key(entry.1, variant: .unscopedSeed)",
                          "control = try c.store().add(slot: 1, value: .dns(unscoped), channel: channel).1",
                          "control = try store.replace(previous: entry.0, old: entry.1, value: .dns(unscoped), channel: channel).1",
                          "NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)",
                          "c.prerequisitesMet = c.lastLookupValid && control.outcome == .secondAnswer && control.fixtureReceiptCount > 0",
-                         "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } let before = try read(identity, configuration, variant: variant)",
+                         "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } try around?(.beforeLookup) let before = try read(identity, configuration, variant: variant)",
                          "observed = result == (.routePurged, .observed)", "observed = RootNetworkSpikeRoutes.observe(route) == .absent",
                          "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
                          "keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after)",

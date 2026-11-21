@@ -2,7 +2,7 @@ import Foundation
 
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
-    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement
+    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -14,6 +14,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6
     case scopedPublisherClosed, scopedReplacementHandover
     case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
+    case guardServerWithdrawn, guardTunnelDetached
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -28,6 +29,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
              .scopedPublisherClosed, .scopedReplacementHandover,
              .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
+        case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         }
     }
 }

@@ -148,7 +148,7 @@ public struct NetworkSpikeWorkerFailure: Error, Codable, Equatable, Sendable {
 /// unavailable observation, a Darwin errno; never interface names, units,
 /// indexes, digests, nonces or store keys.
 public struct NetworkSpikeCleanupReport: Encodable, Equatable, Sendable {
-    public enum ResourceKind: String, Encodable, Sendable { case tunnel, fakeEthernet, route, store }
+    public enum ResourceKind: String, Encodable, Sendable { case tunnel, fakeEthernet, route, store, guardRoute }
     public struct Entry: Encodable, Equatable, Sendable {
         public let sequence: UInt32
         public let resource: ResourceKind
@@ -177,6 +177,7 @@ public struct NetworkSpikeCleanupReport: Encodable, Equatable, Sendable {
                 prefix = nil
             case .route(let value): kind = .route; prefix = value.prefix
             case .store: kind = .store; prefix = nil
+            case .guardRoute: kind = .guardRoute; prefix = nil
             }
             // Same Darwin errno bound as NetworkSpikeWorkerFailure.
             let code = result.outcome == .preservedUnavailable

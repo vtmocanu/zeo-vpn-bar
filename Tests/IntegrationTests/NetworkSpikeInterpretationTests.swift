@@ -354,4 +354,65 @@ struct NetworkSpikeInterpretationTests {
         #expect(NetworkSpikeInterpretation.publicationRows(before, interface: "utun256") == NetworkSpikeInterpretation.publicationRows(after, interface: "utun256"))
         #expect(NetworkSpikeInterpretation.publicationRows(before, interface: "utun256").count == 2)
     }
+
+    @Test("a guard verdict needs the exact guard bracketed around the guarded lookup; then the measurement 9 rules apply")
+    func guardConfinement() throws {
+        func phase(seeded: Bool = true, matched: UInt32 = 0, lookupCompleted: Bool = true, pathLost: Bool = true) -> NetworkSpikeConfinementPhase {
+            .init(seeded: seeded, renderedBeforeFault: true, faultObserved: true, pathLost: pathLost, keyBracketed: true, publicationBracketed: true,
+                  lookupCompleted: lookupCompleted, captureValid: true, fixtureValid: true, matched: matched)
+        }
+        func verdict(_ guarded: NetworkSpikeConfinementPhase = phase(), _ control: NetworkSpikeConfinementPhase = phase(matched: 3),
+                     bracketed: Bool = true, covered: Bool = true) -> NetworkSpikeObservation {
+            NetworkSpikeInterpretation.guardConfinement(guarded: guarded, control: control, guardBracketed: bracketed, captureCovered: covered).0
+        }
+        #expect(verdict() == .udpConfined)
+        #expect(verdict(phase(matched: 2)) == .notConfined)
+        for unbracketed in [verdict(bracketed: false), verdict(phase(matched: 2), bracketed: false)] { #expect(unbracketed == .confinementUndetermined) }
+        #expect(verdict(phase(), phase()) == .confinementUndetermined)                     // control did not leak
+        #expect(verdict(phase(seeded: false)) == .confinementUndetermined)                 // guarded seed failed
+        #expect(verdict(phase(lookupCompleted: false)) == .confinementUndetermined)        // deadline stays descriptive
+        #expect(verdict(phase(pathLost: false)) == .confinementUndetermined)
+        #expect(verdict(covered: false) == .confinementUndetermined)
+        func context(_ point: NetworkSpikeGuardContext.Point, _ state: NetworkSpikeGuardState) -> NetworkSpikeGuardContext {
+            .init(variant: .guardedWithdrawn, point: point, guardState: state, server: .guardRoute, neighbour: .guardRoute)
+        }
+        #expect(NetworkSpikeInterpretation.guardBracketed(before: context(.beforeLookup, .intact), after: context(.afterLookup, .intact)))
+        for state in [NetworkSpikeGuardState.absent, .changed, .unavailable] {
+            #expect(!NetworkSpikeInterpretation.guardBracketed(before: context(.beforeLookup, state), after: context(.afterLookup, .intact)))
+            #expect(!NetworkSpikeInterpretation.guardBracketed(before: context(.beforeLookup, .intact), after: context(.afterLookup, state)))
+        }
+        #expect(!NetworkSpikeInterpretation.guardBracketed(before: context(.healthy, .intact), after: context(.afterLookup, .intact)))
+        #expect(!NetworkSpikeInterpretation.guardBracketed(before: context(.afterLookup, .intact), after: context(.beforeLookup, .intact)))
+        let value = context(.healthy, .intact)
+        #expect(try JSONDecoder().decode(NetworkSpikeGuardContext.self, from: JSONEncoder().encode(value)) == value)
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            NetworkSpikeGuardContextRecord(caseID: .guardServerWithdrawn, method: .getaddrinfo, context: value))) as? [String: Any]
+        #expect(record?["scope"] as? String == "guardContext")
+        let frame = try NetworkSpikeWorkerMessage.guardContext(value).frame()
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .guardContext(value))
+    }
+
+    @Test("guard selection needs the exact guard identity in a valid reply; errors and other routes never count")
+    func guardSelection() throws {
+        let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
+        func classify(lookupError: Int32? = nil, replyError: Int32 = 0, valid: Bool = true, index: UInt32 = 1, flags: UInt32 = 0x8809,
+                      destination: [UInt8] = [203, 0, 113, 52], prefixLength: Int32 = 31, gatewayFamily: Int32 = AF_LINK,
+                      gatewayIndex: UInt32 = 1) -> NetworkSpikeGuardSelection {
+            .classify(lookupError: lookupError, replyError: replyError, valid: valid, index: index, flags: flags, destination: destination,
+                      prefixLength: prefixLength, gatewayFamily: gatewayFamily, gatewayIndex: gatewayIndex, guardIdentity: identity, fixtures: [7])
+        }
+        #expect(classify() == .guardRoute)
+        #expect(classify(flags: 0x8809 | 0x40) == .guardRoute)                            // RTF_DONE is bookkeeping
+        for error in [EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPROTO] { #expect(classify(lookupError: error) == .unavailable) }
+        #expect(classify(replyError: ESRCH) == .noRoute)
+        #expect(classify(replyError: EHOSTUNREACH) == .unavailable)
+        #expect(classify(valid: false) == .unavailable)
+        #expect(classify(index: 2) == .otherRoute && classify(gatewayIndex: 2) == .otherRoute && classify(gatewayFamily: AF_INET) == .otherRoute)
+        #expect(classify(destination: [203, 0, 113, 53]) == .otherRoute && classify(prefixLength: 32) == .otherRoute)
+        for flag: UInt32 in [0x1000, 0x2, 0x4, 0x1000000, 0x10, 0x20, 0x200000, 0x20000] { #expect(classify(flags: 0x8809 | flag) == .otherRoute) }
+        #expect(classify(flags: 0x8801) == .otherRoute)                                   // not a reject
+        #expect(classify(index: 7, flags: 0x8805, destination: [203, 0, 113, 53], prefixLength: 32, gatewayIndex: 7) == .fixtureTunnel)
+        #expect(classify(index: 7, flags: 0x880d, destination: [203, 0, 113, 53], prefixLength: 32, gatewayIndex: 7) == .otherRoute)
+        #expect(classify(index: 4, flags: 0x3, destination: [0, 0, 0, 0], prefixLength: 0, gatewayFamily: AF_INET, gatewayIndex: 0) == .otherRoute)
+    }
 }

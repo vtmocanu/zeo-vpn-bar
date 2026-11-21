@@ -27,7 +27,7 @@ struct NetworkSpikeRouteParserTests {
     /// A synthetic route row for the cover reducer: destination, prefix
     /// length (host routes set RTF_HOST), flags, interface and link gateway.
     private func cover(_ address: [UInt8], bits: Int, flags: Int32 = Int32(RTF_UP | RTF_STATIC), index: UInt16 = 7,
-                       gateway: UInt16? = nil) -> Data {
+                       gateway: UInt16? = nil, mask explicit: [UInt8]? = nil) -> Data {
         let ipv6 = address.count == 16
         let host = bits == address.count * 8
         var header = rt_msghdr()
@@ -42,6 +42,7 @@ struct NetworkSpikeRouteParserTests {
         withUnsafeBytes(of: gateway ?? index) { link.replaceSubrange(2..<4, with: $0) }
         var mask = [UInt8](repeating: 0, count: address.count)
         for bit in 0..<bits { mask[bit / 8] |= UInt8(0x80 >> (bit % 8)) }
+        if let explicit { mask = explicit }
         let netmask: [UInt8] = host ? [] : (ipv6 ? [28, UInt8(AF_INET6), 0, 0, 0, 0, 0, 0] + mask + [0, 0, 0, 0]
                                                 : [16, UInt8(AF_INET), 0, 0] + mask + Array(repeating: 0, count: 8))
         header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + dst.count + link.count + netmask.count)
@@ -259,5 +260,118 @@ struct NetworkSpikeRouteParserTests {
         var value = zeovpn_lane_spike_route_report()
         #expect(zeovpn_lane_spike_route_inspect("utun256", 7, 0, &value) == -1)
         #expect(value.state == -1 && value.stage == Int32(ZEOVPN_LANE_ROUTE_STAGE_IDENTITY) && value.error == EPERM)
+    }
+
+    private func guardState(_ data: Data, loopback: UInt32 = 1, id: Int32 = 8) -> Int32 {
+        data.withUnsafeBytes { zeovpn_lane_spike_guard_snapshot($0.bindMemory(to: UInt8.self).baseAddress, data.count, loopback, id) }
+    }
+    private let guardFlags = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT)
+
+    @Test("the guard parser owns only one exact unscoped lo0 reject row for the /31 and refuses foreign or duplicate rows")
+    func guardOwnership() {
+        let pair: [UInt8] = [203, 0, 113, 52]
+        let exact = cover(pair, bits: 31, flags: guardFlags, index: 1)
+        #expect(guardState(Data()) == 0)
+        #expect(guardState(exact) == 1)
+        // Neighbouring prefixes are other kernel keys: the server /32, the
+        // neighbour /32, the /30 and the second network /24.
+        #expect(guardState(cover([203, 0, 113, 53], bits: 32, flags: guardFlags, index: 1)) == 0)
+        #expect(guardState(cover(pair, bits: 32, flags: guardFlags, index: 1)) == 0)
+        #expect(guardState(cover(pair, bits: 30, flags: guardFlags, index: 1)) == 0)
+        #expect(guardState(cover([203, 0, 113, 0], bits: 24, index: 7)) == 0)
+        #expect(guardState(cover([203, 0, 113, 53], bits: 32, index: 7) + exact) == 1)
+        // Interface, gateway and every semantic flag are pinned.
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags, index: 2)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags, index: 1, gateway: 2)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags & ~Int32(RTF_REJECT), index: 1)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags & ~Int32(RTF_PROTO1), index: 1)) == 2)
+        for extra in [RTF_BLACKHOLE, RTF_GATEWAY, RTF_IFSCOPE, RTF_DYNAMIC, RTF_MODIFIED, RTF_LOCAL, RTF_PROTO2, RTF_PROTO3,
+                      RTF_LLINFO, RTF_CLONING, RTF_PRCLONING, RTF_BROADCAST, RTF_MULTICAST] {
+            #expect(guardState(cover(pair, bits: 31, flags: guardFlags | Int32(extra), index: 1)) == 2)
+        }
+        // An owned row never hides a foreign or duplicate row for the prefix.
+        #expect(guardState(exact + exact) == 2)
+        #expect(guardState(exact + cover(pair, bits: 31, index: 7)) == 2)
+        #expect(guardState(cover(pair, bits: 31, index: 7) + exact) == 2)
+        // A malformed tail after an exact row is unavailable, not owned.
+        #expect(guardState(exact + Data([0, 1, 2])) == -1 && errno == EOVERFLOW)
+        // A generated (cloned) row is never the guard.
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags | Int32(RTF_WASCLONED), index: 1)) == 2)
+        // Internally malformed rows make the whole dump unknown, alone or after an exact guard.
+        for malformed in [headerOnly(), shortDestination(), cover(pair, bits: 31, flags: guardFlags, index: 1, mask: [255, 0, 255, 254]),
+                          cover([198, 51, 100, 0], bits: 24, index: 7, mask: [255, 255, 0, 255]), noGateway()] {
+            for dump in [malformed, exact + malformed, malformed + exact] {
+                #expect(guardState(dump) == -1 && errno == EPROTO)
+            }
+        }
+    }
+    /// A correctly sized route message carrying no addresses.
+    private func headerOnly() -> Data {
+        var header = rt_msghdr()
+        header.rtm_version = UInt8(RTM_VERSION); header.rtm_type = UInt8(RTM_GET); header.rtm_index = 1
+        header.rtm_flags = Int32(RTF_UP); header.rtm_addrs = 0
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size)
+        return withUnsafeBytes(of: header) { Data($0) }
+    }
+    /// A destination sockaddr too short to hold an IPv4 address, then a link gateway.
+    private func shortDestination() -> Data {
+        var header = rt_msghdr()
+        header.rtm_version = UInt8(RTM_VERSION); header.rtm_type = UInt8(RTM_GET); header.rtm_index = 1
+        header.rtm_flags = Int32(RTF_UP | RTF_HOST); header.rtm_addrs = Int32(RTA_DST | RTA_GATEWAY)
+        let dst: [UInt8] = [4, UInt8(AF_INET), 0, 0]
+        let link: [UInt8] = [12, UInt8(AF_LINK), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + dst.count + link.count)
+        return withUnsafeBytes(of: header) { Data($0) } + Data(dst + link)
+    }
+    /// A full destination with no gateway.
+    private func noGateway() -> Data {
+        var header = rt_msghdr()
+        header.rtm_version = UInt8(RTM_VERSION); header.rtm_type = UInt8(RTM_GET); header.rtm_index = 1
+        header.rtm_flags = Int32(RTF_UP | RTF_HOST); header.rtm_addrs = Int32(RTA_DST)
+        let dst: [UInt8] = [16, UInt8(AF_INET), 0, 0, 203, 0, 113, 52] + Array(repeating: 0, count: 8)
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + dst.count)
+        return withUnsafeBytes(of: header) { Data($0) } + Data(dst)
+    }
+
+    @Test("guard targets are closed: id 8 only for the guard path, never for tunnel routes, covers or server lookups")
+    func guardTargetsAreClosed() {
+        let exact = cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1)
+        for id: Int32 in [-1, 0, 1, 7, 9] { #expect(guardState(exact, id: id) == -1 && errno == EINVAL) }
+        for loopback: UInt32 in [0, 65_536] { #expect(guardState(exact, loopback: loopback) == -1 && errno == EINVAL) }
+        #expect(exact.withUnsafeBytes { zeovpn_lane_spike_route_snapshot($0.bindMemory(to: UInt8.self).baseAddress, exact.count, 1, 8) } == -1)
+        #expect(errno == EINVAL)
+        #expect(covers(exact, id: 8).0 == -1)
+        guard getuid() != 0 else { return }
+        #expect(zeovpn_lane_spike_guard_state(1, 8) == -1 && errno == EPERM)
+        #expect(zeovpn_lane_spike_guard_write(1, 8, 1) == -1 && errno == EPERM)
+        #expect(zeovpn_lane_spike_route_write("utun256", 7, 8, 1) == -1 && errno == EPERM)
+    }
+
+    private func selection(_ data: Data) -> (Int32, zeovpn_lane_spike_selection) {
+        var out = zeovpn_lane_spike_selection()
+        let result = data.withUnsafeBytes { zeovpn_lane_spike_selection_parse($0.bindMemory(to: UInt8.self).baseAddress, data.count, &out) }
+        return (result, out)
+    }
+
+    @Test("an RTM_GET reply parses to its route identity; kernel errors and malformed replies are distinct")
+    func selectionParse() {
+        let (ok, value) = selection(cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1))
+        #expect(ok == 0 && value.valid == 1 && value.error == 0 && value.index == 1 && value.flags == UInt32(guardFlags))
+        #expect(value.destination.0 == 203 && value.destination.3 == 52 && value.prefix_length == 31)
+        #expect(value.gateway_family == AF_LINK && value.gateway_index == 1)
+        let host = selection(cover([203, 0, 113, 53], bits: 32, index: 7)).1
+        #expect(host.prefix_length == 32 && host.index == 7)
+        var failed = Array(cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1))
+        withUnsafeBytes(of: Int32(ESRCH)) { failed.replaceSubrange(MemoryLayout<rt_msghdr>.offset(of: \rt_msghdr.rtm_errno)!..<MemoryLayout<rt_msghdr>.offset(of: \rt_msghdr.rtm_errno)! + 4, with: $0) }
+        let error = selection(Data(failed)).1
+        #expect(error.error == ESRCH && error.valid == 0)
+        let truncated = cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1).dropLast(4)
+        #expect(selection(Data(truncated)).0 == -1)
+        var wrongType = Array(cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1)); wrongType[3] = UInt8(RTM_ADD)
+        #expect(selection(Data(wrongType)).0 == -1 && errno == EPROTO)
+        #expect(selection(cover([0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x54], bits: 128, index: 7)).0 == -1)
+        guard getuid() != 0 else { return }
+        var out = zeovpn_lane_spike_selection()
+        #expect(zeovpn_lane_spike_guard_select(0, &out) == -1 && errno == EPERM)
     }
 }

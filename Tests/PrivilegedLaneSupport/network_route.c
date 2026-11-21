@@ -466,3 +466,209 @@ int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned f
     int result = zeovpn_lane_spike_cover_snapshot(dump, count, id, fixtures, fixture_count, report), code = errno;
     free(dump); errno = code; return result;
 }
+
+/* Guard routes: closed, unscoped RTF_REJECT prefixes on lo0. Target id 8 is
+ * admitted only here; target_for and the tunnel route writer refuse it. */
+enum { guard_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT };
+static const unsigned guard_semantic = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE
+    | RTF_REJECT | RTF_BLACKHOLE | RTF_DYNAMIC | RTF_MODIFIED | RTF_LOCAL | RTF_PROTO2 | RTF_PROTO3 | RTF_LLINFO
+    | RTF_CLONING | RTF_PRCLONING | RTF_BROADCAST | RTF_MULTICAST | RTF_WASCLONED;
+
+static int guard_target(int id, struct target *t) {
+    if (id != 8) { errno = EINVAL; return -1; }
+    memset(t, 0, sizeof(*t));
+    t->family = AF_INET; t->width = 4; t->offset = (int)offsetof(struct sockaddr_in, sin_addr); t->bits = 31;
+    const unsigned char address[] = {203, 0, 113, 52};
+    memcpy(t->address, address, 4);
+    t->mask[0] = t->mask[1] = t->mask[2] = 0xff; t->mask[3] = 0xfe;
+    return 0;
+}
+
+static int guard_loopback(unsigned loopback) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (!loopback || loopback > USHRT_MAX) { errno = EINVAL; return -1; }
+    char name[IFNAMSIZ];
+    if (if_nametoindex("lo0") != loopback || !if_indextoname(loopback, name) || strcmp(name, "lo0")) { errno = EACCES; return -1; }
+    return 0;
+}
+
+int zeovpn_lane_spike_guard_snapshot(const unsigned char *dump, size_t count, unsigned loopback, int id) {
+    struct target t;
+    if (guard_target(id, &t)) return -1;
+    if ((!dump && count) || !loopback || loopback > USHRT_MAX || count > route_dump_limit) { errno = EINVAL; return -1; }
+    size_t offset = 0;
+    unsigned rows = 0, owned = 0, other = 0;
+    while (offset < count) {
+        struct rt_msghdr h;
+        if (++rows > 32768 || count - offset < sizeof(h)) { errno = EOVERFLOW; return -1; }
+        memcpy(&h, dump + offset, sizeof(h));
+        if (h.rtm_version != RTM_VERSION || h.rtm_msglen < sizeof(h) || h.rtm_msglen > count - offset) { errno = EPROTO; return -1; }
+        const struct sockaddr *sa[RTAX_MAX];
+        if (addresses(dump + offset, h.rtm_msglen, &h, sa)) { errno = EPROTO; return -1; }
+        offset += h.rtm_msglen;
+        /* Every row must be interpretable before its key can count as
+         * different: a full IPv4 destination, a readable gateway and a
+         * contiguous mask (only the netmask may be compressed). */
+        const struct sockaddr *dst = sa[RTAX_DST], *gateway = sa[RTAX_GATEWAY];
+        if (!dst || dst->sa_family != AF_INET || dst->sa_len < t.offset + t.width || !gateway || gateway->sa_len < 2
+            || (gateway->sa_family == AF_LINK && gateway->sa_len < offsetof(struct sockaddr_dl, sdl_data))) { errno = EPROTO; return -1; }
+        if (!(h.rtm_flags & RTF_HOST) && sa[RTAX_NETMASK]) {
+            unsigned char mask[4] = {0};
+            int bytes = (int)sa[RTAX_NETMASK]->sa_len - t.offset;
+            if (bytes > 4) bytes = 4;
+            if (bytes > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + t.offset, (size_t)bytes);
+            for (int i = 0, ended = 0; i < 32; ++i) {
+                int bit = (mask[i / 8] >> (7 - i % 8)) & 1;
+                if (bit && ended) { errno = EPROTO; return -1; }
+                if (!bit) ended = 1;
+            }
+        }
+        if (!same_prefix(&h, sa, &t)) continue;
+        int exact = h.rtm_index == loopback && ((unsigned)h.rtm_flags & guard_semantic) == guard_flags
+            && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
+            && ((const struct sockaddr_dl *)gateway)->sdl_index == loopback;
+        if (exact) owned++; else other++;
+    }
+    errno = 0;
+    /* Any foreign or duplicate row for the prefix is a change, never adoption. */
+    return other || owned > 1 ? 2 : owned;
+}
+
+int zeovpn_lane_spike_guard_state(unsigned loopback, int id) {
+    struct target t;
+    if (guard_loopback(loopback) || guard_target(id, &t)) return -1;
+    unsigned char *dump; size_t count;
+    if (route_dump(AF_INET, system_route_sysctl, &dump, &count)) return -1;
+    if (!dump) return 0;
+    int result = zeovpn_lane_spike_guard_snapshot(dump, count, loopback, id), code = errno;
+    free(dump); errno = code; return result;
+}
+
+int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add) {
+    struct target t;
+    if (guard_loopback(loopback) || guard_target(id, &t)) return -1;
+    if (add != 0 && add != 1) { errno = EINVAL; return -1; }
+    int state = zeovpn_lane_spike_guard_state(loopback, id);
+    if (state < 0) return -1;
+    if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
+    unsigned char packet[512] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
+    h.rtm_index = (unsigned short)loopback;
+    h.rtm_flags = guard_flags;
+    h.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFP;
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET }, mask = dst;
+    memcpy(&dst.sin_addr, t.address, 4); memcpy(&mask.sin_addr, t.mask, 4);
+    struct sockaddr_dl link = { .sdl_len = sizeof(link), .sdl_family = AF_LINK, .sdl_index = (unsigned short)loopback };
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    memcpy(packet + offset, &mask, sizeof(mask)); offset += padded(sizeof(mask));
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    long long started = milliseconds();
+    if (started < 0) { code = errno; goto close_fd; }
+    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
+    code = route_reply(fd, &h, started);
+close_fd:
+    close(fd); errno = code; return code ? -1 : 0;
+}
+
+/* Pure: one RTM_GET reply to a selection. 0 with *out filled, -1 with errno
+ * (EPROTO malformed). A reply's own rtm_errno is reported in out->error. */
+int zeovpn_lane_spike_selection_parse(const unsigned char *reply, size_t count, struct zeovpn_lane_spike_selection *out) {
+    if (!out || !reply) { errno = EINVAL; return -1; }
+    memset(out, 0, sizeof(*out));
+    struct rt_msghdr h;
+    if (count < sizeof(h)) { errno = EPROTO; return -1; }
+    memcpy(&h, reply, sizeof(h));
+    if (h.rtm_version != RTM_VERSION || h.rtm_type != RTM_GET || h.rtm_msglen != count) { errno = EPROTO; return -1; }
+    out->error = h.rtm_errno;
+    if (h.rtm_errno) return 0;
+    const struct sockaddr *sa[RTAX_MAX];
+    if (addresses(reply, count, &h, sa)) { errno = EPROTO; return -1; }
+    const struct sockaddr *dst = sa[RTAX_DST], *gateway = sa[RTAX_GATEWAY];
+    if (!dst || dst->sa_family != AF_INET || dst->sa_len < sizeof(struct sockaddr_in) || !gateway || gateway->sa_len < 2
+        || (gateway->sa_family == AF_LINK && gateway->sa_len < offsetof(struct sockaddr_dl, sdl_data))) { errno = EPROTO; return -1; }
+    out->index = h.rtm_index;
+    out->flags = (unsigned)h.rtm_flags;
+    memcpy(out->destination, &((const struct sockaddr_in *)dst)->sin_addr, 4);
+    out->gateway_family = gateway->sa_family;
+    out->gateway_index = gateway->sa_family == AF_LINK ? ((const struct sockaddr_dl *)gateway)->sdl_index : 0;
+    int bits = 32;
+    if (!(h.rtm_flags & RTF_HOST)) {
+        unsigned char mask[4] = {0};
+        if (sa[RTAX_NETMASK]) {
+            int bytes = (int)sa[RTAX_NETMASK]->sa_len - (int)offsetof(struct sockaddr_in, sin_addr);
+            if (bytes > 4) bytes = 4;
+            if (bytes > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + offsetof(struct sockaddr_in, sin_addr), (size_t)bytes);
+        }
+        bits = 0;
+        int ended = 0;
+        for (int i = 0; i < 32; ++i) {
+            int bit = (mask[i / 8] >> (7 - i % 8)) & 1;
+            if (bit && ended) { errno = EPROTO; return -1; }
+            if (bit) ++bits; else ended = 1;
+        }
+    }
+    out->prefix_length = bits;
+    out->valid = 1;
+    return 0;
+}
+
+/* RTM_GET for the guard pair's server (target 0, 203.0.113.53) or its
+ * neighbour (target 1, 203.0.113.52), unscoped. Root only. */
+int zeovpn_lane_spike_guard_select(int target, struct zeovpn_lane_spike_selection *out) {
+    if (!out) { errno = EINVAL; return -1; }
+    memset(out, 0, sizeof(*out));
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (target != 0 && target != 1) { errno = EINVAL; return -1; }
+    unsigned char packet[256] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = RTM_GET;
+    h.rtm_flags = RTF_UP | RTF_HOST;
+    h.rtm_addrs = RTA_DST;
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET };
+    const unsigned char host[] = {203, 0, 113, target ? 52 : 53};
+    memcpy(&dst.sin_addr, host, 4);
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    long long started = milliseconds();
+    if (started < 0) { code = errno; goto close_fd; }
+    if (write(fd, packet, offset) != (ssize_t)offset) {
+        /* XNU route_output fails the write itself for a lookup error. */
+        code = errno ? errno : EIO;
+        if (code == ESRCH) { out->error = ESRCH; code = 0; }
+        goto close_fd;
+    }
+    code = ETIMEDOUT;
+    for (unsigned replies = 0; replies < 64; ++replies) {
+        long long now = milliseconds();
+        if (now < 0 || now - started >= 1000) { code = ETIMEDOUT; break; }
+        struct pollfd ready = {.fd = fd, .events = POLLIN};
+        int result = poll(&ready, 1, (int)(1000 - (now - started)));
+        if (result < 0 && errno == EINTR) { --replies; continue; }
+        if (result <= 0) { code = result == 0 ? ETIMEDOUT : errno; break; }
+        unsigned char response[2048];
+        ssize_t n = read(fd, response, sizeof(response));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) { --replies; continue; }
+        if (n < (ssize_t)sizeof(struct rt_msghdr)) { code = EPROTO; break; }
+        struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
+        if (reply.rtm_pid != h.rtm_pid || reply.rtm_seq != h.rtm_seq) continue;
+        code = zeovpn_lane_spike_selection_parse(response, (size_t)n, out) ? errno : 0;
+        break;
+    }
+close_fd:
+    close(fd); errno = code; return code ? -1 : 0;
+}

@@ -8,6 +8,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case scopedSeed, scopedWithdrawn, scopedDetached, unscopedSeed, unscopedWithdrawn, unscopedDetached, confinementVerdict
     case publisherOpen, publisherClosing, publisherClosed
     case handoverBeforeRemove, handoverRemoved, handoverAdded, overlapBefore, overlapBoth, overlapAfter
+    case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -44,7 +45,8 @@ public enum NetworkSpikePlan {
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
         .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
         .scopedPublisherClosed, .scopedReplacementHandover,
-        .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
+        .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
+        .guardServerWithdrawn, .guardTunnelDetached]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -56,6 +58,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
     case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
     case trustedConfinement = "trusted-confinement"
+    case guardConfinement = "guard-confinement"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -78,6 +81,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]
         case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
+        case .guardConfinement: [.guardServerWithdrawn, .guardTunnelDetached]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

@@ -13,12 +13,13 @@ struct NetworkSpikeRecordTests {
             elapsedMilliseconds: 100, capture: capture)
     }
 
-    @Test("all fixed cases map onto exactly the nine spike measurements")
+    @Test("all fixed cases map onto exactly the ten spike measurements")
     func measurementCoverage() {
         #expect(Set(NetworkSpikeCase.allCases.map(\.measurement)) == Set(NetworkSpikeMeasurement.allCases))
         #expect(NetworkSpikeCase.helperKill.measurement == .interfaceRoutePurge)
         #expect(NetworkSpikeCase.udpTruncation.measurement == .unreachableServers)
-        #expect(NetworkSpikeMeasurement.allCases.count == 9 && NetworkSpikeMeasurement.resolverConfinement.rawValue == 9)
+        #expect(NetworkSpikeMeasurement.allCases.count == 10 && NetworkSpikeMeasurement.resolverConfinement.rawValue == 9)
+        #expect(NetworkSpikeMeasurement.guardConfinement.rawValue == 10 && NetworkSpikeCase.guardTunnelDetached.measurement == .guardConfinement)
         #expect(NetworkSpikeCase.scopedReplacementHandover.measurement == .resolverConfinement)
     }
 

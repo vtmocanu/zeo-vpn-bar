@@ -203,6 +203,7 @@ after Task's `--` separator are rejected before printer execution.
 | lan-prefix | equalLANPrefix | No API lookups |
 | confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
 | trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
+| guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 20 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -756,6 +757,62 @@ and the verdict conservative. IPv6 remains undetermined without a leaking
 control. A UDP-confined result leads to working-TCP testing, not
 publication.
 
+### Loopback reject guard (measurement 10)
+
+The `guard-confinement` batch is an IPv4, UDP-only pilot of one fail-closed
+candidate: an unscoped `RTF_REJECT` route for `203.0.113.52/31` on `lo0`
+(`RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT`, link gateway and interface `lo0`).
+The fixture tunnel's `/32` to the second server is more specific, so it wins
+while it exists; after it goes, the reject route covers the server. The /31
+also covers the documentation neighbour `203.0.113.52`, which is exposed
+collateral, not hidden by an extra tunnel route. IPv6 is not part of the pilot:
+this host's IPv6 leak control failed in measurements 9 and 9b. Blackhole and a
+scoped guard are separate candidates.
+
+Each of `guardServerWithdrawn` and `guardTunnelDetached` publishes the plain
+product-shaped entry (no `InterfaceName`, no trust marker) once and keeps it
+published through both phases, control first:
+
+1. guard absent (a `guardContext` line at `beforeInstall`), then the
+   measurement 9 phase: seed, rendering read, fault, bracketed lookup. This
+   is the no-guard leak control.
+2. the path restored (the server `/32` re-added, or a fresh fixture tunnel
+   after a detach), the guard added through a durable manifest intent and
+   verified, a `guardContext` at `healthy`, a fresh seed that must reach the
+   fixture, the same fault, and the bracketed lookup with `guardContext`
+   lines immediately before and after it.
+
+The expected rendering in both phases is unscoped and excludes every fixture
+tunnel the case created. A `guardContext` records the guard's exact
+whole-table state (`absent`, `intact`, `changed`, `unavailable`) and what an
+unscoped route lookup selects for the server and for its neighbour:
+`guardRoute` only when a valid reply carries the exact guard identity
+(prefix, mask, semantic flags, `lo0` index and link gateway), otherwise
+`fixtureTunnel`, `otherRoute`, `noRoute` (the kernel's no-route reply) or
+`unavailable` (any failed lookup, whatever its errno). Route selection is not
+a packet-drop measurement.
+
+The verdict needs the guard `intact` at both reads around the guarded lookup;
+otherwise it is `confinementUndetermined`. With it, the measurement 9 rule
+applies unchanged, the guarded phase in place of the scoped one: a matched
+physical query after a healthy seed, the intended fault and the held key is
+`notConfined`, and `udpConfined` needs a healthy guarded
+seed, path loss, the key and rendering bracket, a completed lookup and a
+leaking control. A lookup that reaches its deadline stays descriptive.
+
+The guard is a closed manifest resource. Only its dedicated writer admits
+target id 8; the tunnel route writer, cover snapshots and server lookups
+refuse it. An existing row for the prefix, or a duplicate, is a change and is
+never adopted, and a row the parser cannot fully read makes the whole table
+unknown. The worker cannot request its removal. Supervisor cleanup and
+recovery remove it last, and only when every DNS entry the manifest ever
+recorded is freshly observed absent, both before its durable removal intent
+and again immediately before the delete (sequential reads, not an atomic
+check against concurrent foreign writers); otherwise it is preserved
+(`preservedDependency`) and cleanup is unconfirmed, as is an interrupted
+intent or removal. Verification requires every recorded guard prefix to be
+absent. Key absence alone does not show resolver convergence.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -777,7 +834,7 @@ publication.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurement 9 (`confinement`, `trusted-confinement`) adds up to their
+   hours in the slowest matrix; measurements 9 and 10 (`confinement`, `trusted-confinement`, `guard-confinement`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

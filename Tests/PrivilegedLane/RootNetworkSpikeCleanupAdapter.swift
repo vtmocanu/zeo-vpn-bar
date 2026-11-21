@@ -22,6 +22,7 @@ final class RootNetworkSpikeCleanupAdapter {
         case .store(let identity): (state, code) = (RootNetworkSpikeStore.observe(nonce: nonce, identity: identity, session: store), 0)
         case .route(let identity): (state, code) = RootNetworkSpikeRoutes.observeDetailed(identity)
         case .interface(let identity): (state, code) = RootNetworkSpikeFeth.observeDetailed(identity)
+        case .guardRoute(let identity): (state, code) = RootNetworkSpikeGuard.observeDetailed(identity)
         }
         if state == .unavailable { unavailableCodes.append((resource, code)) }
         return state
@@ -35,6 +36,7 @@ final class RootNetworkSpikeCleanupAdapter {
         case .store(let identity): RootNetworkSpikeStore.remove(nonce: nonce, identity: identity, session: store)
         case .route(let identity): RootNetworkSpikeRoutes.remove(identity)
         case .interface(let identity): RootNetworkSpikeFeth.remove(identity)
+        case .guardRoute(let identity): RootNetworkSpikeGuard.remove(identity)
         }
     }
 }

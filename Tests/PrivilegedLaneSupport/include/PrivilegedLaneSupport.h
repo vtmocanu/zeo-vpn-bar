@@ -55,6 +55,28 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 /* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
+/* Guard route id 8 only (203.0.113.52/31, RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT,
+ * unscoped, AF_LINK gateway and interface lo0 at `loopback`). 0 absent, 1 one
+ * exact row, 2 any other or duplicate row for the prefix, -1 unavailable.
+ * State and write are root only and verify lo0's name and index. */
+int zeovpn_lane_spike_guard_snapshot(const unsigned char *bytes, size_t count, unsigned loopback, int id);
+int zeovpn_lane_spike_guard_state(unsigned loopback, int id);
+int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add);
+/* One validated IPv4 RTM_GET reply. valid is 1 only when the reply carried a
+ * full destination and a readable gateway; error is the kernel's lookup
+ * error (ESRCH: no route), with nothing else filled. */
+struct zeovpn_lane_spike_selection {
+    int valid;
+    int error;
+    unsigned index;
+    unsigned flags;
+    unsigned char destination[4];
+    int prefix_length;
+    int gateway_family;
+    unsigned gateway_index;
+};
+int zeovpn_lane_spike_selection_parse(const unsigned char *reply, size_t count, struct zeovpn_lane_spike_selection *out);
+int zeovpn_lane_spike_guard_select(int target, struct zeovpn_lane_spike_selection *out);
 /* Diagnostics for a route-state observation, taken from the same dump that
  * decided the state. Up to four exact-prefix rows are summarized. */
 enum { ZEOVPN_LANE_ROUTE_REPORT_ROWS = 4 };
