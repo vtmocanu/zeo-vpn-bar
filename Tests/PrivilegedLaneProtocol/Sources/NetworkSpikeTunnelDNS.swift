@@ -21,8 +21,15 @@ public struct NetworkSpikeQuestionReject: Codable, Hashable, Sendable {
     /// A byte-substring heuristic: whether the case's nonce label appears
     /// anywhere in the question bytes. Not parsed-question attribution.
     public let carriesNonce: Bool
-    public init(reason: Reason, queryType: QueryType, carriesNonce: Bool) {
-        self.reason = reason; self.queryType = queryType; self.carriesNonce = carriesNonce
+    /// An allowlisted name class from a strict parse, or nil when the
+    /// question matches none. Never the name itself.
+    public enum NameClass: String, Codable, CaseIterable, Sendable {
+        /// Exactly `_dns.resolver.arpa.` IN SVCB (`NetworkSpikeDNS.isResolverDiscovery`).
+        case ddr
+    }
+    public let nameClass: NameClass?
+    public init(reason: Reason, queryType: QueryType, carriesNonce: Bool, nameClass: NameClass? = nil) {
+        self.reason = reason; self.queryType = queryType; self.carriesNonce = carriesNonce; self.nameClass = nameClass
     }
 }
 
@@ -154,8 +161,8 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         try c.encode(tcpSYNs, forKey: .tcpSYNs)
         if !questionRejects.isEmpty {
             let sorted = questionRejects.map { NetworkSpikeQuestionRejectCount(reject: $0.key, count: $0.value) }.sorted {
-                ($0.reject.reason.rawValue, $0.reject.queryType.rawValue, $0.reject.carriesNonce ? 1 : 0)
-                    < ($1.reject.reason.rawValue, $1.reject.queryType.rawValue, $1.reject.carriesNonce ? 1 : 0)
+                ($0.reject.reason.rawValue, $0.reject.queryType.rawValue, $0.reject.carriesNonce ? 1 : 0, $0.reject.nameClass?.rawValue ?? "")
+                    < ($1.reject.reason.rawValue, $1.reject.queryType.rawValue, $1.reject.carriesNonce ? 1 : 0, $1.reject.nameClass?.rawValue ?? "")
             }
             try c.encode(sorted, forKey: .questionRejects)
         }

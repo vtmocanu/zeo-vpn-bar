@@ -35,6 +35,11 @@ inconclusive. Packet data is never written to a file.
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
 malformed IP header, fragment, DNS question or transport rejection addressed to the fixture makes the case
 inconclusive, so a parser rejection cannot establish that no query arrived.
+A refused DNS question is bucketed by parse reason, query type, nonce presence
+and, when a strict parse matches an allowlisted name, a name class; names are
+never recorded. The only class is `ddr`: an IN SVCB query for exactly
+`_dns.resolver.arpa.` (RFC 9462 designated-resolver discovery). It is
+diagnostic only and stays critical.
 
 The supervisor persists an ownership manifest before granting a mutation and
 before deleting an owned resource. Applied entries carry the created interface

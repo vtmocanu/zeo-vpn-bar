@@ -268,7 +268,7 @@ struct NetworkSpikeDNSFixtureTests {
         // Resolver discovery probe: underscore labels, SVCB.
         let probe = fixture().observe(packet(ipv6: ipv6, dns: query(64, domain: "_dns.resolver.arpa")))
         #expect(probe.result == .ignored(.dnsQuestion) && probe.targetsFixture)
-        #expect(probe.questionReject == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false))
+        #expect(probe.questionReject == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false, nameClass: .ddr))
         // A nonce-carrying question with a forbidden character in another label.
         let odd = fixture().observe(packet(ipv6: ipv6, dns: query(65, domain: nonce.label + ".pr*be.a.test")))
         #expect(odd.questionReject == .init(reason: .label, queryType: .https, carriesNonce: true))
@@ -291,6 +291,50 @@ struct NetworkSpikeDNSFixtureTests {
         let encoded = String(decoding: try JSONEncoder().encode(counts), as: UTF8.self)
         #expect(!encoded.contains("resolver") && !encoded.contains(nonce.label))
         #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: Data(encoded.utf8)) == counts)
+    }
+
+    @Test("only a strictly valid IN SVCB query for exactly _dns.resolver.arpa is classed ddr, and it stays critical", arguments: [false, true])
+    func resolverDiscoveryClass(ipv6: Bool) throws {
+        func observe(_ dns: Data) -> NetworkSpikePacketObservation { fixture().observe(packet(ipv6: ipv6, dns: dns)) }
+        var edns = Array(query(64, domain: "_dns.resolver.arpa")); edns[11] = 1
+        edns += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(0)
+        for dns in [query(64, domain: "_dns.resolver.arpa"), query(64, domain: "_DNS.Resolver.ARPA"), Data(edns)] {
+            let probe = observe(dns)
+            #expect(probe.result == .ignored(.dnsQuestion) && probe.questionReject?.nameClass == .ddr)
+            var counts = NetworkSpikeFixtureCounts()
+            try counts.account(probe)
+            #expect(counts.criticalFixtureRejects == 1 && counts.invalidatesCase)
+            let encoded = try JSONEncoder().encode(counts)
+            #expect(!String(decoding: encoded, as: UTF8.self).contains("resolver"))
+            #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: encoded) == counts)
+        }
+        let unclassed: [Data] = [
+            query(65, domain: "_dns.resolver.arpa"),                         // HTTPS, not SVCB
+            query(1, domain: "_dns.resolver.arpa"),                          // A
+            query(64, domain: "_dns.resolver.arpa.a.test"),                  // longer name
+            query(64, domain: "x._dns.resolver.arpa"),                       // extra leading label
+            query(64, domain: "_dns._dns.resolver.arpa"),                    // underscore outside the first label
+            query(64, domain: "_dot.resolver.arpa"),                         // other underscore label
+            query(64, domain: "_dns.resolver"),                              // truncated name
+            query(64, domain: "_dns.pr*be.arpa"),                            // invalid label
+            query(64, domain: "_" + nonce.label + ".resolver.arpa"),         // nonce-bearing
+        ]
+        for dns in unclassed { #expect(observe(dns).questionReject?.nameClass == nil) }
+        let valid = Array(query(64, domain: "_dns.resolver.arpa"))
+        var chaos = valid; chaos[chaos.count - 1] = 3                      // class CH
+        var response = valid; response[2] |= 0x80                          // QR set
+        var twoQuestions = valid; twoQuestions[5] = 2
+        var compressed = valid; compressed[12] = 0xc0
+        var badOPT = valid; badOPT[11] = 1; badOPT += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(4)
+        for dns in [chaos, response, twoQuestions, compressed, badOPT, valid + [0], Array(valid.dropLast())] {
+            let observed = observe(Data(dns))
+            #expect(observed.result == .ignored(.dnsQuestion) && observed.questionReject?.nameClass == nil)
+        }
+        // Buckets without the class still decode.
+        let legacy = Data(#"{"reason":"underscoreLabel","queryType":"svcb","carriesNonce":false}"#.utf8)
+        #expect(try JSONDecoder().decode(NetworkSpikeQuestionReject.self, from: legacy) == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false))
+        let unknown = Data(#"{"reason":"underscoreLabel","queryType":"svcb","carriesNonce":false,"nameClass":"other"}"#.utf8)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeQuestionReject.self, from: unknown) }
     }
 
     @Test("only a strictly valid DNS-SD domain-enumeration PTR without the lookup nonce is non-critical", arguments: [false, true])
