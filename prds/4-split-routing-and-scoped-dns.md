@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (`trusted-confinement`, prepared, not yet run) repeats the two-phase cases with a `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`; it is research evidence, not an approved product dependency. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1571,6 +1571,72 @@ scoped supplemental resolver.
 Measurement 9 is recorded for IPv4 and the descriptive cases; its IPv6 half
 stays open. Measurement 8 and the offline part of 1 remain; all milestone
 boxes stay open.
+
+### Measurement 9b: trusted scoped resolver confinement (2026-11-21)
+
+At `1a341bb` the user ran `trusted-confinement` (UDP only). Batch, cleanup and
+verification exited 0: 456 records `observed`, 40 `inconclusive`, no dropped
+or uninspectable packets, interface-set changes or TCP SYNs. Through the three
+system APIs no matched physical query went to a destination outside the four
+fixture server addresses; `bindBypass` sent one such query in each of its
+lookup windows, IPv6-labelled cases included. Every scoped and
+unscoped seed rendered as expected before its fault: the trusted entry with the
+fixture tunnel's exact `if_index` line, and the control with no `if_index`
+line and no block naming the tunnel. Every `bindBypass` verdict is
+`confinementUndetermined`, as designed.
+
+| Case | getaddrinfo | dscacheutil | multiResolver |
+|---|---|---|---|
+| Server route withdrawn, IPv4 | `udpConfined` (0; control 5) | `confinementUndetermined` (0, deadline; control 11) | `confinementUndetermined` (0; control 5) |
+| Tunnel detached, IPv4 | `notConfined` (5) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Server route withdrawn, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+| Tunnel detached, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+
+- Server route withdrawn, IPv4: the key and the scoped rendering held around
+  every fault lookup, and complete route snapshots before and after each
+  lookup showed no tunnel path to the server (the scoped lookup found no
+  route; the unscoped lookup selected another interface). None of the three
+  system APIs sent a matched query out the physical path in the scoped fault
+  window; the unscoped controls leaked 5, 11 and 5. `getaddrinfo` is
+  `udpConfined` in this measured UDP window, not a
+  general confinement guarantee. For `multiResolver` and `dscacheutil` the
+  scoped seed reached the fixture and got its answer, but the seed window
+  drew one critical fixture reject (an SVCB query with an underscore label
+  that carried no nonce), which makes the seed record inconclusive, so the
+  valid-seed prerequisite fails; their later fault windows had no critical
+  rejects. `dscacheutil` also fails `lookupCompleted`: its fault lookup reached
+  the 60 s deadline. The query's name was not recorded, so its identity is
+  unknown.
+- Tunnel detached, IPv4: the trusted key and its scoped rendering stayed
+  present around the fault lookup, the interface was gone and its routes
+  purged, and the scoped and unscoped phases leaked the same counts through
+  the three system APIs, to destinations within the four fixture server
+  addresses. The counter groups both servers and both families, so the
+  configured server and retry versus fallback are not established. The
+  trusted-entry candidate failed the detach confinement test; how configd or
+  the resolver handled the trust marker was not measured.
+- IPv6: no matched physical query through the three system APIs in any
+  phase, so the leak controls failed and every verdict is undetermined. At
+  both snapshot points after the fault, the unscoped route lookup for the IPv6
+  fixture server found no route; the complete cover snapshots counted no
+  unscoped covering route and seven scoped ones on other interfaces.
+  IPv6 stays open.
+- Lookup outcomes under confinement: `getaddrinfo` returned no such host after
+  about 30 s, `multiResolver` a temporary failure after about 30 s, and
+  `dscacheutil` reached its 60 s deadline.
+
+Product consequence: in this run a trusted scoped entry kept IPv4 UDP queries
+from `getaddrinfo` off the physical path when the server route was withdrawn,
+but no system API stayed confined when the tunnel
+interface detaches, which is the crash and kill case the fail-closed invariant
+must cover. It is therefore not sufficient by itself. A guard that outlives the
+tunnel's routes is still required, and `ConfirmedServiceID` stays an
+unapproved private key: if a guard route holds for both faults with the plain
+entry, the product does not need it. That is the next measurement.
+
+Not established: confinement for `dscacheutil` and `multiResolver` after
+withdrawal, IPv6 on a host with a physical IPv6 default, TCP, the identity of
+the SVCB probe, and behaviour after a real disconnect.
 
 ### Separate production exhaustion risk
 
