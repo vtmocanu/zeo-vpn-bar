@@ -266,11 +266,13 @@ struct NetworkSpikeRouteParserTests {
         data.withUnsafeBytes { zeovpn_lane_spike_guard_snapshot($0.bindMemory(to: UInt8.self).baseAddress, data.count, loopback, id) }
     }
     private let guardFlags = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT)
+    /// The kernel adds RTF_PRCLONING to the installed /31 (XNU in_addroute).
+    private let observedGuard = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT | RTF_PRCLONING)
 
     @Test("the guard parser owns only one exact unscoped lo0 reject row for the /31 and refuses foreign or duplicate rows")
     func guardOwnership() {
         let pair: [UInt8] = [203, 0, 113, 52]
-        let exact = cover(pair, bits: 31, flags: guardFlags, index: 1)
+        let exact = cover(pair, bits: 31, flags: observedGuard, index: 1)
         #expect(guardState(Data()) == 0)
         #expect(guardState(exact) == 1)
         // Neighbouring prefixes are other kernel keys: the server /32, the
@@ -281,13 +283,15 @@ struct NetworkSpikeRouteParserTests {
         #expect(guardState(cover([203, 0, 113, 0], bits: 24, index: 7)) == 0)
         #expect(guardState(cover([203, 0, 113, 53], bits: 32, index: 7) + exact) == 1)
         // Interface, gateway and every semantic flag are pinned.
-        #expect(guardState(cover(pair, bits: 31, flags: guardFlags, index: 2)) == 2)
-        #expect(guardState(cover(pair, bits: 31, flags: guardFlags, index: 1, gateway: 2)) == 2)
-        #expect(guardState(cover(pair, bits: 31, flags: guardFlags & ~Int32(RTF_REJECT), index: 1)) == 2)
-        #expect(guardState(cover(pair, bits: 31, flags: guardFlags & ~Int32(RTF_PROTO1), index: 1)) == 2)
+        // The written flags alone are not what the kernel installs.
+        #expect(guardState(cover(pair, bits: 31, flags: guardFlags, index: 1)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: observedGuard, index: 2)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: observedGuard, index: 1, gateway: 2)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: observedGuard & ~Int32(RTF_REJECT), index: 1)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: observedGuard & ~Int32(RTF_PROTO1), index: 1)) == 2)
         for extra in [RTF_BLACKHOLE, RTF_GATEWAY, RTF_IFSCOPE, RTF_DYNAMIC, RTF_MODIFIED, RTF_LOCAL, RTF_PROTO2, RTF_PROTO3,
-                      RTF_LLINFO, RTF_CLONING, RTF_PRCLONING, RTF_BROADCAST, RTF_MULTICAST] {
-            #expect(guardState(cover(pair, bits: 31, flags: guardFlags | Int32(extra), index: 1)) == 2)
+                      RTF_LLINFO, RTF_CLONING, RTF_BROADCAST, RTF_MULTICAST] {
+            #expect(guardState(cover(pair, bits: 31, flags: observedGuard | Int32(extra), index: 1)) == 2)
         }
         // An owned row never hides a foreign or duplicate row for the prefix.
         #expect(guardState(exact + exact) == 2)
@@ -296,9 +300,9 @@ struct NetworkSpikeRouteParserTests {
         // A malformed tail after an exact row is unavailable, not owned.
         #expect(guardState(exact + Data([0, 1, 2])) == -1 && errno == EOVERFLOW)
         // A generated (cloned) row is never the guard.
-        #expect(guardState(cover(pair, bits: 31, flags: guardFlags | Int32(RTF_WASCLONED), index: 1)) == 2)
+        #expect(guardState(cover(pair, bits: 31, flags: observedGuard | Int32(RTF_WASCLONED), index: 1)) == 2)
         // Internally malformed rows make the whole dump unknown, alone or after an exact guard.
-        for malformed in [headerOnly(), shortDestination(), cover(pair, bits: 31, flags: guardFlags, index: 1, mask: [255, 0, 255, 254]),
+        for malformed in [headerOnly(), shortDestination(), cover(pair, bits: 31, flags: observedGuard, index: 1, mask: [255, 0, 255, 254]),
                           cover([198, 51, 100, 0], bits: 24, index: 7, mask: [255, 255, 0, 255]), noGateway()] {
             for dump in [malformed, exact + malformed, malformed + exact] {
                 #expect(guardState(dump) == -1 && errno == EPROTO)

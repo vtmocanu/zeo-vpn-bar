@@ -395,21 +395,22 @@ struct NetworkSpikeInterpretationTests {
     @Test("guard selection needs the exact guard identity in a valid reply; errors and other routes never count")
     func guardSelection() throws {
         let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
-        func classify(lookupError: Int32? = nil, replyError: Int32 = 0, valid: Bool = true, index: UInt32 = 1, flags: UInt32 = 0x8809,
+        func classify(lookupError: Int32? = nil, replyError: Int32 = 0, valid: Bool = true, index: UInt32 = 1, flags: UInt32 = 0x18809,
                       destination: [UInt8] = [203, 0, 113, 52], prefixLength: Int32 = 31, gatewayFamily: Int32 = AF_LINK,
                       gatewayIndex: UInt32 = 1) -> NetworkSpikeGuardSelection {
             .classify(lookupError: lookupError, replyError: replyError, valid: valid, index: index, flags: flags, destination: destination,
                       prefixLength: prefixLength, gatewayFamily: gatewayFamily, gatewayIndex: gatewayIndex, guardIdentity: identity, fixtures: [7])
         }
         #expect(classify() == .guardRoute)
-        #expect(classify(flags: 0x8809 | 0x40) == .guardRoute)                            // RTF_DONE is bookkeeping
+        #expect(classify(flags: 0x18809 | 0x40) == .guardRoute)                           // RTF_DONE is bookkeeping
+        #expect(classify(flags: 0x8809) == .otherRoute)                                   // the kernel always adds RTF_PRCLONING
         for error in [EHOSTUNREACH, ENETUNREACH, ETIMEDOUT, EPROTO] { #expect(classify(lookupError: error) == .unavailable) }
         #expect(classify(replyError: ESRCH) == .noRoute)
         #expect(classify(replyError: EHOSTUNREACH) == .unavailable)
         #expect(classify(valid: false) == .unavailable)
         #expect(classify(index: 2) == .otherRoute && classify(gatewayIndex: 2) == .otherRoute && classify(gatewayFamily: AF_INET) == .otherRoute)
         #expect(classify(destination: [203, 0, 113, 53]) == .otherRoute && classify(prefixLength: 32) == .otherRoute)
-        for flag: UInt32 in [0x1000, 0x2, 0x4, 0x1000000, 0x10, 0x20, 0x200000, 0x20000] { #expect(classify(flags: 0x8809 | flag) == .otherRoute) }
+        for flag: UInt32 in [0x1000, 0x2, 0x4, 0x1000000, 0x10, 0x20, 0x200000, 0x20000] { #expect(classify(flags: 0x18809 | flag) == .otherRoute) }
         #expect(classify(flags: 0x8801) == .otherRoute)                                   // not a reject
         #expect(classify(index: 7, flags: 0x8805, destination: [203, 0, 113, 53], prefixLength: 32, gatewayIndex: 7) == .fixtureTunnel)
         #expect(classify(index: 7, flags: 0x880d, destination: [203, 0, 113, 53], prefixLength: 32, gatewayIndex: 7) == .otherRoute)

@@ -761,7 +761,10 @@ publication.
 
 The `guard-confinement` batch is an IPv4, UDP-only pilot of one fail-closed
 candidate: an unscoped `RTF_REJECT` route for `203.0.113.52/31` on `lo0`
-(`RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT`, link gateway and interface `lo0`).
+(written as `RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT`, link gateway and interface
+`lo0`; the kernel adds `RTF_PRCLONING` to every IPv4 route without `RTF_HOST`,
+`RTF_CLONING` or `RTF_MULTICAST`, so the lane
+requires exactly those five flags when it reads the guard back).
 The fixture tunnel's `/32` to the second server is more specific, so it wins
 while it exists; after it goes, the reject route covers the server. The /31
 also covers the documentation neighbour `203.0.113.52`, which is exposed

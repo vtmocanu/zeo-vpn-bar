@@ -1638,6 +1638,29 @@ Not established: confinement for `dscacheutil` and `multiResolver` after
 withdrawal, IPv6 on a host with a physical IPv6 default, TCP, the identity of
 the SVCB probe, and behaviour after a real disconnect.
 
+### Measurement 10, first attempt: guard install refused (2026-11-21)
+
+The first `guard-confinement` run produced no guard verdict. In
+`guardServerWithdrawn`, the unguarded control phase ran first and completed.
+The guard write then succeeded, but the read-back did not match: the kernel
+had added `RTF_PRCLONING` to the installed /31. XNU's `in_addroute` sets
+that flag on every IPv4 route without `RTF_HOST`, `RTF_CLONING` or
+`RTF_MULTICAST`. The lane pinned the flag as foreign, so it kept the
+manifest entry in phase `intent` and failed the case.
+
+Cleanup removed nothing, because every store, route and tunnel entry was
+already absent. It kept the guard as `preservedIntent`, as designed: an
+intent record is ambiguous and never authorizes a delete. Both the
+per-case verify and the overall verify failed on the kept route.
+`guardTunnelDetached` never ran. The kept route is not persistent and only
+covers documentation addresses.
+
+Fix: the lane still writes the four flags. On read-back, the C parser and
+the selection classifier now require exactly those four plus
+`RTF_PRCLONING`. A row with only the written flags is a foreign row. XNU
+refuses to clone `RTF_REJECT` parents, so the guard creates no cloned host
+routes.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`

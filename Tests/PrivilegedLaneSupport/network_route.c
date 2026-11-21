@@ -469,7 +469,10 @@ int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned f
 
 /* Guard routes: closed, unscoped RTF_REJECT prefixes on lo0. Target id 8 is
  * admitted only here; target_for and the tunnel route writer refuse it. */
-enum { guard_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT };
+/* guard_flags is what the lane writes. XNU in_addroute adds RTF_PRCLONING to
+ * every IPv4 route without RTF_HOST, RTF_CLONING or RTF_MULTICAST, so the
+ * installed /31 reads back as guard_observed, exactly. */
+enum { guard_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT, guard_observed = guard_flags | RTF_PRCLONING };
 static const unsigned guard_semantic = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE
     | RTF_REJECT | RTF_BLACKHOLE | RTF_DYNAMIC | RTF_MODIFIED | RTF_LOCAL | RTF_PROTO2 | RTF_PROTO3 | RTF_LLINFO
     | RTF_CLONING | RTF_PRCLONING | RTF_BROADCAST | RTF_MULTICAST | RTF_WASCLONED;
@@ -524,7 +527,7 @@ int zeovpn_lane_spike_guard_snapshot(const unsigned char *dump, size_t count, un
             }
         }
         if (!same_prefix(&h, sa, &t)) continue;
-        int exact = h.rtm_index == loopback && ((unsigned)h.rtm_flags & guard_semantic) == guard_flags
+        int exact = h.rtm_index == loopback && ((unsigned)h.rtm_flags & guard_semantic) == guard_observed
             && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
             && ((const struct sockaddr_dl *)gateway)->sdl_index == loopback;
         if (exact) owned++; else other++;

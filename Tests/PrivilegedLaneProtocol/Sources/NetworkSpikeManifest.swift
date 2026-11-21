@@ -118,6 +118,9 @@ public struct NetworkSpikeGuardIdentity: Codable, Equatable, Sendable {
     /// RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT; never HOST, GATEWAY,
     /// IFSCOPE or BLACKHOLE.
     public var flags: UInt32 { 0x8809 }
+    /// What the installed route reads back as: XNU adds RTF_PRCLONING to every
+    /// IPv4 route without RTF_HOST, RTF_CLONING or RTF_MULTICAST.
+    public var observedFlags: UInt32 { flags | 0x10000 }
     public init(prefix: NetworkSpikeGuardPrefix, loopbackIndex: UInt32) throws {
         guard (1...65_535).contains(loopbackIndex) else { throw NetworkSpikeOwnershipError.route }
         self.prefix = prefix; self.loopbackIndex = loopbackIndex

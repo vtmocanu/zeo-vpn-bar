@@ -215,7 +215,7 @@ struct NetworkSpikeOwnershipTests {
     @Test("a guard is a closed loopback identity that round trips and shares one kernel key whatever the index")
     func guardIdentity() throws {
         let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
-        #expect(identity.flags == UInt32(0x8809) && identity.prefix.nativeID == 8 && identity.prefix.prefixLength == 31)
+        #expect(identity.flags == UInt32(0x8809) && identity.observedFlags == UInt32(0x18809) && identity.prefix.nativeID == 8 && identity.prefix.prefixLength == 31)
         #expect(identity.prefix.destination == "203.0.113.52" && identity.prefix.server == .secondServer)
         for index: UInt32 in [0, 65_536] {
             #expect(throws: NetworkSpikeOwnershipError.route) { try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: index) }
