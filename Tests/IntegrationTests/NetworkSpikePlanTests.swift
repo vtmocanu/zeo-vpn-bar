@@ -58,8 +58,11 @@ struct NetworkSpikePlanTests {
         #expect(full.offline == NetworkSpikePlan.offline)
         #expect(full.defaults == NetworkSpikePlan.defaults)
         #expect(full.record.inferredCases == [.overridePrimary])
-        let members = NetworkSpikeBatch.allCases.flatMap(\.cases)
+        // Primary batches partition the cases; subset selectors only repeat members of one primary batch.
+        let members = NetworkSpikeBatch.allCases.filter { !NetworkSpikeBatch.subsets.contains($0) }.flatMap(\.cases)
         #expect(members.count == Set(members).count)
+        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal])
+        #expect(Set(NetworkSpikeBatch.guardWithdrawal.cases).isSubset(of: Set(NetworkSpikeBatch.guardConfinement.cases)))
         #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
         let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
         #expect(union.online == full.online && union.offline == full.offline && union.defaults == full.defaults)
@@ -85,7 +88,7 @@ struct NetworkSpikePlanTests {
             (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]),
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
-            (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]),
+            (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]), (.guardWithdrawal, [.guardServerWithdrawn]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -265,11 +268,28 @@ struct NetworkSpikePlanTests {
         #expect(guards.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
         let guardSelection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-confinement", "--online-preflight-confirmed"])
         #expect(guardSelection.online == guards && guardSelection.offline.isEmpty && guardSelection.defaults.isEmpty)
+        let withdrawal = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-withdrawal", "--online-preflight-confirmed"])
+        #expect(withdrawal.online == [.guardServerWithdrawn] && withdrawal.record.cases == [.guardServerWithdrawn])
+        // Both selectors together still dispatch each case once.
+        let both = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-withdrawal,guard-confinement", "--online-preflight-confirmed"])
+        #expect(both.online == guards && both.record.cases == guards && both.batches == [.guardConfinement, .guardWithdrawal])
         // Control first, guard installed only after the path is restored, never removed by the worker.
         let control = try #require(source.range(of: "let control = try phase(identity, scoped, seed: .unscopedSeed"))
         let install = try #require(source.range(of: "_ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)"))
-        let restored = try #require(source.range(of: "try restore()", range: control.upperBound..<source.endIndex))
+        let restored = try #require(source.range(of: "try fresh()", range: control.upperBound..<source.endIndex))
         #expect(control.upperBound < restored.lowerBound && restored.upperBound < install.lowerBound)
+        // Withdrawal's between-phase reset: the control's tunnel must be gone with its
+        // route freshly absent before any new tunnel or guard; a failed reset stops the case.
+        let retire = try #require(source.range(of: "let gone = try c.detach(interface)", range: control.upperBound..<source.endIndex))
+        let reset = try #require(source.range(of: "variant: .guardReset, disposition: reset.disposition) guard reset.proceed else { throw RootNetworkSpikeFailure.worker }",
+                                              range: retire.upperBound..<source.endIndex))
+        #expect(retire.upperBound < reset.lowerBound && reset.upperBound < restored.lowerBound)
+        #expect(source.contains("let reset = NetworkSpikeInterpretation.betweenPhaseReset(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)"))
+        // Earlier tunnels stay counted, and the withdrawal fault removes only the route.
+        #expect(!source.contains("fixtures.remove"))
+        let fault = try #require(source.range(of: "} else { try channel.remove(sequence: routeSequence, resource: .route(route)) {"))
+        let lookup = try #require(source.range(of: "let entering = try paths(.beforeLookup, variant: variant)", range: fault.upperBound..<source.endIndex))
+        #expect(!source[fault.upperBound..<lookup.lowerBound].contains("c.detach"))
         #expect(!source.contains("RootNetworkSpikeGuard.remove"))
         let start = try #require(source.range(of: "private func rootNetworkSpikeConfinement("))
         let end = try #require(source.range(of: "private func rootNetworkSpikeLAN(", range: start.upperBound..<source.endIndex))

@@ -8,7 +8,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case scopedSeed, scopedWithdrawn, scopedDetached, unscopedSeed, unscopedWithdrawn, unscopedDetached, confinementVerdict
     case publisherOpen, publisherClosing, publisherClosed
     case handoverBeforeRemove, handoverRemoved, handoverAdded, overlapBefore, overlapBoth, overlapAfter
-    case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached
+    case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached, guardReset
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -59,8 +59,13 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
     case trustedConfinement = "trusted-confinement"
     case guardConfinement = "guard-confinement"
+    case guardWithdrawal = "guard-withdrawal"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
+
+    /// Selectors for a subset of another batch's cases. Selection dedupes
+    /// through a set, so a case still runs once.
+    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal]
 
     public var cases: [NetworkSpikeCase] {
         switch self {
@@ -82,6 +87,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
                             .scopedPublisherClosed, .scopedReplacementHandover]
         case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
         case .guardConfinement: [.guardServerWithdrawn, .guardTunnelDetached]
+        case .guardWithdrawal: [.guardServerWithdrawn]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

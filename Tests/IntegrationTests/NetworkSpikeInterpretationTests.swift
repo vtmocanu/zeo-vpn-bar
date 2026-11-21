@@ -38,6 +38,17 @@ struct NetworkSpikeInterpretationTests {
         let gone = NetworkSpikeInterpretation.detach(state: .absent, interfaceGone: true)
         #expect(gone.0 == .routePurged && gone.1 == .observed)
     }
+    @Test("the between-phase reset proceeds only when the tunnel is gone and its route is freshly absent")
+    func betweenPhaseReset() {
+        let done = NetworkSpikeInterpretation.betweenPhaseReset(state: .absent, interfaceGone: true)
+        #expect(done.observation == .routePurged && done.disposition == .observed && done.proceed)
+        for state in [NetworkSpikeResourceState.absent, .matches, .changed, .unavailable] {
+            #expect(!NetworkSpikeInterpretation.betweenPhaseReset(state: state, interfaceGone: false).proceed)
+        }
+        for state in [NetworkSpikeResourceState.matches, .changed, .unavailable] {
+            #expect(!NetworkSpikeInterpretation.betweenPhaseReset(state: state, interfaceGone: true).proceed)
+        }
+    }
     @Test("UDP confinement needs every scoped prerequisite and a quality-valid leaking control; any unknown stays undetermined")
     func confinement() {
         func phase(seeded: Bool = true, rendered: Bool = true, faultObserved: Bool = true, pathLost: Bool = true, keyBracketed: Bool = true, publicationBracketed: Bool = true, lookupCompleted: Bool = true,

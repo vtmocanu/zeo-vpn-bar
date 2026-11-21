@@ -203,7 +203,8 @@ after Task's `--` separator are rejected before printer execution.
 | lan-prefix | equalLANPrefix | No API lookups |
 | confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
 | trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
-| guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 20 s |
+| guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
+| guard-withdrawal | guardServerWithdrawn (subset of guard-confinement) | 10 min |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -759,7 +760,7 @@ publication.
 
 ### Loopback reject guard (measurement 10)
 
-The `guard-confinement` batch is an IPv4, UDP-only pilot of one fail-closed
+The `guard-confinement` and `guard-withdrawal` batches are an IPv4, UDP-only pilot of one fail-closed
 candidate: an unscoped `RTF_REJECT` route for `203.0.113.52/31` on `lo0`
 (written as `RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT`, link gateway and interface
 `lo0`; the kernel adds `RTF_PRCLONING` to every IPv4 route without `RTF_HOST`,
@@ -779,11 +780,22 @@ published through both phases, control first:
 1. guard absent (a `guardContext` line at `beforeInstall`), then the
    measurement 9 phase: seed, rendering read, fault, bracketed lookup. This
    is the no-guard leak control.
-2. the path restored (the server `/32` re-added, or a fresh fixture tunnel
-   after a detach), the guard added through a durable manifest intent and
+2. a fresh fixture tunnel with the same server address and a new owned
+   `/32`, the guard added through a durable manifest intent and
    verified, a `guardContext` at `healthy`, a fresh seed that must reach the
    fixture, the same fault, and the bracketed lookup with `guardContext`
    lines immediately before and after it.
+
+For `guardServerWithdrawn`, a between-phase reset runs first. It is not the
+fault: the control's tunnel, whose server just failed, is closed, and the
+guarded phase may start only when that interface is gone and a fresh read
+shows its route absent. The lane records this as a `routingSocket` line with
+variant `guardReset`. Any other result stops the case before a new tunnel or
+the guard exists. The guarded withdrawal then removes only the new tunnel's
+route and leaves that tunnel up. The first measurement 10 run reused the
+control's tunnel; its guarded seed timed out. The reset budget adds up to 5 s
+per API. `guard-withdrawal` is a subset selector for this case alone; selecting
+it together with `guard-confinement` still runs the case once.
 
 The expected rendering in both phases is unscoped and excludes every fixture
 tunnel the case created. A `guardContext` records the guard's exact
@@ -837,7 +849,7 @@ absent. Key absence alone does not show resolver convergence.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9 and 10 (`confinement`, `trusted-confinement`, `guard-confinement`) add up to their
+   hours in the slowest matrix; measurements 9 and 10 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

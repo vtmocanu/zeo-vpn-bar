@@ -499,11 +499,16 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     }
     let detach = [NetworkSpikeCase.scopedTunnelDetached, .scopedTunnelDetachedIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
                   .guardTunnelDetached].contains(id)
+    // A fresh fixture tunnel with the same server address and a new owned route.
+    // Earlier tunnels stay in `fixtures` so scopes and selections still count them.
+    func fresh() throws {
+        (interface, routeSequence, route) = try fixture()
+        fixtures.append(interface)
+    }
     // Restores this family's fixture path after a fault: a fresh tunnel after a detach.
     func restore() throws {
         if detach {
-            (interface, routeSequence, route) = try fixture()
-            fixtures.append(interface)
+            try fresh()
         } else {
             routeSequence = try RootNetworkSpikeRoutes.add(route, channel: channel)
         }
@@ -608,7 +613,17 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         }
         guard try snapshot(.beforeInstall, variant: .guardBeforeInstall).guardState == .absent else { throw RootNetworkSpikeFailure.baseline }
         let control = try phase(identity, scoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)
-        try restore()
+        if !detach {
+            // Between-phase reset, not a fault: retire the control's tunnel, whose
+            // server just failed, so the guarded seed uses a new tunnel. The guarded
+            // withdrawal then removes only the new route and leaves that tunnel up.
+            let gone = try c.detach(interface)
+            let reset = NetworkSpikeInterpretation.betweenPhaseReset(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)
+            try c.emit(reset.observation, method: .routingSocket, variant: .guardReset, disposition: reset.disposition)
+            guard reset.proceed else { throw RootNetworkSpikeFailure.worker }
+        }
+        // Both cases now run their guarded phase on a fresh tunnel.
+        try fresh()
         _ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)
         _ = try snapshot(.healthy, variant: .guardedSeed)
         let fault: NetworkSpikeVariant = detach ? .guardedDetached : .guardedWithdrawn

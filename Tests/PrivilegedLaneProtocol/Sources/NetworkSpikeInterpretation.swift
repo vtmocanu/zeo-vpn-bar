@@ -46,6 +46,14 @@ public enum NetworkSpikeInterpretation {
         default: return (.routeObservationUnavailable, .inconclusive)
         }
     }
+    /// Measurement 10's between-phase reset retires the control's tunnel. The
+    /// guarded phase may start only when the interface is gone and a fresh
+    /// read shows its route absent; anything else stops the case.
+    public static func betweenPhaseReset(state: NetworkSpikeResourceState, interfaceGone: Bool)
+        -> (observation: NetworkSpikeObservation, disposition: NetworkSpikeDisposition, proceed: Bool) {
+        let result = detach(state: state, interfaceGone: interfaceGone)
+        return (result.0, result.1, result == (.routePurged, .observed))
+    }
     /// One API, server family and fault. Absence of a physical query counts
     /// only when a quality-valid unscoped control leaked under the same fault
     /// in the same case, so the capture could have seen one. The control may
