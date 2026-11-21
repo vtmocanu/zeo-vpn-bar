@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (scoped resolver confinement, UDP and descriptive) is prepared and not yet run; working TCP coverage is a separate prerequisite before the product publishes scoped resolvers. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1495,6 +1495,82 @@ DHCP-driven reassignment, real Wi-Fi or Ethernet interfaces.
 
 Measurement 7 is recorded for this fixture and order. Measurement 8 and the
 offline part of 1 remain; all milestone boxes stay open.
+
+### Measurement 9: scoped resolver confinement (2026-11-21)
+
+At `b60bc73` the user ran `confinement` (UDP only). Batch, cleanup and
+verification exited 0: 551 records `observed`, 45 `inconclusive`, no critical
+fixture rejects, dropped or uninspectable packets, interface-set changes or
+TCP SYNs. Every seed through `getaddrinfo`, `dscacheutil` and `multiResolver`
+reached the fixture and got a second-server answer, except two unscoped
+control seeds (`getaddrinfo` in the IPv4 withdrawal case, `dscacheutil` in the
+IPv6 withdrawal case) that reached their ten-second deadline with no receipt.
+Every `bindBypass` fault verdict is `confinementUndetermined`, as designed.
+
+| Case | getaddrinfo | dscacheutil | multiResolver |
+|---|---|---|---|
+| Server route withdrawn, IPv4 | `notConfined` (5 matched physical queries) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Tunnel detached, IPv4 | `notConfined` (5) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Server route withdrawn, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+| Tunnel detached, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+
+- IPv4, for `getaddrinfo`, `dscacheutil` and `multiResolver`: the exact
+  scoped key, `InterfaceName` included, matched its written value at the reads
+  before and after every fault lookup, and the lookup's match-domain queries
+  left by the physical path. The unscoped controls leaked the same counts. The
+  counters record no destination, so whether those queries were retries to the
+  original server or a fallback to another resolver is not established.
+- IPv6, for the same three APIs: neither phase leaked and the fixture
+  received nothing (`bindBypass`, which does not use the published entry,
+  sent physical queries in both phases). The leak control failed, so every
+  IPv6 verdict is undetermined; this run does not explain why the control did
+  not leak.
+- Scope rendering stays unobserved. Every bracket read reported
+  `resolverAbsent` for a block naming the fixture tunnel's exact `if_index`
+  line, in both IPv4 and IPv6 scoped phases. The seed and the later poll match
+  on domain and server only, so the run never showed configd rendering the
+  entry as scoped, before or after the fault. Whether configd ignored the
+  attribute or rendered it in another form is not established; the
+  `notConfined` verdicts rest on the raw key, as defined.
+- Publisher closed (descriptive; store session closed with the tunnel up): the
+  key was absent at the immediate read in three of four API windows and at a
+  read about 650 ms after the close in all four. That is observed key absence
+  only, not disconnect behaviour or resolver convergence. Both lookups after
+  the close returned no address within about 100 ms with one or two matched
+  physical queries; the outcome does not establish NXDOMAIN or a destination.
+- Replacement (descriptive): remove-then-add leaves a window in which the
+  name's queries go out the physical path (one or two matched queries, no
+  address returned). With an overlapping identical key, `scutil --dns` shows
+  multiple matching blocks, and every sampled lookup through the three system
+  APIs is answered by the fixture with no physical query; removing the older
+  key keeps that for the next sample. Sampling does not establish
+  uninterrupted selection, and a changed server or domain was not tested. One
+  API window's single snapshots lagged one step (present after the removal,
+  absent after the add) while its lookups matched the store change.
+- Fresh query nonces prevent exact-name replay between lookups, not every
+  cached failure or resolver-health suppression.
+
+Product consequence: for the three system APIs over UDP, `InterfaceName` in
+the product-shaped `DNS` entity does not confine IPv4 match-domain queries when
+the server route is withdrawn or the tunnel detaches, so it is not the
+fail-closed mechanism. The lifetime path-confinement invariant from Run 2
+stands, and unexpected route or interface loss still needs a mechanism that
+holds without a reaction. A reject or blackhole route for the resolver server
+addresses that outlives the tunnel route is a separate candidate experiment;
+it must validate the whole covered prefix, including any neighbouring address,
+and must not assume a scoped guard works. It needs its own measurement before
+any resolver publisher lands. For a DNS-only replacement, an overlapping second
+key is the preferred design, pending tests of uninterrupted selection and of
+changed servers or domains; remove-then-add showed a physical-path window.
+
+Not established: IPv6, TCP, query destinations, resolver behaviour after a
+real disconnect, whether any other entry shape (for example a service with an
+`IPv4` entity on the tunnel) is honoured as scoped, and how configd renders a
+scoped supplemental resolver.
+
+Measurement 9 is recorded for IPv4 and the descriptive cases; its IPv6 half
+stays open. Measurement 8 and the offline part of 1 remain; all milestone
+boxes stay open.
 
 ### Separate production exhaustion risk
 

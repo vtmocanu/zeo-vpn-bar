@@ -579,7 +579,8 @@ wire question carries the same labels. An unmatched physical capture control
 runs first and sets capture coverage, as in measurement 2; without it no lookup
 in the case is observed unless it saw a query. Each phase starts with a
 ten-second seed that must reach the fixture with a second-server answer. Every
-later lookup uses a fresh query nonce, so no cache can answer it. All four APIs
+later lookup uses a fresh query nonce, which prevents exact-name replay but
+not every cached failure or resolver-health suppression. All four APIs
 run; the BIND bypass control may stay inconclusive by the existing rules,
 because it does not use the scoped entry its seed requires.
 
@@ -607,10 +608,11 @@ line naming exactly the fixture tunnel's index and name; in the unscoped phase
 any resolver with the domain and server counts, and the key check shows the
 entry is the unscoped one. A later publication poll (up to two seconds) is
 recorded as extra evidence and never feeds the verdict, so a resolver missing
-at the bracket that reappears later does not certify the window. That the
-scoped resolver appears with an `if_index` line is an expectation about
-`scutil --dns` output not yet observed on a root run; if it does not appear,
-the bracket fails and the verdict stays undetermined.
+at the bracket that reappears later does not certify the window. The first
+root run (2026-11-21) never observed the scoped `if_index` line at a bracket
+read, and the seed and poll do not check scope. Without that line the
+publication bracket fails, so `udpConfined` is impossible, while a leak with
+the key bracket held is still `notConfined`.
 
 - `scopedPublisherClosed` (descriptive): a separate store session publishes the
   scoped entry, and the tunnel stays up throughout. In record order: the seed;
