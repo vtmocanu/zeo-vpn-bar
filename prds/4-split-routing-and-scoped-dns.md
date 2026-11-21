@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. Measurement 10 (2026-11-21, at `7e44f43`) shows a loopback `RTF_REJECT` guard with the plain entry keeping IPv4 UDP queries from all three system APIs off the physical path after tunnel detach (`udpConfined`); the server-withdrawal half is undetermined because its guarded seed timed out. TCP remains; IPv6 is deferred by user decision. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1660,6 +1660,65 @@ the selection classifier now require exactly those four plus
 `RTF_PRCLONING`. A row with only the written flags is a foreign row. XNU
 refuses to clone `RTF_REJECT` parents, so the guard creates no cloned host
 routes.
+
+Recovery: the user chose not to reboot. Instead they deleted the one kept
+route by hand, as a one-off exception, after a check of a single route-table
+snapshot showed that it matched exactly. The lane then recorded the guard as
+`alreadyAbsent`. The case verify and the overall verify both passed.
+Automatic recovery of intent records is unchanged.
+
+### Measurement 10: loopback reject guard (2026-11-21)
+
+Run at `7e44f43`, `guard-confinement` only. The batch and the independent
+overall verify both passed. Every case cleaned up with nothing preserved.
+No window had critical fixture rejects, dropped or uninspectable packets,
+or interface-set changes. In all 8 guarded phases (2 cases, 4 APIs) the guard read
+back intact at the healthy, before-lookup and after-lookup points. Before
+install, unscoped selection gave the server `fixtureTunnel` and the
+neighbour `otherRoute`. With the guard installed, the neighbour selected
+`guardRoute`. After the fault, the server also selected `guardRoute` at
+both bracket points. Counts below are matched physical UDP queries.
+
+| case | API | unguarded control | guarded | verdict |
+|---|---|---|---|---|
+| tunnel detached | `getaddrinfo` | 5 | 0 | `udpConfined` |
+| tunnel detached | `dscacheutil` | 11 | 0 | `udpConfined` |
+| tunnel detached | `multiResolver` | 5 | 0 | `udpConfined` |
+| server withdrawn | `getaddrinfo` | 5 | 0 | `confinementUndetermined` |
+| server withdrawn | `dscacheutil` | 11 | 0 | `confinementUndetermined` |
+| server withdrawn | `multiResolver` | 5 | 0 | `confinementUndetermined` |
+| both | `bindBypass` | 1 | 1 | `confinementUndetermined` |
+
+- Detach: each unguarded control leaked to the physical path. Each guarded
+  phase, with the plain entry (no `ConfirmedServiceID`), had a fresh seed
+  answered by the fixture and sent nothing matching to the physical path.
+  The guarded lookups then failed closed: `noSuchHost`, `noAnswer` and
+  `temporaryFailure`.
+- Withdrawal: the guarded phase also sent nothing matching to the physical
+  path. Its fresh seed timed out after 10 s, though, with 0 fixture UDP
+  queries and one service-discovery query. The server route selected the
+  fixture tunnel at that moment. Without a seed the rules allow no verdict.
+  The detach case brings up a new tunnel before its guarded seed; the
+  withdrawal case reuses the same tunnel and server address that just failed
+  for 30 to 60 s in the control. One possible cause, not established, is
+  that the resolver suppressed that server after the failure.
+- `bindBypass` is the `res_query` path, not a socket bound to an interface.
+  Its single matched packet per phase went to addresses outside the fixture
+  set, so it says nothing about the guard covering the fixture server.
+
+Product consequence: a loopback reject guard covering the VPN resolver
+addresses kept IPv4 UDP queries from all three system APIs off the physical
+path after the tunnel detached. That is the crash and kill case, and it held
+without the private `ConfirmedServiceID` key. The guard is now the leading
+fail-closed candidate. It must outlive the tunnel and be removed only after
+the scoped entry is gone. The product guard shape and the mitigation of the
+/31 collateral are unresolved: an unscoped `/32` reject guard would collide
+with the tunnel's own `/32` to the resolver, so an exact-host alternative
+needs its own design and measurement.
+
+Not established: the withdrawal case with a working seed, TCP, behaviour
+after a real disconnect, and the product guard shape. IPv6 is deferred by user
+decision (2026-11-21) and not planned.
 
 ### Separate production exhaustion risk
 
