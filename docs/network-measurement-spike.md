@@ -197,6 +197,7 @@ after Task's `--` separator are rejected before printer execution.
 | helper-kill | helperKill | No API lookups |
 | lan-prefix | equalLANPrefix | No API lookups |
 | confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
+| trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -684,6 +685,72 @@ four two-phase cases:
 
 The publisher-closed and replacement-handover cases emit no verdict.
 
+### Trusted scoped entry (measurement 9b)
+
+The first measurement 9 run never observed the scoped entry's `if_index`
+line. Published configd source (configd-1405.100.8) explains why: when it
+builds a supplemental resolver, configd removes `InterfaceName` unless the
+entry is marked for scoped queries
+(`Plugins/IPMonitor/dns-configuration.c`). It marks a `State:` DNS entity
+without `Setup:` content that way only when the entity's
+`ConfirmedServiceID` equals the service ID of the key it sits under
+(`Plugins/IPMonitor/ip_plugin.c`). It then keeps the interface and adds an
+`if_index` to the resolver. That key is undocumented: the
+`trusted-confinement` batch is research evidence about the installed build,
+not an approved product dependency.
+
+The four trusted cases repeat the two-phase server-withdrawn and
+tunnel-detached cases for each family. The scoped phase writes a separate
+candidate, the product-shaped scoped entry plus `ConfirmedServiceID` naming
+the exact key's own service, derived from the key's nonce and slot. The
+product-shaped value itself never carries the field. For the leak control
+the lane removes the trusted key (the guarded remove verifies its absence),
+then polls the dump for up to two seconds until no block with the match
+domain and server remains, and then publishes the unscoped entry through a
+fresh store session under a new slot. Publication continues on a timeout, but
+a reset not seen within that budget leaves the control descriptive: the case
+cannot reach `udpConfined` however the control renders later, while a scoped
+`notConfined` stands. The trusted control's expected rendering is unscoped: a
+matching block with no `if_index` line, and no matching block whose `if_index`
+is the index of any fixture tunnel the case created, whatever name it prints,
+or cannot be parsed. A lingering block on the detached tunnel therefore still
+fails it. Positive scope matching stays strict: index and name. Measurement 9's own
+control keeps its same-session replacement and accepts any matching block.
+
+Every two-phase confinement case, original or trusted, now also records:
+
+- after each phase's seed and before its fault, one rendering read
+  (`expectedRendering` or `unexpectedRendering`) against that phase's
+  expected scope. A seed answer proves reachability, not binding. `udpConfined`
+  needs the expected rendering in both phases; a leak does not.
+- server-path snapshots (`serverCoverContext` lines) before publication,
+  after each seed, and immediately before and after each fault lookup. Each
+  holds the rows of one complete routing-table dump whose prefix contains the
+  server, counted by class (usable on a fixture tunnel of the case or
+  elsewhere, unscoped or interface-scoped, plus reject, blackhole or down
+  covers), the longest usable prefix length on fixture tunnels and elsewhere,
+  and the interface class an
+  unscoped lookup selects. While the fixture tunnel exists it adds a lookup
+  scoped to that tunnel. No address is recorded and no row is changed. A row
+  without a full destination of the table's family or a readable gateway makes
+  the snapshot unknown.
+- the unscoped selection before the fault lookup as a record:
+  `tunnelSelected`, `otherRouteSelected`, `noRouteSelected` or
+  `routeObservationUnavailable`.
+
+A usable fixture cover or a lookup that selects the fixture tunnel, before or
+after the lookup, means a tunnel path survived: the fault is not observed.
+Path loss needs both snapshots complete, with no usable fixture cover and
+neither lookup on the fixture tunnel. A failed lookup or an unreadable,
+truncated or overflowing dump is unknown, which is neither loss nor survival
+and cannot permit `udpConfined`. A failed scoped lookup is distinct from the
+kernel's no-route reply.
+
+If a detach changes how the interface is printed, the bracket stays strict
+and the verdict conservative. IPv6 remains undetermined without a leaking
+control. A UDP-confined result leads to working-TCP testing, not
+publication.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -705,8 +772,8 @@ The publisher-closed and replacement-handover cases emit no verdict.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurement 9 (`confinement`) adds up to its
-   own budget. Review the printed selection record. At each
+   hours in the slowest matrix; measurement 9 (`confinement`, `trusted-confinement`) adds up to their
+   own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a
    questions unresolved. Never silently shorten a case or call omitted/skipped

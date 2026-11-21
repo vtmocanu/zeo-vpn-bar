@@ -40,14 +40,14 @@ struct NetworkSpikeInterpretationTests {
     }
     @Test("UDP confinement needs every scoped prerequisite and a quality-valid leaking control; any unknown stays undetermined")
     func confinement() {
-        func phase(seeded: Bool = true, faultObserved: Bool = true, keyBracketed: Bool = true, publicationBracketed: Bool = true, lookupCompleted: Bool = true,
+        func phase(seeded: Bool = true, rendered: Bool = true, faultObserved: Bool = true, pathLost: Bool = true, keyBracketed: Bool = true, publicationBracketed: Bool = true, lookupCompleted: Bool = true,
                    captureValid: Bool = true, fixtureValid: Bool = true, matched: UInt32 = 0) -> NetworkSpikeConfinementPhase {
-            .init(seeded: seeded, faultObserved: faultObserved, keyBracketed: keyBracketed, publicationBracketed: publicationBracketed, lookupCompleted: lookupCompleted,
+            .init(seeded: seeded, renderedBeforeFault: rendered, faultObserved: faultObserved, pathLost: pathLost, keyBracketed: keyBracketed, publicationBracketed: publicationBracketed, lookupCompleted: lookupCompleted,
                   captureValid: captureValid, fixtureValid: fixtureValid, matched: matched)
         }
         func verdict(_ scoped: NetworkSpikeConfinementPhase = phase(), _ unscoped: NetworkSpikeConfinementPhase = phase(matched: 3),
-                     covered: Bool = true) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
-            NetworkSpikeInterpretation.confinement(scoped: scoped, unscoped: unscoped, captureCovered: covered)
+                     covered: Bool = true, separated: Bool = true) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+            NetworkSpikeInterpretation.confinement(scoped: scoped, unscoped: unscoped, captureCovered: covered, controlSeparated: separated)
         }
         #expect(verdict() == (.udpConfined, .observed))
         // The control's packets are its evidence, so its own deadline is acceptable.
@@ -57,6 +57,9 @@ struct NetworkSpikeInterpretationTests {
         let degraded = phase(publicationBracketed: false, lookupCompleted: false, captureValid: false, fixtureValid: false, matched: 1)
         for leak in [verdict(phase(matched: 1)), verdict(phase(publicationBracketed: false, matched: 1)),
                      verdict(phase(lookupCompleted: false, matched: 1)),
+                     // A leak needs no rendering, path evidence or separated control:
+                     // the raw key held around the window.
+                     verdict(phase(rendered: false, pathLost: false, matched: 1), separated: false),
                      verdict(degraded, phase(seeded: false, faultObserved: false), covered: false)] {
             #expect(leak == (.notConfined, .observed))
         }
@@ -73,7 +76,13 @@ struct NetworkSpikeInterpretationTests {
         }
         let undetermined: [(String, (NetworkSpikeObservation, NetworkSpikeDisposition))] = [
             ("capture control", verdict(covered: false)),
-            ("scoped seed", verdict(phase(seeded: false))), ("scoped seed with leak", verdict(phase(seeded: false, matched: 1))),
+            ("scoped seed", verdict(phase(seeded: false))),
+            ("scoped rendering before the fault", verdict(phase(rendered: false))),
+            ("scoped path loss", verdict(phase(pathLost: false))),
+            // A reset not observed in its budget leaves the control descriptive,
+            // even when it later renders unscoped and leaks.
+            ("control separation", verdict(separated: false)),
+            ("unscoped rendering before the fault", verdict(phase(), phase(rendered: false, matched: 3))), ("scoped seed with leak", verdict(phase(seeded: false, matched: 1))),
             ("scoped fault", verdict(phase(faultObserved: false))), ("scoped fault with leak", verdict(phase(faultObserved: false, matched: 1))),
             ("scoped key with leak", verdict(phase(keyBracketed: false, publicationBracketed: false, matched: 1))),
             ("scoped key with leak after a deadline", verdict(phase(keyBracketed: false, publicationBracketed: false, lookupCompleted: false, matched: 1))),
@@ -89,6 +98,48 @@ struct NetworkSpikeInterpretationTests {
             #expect(result == (.confinementUndetermined, .inconclusive), "missing \(prerequisite) reached a verdict")
         }
     }
+    @Test("tunnel path loss needs complete covering-row evidence and both lookups off the fixture tunnel")
+    func serverPathLoss() throws {
+        func covers(fixtureUnscoped: UInt32 = 0, fixtureScoped: UInt32 = 0, other: UInt32 = 1) throws -> NetworkSpikeServerCovers {
+            try .init(complete: true, fixtureUnscoped: fixtureUnscoped, fixtureScoped: fixtureScoped, otherUnscoped: other, otherScoped: 0, unusable: 0,
+                      fixtureLongest: fixtureUnscoped + fixtureScoped > 0 ? 24 : nil, otherLongest: other > 0 ? 0 : nil)
+        }
+        func context(_ covers: NetworkSpikeServerCovers, unscoped: NetworkSpikeServerRoute = .otherInterface,
+                     scoped: NetworkSpikeServerRoute? = .noRoute) -> NetworkSpikeServerCoverContext {
+            .init(variant: .scopedWithdrawn, point: .beforeLookup, covers: covers, unscoped: unscoped, scoped: scoped)
+        }
+        let lost = context(try covers())
+        #expect(lost.pathLost && !lost.tunnelPathSurvives)
+        #expect(context(try covers(), scoped: nil).pathLost, "after a detach no scoped lookup is possible")
+        #expect(context(try covers(other: 0), unscoped: .noRoute).pathLost)
+        // The unscoped lookup selects the physical default while a scoped tunnel cover survives.
+        let scopedCover = context(try covers(fixtureScoped: 1))
+        #expect(!scopedCover.pathLost && scopedCover.tunnelPathSurvives)
+        for survivor in [context(try covers(fixtureUnscoped: 1)), context(try covers(), unscoped: .fixtureTunnel),
+                         context(try covers(), scoped: .fixtureTunnel)] {
+            #expect(!survivor.pathLost && survivor.tunnelPathSurvives)
+        }
+        // Unknown evidence is neither path loss nor survival.
+        for unknown in [context(.unavailable), context(try covers(), unscoped: .unavailable), context(try covers(), scoped: .unavailable)] {
+            #expect(!unknown.pathLost && !unknown.tunnelPathSurvives)
+        }
+        // Incomplete evidence cannot carry counts; class counts and longest lengths agree.
+        #expect(throws: NetworkSpikeValidationError.count) {
+            try NetworkSpikeServerCovers(complete: false, fixtureUnscoped: 0, fixtureScoped: 0, otherUnscoped: 1, otherScoped: 0, unusable: 0,
+                                         fixtureLongest: nil, otherLongest: 0)
+        }
+        #expect(throws: NetworkSpikeValidationError.count) {
+            try NetworkSpikeServerCovers(complete: true, fixtureUnscoped: 1, fixtureScoped: 0, otherUnscoped: 0, otherScoped: 0, unusable: 0,
+                                         fixtureLongest: nil, otherLongest: nil)
+        }
+        #expect(throws: NetworkSpikeValidationError.count) {
+            try NetworkSpikeServerCovers(complete: true, fixtureUnscoped: 0, fixtureScoped: 0, otherUnscoped: 1, otherScoped: 0, unusable: 0,
+                                         fixtureLongest: nil, otherLongest: 129)
+        }
+        let decoded = try JSONDecoder().decode(NetworkSpikeServerCoverContext.self, from: JSONEncoder().encode(scopedCover))
+        #expect(decoded == scopedCover)
+    }
+
     @Test("only both single reads around a fault lookup certify its publication")
     func publicationBracket() {
         let good = NetworkSpikePublicationRead(key: .matches, scopedResolver: true)
@@ -108,6 +159,50 @@ struct NetworkSpikeInterpretationTests {
         }
         #expect(NetworkSpikeInterpretation.keyBracketed(before: good, after: good))
     }
+    @Test("expected rendering: exact tunnel scope, or unscoped with no block on the fixture tunnel")
+    func resolverRendering() throws {
+        let tunnel = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 41)
+        func snapshot(_ blocks: [String]) -> NetworkSpikeResolverSnapshot {
+            NetworkSpikeResolverSnapshot("DNS configuration\n" + blocks.enumerated().map { "resolver #\($0.offset + 1)\n" + $0.element }.joined(separator: "\n"))
+        }
+        let plain = "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  flags : Supplemental"
+        let onTunnel = "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 41 (utun800)"
+        let onOther = "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 4 (en0)"
+        let otherServer = "  domain : n1.a.test\n  nameserver[0] : 198.51.100.53"
+        func renders(_ blocks: [String], _ scope: NetworkSpikeResolverScope) -> Bool {
+            snapshot(blocks).renders(domain: "n1.a.test", server: "203.0.113.53", scope: scope)
+        }
+        #expect(renders([onTunnel], .interface(tunnel)) && !renders([plain], .interface(tunnel)) && !renders([onOther], .interface(tunnel)))
+        let fresh = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 801, index: 42)
+        let onFresh = "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 42 (utun801)"
+        let both = NetworkSpikeResolverScope.unscoped(excluding: [tunnel, fresh])
+        #expect(renders([plain], both))
+        // A per-interface copy on a non-fixture interface does not hide an unscoped block.
+        #expect(renders([plain, onOther], both))
+        // Unscoped needs a block without if_index, and none on any fixture tunnel.
+        #expect(!renders([onOther], both))
+        // Lingering scope on the old, detached tunnel beside a new plain block.
+        #expect(!renders([plain, onTunnel], both))
+        #expect(renders([plain, onTunnel], .unscoped(excluding: [fresh])), "the old identity must be excluded explicitly")
+        // Lingering on the current tunnel.
+        #expect(!renders([plain, onFresh], both))
+        #expect(!renders([otherServer], both) && !renders([otherServer], .any))
+        // After a detach the old index may print without its name, with
+        // another name, or unparseably: each still disqualifies the control.
+        for lingering in ["  if_index : 41", "  if_index : 41 (unknown)", "  if_index : 41 (utun900)", "  if_index : utun800",
+                          "  if_index : 041 (utun800)", "  if_index :"] {
+            let block = "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n" + lingering
+            #expect(!renders([plain, block], both), "\(lingering)")
+        }
+        // A copy on an interface outside the case still allows an unscoped rendering.
+        #expect(renders([plain, "  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 4"], both))
+        // Positive scope stays strict: index alone or another name is not the fixture.
+        #expect(!renders(["  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 41"], .interface(tunnel)))
+        #expect(!renders(["  domain : n1.a.test\n  nameserver[0] : 203.0.113.53\n  if_index : 41 (utun900)"], .interface(tunnel)))
+        for blocks in [[plain], [onTunnel], [onOther]] { #expect(renders(blocks, .any)) }
+        #expect(!renders([], .any) && !renders([], both))
+    }
+
     @Test("scoped resolver matching requires the exact interface index and name")
     func resolverScope() throws {
         let tunnel = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 41)

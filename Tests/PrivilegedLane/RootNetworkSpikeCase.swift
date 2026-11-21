@@ -374,10 +374,14 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
 }
 /// Measurement 9: whether InterfaceName keeps a scoped resolver's queries for
 /// its match domain off the physical path once the tunnel path disappears.
-/// UDP only. Every lookup after a fault uses a fresh nonce, so no cache answers.
+/// The trusted cases add ConfirmedServiceID naming the entry's own service.
+/// UDP only. Every lookup after a fault uses a fresh nonce, which prevents
+/// exact-name replay but not every cached failure.
 private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throws {
     let id = c.request.caseID, channel = c.channel
-    let family: NetworkSpikeDNSFamily = id == .scopedServerWithdrawnIPv6 || id == .scopedTunnelDetachedIPv6 ? .ipv6 : .ipv4
+    let trusted = [NetworkSpikeCase.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)
+    let family: NetworkSpikeDNSFamily = [NetworkSpikeCase.scopedServerWithdrawnIPv6, .scopedTunnelDetachedIPv6,
+                                         .trustedServerWithdrawnIPv6, .trustedTunnelDetachedIPv6].contains(id) ? .ipv6 : .ipv4
     let prefix: NetworkSpikeRoutePrefix = family == .ipv4 ? .secondServer : .ipv6SecondServer
     // The answering fixture is the second server, reached only by this family's owned host route.
     func fixture() throws -> (NetworkSpikeInterfaceIdentity, UInt32, NetworkSpikeRouteIdentity) {
@@ -386,6 +390,33 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         return (tunnel, try RootNetworkSpikeRoutes.add(route, channel: channel), route)
     }
     var (interface, routeSequence, route) = try fixture()
+    // Every fixture tunnel this case creates, so a control can exclude all of them.
+    var fixtures = [interface]
+    // One server-path snapshot: covering rows from a complete table dump,
+    // the unscoped lookup, and a lookup scoped to the live fixture tunnel.
+    func paths(_ point: NetworkSpikeServerCoverContext.Point, variant: NetworkSpikeVariant) throws -> NetworkSpikeServerCoverContext {
+        var report = zeovpn_lane_spike_cover_report()
+        let indices = fixtures.map(\.index)
+        let status = indices.withUnsafeBufferPointer { zeovpn_lane_spike_cover_inspect(prefix.nativeID, $0.baseAddress, UInt32($0.count), &report) }
+        let covers = status == 0 && report.complete == 1
+            ? try NetworkSpikeServerCovers(complete: true, fixtureUnscoped: report.fixture_unscoped, fixtureScoped: report.fixture_scoped,
+                                           otherUnscoped: report.other_unscoped, otherScoped: report.other_scoped, unusable: report.unusable,
+                                           fixtureLongest: report.fixture_longest == 255 ? nil : report.fixture_longest,
+                                           otherLongest: report.other_longest == 255 ? nil : report.other_longest)
+            : .unavailable
+        func lookup(scope: UInt32) -> NetworkSpikeServerRoute {
+            var index: UInt32 = 0
+            if zeovpn_lane_spike_server_route_get(prefix.nativeID, scope, &index) == 0 {
+                return indices.contains(index) ? .fixtureTunnel : .otherInterface
+            }
+            return errno == ESRCH ? .noRoute : .unavailable
+        }
+        let live = if_nametoindex(interface.name) == interface.index
+        let context = NetworkSpikeServerCoverContext(variant: variant, point: point, covers: covers, unscoped: lookup(scope: 0),
+                                                     scoped: live ? lookup(scope: interface.index) : nil)
+        try channel.note(context)
+        return context
+    }
     let store = try c.store()
     Thread.sleep(forTimeInterval: 0.2)
     let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
@@ -393,9 +424,10 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     // service entity that could itself change how queries are scoped.
     _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
     c.captureCovered = c.lastControlValid
-    let scoped = try NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true)
+    let scoped = try NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true, confirmedService: trusted)
     // A separate session, so closing it unpublishes while the tunnel holder stays alive.
     let publisher = id == .scopedPublisherClosed ? try c.store() : store
+    _ = try paths(.beforePublication, variant: .scopedSeed)
     let entry = try publisher.add(slot: 0, value: .dns(scoped), channel: channel)
     try c.publication(scoped, variant: .scopedSeed)
     let current = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
@@ -462,26 +494,43 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         try step(.overlapAfter)
         return
     }
-    let detach = id == .scopedTunnelDetached || id == .scopedTunnelDetachedIPv6
+    let detach = [NetworkSpikeCase.scopedTunnelDetached, .scopedTunnelDetachedIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)
+    let address = family == .ipv4 ? NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".") : "2001:db8::54"
+    // A scoped entry must name its own fixture tunnel. A trusted case's control
+    // must render unscoped, with no matching block on any fixture tunnel of
+    // this case; the original measurement 9 control accepts any matching block.
+    func scope(_ configuration: NetworkSpikeDNSConfiguration) -> NetworkSpikeResolverScope {
+        if let scoped = configuration.interface { return .interface(scoped) }
+        return trusted ? .unscoped(excluding: fixtures) : .any
+    }
+    func snapshot() throws -> NetworkSpikeResolverSnapshot {
+        NetworkSpikeResolverSnapshot(try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"]))
+    }
     // One single-shot read of the exact key and the effective resolver with the
-    // configuration's scope (any scope when it has no InterfaceName).
+    // configuration's expected scope.
     func read(_ identity: NetworkSpikeStoreIdentity, _ configuration: NetworkSpikeDNSConfiguration,
               variant: NetworkSpikeVariant) throws -> NetworkSpikePublicationRead {
         let state = RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: identity, session: observer)
         if state == .matches || state == .absent {
             try c.emit(state == .matches ? .keyPersisted : .keyRemoved, method: .dynamicStore, variant: variant)
         }
-        let address = family == .ipv4 ? NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".") : "2001:db8::54"
-        let snapshot = NetworkSpikeResolverSnapshot(try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"]))
-        let resolver = snapshot.count(domain: configuration.domain(nonce: channel.nonce), server: address, interface: configuration.interface) > 0
+        let resolver = try snapshot().renders(domain: configuration.domain(nonce: channel.nonce), server: address, scope: scope(configuration))
         try c.emit(resolver ? .resolverPresent : .resolverAbsent, method: .resolverConfiguration, variant: variant)
         return .init(key: state, scopedResolver: resolver)
+    }
+    // After the seed and before the fault: reachability alone does not show binding.
+    func rendering(_ configuration: NetworkSpikeDNSConfiguration, variant: NetworkSpikeVariant) throws -> Bool {
+        let rendered = try snapshot().renders(domain: configuration.domain(nonce: channel.nonce), server: address, scope: scope(configuration))
+        try c.emit(rendered ? .expectedRendering : .unexpectedRendering, method: .resolverConfiguration, variant: variant)
+        return rendered
     }
     // The fault, its lookup bracketed by publication reads, as verdict evidence.
     func phase(_ identity: NetworkSpikeStoreIdentity, _ configuration: NetworkSpikeDNSConfiguration, seed seedVariant: NetworkSpikeVariant,
                fault variant: NetworkSpikeVariant) throws -> NetworkSpikeConfinementPhase {
         let seeded = try seed(seedVariant)
-        let observed: Bool
+        let rendered = try rendering(configuration, variant: seedVariant)
+        _ = try paths(.afterSeed, variant: seedVariant)
+        var observed: Bool
         if detach {
             let gone = try c.detach(interface)
             let result = NetworkSpikeInterpretation.detach(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)
@@ -493,14 +542,28 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
             }
             observed = RootNetworkSpikeRoutes.observe(route) == .absent
         }
+        // Path loss needs complete route evidence on both sides of the lookup.
+        // A surviving tunnel path refutes the fault; it is recorded, never deleted.
+        let entering = try paths(.beforeLookup, variant: variant)
+        let selected: NetworkSpikeObservation = switch entering.unscoped {
+            case .fixtureTunnel: .tunnelSelected
+            case .otherInterface: .otherRouteSelected
+            case .noRoute: .noRouteSelected
+            case .unavailable: .routeObservationUnavailable
+        }
+        try c.emit(selected, method: .routingSocket, variant: variant, disposition: entering.unscoped == .unavailable ? .inconclusive : .observed)
+        if entering.tunnelPathSurvives { observed = false }
         if !observed { c.prerequisitesMet = false }
         let before = try read(identity, configuration, variant: variant)
         let lookup = try c.lookup(variant: variant)
         let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid
         let after = try read(identity, configuration, variant: variant)
+        let leaving = try paths(.afterLookup, variant: variant)
+        if leaving.tunnelPathSurvives { observed = false }
         // Extra evidence only: a later poll never certifies the window.
         try c.publication(configuration, variant: variant)
-        return .init(seeded: seeded, faultObserved: observed, keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after),
+        return .init(seeded: seeded, renderedBeforeFault: rendered, faultObserved: observed,
+                     pathLost: observed && entering.pathLost && leaving.pathLost, keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after),
                      publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after),
                      lookupCompleted: lookup.outcome != .deadline,
                      captureValid: captureValid, fixtureValid: fixtureValid, matched: lookup.matchedPhysicalCount)
@@ -509,14 +572,36 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     // Leak control: the same entry without InterfaceName, on a fresh tunnel after a detach.
     if detach {
         (interface, routeSequence, route) = try fixture()
+        fixtures.append(interface)
     } else {
         routeSequence = try RootNetworkSpikeRoutes.add(route, channel: channel)
     }
     let unscoped = try NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)
-    let replaced = try store.replace(previous: entry.0, old: entry.1, value: .dns(unscoped), channel: channel)
+    let control: NetworkSpikeStoreIdentity
+    // Same-session replacement keeps measurement 9's original control.
+    var separated = true
+    if trusted {
+        // A fresh key and session after the trusted key is removed (the
+        // guarded remove verifies its absence) and its resolver has left the
+        // dump within two seconds. A reset not seen in that budget makes the
+        // control descriptive only, however it renders later.
+        try store.remove(sequence: entry.0, identity: entry.1, channel: channel)
+        try key(entry.1, variant: .unscopedSeed)
+        var lingering = true
+        for _ in 0..<20 {
+            lingering = try snapshot().count(domain: scoped.domain(nonce: channel.nonce), server: address) > 0
+            if !lingering { break }; Thread.sleep(forTimeInterval: 0.1)
+        }
+        try c.emit(lingering ? .resolverPresent : .resolverAbsent, method: .resolverConfiguration, variant: .unscopedSeed)
+        separated = !lingering
+        control = try c.store().add(slot: 1, value: .dns(unscoped), channel: channel).1
+    } else {
+        control = try store.replace(previous: entry.0, old: entry.1, value: .dns(unscoped), channel: channel).1
+    }
     try c.publication(unscoped, variant: .unscopedSeed)
-    let unscopedPhase = try phase(replaced.1, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)
-    let verdict = NetworkSpikeInterpretation.confinement(scoped: scopedPhase, unscoped: unscopedPhase, captureCovered: c.captureCovered)
+    let unscopedPhase = try phase(control, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)
+    let verdict = NetworkSpikeInterpretation.confinement(scoped: scopedPhase, unscoped: unscopedPhase, captureCovered: c.captureCovered,
+                                                         controlSeparated: separated)
     try c.emit(verdict.0, variant: .confinementVerdict, disposition: verdict.1)
 }
 

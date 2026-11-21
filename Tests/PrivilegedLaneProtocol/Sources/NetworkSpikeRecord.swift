@@ -13,6 +13,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case normalDetach, helperKill, equalLANPrefix, emptyMatchDefault, unmatchedDefault, overridePrimary
     case scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6
     case scopedPublisherClosed, scopedReplacementHandover
+    case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -25,7 +26,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .equalLANPrefix: .equalLANPrefix
         case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
         case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
-             .scopedPublisherClosed, .scopedReplacementHandover: .resolverConfinement
+             .scopedPublisherClosed, .scopedReplacementHandover,
+             .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
         }
     }
 }
@@ -47,6 +49,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged
     case udpConfined, notConfined, confinementUndetermined, singleResolver, multipleResolvers
+    case expectedRendering, unexpectedRendering
     case userSkipped
 }
 

@@ -94,6 +94,27 @@ int zeovpn_lane_feth_state(unsigned unit, unsigned index, int *flags, int *mask_
  * interface's scope (0 for none). On success *index is the reply's interface
  * index; ESRCH in errno means the kernel reported no route. */
 int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
+/* RTM_GET for one fixture server host (route ids 0, 1, 5 or 7 only), unscoped
+ * when scope is 0, else within that interface's scope. On success *index is
+ * the selected route's interface index; ESRCH in errno means the kernel
+ * reported no route. Root only. */
+int zeovpn_lane_spike_server_route_get(int id, unsigned scope, unsigned *index);
+enum { ZEOVPN_LANE_COVER_FIXTURES = 4 };
+/* Routes whose prefix contains one fixture server: usable ones on a listed
+ * fixture tunnel or elsewhere, each unscoped or RTF_IFSCOPE, plus reject,
+ * blackhole or down covers. Longest prefix lengths are 255 when none. Only
+ * complete == 1 makes the counts authoritative. */
+struct zeovpn_lane_spike_cover_report {
+    int complete;
+    int error;
+    unsigned covers;
+    unsigned fixture_unscoped, fixture_scoped, other_unscoped, other_scoped, unusable;
+    unsigned char fixture_longest, other_longest;
+};
+int zeovpn_lane_spike_cover_snapshot(const unsigned char *dump, size_t count, int id, const unsigned *fixtures,
+                                     unsigned fixture_count, struct zeovpn_lane_spike_cover_report *report);
+int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned fixture_count,
+                                    struct zeovpn_lane_spike_cover_report *report);
 /* Waits on a routing descriptor for the RTM_GET reply matching pid and seq,
  * for at most deadline_ms. 0 with *index set on success; -1 with errno:
  * the reply's rtm_errno (ESRCH: no route), EPROTO for a malformed matching

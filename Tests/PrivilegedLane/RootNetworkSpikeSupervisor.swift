@@ -101,6 +101,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .lanContext(let context) = message {
                 guard request.caseID == .equalLANPrefix else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportLANContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .serverCoverContext(let context) = message {
+                guard request.caseID.measurement == .resolverConfinement else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportServerCoverContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished { return }
         }
     }

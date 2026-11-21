@@ -84,6 +84,7 @@ struct NetworkSpikePlanTests {
             (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),
             (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]),
+            (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -243,8 +244,14 @@ struct NetworkSpikePlanTests {
     @Test("confinement is online, runs every API and keeps its controls, seeds and fresh faults in one case")
     func confinementStaysInCase() throws {
         let cases = NetworkSpikeBatch.confinement.cases
-        #expect(Set(cases.map(\.measurement)) == [.resolverConfinement])
-        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .resolverConfinement }) == Set(cases))
+        let trusted = NetworkSpikeBatch.trustedConfinement.cases
+        #expect(trusted == [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6])
+        #expect(Set(cases + trusted).count == cases.count + trusted.count)
+        #expect(Set((cases + trusted).map(\.measurement)) == [.resolverConfinement])
+        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .resolverConfinement }) == Set(cases + trusted))
+        #expect(trusted.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let trustedSelection = try NetworkSpikeBatchSelection(arguments: ["--batches", "trusted-confinement", "--online-preflight-confirmed"])
+        #expect(trustedSelection.online == trusted && trustedSelection.offline.isEmpty && trustedSelection.defaults.isEmpty)
         #expect(cases.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
         let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
         #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
@@ -258,7 +265,21 @@ struct NetworkSpikePlanTests {
         #expect(!block.contains("query:"))
         for required in ["c.tunnel(server: .second, routes: [])", "NetworkSpikeRouteIdentity(prefix: prefix, interface: tunnel)",
                          "_ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid",
-                         "NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true)",
+                         "NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true, confirmedService: trusted)",
+                         "let trusted = [NetworkSpikeCase.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)",
+                         "let seeded = try seed(seedVariant) let rendered = try rendering(configuration, variant: seedVariant)",
+                         "let entering = try paths(.beforeLookup, variant: variant)", "if entering.tunnelPathSurvives { observed = false }",
+                         "let leaving = try paths(.afterLookup, variant: variant) if leaving.tunnelPathSurvives { observed = false }",
+                         "pathLost: observed && entering.pathLost && leaving.pathLost",
+                         "_ = try paths(.beforePublication, variant: .scopedSeed) let entry = try publisher.add(slot: 0",
+                         "_ = try paths(.afterSeed, variant: seedVariant)",
+                         "scoped: live ? lookup(scope: interface.index) : nil",
+                         "(interface, routeSequence, route) = try fixture() fixtures.append(interface)",
+                         "return trusted ? .unscoped(excluding: fixtures) : .any",
+                         "separated = !lingering", "controlSeparated: separated)",
+                         "try store.remove(sequence: entry.0, identity: entry.1, channel: channel) try key(entry.1, variant: .unscopedSeed)",
+                         "control = try c.store().add(slot: 1, value: .dns(unscoped), channel: channel).1",
+                         "control = try store.replace(previous: entry.0, old: entry.1, value: .dns(unscoped), channel: channel).1",
                          "NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)",
                          "c.prerequisitesMet = c.lastLookupValid && control.outcome == .secondAnswer && control.fixtureReceiptCount > 0",
                          "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } let before = try read(identity, configuration, variant: variant)",
@@ -266,9 +287,9 @@ struct NetworkSpikePlanTests {
                          "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
                          "keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after)",
                          "publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after)",
-                         "server: address, interface: configuration.interface) > 0",
+                         "server: address, scope: scope(configuration))",
                          "let scopedPhase = try phase(entry.1, scoped, seed: .scopedSeed, fault: detach ? .scopedDetached : .scopedWithdrawn)",
-                         "let unscopedPhase = try phase(replaced.1, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)",
+                         "let unscopedPhase = try phase(control, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)",
                          "let gone = try c.detach(interface)", "(interface, routeSequence, route) = try fixture()",
                          "try key(entry.1, variant: .publisherOpen) publisher.close() let closed = ContinuousClock.now try key(entry.1, variant: .publisherClosing, since: closed) _ = try c.lookup(variant: .publisherClosing) try key(entry.1, variant: .publisherClosed, awaitRemoval: true, since: closed) _ = try c.lookup(variant: .publisherClosed)",
                          "for identity in slots { try key(identity, variant: variant) } let count = try c.publication(scoped, variant: variant, attempts: 1)",

@@ -364,6 +364,42 @@ struct NetworkSpikeOwnershipTests {
         }
     }
 
+    @Test("a trusted entry names the service of the exact key it is written under")
+    func trustedService() throws {
+        let interface = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 7)
+        let trusted = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, interface: interface, productShape: true, confirmedService: true)
+        func json(_ value: [String: Any]) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: value, options: .sortedKeys), as: UTF8.self)
+        }
+        #expect(try json(NetworkSpikeStoreValue.dns(trusted).dictionary(nonce: nonce, slot: 0))
+            == #"{"ConfirmedServiceID":"io.github.vtmocanu.zeo-vpn-bar.spike.n0123456789abcdef.0","InterfaceName":"utun800","ServerAddresses":["203.0.113.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[100000]}"#)
+        let other = try NetworkSpikeNonce(hex: "1122334455667788")
+        for slot in UInt8(0)..<8 {
+            for owner in [nonce, other] {
+                let value = try NetworkSpikeStoreValue.dns(trusted).dictionary(nonce: owner, slot: slot)
+                let service = try #require(value["ConfirmedServiceID"] as? String)
+                let key = try NetworkSpikeStoreIdentity(slot: slot, entity: .dns, valueDigest: digest()).key(nonce: owner)
+                // The ID is exactly the key's service component, so configd's
+                // trust comparison matches this key and no other slot or nonce.
+                #expect(key == "State:/Network/Service/" + service + "/DNS")
+                #expect(service == NetworkSpikeStoreIdentity.serviceID(nonce: owner, slot: slot))
+                for mismatch in UInt8(0)..<8 where mismatch != slot {
+                    #expect(service != NetworkSpikeStoreIdentity.serviceID(nonce: owner, slot: mismatch))
+                }
+                #expect(service != NetworkSpikeStoreIdentity.serviceID(nonce: owner == nonce ? other : nonce, slot: slot))
+            }
+        }
+        #expect(NetworkSpikeStoreIdentity.prefix(nonce: nonce) == "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike.n0123456789abcdef.")
+        // A trusted value needs the key's slot and is never written without one.
+        #expect(throws: NetworkSpikeOwnershipError.storeSlot) { try NetworkSpikeStoreValue.dns(trusted).dictionary(nonce: nonce) }
+        #expect(throws: NetworkSpikeOwnershipError.storeSlot) { try NetworkSpikeStoreValue.dns(trusted).dictionary(nonce: nonce, slot: 8) }
+        // Only the scoped product shape can opt in.
+        for invalid in [{ try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, productShape: true, confirmedService: true) },
+                        { try NetworkSpikeDNSConfiguration(interface: interface, confirmedService: true) }] {
+            #expect(throws: NetworkSpikeOwnershipError.bounds) { try invalid() }
+        }
+    }
+
     @Test("confinement entries are exactly the product shape; historical defaults are unchanged")
     func productShape() throws {
         let interface = try NetworkSpikeInterfaceIdentity(kind: .tunnel, unit: 800, index: 7)
@@ -378,6 +414,8 @@ struct NetworkSpikeOwnershipTests {
                         { try NetworkSpikeDNSConfiguration(search: .empty, productShape: true) }] {
             #expect(throws: NetworkSpikeOwnershipError.bounds) { try invalid() }
         }
+        // The product shape never carries the trusted-service field, with or without a slot.
+        #expect(try NetworkSpikeStoreValue.dns(scoped).dictionary(nonce: nonce, slot: 3)["ConfirmedServiceID"] == nil)
         // Pinned so the opt-in cannot drift the earlier measurements' values.
         #expect(try json(NetworkSpikeDNSConfiguration().dictionary(nonce: nonce)) == #"{"SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)
         #expect(try json(NetworkSpikeDNSConfiguration(interface: interface).dictionary(nonce: nonce)) == #"{"InterfaceName":"utun800","SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)

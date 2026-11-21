@@ -118,6 +118,11 @@ struct NetworkSpikeLANContextTests {
     func nativeRefusals() {
         var index: UInt32 = 0, flags: Int32 = 0, mask: Int32 = 0
         #expect(zeovpn_lane_lan_route_get(0, &index) == -1 && errno == EPERM)
+        for id: Int32 in [0, 1, 5, 7] {
+            for scope: UInt32 in [0, 7] { #expect(zeovpn_lane_spike_server_route_get(id, scope, &index) == -1 && errno == EPERM) }
+            var covers = zeovpn_lane_spike_cover_report()
+            #expect(zeovpn_lane_spike_cover_inspect(id, nil, 0, &covers) == -1 && errno == EPERM && covers.complete == 0)
+        }
         #expect(zeovpn_lane_feth_remove_address(4096, 1) == -1 && errno == EPERM)
         #expect(zeovpn_lane_feth_state(4096, 1, &flags, &mask) == -1 && errno == EPERM)
         #expect(zeovpn_lane_feth_remove_address(1, 1) == -1)

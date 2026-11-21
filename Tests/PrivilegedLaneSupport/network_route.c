@@ -341,3 +341,128 @@ int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index) {
 close_fd:
     close(fd); errno = code; return result;
 }
+
+static int server_id(int id) { return id == 0 || id == 1 || id == 5 || id == 7; }
+
+int zeovpn_lane_spike_server_route_get(int id, unsigned scope, unsigned *index) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    struct target t;
+    if (!index || !server_id(id) || scope > USHRT_MAX || target_for(id, &t)) { errno = EINVAL; return -1; }
+    unsigned char packet[256] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = RTM_GET;
+    h.rtm_flags = RTF_UP | RTF_HOST | (scope ? RTF_IFSCOPE : 0);
+    h.rtm_index = (unsigned short)scope;
+    h.rtm_addrs = RTA_DST;
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    unsigned char dst[sizeof(struct sockaddr_in6)] = {0};
+    size_t length = t.family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+    dst[0] = (unsigned char)length; dst[1] = (unsigned char)t.family;
+    memcpy(dst + t.offset, t.address, t.width);
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, dst, length); offset += padded(length);
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int result = -1, code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    /* A missing route is refused by the write itself with ESRCH. */
+    ssize_t written = write(fd, packet, offset);
+    if (written < 0) { code = errno; goto close_fd; }
+    if (written != (ssize_t)offset) { code = EIO; goto close_fd; }
+    result = zeovpn_lane_lan_route_await(fd, h.rtm_pid, h.rtm_seq, 1000, index);
+    code = result ? errno : 0;
+close_fd:
+    close(fd); errno = code; return result;
+}
+
+/* Every row whose prefix contains one fixture server address, classified by
+ * interface (a listed fixture tunnel or anything else), scope and usability.
+ * Pure over a dump. Any row it cannot read leaves the report incomplete and
+ * returns -1: absence of a tunnel cover is only evidence from a whole table. */
+/* An incomplete report never carries counts: absence is only evidence from a whole table. */
+static void cover_reset(struct zeovpn_lane_spike_cover_report *report, int code) {
+    memset(report, 0, sizeof(*report));
+    report->fixture_longest = report->other_longest = 255;
+    report->error = code;
+}
+static int cover_fail(struct zeovpn_lane_spike_cover_report *report, int code) {
+    cover_reset(report, code); errno = code; return -1;
+}
+
+int zeovpn_lane_spike_cover_snapshot(const unsigned char *dump, size_t count, int id, const unsigned *fixtures,
+                                     unsigned fixture_count, struct zeovpn_lane_spike_cover_report *report) {
+    if (!report) { errno = EINVAL; return -1; }
+    cover_reset(report, 0);
+    struct target t;
+    if (!server_id(id) || target_for(id, &t) || (!dump && count) || count > route_dump_limit
+        || fixture_count > ZEOVPN_LANE_COVER_FIXTURES || (fixture_count && !fixtures)) return cover_fail(report, EINVAL);
+    for (unsigned i = 0; i < fixture_count; ++i) {
+        if (fixtures[i] == 0 || fixtures[i] > USHRT_MAX) return cover_fail(report, EINVAL);
+    }
+    size_t offset = 0;
+    unsigned rows = 0;
+    while (offset < count) {
+        struct rt_msghdr h;
+        if (++rows > 32768 || count - offset < sizeof(h)) return cover_fail(report, EOVERFLOW);
+        memcpy(&h, dump + offset, sizeof(h));
+        if (h.rtm_version != RTM_VERSION || h.rtm_msglen < sizeof(h) || h.rtm_msglen > count - offset) return cover_fail(report, EPROTO);
+        const struct sockaddr *sa[RTAX_MAX];
+        if (addresses(dump + offset, h.rtm_msglen, &h, sa)) return cover_fail(report, EPROTO);
+        offset += h.rtm_msglen;
+        /* A one-family dump: every row needs a full destination of that family
+         * and a readable gateway before its absence of cover can count. Only
+         * the netmask may be compressed. */
+        const struct sockaddr *dst = sa[RTAX_DST], *gateway = sa[RTAX_GATEWAY];
+        if (!dst || dst->sa_family != t.family || dst->sa_len < t.offset + t.width) return cover_fail(report, EPROTO);
+        if (!gateway || gateway->sa_len < 2
+            || (gateway->sa_family == AF_LINK && gateway->sa_len < offsetof(struct sockaddr_dl, sdl_data))) {
+            return cover_fail(report, EPROTO);
+        }
+        unsigned char key[16] = {0}, mask[16] = {0};
+        memcpy(key, (const unsigned char *)dst + t.offset, (size_t)t.width);
+        if (h.rtm_flags & RTF_HOST) memset(mask, 0xff, (size_t)t.width);
+        else if (sa[RTAX_NETMASK]) {
+            int bytes = (int)sa[RTAX_NETMASK]->sa_len - t.offset;
+            if (bytes > t.width) bytes = t.width;
+            if (bytes > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + t.offset, (size_t)bytes);
+        }
+        int bits = 0, ended = 0, covered = 1;
+        for (int i = 0; i < t.width * 8; ++i) {
+            int bit = (mask[i / 8] >> (7 - i % 8)) & 1;
+            if (bit && ended) return cover_fail(report, EPROTO); /* non-contiguous mask */
+            if (bit) ++bits; else ended = 1;
+        }
+        for (int i = 0; i < t.width; ++i) covered &= (t.address[i] & mask[i]) == (key[i] & mask[i]);
+        if (!covered) continue;
+        if (report->covers < UINT_MAX) report->covers++;
+        if (!(h.rtm_flags & RTF_UP) || (h.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE))) {
+            if (report->unusable < UINT_MAX) report->unusable++;
+            continue;
+        }
+        unsigned link = gateway->sa_family == AF_LINK ? ((const struct sockaddr_dl *)gateway)->sdl_index : 0;
+        int fixture = 0;
+        for (unsigned i = 0; i < fixture_count; ++i) fixture |= h.rtm_index == fixtures[i] || (link && link == fixtures[i]);
+        int scoped = (h.rtm_flags & RTF_IFSCOPE) != 0;
+        unsigned *counter = fixture ? (scoped ? &report->fixture_scoped : &report->fixture_unscoped)
+                                    : (scoped ? &report->other_scoped : &report->other_unscoped);
+        if (*counter < UINT_MAX) (*counter)++;
+        unsigned char *longest = fixture ? &report->fixture_longest : &report->other_longest;
+        if (*longest == 255 || bits > *longest) *longest = (unsigned char)bits;
+    }
+    report->complete = 1;
+    return 0;
+}
+
+int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned fixture_count,
+                                    struct zeovpn_lane_spike_cover_report *report) {
+    if (!report) { errno = EINVAL; return -1; }
+    cover_reset(report, 0);
+    if (getuid() != 0 || geteuid() != 0) return cover_fail(report, EPERM);
+    struct target t;
+    if (!server_id(id) || target_for(id, &t)) return cover_fail(report, EINVAL);
+    unsigned char *dump; size_t count;
+    if (route_dump(t.family, system_route_sysctl, &dump, &count)) return cover_fail(report, errno);
+    int result = zeovpn_lane_spike_cover_snapshot(dump, count, id, fixtures, fixture_count, report), code = errno;
+    free(dump); errno = code; return result;
+}

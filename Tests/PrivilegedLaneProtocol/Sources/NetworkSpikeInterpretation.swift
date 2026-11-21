@@ -51,15 +51,19 @@ public enum NetworkSpikeInterpretation {
     /// in the same case, so the capture could have seen one. The control may
     /// reach its deadline: its packets are the evidence. Every unknown
     /// prerequisite is undetermined. UDP only: TCP fallback is not established.
+    /// `controlSeparated` is false when a trusted case could not verify that
+    /// its scoped entry was gone before the control was published; that control
+    /// is descriptive only.
     public static func confinement(scoped: NetworkSpikeConfinementPhase, unscoped: NetworkSpikeConfinementPhase,
-                                   captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+                                   captureCovered: Bool, controlSeparated: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
         // Attributable exposure: the exact written key, InterfaceName included,
         // held around the window. Effective scope and the API deadline are not
         // needed; a leak despite the raw value shows the candidate ignored.
         if scoped.seeded && scoped.faultObserved && scoped.keyBracketed && scoped.matched > 0 { return (.notConfined, .observed) }
-        guard captureCovered, scoped.seeded, scoped.faultObserved, scoped.publicationBracketed, scoped.lookupCompleted,
+        guard captureCovered, controlSeparated, scoped.seeded, scoped.renderedBeforeFault, scoped.faultObserved, scoped.pathLost,
+              scoped.publicationBracketed, scoped.lookupCompleted,
               scoped.captureValid, scoped.fixtureValid, scoped.matched == 0,
-              unscoped.seeded, unscoped.faultObserved, unscoped.publicationBracketed,
+              unscoped.seeded, unscoped.renderedBeforeFault, unscoped.faultObserved, unscoped.publicationBracketed,
               unscoped.captureValid, unscoped.fixtureValid, unscoped.matched > 0 else {
             return (.confinementUndetermined, .inconclusive)
         }
@@ -78,8 +82,15 @@ public enum NetworkSpikeInterpretation {
 public struct NetworkSpikeConfinementPhase: Equatable, Sendable {
     /// The seed reached the fixture through this phase's entry.
     public let seeded: Bool
-    /// Route absent after withdrawal, or interface gone and route purged after detach.
+    /// One read after the seed and before the fault showed the entry with
+    /// this phase's expected scope. Reachability alone does not show binding.
+    public let renderedBeforeFault: Bool
+    /// Route absent after withdrawal, or interface gone and route purged after
+    /// detach, with no positive evidence of a surviving tunnel path.
     public let faultObserved: Bool
+    /// Complete route evidence before and after the fault lookup that no
+    /// tunnel path to the server remained (`NetworkSpikeServerCoverContext.pathLost`).
+    public let pathLost: Bool
     /// The exact key read `.matches` before and after the fault lookup (`keyBracketed(before:after:)`).
     public let keyBracketed: Bool
     /// The key bracket plus the effective resolver with the expected scope at both reads (`publicationBracketed(before:after:)`).
@@ -90,9 +101,9 @@ public struct NetworkSpikeConfinementPhase: Equatable, Sendable {
     /// No critical fixture rejects in the window.
     public let fixtureValid: Bool
     public let matched: UInt32
-    public init(seeded: Bool, faultObserved: Bool, keyBracketed: Bool, publicationBracketed: Bool, lookupCompleted: Bool,
+    public init(seeded: Bool, renderedBeforeFault: Bool, faultObserved: Bool, pathLost: Bool, keyBracketed: Bool, publicationBracketed: Bool, lookupCompleted: Bool,
                 captureValid: Bool, fixtureValid: Bool, matched: UInt32) {
-        self.seeded = seeded; self.faultObserved = faultObserved; self.keyBracketed = keyBracketed; self.publicationBracketed = publicationBracketed
+        self.seeded = seeded; self.renderedBeforeFault = renderedBeforeFault; self.faultObserved = faultObserved; self.pathLost = pathLost; self.keyBracketed = keyBracketed; self.publicationBracketed = publicationBracketed
         self.lookupCompleted = lookupCompleted; self.captureValid = captureValid; self.fixtureValid = fixtureValid; self.matched = matched
     }
 }
@@ -137,5 +148,90 @@ extension NetworkSpikeInterpretation {
             return .protectedStateChanged
         }
         return current.resolverConfiguration == expected.resolverConfiguration ? .unchanged : .foreignResolverOnly
+    }
+}
+
+/// Routes whose prefix contains the fixture server, from one complete table
+/// dump: usable covers on a fixture tunnel used in the case or elsewhere,
+/// unscoped or interface-scoped, and reject, blackhole or down covers. No
+/// address is recorded. Counts are authoritative only when `complete`.
+public struct NetworkSpikeServerCovers: Codable, Equatable, Sendable {
+    public let complete: Bool
+    public let fixtureUnscoped: UInt32
+    public let fixtureScoped: UInt32
+    public let otherUnscoped: UInt32
+    public let otherScoped: UInt32
+    public let unusable: UInt32
+    /// Longest covering prefix length; nil when there is none of that class.
+    public let fixtureLongest: UInt8?
+    public let otherLongest: UInt8?
+    public static let unavailable = NetworkSpikeServerCovers(uncheckedComplete: false)
+    public init(complete: Bool, fixtureUnscoped: UInt32, fixtureScoped: UInt32, otherUnscoped: UInt32, otherScoped: UInt32,
+                unusable: UInt32, fixtureLongest: UInt8?, otherLongest: UInt8?) throws {
+        let fixture = UInt64(fixtureUnscoped) + UInt64(fixtureScoped), other = UInt64(otherUnscoped) + UInt64(otherScoped)
+        guard [fixtureUnscoped, fixtureScoped, otherUnscoped, otherScoped, unusable].allSatisfy({ $0 <= NetworkSpikeCaptureCounts.maximumCount }),
+              [fixtureLongest, otherLongest].allSatisfy({ ($0 ?? 0) <= 128 }),
+              (fixture == 0) == (fixtureLongest == nil), (other == 0) == (otherLongest == nil),
+              complete || (fixture == 0 && other == 0 && unusable == 0) else { throw NetworkSpikeValidationError.count }
+        self.complete = complete; self.fixtureUnscoped = fixtureUnscoped; self.fixtureScoped = fixtureScoped
+        self.otherUnscoped = otherUnscoped; self.otherScoped = otherScoped; self.unusable = unusable
+        self.fixtureLongest = fixtureLongest; self.otherLongest = otherLongest
+    }
+    private init(uncheckedComplete complete: Bool) {
+        self.complete = complete; fixtureUnscoped = 0; fixtureScoped = 0; otherUnscoped = 0; otherScoped = 0; unusable = 0
+        fixtureLongest = nil; otherLongest = nil
+    }
+    private enum CodingKeys: String, CodingKey {
+        case complete, fixtureUnscoped, fixtureScoped, otherUnscoped, otherScoped, unusable, fixtureLongest, otherLongest
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(complete: c.decode(Bool.self, forKey: .complete), fixtureUnscoped: c.decode(UInt32.self, forKey: .fixtureUnscoped),
+                      fixtureScoped: c.decode(UInt32.self, forKey: .fixtureScoped), otherUnscoped: c.decode(UInt32.self, forKey: .otherUnscoped),
+                      otherScoped: c.decode(UInt32.self, forKey: .otherScoped), unusable: c.decode(UInt32.self, forKey: .unusable),
+                      fixtureLongest: c.decodeIfPresent(UInt8.self, forKey: .fixtureLongest), otherLongest: c.decodeIfPresent(UInt8.self, forKey: .otherLongest))
+    }
+}
+
+/// What one route lookup for the fixture server selected. `unavailable` is a
+/// failed lookup, distinct from the kernel's authoritative no-route reply.
+public enum NetworkSpikeServerRoute: String, Codable, Sendable { case fixtureTunnel, otherInterface, noRoute, unavailable }
+
+/// One server-path snapshot: the covering rows and the unscoped lookup, plus a
+/// lookup scoped to the fixture tunnel while that tunnel exists (nil after it
+/// is gone).
+public struct NetworkSpikeServerCoverContext: Codable, Equatable, Sendable {
+    public enum Point: String, Codable, Sendable { case beforePublication, afterSeed, beforeLookup, afterLookup }
+    public let variant: NetworkSpikeVariant
+    public let point: Point
+    public let covers: NetworkSpikeServerCovers
+    public let unscoped: NetworkSpikeServerRoute
+    public let scoped: NetworkSpikeServerRoute?
+    public init(variant: NetworkSpikeVariant, point: Point, covers: NetworkSpikeServerCovers, unscoped: NetworkSpikeServerRoute,
+                scoped: NetworkSpikeServerRoute?) {
+        self.variant = variant; self.point = point; self.covers = covers; self.unscoped = unscoped; self.scoped = scoped
+    }
+    /// The tunnel path is gone only on complete evidence: no usable cover on
+    /// any fixture tunnel, neither lookup on the fixture tunnel, and no failed
+    /// lookup. Anything unknown is not path loss.
+    public var pathLost: Bool {
+        covers.complete && covers.fixtureUnscoped == 0 && covers.fixtureScoped == 0
+            && [unscoped, scoped ?? .noRoute].allSatisfy { $0 == .noRoute || $0 == .otherInterface }
+    }
+    /// Positive evidence that a tunnel path survives, which refutes the fault.
+    public var tunnelPathSurvives: Bool {
+        covers.fixtureUnscoped > 0 || covers.fixtureScoped > 0 || unscoped == .fixtureTunnel || scoped == .fixtureTunnel
+    }
+}
+
+/// The parent's stdout form of a server cover context.
+public struct NetworkSpikeServerCoverContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "serverCoverContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeServerCoverContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeServerCoverContext) {
+        self.caseID = caseID; self.method = method; self.context = context
     }
 }

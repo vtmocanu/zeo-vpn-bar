@@ -109,11 +109,17 @@ public struct NetworkSpikeStoreIdentity: Codable, Equatable, Sendable {
         self.slot = slot; self.entity = entity; self.valueDigest = valueDigest
     }
     public func key(nonce: NetworkSpikeNonce) -> String {
-        Self.prefix(nonce: nonce) + String(slot) + "/" + entity.rawValue
+        Self.servicePrefix + Self.serviceID(nonce: nonce, slot: slot) + "/" + entity.rawValue
     }
     public static func prefix(nonce: NetworkSpikeNonce) -> String {
-        "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike." + nonce.label + "."
+        servicePrefix + serviceID(nonce: nonce, slot: nil)
     }
+    /// The service component of the key for `slot`: what a trusted entry
+    /// names as its own service. With no slot, the prefix shared by every slot.
+    public static func serviceID(nonce: NetworkSpikeNonce, slot: UInt8?) -> String {
+        "io.github.vtmocanu.zeo-vpn-bar.spike." + nonce.label + "." + (slot.map(String.init) ?? "")
+    }
+    private static let servicePrefix = "State:/Network/Service/"
     private enum CodingKeys: String, CodingKey { case slot, entity, valueDigest }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

@@ -43,7 +43,8 @@ public enum NetworkSpikePlan {
         .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .cachedNegative,
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
         .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
-        .scopedPublisherClosed, .scopedReplacementHandover]
+        .scopedPublisherClosed, .scopedReplacementHandover,
+        .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -54,6 +55,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case resolverOptions = "resolver-options", resolverSelection = "resolver-selection"
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
     case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
+    case trustedConfinement = "trusted-confinement"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -75,6 +77,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .lanPrefix: [.equalLANPrefix]
         case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]
+        case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

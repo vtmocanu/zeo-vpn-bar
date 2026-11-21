@@ -24,6 +24,109 @@ struct NetworkSpikeRouteParserTests {
         data.withUnsafeBytes { zeovpn_lane_spike_route_snapshot($0.bindMemory(to: UInt8.self).baseAddress, data.count, 7, 2) }
     }
 
+    /// A synthetic route row for the cover reducer: destination, prefix
+    /// length (host routes set RTF_HOST), flags, interface and link gateway.
+    private func cover(_ address: [UInt8], bits: Int, flags: Int32 = Int32(RTF_UP | RTF_STATIC), index: UInt16 = 7,
+                       gateway: UInt16? = nil) -> Data {
+        let ipv6 = address.count == 16
+        let host = bits == address.count * 8
+        var header = rt_msghdr()
+        header.rtm_version = UInt8(RTM_VERSION)
+        header.rtm_type = UInt8(RTM_GET)
+        header.rtm_index = index
+        header.rtm_flags = flags | (host ? Int32(RTF_HOST) : 0)
+        header.rtm_addrs = Int32(RTA_DST | RTA_GATEWAY | (host ? 0 : RTA_NETMASK))
+        let dst: [UInt8] = ipv6 ? [28, UInt8(AF_INET6), 0, 0, 0, 0, 0, 0] + address + [0, 0, 0, 0]
+                                : [16, UInt8(AF_INET), 0, 0] + address + Array(repeating: 0, count: 8)
+        var link: [UInt8] = [12, UInt8(AF_LINK), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        withUnsafeBytes(of: gateway ?? index) { link.replaceSubrange(2..<4, with: $0) }
+        var mask = [UInt8](repeating: 0, count: address.count)
+        for bit in 0..<bits { mask[bit / 8] |= UInt8(0x80 >> (bit % 8)) }
+        let netmask: [UInt8] = host ? [] : (ipv6 ? [28, UInt8(AF_INET6), 0, 0, 0, 0, 0, 0] + mask + [0, 0, 0, 0]
+                                                : [16, UInt8(AF_INET), 0, 0] + mask + Array(repeating: 0, count: 8))
+        header.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size + dst.count + link.count + netmask.count)
+        return withUnsafeBytes(of: header) { Data($0) } + Data(dst + link + netmask)
+    }
+    private func covers(_ data: Data, id: Int32 = 1, fixtures: [UInt32] = [7]) -> (Int32, zeovpn_lane_spike_cover_report) {
+        var report = zeovpn_lane_spike_cover_report()
+        let result = data.withUnsafeBytes { bytes in
+            fixtures.withUnsafeBufferPointer {
+                zeovpn_lane_spike_cover_snapshot(bytes.bindMemory(to: UInt8.self).baseAddress, data.count, id, $0.baseAddress, UInt32($0.count), &report)
+            }
+        }
+        return (result, report)
+    }
+
+    @Test("cover reducer classifies every row containing the server by interface, scope and usability")
+    func serverCovers() {
+        let server: [UInt8] = [203, 0, 113, 53]
+        let physicalDefault = cover([0, 0, 0, 0], bits: 0, flags: Int32(RTF_UP | RTF_GATEWAY | RTF_STATIC), index: 4, gateway: 4)
+        // Only the physical default: no fixture cover, an authoritative empty result.
+        var (result, report) = covers(physicalDefault)
+        #expect(result == 0 && report.complete == 1 && report.covers == 1 && report.other_unscoped == 1 && report.other_longest == 0)
+        #expect(report.fixture_unscoped == 0 && report.fixture_scoped == 0 && report.fixture_longest == 255)
+        // A scoped tunnel cover survives beside the physical default.
+        let scopedTunnel = cover([203, 0, 113, 0], bits: 24, flags: Int32(RTF_UP | RTF_STATIC | RTF_IFSCOPE))
+        (result, report) = covers(physicalDefault + scopedTunnel)
+        #expect(result == 0 && report.complete == 1 && report.fixture_scoped == 1 && report.fixture_unscoped == 0 && report.fixture_longest == 24)
+        // The owned host route; a link gateway naming the tunnel counts even on another rtm_index.
+        (result, report) = covers(cover(server, bits: 32) + cover([203, 0, 112, 0], bits: 23, index: 9, gateway: 7))
+        #expect(result == 0 && report.fixture_unscoped == 2 && report.fixture_longest == 32 && report.other_unscoped == 0)
+        // Rows that do not contain the server, and unusable covers.
+        (result, report) = covers(cover([198, 51, 100, 0], bits: 24) + cover([203, 0, 113, 52], bits: 32)
+            + cover(server, bits: 32, flags: Int32(RTF_UP | RTF_REJECT)) + cover([203, 0, 113, 0], bits: 24, flags: Int32(RTF_UP | RTF_BLACKHOLE))
+            + cover(server, bits: 32, flags: Int32(RTF_STATIC)))
+        #expect(result == 0 && report.complete == 1 && report.covers == 3 && report.unusable == 3)
+        #expect(report.fixture_unscoped + report.fixture_scoped + report.other_unscoped + report.other_scoped == 0)
+        // Every fixture identity of the case is a fixture; others are not.
+        (result, report) = covers(cover(server, bits: 32, index: 12) + cover(server, bits: 32, index: 13), fixtures: [7, 12])
+        #expect(result == 0 && report.fixture_unscoped == 1 && report.other_unscoped == 1 && report.other_longest == 32)
+        // Publication or association introducing a scoped cover changes the snapshot.
+        let before = covers(physicalDefault).1, after = covers(physicalDefault + scopedTunnel).1
+        #expect(before.fixture_scoped == 0 && after.fixture_scoped == 1)
+        // IPv6: a tunnel /64 contains the second IPv6 server.
+        let ipv6Server: [UInt8] = [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x54]
+        (result, report) = covers(cover(Array(repeating: 0, count: 16), bits: 0, index: 4, gateway: 4)
+            + cover([0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 12), bits: 64) + cover(ipv6Server, bits: 128, index: 4), id: 7)
+        #expect(result == 0 && report.fixture_unscoped == 1 && report.fixture_longest == 64 && report.other_unscoped == 2 && report.other_longest == 128)
+    }
+
+    @Test("cover evidence is unknown for a truncated, malformed or unbounded dump and refuses bad identities")
+    func serverCoverRefusals() {
+        let valid = cover([203, 0, 113, 0], bits: 24) + cover([0, 0, 0, 0], bits: 0, index: 4)
+        for count in 1..<valid.count where count != valid.count / 2 {
+            let (result, report) = covers(Data(valid.prefix(count)))
+            #expect(result == -1 && report.complete == 0 && report.covers == 0, "truncated at \(count)")
+        }
+        var noncontiguous = Array(cover([203, 0, 0, 0], bits: 8)); noncontiguous[noncontiguous.count - 10] = 0x0f
+        #expect(covers(Data(noncontiguous)).0 == -1 && covers(Data(noncontiguous)).1.complete == 0)
+        #expect(covers(Data()).0 == 0 && covers(Data()).1.complete == 1, "an empty table is complete evidence")
+        // Malformed row contents are unknown, alone or after a valid row.
+        var bare = rt_msghdr()
+        bare.rtm_version = UInt8(RTM_VERSION); bare.rtm_type = UInt8(RTM_GET); bare.rtm_flags = Int32(RTF_UP | RTF_HOST)
+        bare.rtm_msglen = UInt16(MemoryLayout<rt_msghdr>.size)
+        let headerOnly = withUnsafeBytes(of: bare) { Data($0) }
+        var shortHost = Array(cover([203, 0, 113, 53], bits: 32)); shortHost[MemoryLayout<rt_msghdr>.size] = 6
+        var foreignFamily = Array(cover([203, 0, 113, 0], bits: 24)); foreignFamily[MemoryLayout<rt_msghdr>.size + 1] = UInt8(AF_INET6)
+        var noGateway = Array(cover([203, 0, 113, 0], bits: 24))
+        withUnsafeBytes(of: Int32(RTA_DST | RTA_NETMASK)) { noGateway.replaceSubrange(12..<16, with: $0) }
+        noGateway.removeSubrange((MemoryLayout<rt_msghdr>.size + 16)..<(MemoryLayout<rt_msghdr>.size + 28))
+        withUnsafeBytes(of: UInt16(noGateway.count)) { noGateway.replaceSubrange(0..<2, with: $0) }
+        var shortLink = Array(cover([203, 0, 113, 0], bits: 24)); shortLink[MemoryLayout<rt_msghdr>.size + 16] = 4
+        for (name, malformed) in [("header only", headerOnly), ("short host destination", Data(shortHost)),
+                                  ("foreign destination family", Data(foreignFamily)), ("no gateway", Data(noGateway)),
+                                  ("short link gateway", Data(shortLink))] {
+            for data in [malformed, cover([203, 0, 113, 53], bits: 32) + malformed] {
+                let (result, report) = covers(data)
+                #expect(result == -1 && report.complete == 0 && report.covers == 0 && report.fixture_unscoped == 0 && report.error == EPROTO, "\(name)")
+            }
+        }
+        for (id, fixtures) in [(Int32(2), [UInt32(7)]), (1, [0]), (1, [70_000]), (1, [1, 2, 3, 4, 5])] {
+            let (result, report) = covers(valid, id: id, fixtures: fixtures)
+            #expect(result == -1 && report.complete == 0 && report.error == EINVAL)
+        }
+    }
+
     @Test("native dump parser requires destination, compressed mask, gateway, index and semantic flags")
     func ownershipFields() {
         #expect(parse(row()) == 1)
