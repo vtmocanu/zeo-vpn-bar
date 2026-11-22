@@ -25,7 +25,18 @@ untruncated, keeps connections open for reuse and retransmits its own segments.
 Its counters appear under `fixture.tcp`; a record without that key did not
 measure TCP. Its quality failures (malformed, unsupported or fragmented input,
 rejected questions, bad frames, table, message or transmit limits, and text
-after the client's FIN) make the record inconclusive. Only `tcpWorking` (measurement 11) enables it.
+after the client's FIN) make the record inconclusive. `tcpWorking` (measurement 11)
+and the `guard-tcp` cases (measurement 12) enable it. For measurement 12 the
+engine also takes a one-shot hold that never answers the first new SYN or
+the segment completing the first nonce question. A fault window installs the
+hold as pending; it arms only after the truncated UDP answer for that
+window's nonce has been written. A SYN hold never triggers on an epoch
+(client tuple and initial sequence number) the engine already opened or was
+told about by an earlier tunnel; a question hold may catch a new nonce
+question on an existing connection. If the bounded epoch history overflows,
+no SYN hold triggers and the record is inconclusive. The
+held flow's identity stays in memory to name it in the capture and is never
+recorded.
 
 Results use fixed measurement, case, method and observation identifiers.
 Physical TCP SYNs are ambiguous: a count makes the case inconclusive, rather
@@ -39,8 +50,8 @@ nonce label and full question against the case match domains. Ethernet, two VLAN
 supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
-A capture window can also reduce physical TCP streams (IPv4 only; only
-`tcpWorking` enables it). Counts under `capture.tcp` keep path facts (SYNs and data
+A capture window can also reduce physical TCP streams (IPv4 only; `tcpWorking`
+and the measurement 12 seeds enable it). Counts under `capture.tcp` keep path facts (SYNs and data
 segments to a fixture server address or elsewhere, and segments without SYN
 or data) apart from name attribution (complete reassembled DNS messages:
 matched, matched elsewhere, control, other); the units differ. A flow epoch
@@ -59,6 +70,31 @@ filter is claimed. Any of these makes the
 record inconclusive. A record without `capture.tcp` did not reduce TCP
 streams. The SYN rule above is unchanged, and zero TCP counters alone never
 show that TCP resolution works.
+
+A measurement 12 fault window uses a separate timed reduction under
+`capture.tcpFault`. Each packet keeps its capture timestamp in memory.
+Segments are resolved once at the end of the window against the held flow
+of this window (current), the held flow of the earlier no-guard phase
+(stale control) and observed SYNs (new attempts). A segment that fits no
+epoch or several, a tuple seen without a SYN and with no known flow,
+conflicting bytes and every bound make the evidence unusable for a clean
+result. Only bytes observed on a physical interface count toward a
+question. The held frame as the tunnel saw it only names the flow and
+checks consistency; a partial physical copy of it is transport exposure,
+and a stale-control frame is never credited to the current lookup. Counts
+fall into phases around the route withdrawal. `tBefore` is read just before
+the delete, `tAfter` once a fresh read confirms the route absent, and `B` is
+the uncertainty band:
+- **pre:** before `tBefore - B`;
+- **transition:** from `tBefore - B` until `tAfter + B`;
+- **post:** from `tAfter + B` through `tAfter + 30 s - B`;
+- **beyond:** capture timestamps after that cutoff. Reading a packet during
+  the final drain does not change its phase. Beyond and the cutoff band never
+  qualify the control.
+- **untimed:** everything, when no trigger arrived or the clocks drifted too
+  far to map timestamps.
+
+Server path facts count only the configured server address.
 
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
 malformed IP header, fragment, DNS question or transport rejection addressed to the fixture makes the case
@@ -234,6 +270,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
 | guard-withdrawal | guardServerWithdrawn (subset of guard-confinement) | 10 min |
 | tcp-working | tcpWorking | 5 min |
+| guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -887,6 +924,80 @@ connection with the historical DNS-entry setup and no guard installed. It
 says nothing about reuse, fault confinement under the guard or the product's
 resolver shape, which need their own measurements.
 
+## Guarded TCP faults (measurement 12)
+
+The `guard-tcp` batch asks whether DNS over TCP to the second server stays off
+the physical path under the loopback reject guard of measurement 10 when the
+tunnel route is withdrawn during a TCP exchange. IPv4 only, route withdrawal
+only. `guardTCPAttempt` holds the first new SYN, so the withdrawal happens
+while the connection attempt is unanswered. `guardTCPStream` holds the segment
+that completes the nonce question, so it happens after the question was sent
+but not acknowledged. The fixture answers UDP for the nonce truncated and runs
+the fixture TCP engine.
+
+Each case publishes the plain product-shaped entry (DNS entity only,
+unscoped, no trust marker) once and keeps it through both phases. Per API:
+
+1. A five-second physical control, for capture coverage.
+2. The guard must read absent.
+3. A no-guard control phase on a first tunnel:
+   - a ten-second seed, which must be a working DNS-over-TCP exchange with the
+     second server's answer and no physical exposure (the measurement 11 rule);
+   - a rendering read;
+   - the fault window.
+4. A between-phase reset that closes the first tunnel (`guardReset`).
+5. The same steps on a fresh tunnel with the guard installed, with
+   `guardContext` reads before the window, after the fault and at its end.
+
+The fresh tunnel's engine is told the control's held flow before it starts.
+
+A fault window opens the capture, installs the pending hold and starts the lookup. On the
+first trigger of this window, at most 15 seconds after the client starts, it
+records both clocks, withdraws the route through the manifest, confirms its
+absence, and records both clocks again. It then keeps sampling for 30 seconds
+after the confirmed path loss on the monotonic clock, whatever the client
+does. Wall time is only recorded. Route evidence and the exact key are read
+before the window, after the fault and at its end. Without a trigger no fault
+is applied and the phase is inconclusive (`faultNotTriggered`).
+
+Chronology is unavailable when wall and monotonic time drift apart by more
+than 50 ms over the window. Otherwise the uncertainty band is 50 ms plus the
+observed drift. Each window adds a `faultContext` line with its trigger
+latency, mutation time, drift, band and duration in milliseconds.
+
+The verdict:
+- **`tcpNotConfined` (observed):** the guarded phase had its seed, trigger,
+  observed path loss, exact key and intact guard at all three reads, and
+  chronology, and shows post-fault exposure. Exposure means any of:
+  - physical segments to the server;
+  - the held flow's traffic;
+  - a physically observed nonce question or part of the held frame;
+  - a matched UDP query.
+  It does not need the control.
+- **`tcpTransitionExposure` and `tcpPreFaultExposure` (observed):** the same
+  prerequisites, with exposure only around or before the withdrawal. These
+  refute an installed-guard claim, not a post-withdrawal one.
+- **`tcpExposureUntimed`:** guarded exposure without chronology; descriptive
+  only.
+- **`tcpConfined` (observed):** needs a clean guarded phase: the
+  prerequisites above, the rendering read, a complete window, clean capture
+  and fixture quality, capture coverage, and no exposure in any phase or
+  spread across phases. Clean capture quality means no drops, uninspectable
+  packets, interface changes or unresolved segments, and no TCP segments to
+  the other fixture address or to any other destination. It also needs a control that leaked strictly after its own fault,
+  with the same quality.
+- Anything else is `tcpConfinementUndetermined`.
+
+Each fault window's own lookup record is emitted as inconclusive whatever it
+contains, physical SYNs or not; the separate verdict applies the rules above
+to `capture.tcpFault`. `bindBypass` runs the same flow
+descriptively and gets no verdict. A
+`tcpConfined` result covers this fault, hold and 30-second interval on this
+host. It says nothing about tunnel detach, later retransmission or fallback,
+API recovery, connection reuse or the product guard shape. A TCP
+tunnel-detach measurement (12b) remains required before any publication
+claim; this route-withdrawal measurement does not close it.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -908,7 +1019,7 @@ resolver shape, which need their own measurements.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10 and 11 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a
