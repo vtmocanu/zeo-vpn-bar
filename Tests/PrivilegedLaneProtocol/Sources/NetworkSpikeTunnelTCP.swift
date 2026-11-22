@@ -26,6 +26,32 @@ public enum NetworkSpikeTCPHold: Equatable, Sendable {
     case completeQuestion
 }
 
+/// The held frame as the tunnel saw it. Reference bytes only: they can name
+/// the flow and check consistency, never stand in for physically observed bytes.
+public struct NetworkSpikeTCPFrameCheckpoint: Equatable, Sendable {
+    /// Sequence number of the frame's first length octet.
+    public let start: UInt32
+    /// The two-octet length followed by the message.
+    public let bytes: [UInt8]
+}
+
+/// Provenance of a held flow, in memory only. It identifies the flow for the
+/// physical capture and is never part of a record.
+public struct NetworkSpikeTCPAnchor: Equatable, Sendable {
+    public let client: [UInt8]
+    public let clientPort: UInt16
+    public let server: [UInt8]
+    public let serverPort: UInt16
+    /// The client's initial sequence number: the connection epoch.
+    public let clientISN: UInt32
+    /// The engine's tag; a new tunnel has a new engine.
+    public let engine: UInt64
+    public let generation: UInt64
+    public let hold: NetworkSpikeTCPHold
+    /// Present for a held question, absent for a held SYN.
+    public let frame: NetworkSpikeTCPFrameCheckpoint?
+}
+
 /// Engine events. Connections are identified by an opaque ordinal, never by
 /// the client address or port.
 public enum NetworkSpikeTCPEvent: Equatable, Sendable {
@@ -69,6 +95,12 @@ public struct NetworkSpikeTCPCounts: Equatable, Sendable {
     public internal(set) var heldSYNRetransmits: UInt32 = 0
     public internal(set) var heldQuestions: UInt32 = 0
     public internal(set) var heldRetransmits: UInt32 = 0
+    /// SYNs repeating a known earlier epoch (tuple and ISN): an epoch this
+    /// engine opened, seen while a hold is armed (processed normally), or a
+    /// registered prior anchor (never answered). Neither is ever held. A
+    /// first-schema record reads as zero: its producer had no such bypass, so
+    /// the zero says nothing about stale packets in that run.
+    public internal(set) var staleSYNs: UInt32 = 0
     // Quality failures.
     public internal(set) var malformed: UInt32 = 0
     public internal(set) var unsupported: UInt32 = 0
@@ -79,10 +111,15 @@ public struct NetworkSpikeTCPCounts: Equatable, Sendable {
     public internal(set) var messageLimit: UInt32 = 0
     public internal(set) var transmitLimit: UInt32 = 0
     public internal(set) var dataAfterFIN: UInt32 = 0
+    /// Epoch history was exhausted (recent or held epochs at their bound),
+    /// so a first SYN can no longer be shown fresh: no SYN hold triggers
+    /// afterwards. A first-schema record reads as zero for the same reason
+    /// as `staleSYNs`.
+    public internal(set) var epochHistoryLimit: UInt32 = 0
 
     public var qualityFailures: UInt32 {
         [malformed, unsupported, fragments, rejectedQuestions, malformedFrames, tableOverflow, messageLimit,
-         transmitLimit, dataAfterFIN].reduce(0) { min($0 &+ $1, NetworkSpikeCaptureCounts.maximumCount) }
+         transmitLimit, dataAfterFIN, epochHistoryLimit].reduce(0) { min($0 &+ $1, NetworkSpikeCaptureCounts.maximumCount) }
     }
     public var invalidatesCase: Bool { qualityFailures != 0 }
 
@@ -103,7 +140,10 @@ public struct NetworkSpikeTCPCounts: Equatable, Sendable {
         ("malformed", \.malformed), ("unsupported", \.unsupported), ("fragments", \.fragments),
         ("rejectedQuestions", \.rejectedQuestions), ("malformedFrames", \.malformedFrames), ("tableOverflow", \.tableOverflow),
         ("messageLimit", \.messageLimit), ("transmitLimit", \.transmitLimit), ("dataAfterFIN", \.dataAfterFIN),
+        ("staleSYNs", \.staleSYNs), ("epochHistoryLimit", \.epochHistoryLimit),
     ] }
+    /// Keys added after the first recorded schema; a record without all of them reads as zero.
+    static let addedKeys: Set<String> = ["staleSYNs", "epochHistoryLimit"]
 
     /// Whether any counter reached the saturation bound, after which further
     /// events may have been lost.
@@ -133,13 +173,18 @@ public struct NetworkSpikeTCPCounts: Equatable, Sendable {
 }
 
 extension NetworkSpikeTCPCounts: Codable {
-    /// Strict: exactly the known keys, each within the record count bound.
+    /// Strict: exactly the current keys, or exactly the first schema's keys
+    /// (the added ones then read as zero), each within the record count bound.
     public init(from decoder: any Decoder) throws {
         let raw = try decoder.singleValueContainer().decode([String: UInt32].self)
-        guard Set(raw.keys) == Set(Self.fields.map(\.0)) else { throw NetworkSpikeValidationError.count }
+        let current = Set(Self.fields.map(\.0))
+        guard Set(raw.keys) == current || Set(raw.keys) == current.subtracting(Self.addedKeys) else {
+            throw NetworkSpikeValidationError.count
+        }
         self.init()
         for (key, path) in Self.fields {
-            guard let value = raw[key], value <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+            guard let value = raw[key] ?? (Self.addedKeys.contains(key) ? 0 : nil),
+                  value <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
             self[keyPath: path] = value
         }
     }
@@ -155,6 +200,8 @@ extension NetworkSpikeTCPCounts: Codable {
 public struct NetworkSpikeTCPStep: Equatable, Sendable {
     public var packets: [Data] = []
     public var events: [NetworkSpikeTCPEvent] = []
+    /// Set by the step that triggered the armed hold.
+    public var trigger: NetworkSpikeTCPAnchor?
 }
 
 public enum NetworkSpikeTCPError: Error, Equatable { case truncatedAnswer, limits }
@@ -181,18 +228,32 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     public private(set) var counts = NetworkSpikeTCPCounts()
     public var connectionCount: Int { connections.count }
 
+    /// Identifies this engine in anchors.
+    public let tag: UInt64
     private let isnSeed: UInt32
     private var nextOrdinal: UInt32 = 0
     private var connections: [Tuple: Connection] = [:]
-    private var hold: NetworkSpikeTCPHold?
-    private var heldTuples: Set<Tuple> = []
+    private var hold: (kind: NetworkSpikeTCPHold, generation: UInt64)?
+    /// Held SYN epochs, whose retransmissions stay unanswered. Never evicted.
+    private var heldEpochs: [Epoch] = []
+    /// Epochs this engine has opened, so a late repeat never triggers a hold.
+    private var recentEpochs: [Epoch] = []
+    /// Epochs of earlier engines' anchors, registered before arming. Their
+    /// SYNs are never answered or held.
+    private var priorEpochs: Set<Epoch> = []
+    /// Set once recent history overflowed: freshness of a SYN is unprovable.
+    private var historyExhausted = false
+    static let recentMemory = 64, heldMemory = 16, priorMemory = 16
 
     struct Tuple: Hashable, Sendable { let address: [UInt8]; let port: UInt16 }
+    struct Epoch: Hashable, Sendable { let tuple: Tuple; let isn: UInt32 }
 
     struct Connection: Sendable {
         enum State: Sendable { case synReceived, established, closeWait, lastAck }
         let ordinal: UInt32
         var state = State.synReceived
+        /// The client's initial sequence number.
+        let irs: UInt32
         let iss: UInt32
         var sndUna: UInt32
         var sndNxt: UInt32
@@ -230,7 +291,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     }
 
     public init(nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone, server: NetworkSpikeDNSServer,
-                answerMode: NetworkSpikeDNSMode, isnSeed: UInt32, limits: NetworkSpikeTCPLimits = .init()) throws {
+                answerMode: NetworkSpikeDNSMode, isnSeed: UInt32, tag: UInt64 = 0, limits: NetworkSpikeTCPLimits = .init()) throws {
         // A TCP answer is never truncated: truncation is how the UDP fixture
         // sends a client here.
         guard answerMode != .truncated else { throw NetworkSpikeTCPError.truncatedAnswer }
@@ -242,10 +303,26 @@ public struct NetworkSpikeTunnelTCP: Sendable {
               (1...600_000).contains(limits.handshakeLifetimeMilliseconds), (1...600_000).contains(limits.idleLifetimeMilliseconds)
         else { throw NetworkSpikeTCPError.limits }
         self.nonce = nonce; self.zone = zone; self.server = server; self.answerMode = answerMode
-        self.isnSeed = isnSeed; self.limits = limits
+        self.isnSeed = isnSeed; self.tag = tag; self.limits = limits
     }
 
-    public mutating func arm(_ hold: NetworkSpikeTCPHold) { self.hold = hold }
+    /// Arms a one-shot hold; the trigger anchor carries this generation.
+    public mutating func arm(_ hold: NetworkSpikeTCPHold, generation: UInt64) { self.hold = (hold, generation) }
+    /// Cancels an armed hold that has not triggered. Held flows stay held.
+    public mutating func disarm() { hold = nil }
+
+    /// Registers earlier engines' anchors for this server (full tuple and
+    /// ISN), so their delayed SYNs reaching this engine are recognised as
+    /// stale rather than fresh. Bounded; refused beyond the bound.
+    public mutating func registerPrior(_ anchors: [NetworkSpikeTCPAnchor]) throws {
+        var next = priorEpochs
+        for a in anchors {
+            guard a.server == server.ipv4, a.serverPort == 53, a.client.count == 4 else { throw NetworkSpikeTCPError.limits }
+            next.insert(Epoch(tuple: Tuple(address: a.client, port: a.clientPort), isn: a.clientISN))
+        }
+        guard next.count <= Self.priorMemory else { throw NetworkSpikeTCPError.limits }
+        priorEpochs = next
+    }
 
     /// A new lookup nonce. Open connections stay usable for reuse, but only
     /// questions for this nonce are answered from now on; an old nonce's
@@ -255,7 +332,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     /// Ends every hold: later retransmissions are processed normally.
     public mutating func release() {
         hold = nil
-        heldTuples.removeAll()
+        heldEpochs.removeAll()
         for key in connections.keys { connections[key]?.held = false }
     }
 
@@ -433,11 +510,17 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             connections[s.tuple] = c
             return step
         }
-        if hold == .completeQuestion, !payload.isEmpty, Self.completesQuestion(c.receive + payload, nonce: nonce, zone: zone) {
+        if let armed = hold, armed.kind == .completeQuestion, !payload.isEmpty,
+           let match = Self.matchedQuestion(c.receive + payload, nonce: nonce, zone: zone) {
             hold = nil
             c.held = true
             counts.bump(\.heldQuestions)
             step.events.append(.heldQuestion(c.ordinal))
+            // The stream passed here starts at RCV.NXT minus the buffered bytes.
+            let stream = c.receive + payload
+            let start = c.rcvNxt &- UInt32(c.receive.count) &+ UInt32(match.lowerBound)
+            step.trigger = anchor(s.tuple, isn: c.irs, armed,
+                                  frame: .init(start: start, bytes: Array(stream[match])))
             connections[s.tuple] = c
             return step
         }
@@ -518,14 +601,31 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             return step
         }
         counts.bump(\.syns)
-        if heldTuples.contains(s.tuple) { counts.bump(\.heldSYNRetransmits); return step }
-        if hold == .firstSYN {
+        let epoch = Epoch(tuple: s.tuple, isn: s.seq)
+        if heldEpochs.contains(epoch) { counts.bump(\.heldSYNRetransmits); return step }
+        if priorEpochs.contains(epoch) { counts.bump(\.staleSYNs); return step }
+        let stale = recentEpochs.contains(epoch)
+        if stale, hold != nil { counts.bump(\.staleSYNs) }
+        if let armed = hold, armed.kind == .firstSYN, !stale {
+            // Fail closed: without complete history a SYN cannot be shown fresh.
+            guard !historyExhausted, heldEpochs.count < Self.heldMemory else {
+                counts.bump(\.epochHistoryLimit)
+                return opened(s, epoch, stale: stale, now: now, step: step)
+            }
             hold = nil
-            heldTuples.insert(s.tuple)
+            heldEpochs.append(epoch)
             counts.bump(\.heldSYNs)
             step.events.append(.heldSYN)
+            step.trigger = anchor(s.tuple, isn: s.seq, armed, frame: nil)
             return step
         }
+        return opened(s, epoch, stale: stale, now: now, step: step)
+    }
+
+    /// A new connection for a plain SYN, within the table bound.
+    private mutating func opened(_ s: Segment, _ epoch: Epoch, stale: Bool, now: UInt64,
+                                 step: NetworkSpikeTCPStep) -> NetworkSpikeTCPStep {
+        var step = step
         guard connections.count < limits.connections else {
             counts.bump(\.tableOverflow)
             counts.bump(\.resetsSent)
@@ -537,7 +637,14 @@ public struct NetworkSpikeTunnelTCP: Sendable {
         let ordinal = nextOrdinal
         nextOrdinal &+= 1
         let iss = isnSeed &+ ordinal &* 0x9e37_79b9
-        let c = Connection(ordinal: ordinal, iss: iss, sndUna: iss, sndNxt: iss &+ 1, rcvNxt: s.seq &+ 1,
+        if !stale {
+            if recentEpochs.count == Self.recentMemory {
+                recentEpochs.removeFirst()
+                if !historyExhausted { historyExhausted = true; counts.bump(\.epochHistoryLimit) }
+            }
+            recentEpochs.append(epoch)
+        }
+        let c = Connection(ordinal: ordinal, irs: s.seq, iss: iss, sndUna: iss, sndNxt: iss &+ 1, rcvNxt: s.seq &+ 1,
                            peerMSS: max(1, Int(s.mss ?? UInt16(Self.defaultPeerMSS))), peerWindow: s.window,
                            timer: now &+ limits.retransmissionMilliseconds, backoff: limits.retransmissionMilliseconds,
                            lastActivity: now)
@@ -686,25 +793,32 @@ public struct NetworkSpikeTunnelTCP: Sendable {
                                 payload: Array(t[dataOffset...])))
     }
 
-    /// Whether the framed stream contains a complete strict question for the
-    /// nonce, under the same policy as `frames`: only frames that normal
-    /// consumption treats as non-critical (unrelated names, service discovery)
-    /// may precede it. An invalid length or a rejected question stops the
-    /// lookahead, so normal consumption records that quality failure first.
-    static func completesQuestion(_ stream: [UInt8], nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone) -> Bool {
+    /// The range of the first complete strict question for the nonce in the
+    /// framed stream (length octets included), under the same policy as
+    /// `frames`: only frames that normal consumption treats as non-critical
+    /// (unrelated names, service discovery) may precede it. An invalid length
+    /// or a rejected question stops the lookahead, so normal consumption
+    /// records that quality failure first.
+    static func matchedQuestion(_ stream: [UInt8], nonce: NetworkSpikeNonce, zone: NetworkSpikeDNSZone) -> Range<Int>? {
         var offset = 0
         while stream.count - offset >= 2 {
             let length = Int(NetworkSpikeDNS.word(stream, offset))
-            guard length >= 12, length <= NetworkSpikeDNS.maximumBytes, stream.count - offset >= 2 + length else { return false }
+            guard length >= 12, length <= NetworkSpikeDNS.maximumBytes, stream.count - offset >= 2 + length else { return nil }
             let message = Data(stream[(offset + 2)..<(offset + 2 + length)])
             if let q = try? NetworkSpikeDNS.question(message) {
-                if q.matches(nonce: nonce, zone: zone) { return true }
+                if q.matches(nonce: nonce, zone: zone) { return offset..<(offset + 2 + length) }
             } else if !NetworkSpikeDNS.isServiceDiscovery(message, excluding: nonce) {
-                return false
+                return nil
             }
             offset += 2 + length
         }
-        return false
+        return nil
+    }
+
+    private func anchor(_ tuple: Tuple, isn: UInt32, _ armed: (kind: NetworkSpikeTCPHold, generation: UInt64),
+                        frame: NetworkSpikeTCPFrameCheckpoint?) -> NetworkSpikeTCPAnchor {
+        NetworkSpikeTCPAnchor(client: tuple.address, clientPort: tuple.port, server: server.ipv4, serverPort: 53, clientISN: isn,
+                              engine: tag, generation: armed.generation, hold: armed.kind, frame: frame)
     }
 
     // MARK: Sequence arithmetic (RFC 9293 section 3.4, modulo 2^32)

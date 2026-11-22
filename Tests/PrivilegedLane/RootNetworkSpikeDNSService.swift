@@ -19,6 +19,7 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     private var counts = NetworkSpikeFixtureCounts()
     private var failed = false
     private var tcp: NetworkSpikeTunnelTCP?
+    private var arming = NetworkSpikeFaultArming()
     private let started = ContinuousClock.now
 
     init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS, additionalFixtures: [NetworkSpikeTunnelDNS] = [],
@@ -52,11 +53,29 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             tcp?.setQuery(nonce)
         }
     }
-    /// One-shot TCP fault trigger; the engine never emits the held reply.
-    func arm(_ hold: NetworkSpikeTCPHold) throws {
-        try lock.withLock { guard tcp != nil else { throw RootNetworkSpikeFailure.worker }; tcp?.arm(hold) }
+    /// One fault lookup, in one locked step: the nonce, a cleared latch and a
+    /// pending one-shot hold that arms only after this nonce's truncated UDP
+    /// answer has been written. The engine never emits the held reply.
+    func beginFaultLookup(nonce: NetworkSpikeNonce, hold: NetworkSpikeTCPHold, generation: UInt64) throws {
+        try lock.withLock {
+            guard let engine = tcp, fixtures[0].mode == .truncated, !failed, !stopping else { throw RootNetworkSpikeFailure.worker }
+            try arming.begin(nonce: nonce, hold: hold, generation: generation, engine: engine.tag)
+            tcp?.disarm()
+            fixtures = fixtures.map { NetworkSpikeTunnelDNS(nonce: nonce, zone: $0.zone, server: $0.server, mode: $0.mode) }
+            tcp?.setQuery(nonce)
+        }
     }
-    func releaseHolds() { lock.withLock { tcp?.release() } }
+    /// Ends the generation: no trigger can be taken afterwards; held flows stay held.
+    func endFaultLookup() { lock.withLock { arming.end(); tcp?.disarm() } }
+    /// The current generation's trigger, at most once, and never from a
+    /// failed or stopping responder.
+    func takeTrigger(generation: UInt64) -> NetworkSpikeTCPAnchor? {
+        lock.withLock { failed || stopping ? nil : arming.take(generation: generation) }
+    }
+    /// Earlier engines' anchors, registered before this engine is armed.
+    func registerPriorAnchors(_ anchors: [NetworkSpikeTCPAnchor]) throws {
+        try lock.withLock { guard tcp != nil else { throw RootNetworkSpikeFailure.worker }; try tcp?.registerPrior(anchors) }
+    }
     func snapshot() throws -> NetworkSpikeFixtureCounts {
         try lock.withLock {
             guard !failed else { throw RootNetworkSpikeFailure.worker }; return counts
@@ -90,19 +109,28 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             guard count > 0 else { lock.withLock { failed = true }; return }
             let packet = Data(buffer.prefix(count))
             let replies: [Data]
+            let tag: NetworkSpikeFaultArming.ReplyTag?
             do {
-                replies = try lock.withLock {
+                (replies, tag) = try lock.withLock {
                     if let step = tcp?.receive(packet, now: milliseconds()) ?? nil, let engine = tcp {
                         counts.setTCP(engine.counts)
-                        return step.packets
+                        if let trigger = step.trigger { arming.offer(trigger) }
+                        return (step.packets, nil)
                     }
                     let observation = NetworkSpikeTunnelDNS.observe(packet, fixtures: fixtures)
                     try counts.account(observation)
-                    if case .udpQuery(_, let response?) = observation.result { return [response] }
-                    return []
+                    let tag = arming.isPending ? arming.tag(for: fixtures[0].observe(packet).result, fixture: fixtures[0]) : nil
+                    if case .udpQuery(_, let response?) = observation.result { return ([response], tag) }
+                    return ([], nil)
                 }
             } catch { lock.withLock { failed = true }; return }
             guard writeAll(replies) else { lock.withLock { failed = true }; return }
+            // Arms only after the tagged reply is written, and before this thread reads again.
+            if let tag {
+                lock.withLock {
+                    if let armed = arming.written(tag, currentNonce: fixtures[0].nonce) { tcp?.arm(armed.hold, generation: armed.generation) }
+                }
+            }
         }
     }
 

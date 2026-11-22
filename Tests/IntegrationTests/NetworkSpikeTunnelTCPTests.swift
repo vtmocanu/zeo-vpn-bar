@@ -400,7 +400,7 @@ struct NetworkSpikeTunnelTCPTests {
     @Test("Held first SYN: no SYN-ACK, retransmits counted, later connections normal, release resumes")
     func holdFirstSYN() throws {
         var e = try engine()
-        e.arm(.firstSYN)
+        e.arm(.firstSYN, generation: 1)
         let held = try send(&e, segment(seq: 1, flags: 2))
         #expect(held.out.isEmpty && held.events == [.heldSYN])
         let result13 = try send(&e, segment(seq: 1, flags: 2))
@@ -416,7 +416,7 @@ struct NetworkSpikeTunnelTCPTests {
     func holdQuestion() throws {
         var e = try engine()
         let (cseq, sseq) = try open(&e)
-        e.arm(.completeQuestion)
+        e.arm(.completeQuestion, generation: 1)
         let q = framed(query())
         let part = try send(&e, segment(seq: cseq, ack: sseq, flags: 16, payload: [q[0]]))
         #expect(part.out.count == 1 && part.out[0].ack == cseq &+ 1)
@@ -464,13 +464,15 @@ struct NetworkSpikeTunnelTCPTests {
         #expect(throws: NetworkSpikeTCPError.truncatedAnswer) { try engine(mode: .truncated) }
     }
 
-    @Test("completesQuestion needs a complete strict nonce frame")
+    @Test("matchedQuestion returns the range of the first complete strict nonce frame")
     func completes() {
         let q = framed(query())
-        #expect(NetworkSpikeTunnelTCP.completesQuestion(q, nonce: nonce, zone: .a))
-        #expect(!NetworkSpikeTunnelTCP.completesQuestion(Array(q.dropLast()), nonce: nonce, zone: .a))
-        #expect(NetworkSpikeTunnelTCP.completesQuestion(framed(query(domain: "x.a.test")) + q, nonce: nonce, zone: .a))
-        #expect(!NetworkSpikeTunnelTCP.completesQuestion(framed(query(domain: "x.a.test")), nonce: nonce, zone: .a))
+        let benign = framed(query(domain: "x.a.test"))
+        #expect(NetworkSpikeTunnelTCP.matchedQuestion(q, nonce: nonce, zone: .a) == 0..<q.count)
+        #expect(NetworkSpikeTunnelTCP.matchedQuestion(Array(q.dropLast()), nonce: nonce, zone: .a) == nil)
+        #expect(NetworkSpikeTunnelTCP.matchedQuestion(benign + q, nonce: nonce, zone: .a) == benign.count..<(benign.count + q.count))
+        #expect(NetworkSpikeTunnelTCP.matchedQuestion(q + framed(query(id: 2)), nonce: nonce, zone: .a) == 0..<q.count)
+        #expect(NetworkSpikeTunnelTCP.matchedQuestion(benign, nonce: nonce, zone: .a) == nil)
     }
 
     @Test("A critical frame before the nonce frame is never hidden by the question hold; retransmission cannot recount or clear it")
@@ -479,7 +481,7 @@ struct NetworkSpikeTunnelTCPTests {
         for prefix in critical {
             var e = try engine()
             let (cseq, sseq) = try open(&e)
-            e.arm(.completeQuestion)
+            e.arm(.completeQuestion, generation: 1)
             let payload = framed(prefix) + framed(query())
             let r = try send(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: payload))
             #expect(!r.events.contains(.heldQuestion(0)) && e.counts.heldQuestions == 0)
@@ -489,7 +491,7 @@ struct NetworkSpikeTunnelTCPTests {
         }
         var e = try engine()
         let (cseq, sseq) = try open(&e)
-        e.arm(.completeQuestion)
+        e.arm(.completeQuestion, generation: 1)
         let benign = try send(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: framed(query(domain: "x.a.test")) + framed(query())))
         #expect(benign.events == [.heldQuestion(0)] && benign.out.isEmpty && !e.counts.invalidatesCase)
     }
@@ -723,5 +725,321 @@ struct NetworkSpikeTunnelTCPTests {
         var capped = fixture, cappedTCP = try #require(fixture.tcp)
         cappedTCP.questions = NetworkSpikeCaptureCounts.maximumCount; capped.setTCP(cappedTCP)
         #expect(verdict(.firstAnswer, capped).1 == .inconclusive)
+    }
+}
+
+/// Held-flow anchors and generation-bound arming.
+extension NetworkSpikeTunnelTCPTests {
+    private func tagged(seed: UInt32 = 1_000) throws -> NetworkSpikeTunnelTCP {
+        try NetworkSpikeTunnelTCP(nonce: nonce, zone: .a, server: .second, answerMode: .positive, isnSeed: seed, tag: 77)
+    }
+    private func trigger(_ e: inout NetworkSpikeTunnelTCP, _ packet: Data) throws -> NetworkSpikeTCPAnchor? {
+        let received = e.receive(packet, now: 0)
+        let step = try #require(received)
+        return step.trigger
+    }
+    /// An IPv4 UDP query from the test client to the second server.
+    private func udp(_ dns: [UInt8], port: UInt16 = 40_000) -> Data {
+        let dst = NetworkSpikeDNSServer.second.ipv4
+        let transport = word(port) + word(53) + word(UInt16(8 + dns.count)) + [0, 0] + dns
+        var ip: [UInt8] = [0x45, 0] + word(UInt16(20 + transport.count)) + [0, 0, 0x40, 0, 64, 17, 0, 0] + client + dst
+        ip.replaceSubrange(10..<12, with: word(checksum(ip)))
+        return Data([0, 0, 0, 2] + ip + transport)
+    }
+
+    @Test("A held SYN's anchor names the full tuple, epoch, engine, generation and kind, with no frame")
+    func synAnchor() throws {
+        var e = try tagged()
+        e.arm(.firstSYN, generation: 4)
+        let anchorValue = try trigger(&e, segment(seq: 0xdead_beef, flags: 2, port: 50_123))
+        let anchor = try #require(anchorValue)
+        #expect(anchor == NetworkSpikeTCPAnchor(client: client, clientPort: 50_123, server: NetworkSpikeDNSServer.second.ipv4, serverPort: 53,
+                                                clientISN: 0xdead_beef, engine: 77, generation: 4, hold: .firstSYN, frame: nil))
+        let value1 = try trigger(&e, segment(seq: 0xdead_beef, flags: 2, port: 50_123))
+        #expect(value1 == nil && e.counts.heldSYNRetransmits == 1)
+    }
+
+    @Test("A held SYN's retransmission is matched by tuple and ISN: another ISN on that tuple is a new connection")
+    func heldEpochIdentity() throws {
+        var e = try tagged()
+        e.arm(.firstSYN, generation: 1)
+        _ = try send(&e, segment(seq: 10, flags: 2))
+        let other = try send(&e, segment(seq: 99, flags: 2))
+        #expect(other.out.first?.syn == true && e.counts.heldSYNRetransmits == 0)
+    }
+
+    @Test("A question checkpoint locates the matched frame after benign, split and earlier frames")
+    func questionCheckpoints() throws {
+        let q = framed(query())
+        let benign = [framed(query(domain: "x.a.test")), framed(query(type: 12, domain: "b._dns-sd._udp.a.test"))]
+        for prefix in benign {
+            var e = try tagged()
+            let (cseq, sseq) = try open(&e)
+            e.arm(.completeQuestion, generation: 2)
+            let anchorValue = try trigger(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: prefix + q))
+            let anchor = try #require(anchorValue)
+            #expect(anchor.frame == NetworkSpikeTCPFrameCheckpoint(start: cseq &+ UInt32(prefix.count), bytes: q))
+            #expect(anchor.clientISN == cseq &- 1 && anchor.generation == 2 && anchor.hold == .completeQuestion)
+        }
+        // A benign frame split across segments: its first half is acknowledged and buffered.
+        var split = try tagged()
+        let (cseq, sseq) = try open(&split)
+        split.arm(.completeQuestion, generation: 1)
+        let prefix = benign[0]
+        _ = try send(&split, segment(seq: cseq, ack: sseq, flags: 24, payload: Array(prefix.prefix(5))))
+        let rest = Array(prefix.dropFirst(5)) + q
+        let anchorValue = try trigger(&split, segment(seq: cseq &+ 5, ack: sseq, flags: 24, payload: rest))
+        let anchor = try #require(anchorValue)
+        #expect(anchor.frame == NetworkSpikeTCPFrameCheckpoint(start: cseq &+ UInt32(prefix.count), bytes: q))
+        // Two coalesced nonce questions: the first is held.
+        var two = try tagged()
+        let (tseq, tsack) = try open(&two)
+        two.arm(.completeQuestion, generation: 1)
+        let second = framed(query(id: 2))
+        let firstValue = try trigger(&two, segment(seq: tseq, ack: tsack, flags: 24, payload: q + second))
+        let first = try #require(firstValue)
+        #expect(first.frame == NetworkSpikeTCPFrameCheckpoint(start: tseq, bytes: q))
+    }
+
+    @Test("On a reused connection the checkpoint follows the consumed frames, and wraps modulo 2^32")
+    func reuseAndWrap() throws {
+        var e = try tagged()
+        let (cseq, sseq) = try open(&e, isn: 0xffff_fff0)
+        let q1 = framed(query(id: 1))
+        let r = try send(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: q1))
+        let len = UInt32(try #require(r.out.first).payload.count)
+        e.arm(.completeQuestion, generation: 3)
+        let q2 = framed(query(id: 2))
+        let next = cseq &+ UInt32(q1.count)
+        let anchorValue = try trigger(&e, segment(seq: next, ack: sseq &+ len, flags: 24, payload: q2))
+        let anchor = try #require(anchorValue)
+        #expect(anchor.frame == NetworkSpikeTCPFrameCheckpoint(start: next, bytes: q2))
+        #expect(next < cseq && anchor.clientISN == 0xffff_fff0)
+    }
+
+    @Test("A known earlier epoch never triggers an armed SYN hold; a fresh SYN does; disarm cancels")
+    func staleEpoch() throws {
+        var e = try tagged()
+        _ = try send(&e, segment(seq: 1, flags: 2))
+        _ = try send(&e, segment(seq: 2, flags: 4))
+        #expect(e.connectionCount == 0)
+        e.arm(.firstSYN, generation: 1)
+        let stale = e.receive(segment(seq: 1, flags: 2), now: 0)
+        #expect(stale?.trigger == nil && e.counts.staleSYNs == 1 && e.counts.heldSYNs == 0)
+        let value2 = try trigger(&e, segment(seq: 1, flags: 2, port: 50_001))?.clientPort
+        #expect(value2 == 50_001)
+        var d = try tagged()
+        d.arm(.firstSYN, generation: 1)
+        d.disarm()
+        let answered = try send(&d, segment(seq: 1, flags: 2))
+        #expect(answered.out.first?.syn == true && d.counts.heldSYNs == 0)
+    }
+
+    @Test("Counts decode the first schema without the added keys, and refuse any other key set, including a partial one")
+    func legacyCounts() throws {
+        var counts = NetworkSpikeTCPCounts()
+        counts.bump(\.handshakes)
+        let full = try JSONDecoder().decode([String: UInt32].self, from: JSONEncoder().encode(counts))
+        var legacy = full
+        legacy["staleSYNs"] = nil
+        legacy["epochHistoryLimit"] = nil
+        let decoded = try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: JSONEncoder().encode(legacy))
+        #expect(decoded == counts)
+        var missing = legacy
+        missing["handshakes"] = nil
+        #expect(throws: NetworkSpikeValidationError.count) { try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: JSONEncoder().encode(missing)) }
+        var partial = full
+        partial["staleSYNs"] = nil
+        #expect(throws: NetworkSpikeValidationError.count) { try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: JSONEncoder().encode(partial)) }
+        var extra = full
+        extra["unknown"] = 0
+        #expect(throws: NetworkSpikeValidationError.count) { try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: JSONEncoder().encode(extra)) }
+    }
+
+    private func armed(_ hold: NetworkSpikeTCPHold = .firstSYN, generation: UInt64 = 1) throws -> NetworkSpikeFaultArming {
+        var a = NetworkSpikeFaultArming()
+        try a.begin(nonce: nonce, hold: hold, generation: generation, engine: 77)
+        let written = a.written(.init(generation: generation, nonce: nonce), currentNonce: nonce)
+        try #require(written?.hold == hold)
+        return a
+    }
+    private func anchor(_ generation: UInt64 = 1, engine: UInt64 = 77, hold: NetworkSpikeTCPHold = .firstSYN,
+                        port: UInt16 = 1) -> NetworkSpikeTCPAnchor {
+        .init(client: client, clientPort: port, server: NetworkSpikeDNSServer.second.ipv4, serverPort: 53, clientISN: 1,
+              engine: engine, generation: generation, hold: hold, frame: nil)
+    }
+
+    @Test("Arming needs a rising generation; only the pending nonce's truncated answer from the engine's server is tagged")
+    func armingTags() throws {
+        var a = NetworkSpikeFaultArming()
+        let stale = try NetworkSpikeNonce(hex: "fedcba9876543210")
+        try a.begin(nonce: nonce, hold: .firstSYN, generation: 2, engine: 77)
+        #expect(throws: NetworkSpikeValidationError.schema) { try a.begin(nonce: nonce, hold: .firstSYN, generation: 2, engine: 77) }
+        let truncated = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .truncated)
+        #expect(a.tag(for: truncated.observe(udp(query())).result, fixture: truncated) == .init(generation: 2, nonce: nonce))
+        let old = truncated.observe(udp(query(domain: stale.label + ".probe.a.test"))).result
+        #expect(a.tag(for: old, fixture: truncated) == nil)
+        let positive = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .positive)
+        #expect(a.tag(for: positive.observe(udp(query())).result, fixture: positive) == nil)
+        let other = NetworkSpikeTunnelDNS(nonce: stale, zone: .a, server: .second, mode: .truncated)
+        #expect(a.tag(for: other.observe(udp(query(domain: stale.label + ".probe.a.test"))).result, fixture: other) == nil)
+    }
+
+    @Test("A written tag arms once, only for the current generation and nonce; end before the write cancels it")
+    func armingWrites() throws {
+        var a = NetworkSpikeFaultArming()
+        let later = try NetworkSpikeNonce(hex: "fedcba9876543210")
+        try a.begin(nonce: nonce, hold: .completeQuestion, generation: 1, engine: 77)
+        let old = NetworkSpikeFaultArming.ReplyTag(generation: 1, nonce: nonce)
+        try a.begin(nonce: later, hold: .completeQuestion, generation: 2, engine: 77)
+        let fromOld = a.written(old, currentNonce: later)
+        #expect(fromOld == nil && a.isPending)
+        let tag = NetworkSpikeFaultArming.ReplyTag(generation: 2, nonce: later)
+        let wrongNonce = a.written(tag, currentNonce: nonce)
+        #expect(wrongNonce == nil && a.isPending)
+        let first = a.written(tag, currentNonce: later)
+        #expect(first?.hold == .completeQuestion && first?.generation == 2 && !a.isPending)
+        let duplicate = a.written(tag, currentNonce: later)
+        #expect(duplicate == nil)
+        var cancelled = NetworkSpikeFaultArming()
+        try cancelled.begin(nonce: nonce, hold: .firstSYN, generation: 1, engine: 77)
+        cancelled.end()
+        let afterEnd = cancelled.written(.init(generation: 1, nonce: nonce), currentNonce: nonce)
+        #expect(afterEnd == nil && !cancelled.isPending)
+    }
+
+    @Test("A trigger latches only once armed, for the armed generation, engine and hold kind, and is taken once")
+    func armingTriggers() throws {
+        var early = NetworkSpikeFaultArming()
+        try early.begin(nonce: nonce, hold: .firstSYN, generation: 1, engine: 77)
+        early.offer(anchor())
+        let beforeWrite = early.take(generation: 1)
+        #expect(beforeWrite == nil)
+        var a = try armed()
+        let none = a.take(generation: 1)
+        #expect(none == nil)
+        a.offer(anchor(0))
+        a.offer(anchor(engine: 78))
+        a.offer(anchor(hold: .completeQuestion))
+        let rejected = a.take(generation: 1)
+        #expect(rejected == nil)
+        a.offer(anchor(port: 1))
+        a.offer(anchor(port: 2))
+        let wrongGeneration = a.take(generation: 2)
+        #expect(wrongGeneration == nil)
+        let taken = a.take(generation: 1)
+        #expect(taken?.clientPort == 1)
+        a.offer(anchor(port: 3))
+        let again = a.take(generation: 1)
+        #expect(again == nil)
+        // A new rising generation works again.
+        try a.begin(nonce: nonce, hold: .firstSYN, generation: 2, engine: 77)
+        _ = a.written(.init(generation: 2, nonce: nonce), currentNonce: nonce)
+        a.offer(anchor(2))
+        let next = a.take(generation: 2)
+        #expect(next?.generation == 2)
+    }
+
+    @Test("Ending a generation makes a latched trigger and any later offer unusable")
+    func armingEnd() throws {
+        var latched = try armed()
+        latched.offer(anchor())
+        latched.end()
+        let afterLatch = latched.take(generation: 1)
+        #expect(afterLatch == nil)
+        var ended = try armed()
+        ended.end()
+        ended.offer(anchor())
+        let afterEnd = ended.take(generation: 1)
+        #expect(afterEnd == nil)
+    }
+
+    @Test("Responder order: no trigger before the current truncated exchange, a stale epoch after it is labelled, then a fresh SYN triggers")
+    func responderOrder() throws {
+        var e = try tagged()
+        var a = NetworkSpikeFaultArming()
+        let fixture = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .truncated)
+        _ = try send(&e, segment(seq: 1, flags: 2, port: 50_010))
+        _ = try send(&e, segment(seq: 2, flags: 4, port: 50_010))
+        try a.begin(nonce: nonce, hold: .firstSYN, generation: 1, engine: e.tag)
+        e.disarm()
+        let earlyValue = e.receive(segment(seq: 7, flags: 2, port: 50_011), now: 0)
+        let early = try #require(earlyValue)
+        #expect(early.trigger == nil && e.counts.heldSYNs == 0)
+        let tag = try #require(a.tag(for: fixture.observe(udp(query())).result, fixture: fixture))
+        let writtenValue = a.written(tag, currentNonce: nonce)
+        let written = try #require(writtenValue)
+        e.arm(written.hold, generation: written.generation)
+        let duplicate = a.written(tag, currentNonce: nonce)
+        #expect(duplicate == nil)
+        let staleValue = e.receive(segment(seq: 1, flags: 2, port: 50_010), now: 0)
+        let stale = try #require(staleValue)
+        #expect(stale.trigger == nil && e.counts.staleSYNs == 1)
+        let freshValue = try trigger(&e, segment(seq: 9, flags: 2, port: 50_012))
+        let fresh = try #require(freshValue)
+        a.offer(fresh)
+        let taken = a.take(generation: 1)
+        #expect(taken == fresh)
+    }
+
+    @Test("A fresh engine given the earlier engine's anchors never answers or holds their delayed SYN")
+    func priorAnchorsAcrossEngines() throws {
+        var first = try tagged()
+        first.arm(.firstSYN, generation: 1)
+        let heldValue = try trigger(&first, segment(seq: 0x1234, flags: 2, port: 50_020))
+        let held = try #require(heldValue)
+        var second = try NetworkSpikeTunnelTCP(nonce: nonce, zone: .a, server: .second, answerMode: .positive, isnSeed: 5, tag: 88)
+        try second.registerPrior([held])
+        second.arm(.firstSYN, generation: 2)
+        let delayed = try send(&second, segment(seq: 0x1234, flags: 2, port: 50_020))
+        #expect(delayed.out.isEmpty && second.counts.staleSYNs == 1 && second.counts.heldSYNs == 0)
+        let freshValue = try trigger(&second, segment(seq: 0x9999, flags: 2, port: 50_020))
+        let fresh = try #require(freshValue)
+        #expect(fresh.engine == 88 && fresh.generation == 2 && fresh.clientISN == 0x9999)
+        var other = try tagged()
+        let alien = NetworkSpikeTCPAnchor(client: client, clientPort: 1, server: NetworkSpikeDNSServer.first.ipv4, serverPort: 53,
+                                          clientISN: 1, engine: 1, generation: 1, hold: .firstSYN, frame: nil)
+        #expect(throws: NetworkSpikeTCPError.limits) { try other.registerPrior([alien]) }
+        let many = (0..<17).map { anchor(port: UInt16(100 + $0)) }
+        #expect(throws: NetworkSpikeTCPError.limits) { try other.registerPrior(many) }
+        try other.registerPrior(Array(many.prefix(16)))
+    }
+
+    @Test("Exhausted recent history fails closed: the oldest epoch replayed, or any SYN, no longer triggers")
+    func recentHistoryExhaustion() throws {
+        var e = try tagged()
+        for port in 0..<UInt16(NetworkSpikeTunnelTCP.recentMemory) {
+            _ = try send(&e, segment(seq: 1, flags: 2, port: 40_000 + port))
+            _ = try send(&e, segment(seq: 2, flags: 4, port: 40_000 + port))
+        }
+        #expect(e.counts.epochHistoryLimit == 0 && !e.counts.invalidatesCase)
+        _ = try send(&e, segment(seq: 1, flags: 2, port: 49_999))
+        _ = try send(&e, segment(seq: 2, flags: 4, port: 49_999))
+        #expect(e.counts.epochHistoryLimit == 1 && e.counts.invalidatesCase)
+        e.arm(.firstSYN, generation: 1)
+        let replayValue = e.receive(segment(seq: 1, flags: 2, port: 40_000), now: 0)
+        let replay = try #require(replayValue)
+        #expect(replay.trigger == nil && e.counts.heldSYNs == 0)
+        let freshValue = e.receive(segment(seq: 1, flags: 2, port: 50_500), now: 0)
+        let fresh = try #require(freshValue)
+        #expect(fresh.trigger == nil && e.counts.heldSYNs == 0 && e.counts.epochHistoryLimit == 3)
+    }
+
+    @Test("Held epochs are never evicted: beyond their bound a SYN hold fails closed and old held SYNs stay held")
+    func heldHistoryBound() throws {
+        var limits = NetworkSpikeTCPLimits()
+        limits.connections = 64
+        var e = try NetworkSpikeTunnelTCP(nonce: nonce, zone: .a, server: .second, answerMode: .positive, isnSeed: 1, tag: 77, limits: limits)
+        for g in 1...UInt64(NetworkSpikeTunnelTCP.heldMemory) {
+            e.arm(.firstSYN, generation: g)
+            let heldValue = try trigger(&e, segment(seq: 1, flags: 2, port: 30_000 + UInt16(g)))
+            #expect(heldValue != nil)
+        }
+        e.arm(.firstSYN, generation: 99)
+        let refusedValue = e.receive(segment(seq: 1, flags: 2, port: 31_000), now: 0)
+        let refused = try #require(refusedValue)
+        #expect(refused.trigger == nil && e.counts.epochHistoryLimit == 1 && e.counts.invalidatesCase)
+        let oldest = try send(&e, segment(seq: 1, flags: 2, port: 30_001))
+        #expect(oldest.out.isEmpty && e.counts.heldSYNRetransmits == 1)
     }
 }

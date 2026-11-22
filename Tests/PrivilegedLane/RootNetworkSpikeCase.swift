@@ -132,7 +132,8 @@ private final class RootNetworkSpikeCaseContext {
         let descriptor = try networkSpikeWorkerStage(.descriptorDuplicate) { try opened.duplicateDescriptor() }
         defer { Darwin.close(descriptor) }
         let engine = try tcpAnswer.map {
-            try NetworkSpikeTunnelTCP(nonce: channel.nonce, zone: .a, server: server, answerMode: $0, isnSeed: UInt32.random(in: .min ... .max))
+            try NetworkSpikeTunnelTCP(nonce: channel.nonce, zone: .a, server: server, answerMode: $0, isnSeed: UInt32.random(in: .min ... .max),
+                                      tag: UInt64.random(in: .min ... .max))
         }
         services.append(try networkSpikeWorkerStage(.responderStart) { try RootNetworkSpikeDNSService(descriptor: descriptor,
             fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode),
