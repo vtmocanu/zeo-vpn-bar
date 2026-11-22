@@ -43,6 +43,7 @@ public enum NetworkSpikeTCPEvent: Equatable, Sendable {
 /// Bounded counters. The quality group lists conditions that can affect a
 /// lookup without proving anything about it; any of them invalidates a case.
 public struct NetworkSpikeTCPCounts: Equatable, Sendable {
+    public init() {}
     public internal(set) var syns: UInt32 = 0
     public internal(set) var synRetransmits: UInt32 = 0
     public internal(set) var handshakes: UInt32 = 0
@@ -88,6 +89,65 @@ public struct NetworkSpikeTCPCounts: Equatable, Sendable {
     mutating func bump(_ path: WritableKeyPath<Self, UInt32>) {
         self[keyPath: path] = min(self[keyPath: path] &+ 1, NetworkSpikeCaptureCounts.maximumCount)
     }
+
+    /// Every counter and its record key. Records carry all of them.
+    static var fields: [(String, WritableKeyPath<Self, UInt32>)] { [
+        ("syns", \.syns), ("synRetransmits", \.synRetransmits), ("handshakes", \.handshakes), ("questions", \.questions),
+        ("responsesQueued", \.responsesQueued), ("responsesAcknowledged", \.responsesAcknowledged),
+        ("transportDuplicates", \.transportDuplicates), ("outOfOrder", \.outOfOrder), ("retransmissions", \.retransmissions),
+        ("challengeACKs", \.challengeACKs), ("unknownSegments", \.unknownSegments), ("resetsSent", \.resetsSent),
+        ("resetsReceived", \.resetsReceived), ("closed", \.closed), ("expired", \.expired),
+        ("retransmitExhausted", \.retransmitExhausted), ("unrelatedQuestions", \.unrelatedQuestions),
+        ("serviceDiscovery", \.serviceDiscovery), ("synData", \.synData), ("heldSYNs", \.heldSYNs),
+        ("heldSYNRetransmits", \.heldSYNRetransmits), ("heldQuestions", \.heldQuestions), ("heldRetransmits", \.heldRetransmits),
+        ("malformed", \.malformed), ("unsupported", \.unsupported), ("fragments", \.fragments),
+        ("rejectedQuestions", \.rejectedQuestions), ("malformedFrames", \.malformedFrames), ("tableOverflow", \.tableOverflow),
+        ("messageLimit", \.messageLimit), ("transmitLimit", \.transmitLimit), ("dataAfterFIN", \.dataAfterFIN),
+    ] }
+
+    /// Whether any counter reached the saturation bound, after which further
+    /// events may have been lost.
+    public var saturated: Bool { Self.fields.contains { self[keyPath: $0.1] >= NetworkSpikeCaptureCounts.maximumCount } }
+
+    /// A window delta. Refused when either snapshot is saturated: a capped
+    /// counter would turn lost events into a fabricated zero.
+    public func delta(from before: Self) throws -> Self {
+        guard !saturated, !before.saturated else { throw NetworkSpikeValidationError.count }
+        var result = Self()
+        for (_, path) in Self.fields {
+            guard self[keyPath: path] >= before[keyPath: path] else { throw NetworkSpikeValidationError.count }
+            result[keyPath: path] = self[keyPath: path] - before[keyPath: path]
+        }
+        return result
+    }
+
+    public func adding(_ other: Self) throws -> Self {
+        var result = self
+        for (_, path) in Self.fields {
+            let sum = UInt64(self[keyPath: path]) + UInt64(other[keyPath: path])
+            guard sum <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+            result[keyPath: path] = UInt32(sum)
+        }
+        return result
+    }
+}
+
+extension NetworkSpikeTCPCounts: Codable {
+    /// Strict: exactly the known keys, each within the record count bound.
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode([String: UInt32].self)
+        guard Set(raw.keys) == Set(Self.fields.map(\.0)) else { throw NetworkSpikeValidationError.count }
+        self.init()
+        for (key, path) in Self.fields {
+            guard let value = raw[key], value <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+            self[keyPath: path] = value
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(Dictionary(uniqueKeysWithValues: Self.fields.map { ($0.0, self[keyPath: $0.1]) }))
+    }
 }
 
 /// What one packet or timer tick produced. `packets` are complete utun
@@ -113,7 +173,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     public static let offeredMSS: UInt16 = 1_200
     public static let defaultPeerMSS = 536
 
-    public let nonce: NetworkSpikeNonce
+    public private(set) var nonce: NetworkSpikeNonce
     public let zone: NetworkSpikeDNSZone
     public let server: NetworkSpikeDNSServer
     public let answerMode: NetworkSpikeDNSMode
@@ -186,6 +246,11 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     }
 
     public mutating func arm(_ hold: NetworkSpikeTCPHold) { self.hold = hold }
+
+    /// A new lookup nonce. Open connections stay usable for reuse, but only
+    /// questions for this nonce are answered from now on; an old nonce's
+    /// question is unrelated.
+    public mutating func setQuery(_ nonce: NetworkSpikeNonce) { self.nonce = nonce }
 
     /// Ends every hold: later retransmissions are processed normally.
     public mutating func release() {

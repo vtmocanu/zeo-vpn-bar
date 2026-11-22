@@ -105,8 +105,10 @@ private final class RootNetworkSpikeCaseContext {
     func store() throws -> RootNetworkSpikeStore {
         let store = try RootNetworkSpikeStore(nonce: channel.nonce); stores.append(store); return store
     }
+    /// `tcpAnswer` runs the fixture TCP engine for this server with that answer mode.
     func tunnel(server: NetworkSpikeDNSServer = .first, mode: NetworkSpikeDNSMode = .positive,
-                routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false) throws -> NetworkSpikeInterfaceIdentity {
+                routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false,
+                tcpAnswer: NetworkSpikeDNSMode? = nil) throws -> NetworkSpikeInterfaceIdentity {
         let intent = try networkSpikeTunnelIntent { if_nametoindex("utun\($0)") == 0 && !retiredUnits.contains($0) }
         let unit = Int(intent.unit)
         var opened: (any TunnelInterface)?
@@ -129,9 +131,12 @@ private final class RootNetworkSpikeCaseContext {
         }
         let descriptor = try networkSpikeWorkerStage(.descriptorDuplicate) { try opened.duplicateDescriptor() }
         defer { Darwin.close(descriptor) }
+        let engine = try tcpAnswer.map {
+            try NetworkSpikeTunnelTCP(nonce: channel.nonce, zone: .a, server: server, answerMode: $0, isnSeed: UInt32.random(in: .min ... .max))
+        }
         services.append(try networkSpikeWorkerStage(.responderStart) { try RootNetworkSpikeDNSService(descriptor: descriptor,
             fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode),
-            additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : []) })
+            additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : [], tcp: engine) })
         return identity
     }
     /// Closes one fixture tunnel and its responder while store sessions stay
@@ -198,10 +203,11 @@ private final class RootNetworkSpikeCaseContext {
         while ContinuousClock.now < settle { try capture.sample(); Thread.sleep(forTimeInterval: 0.01) }
         var fixture = NetworkSpikeFixtureCounts()
         for (index, service) in services.enumerated() { fixture = try fixture.adding(service.snapshot().delta(from: before[index])) }
-        let counts = try capture.counts(ownedTunnelTCPSYNs: fixture.tcpSYNs)
+        let tunnelSYNs = try fixture.tunnelSYNs()
+        let counts = try capture.counts(ownedTunnelTCPSYNs: tunnelSYNs)
         let evidence = try NetworkSpikeLookupEvidence(method: request.method, outcome: outcome,
             fixtureReceiptCount: fixture.udpQueries, matchedPhysicalCount: counts.matchedPhysicalUDPQueries)
-        let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: fixture.tcpSYNs)
+        let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: tunnelSYNs)
         let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
             matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
             captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement].contains(request.caseID.measurement) && variant != .physicalControl)
@@ -213,7 +219,7 @@ private final class RootNetworkSpikeCaseContext {
         lastFixtureValid = !fixture.invalidatesCase
         lastLookupValid = record.disposition == .observed
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
-        if request.caseID == .udpTruncation, fixture.tcpSYNs > 0 {
+        if request.caseID == .udpTruncation, tunnelSYNs > 0 {
             try NetworkSpikeWorkerMessage.record(.init(caseID: request.caseID, method: request.method, confidence: .measured,
                 disposition: prerequisitesMet && captureCovered ? .observed : .inconclusive, observation: .tcpAttempt, macOSBuild: build, elapsedMilliseconds: elapsed, capture: counts, fixture: fixture,
                 variant: variant)).frame().write(to: 3)

@@ -561,4 +561,117 @@ struct NetworkSpikeTunnelTCPTests {
         let elsewhere = e.receive(segment(seq: 1, flags: 2, payload: Array(repeating: 0, count: 2_100), destination: [192, 0, 2, 99]), now: 0)
         #expect(elsewhere == nil)
     }
+
+    @Test("The TCP counter table names every counter exactly once")
+    func countFields() {
+        let labels = Mirror(reflecting: NetworkSpikeTCPCounts()).children.compactMap(\.label)
+        #expect(Set(labels) == Set(NetworkSpikeTCPCounts.fields.map(\.0)) && labels.count == NetworkSpikeTCPCounts.fields.count)
+    }
+
+    @Test("TCP counts round-trip and decode strictly: missing, extra and oversized values are refused")
+    func countCodec() throws {
+        var counts = NetworkSpikeTCPCounts()
+        counts.bump(\.questions); counts.bump(\.handshakes); counts.bump(\.malformed)
+        let data = try JSONEncoder().encode(counts)
+        #expect(try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: data) == counts)
+        var raw = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for change: (inout [String: Any]) -> Void in [{ $0["questions"] = nil }, { $0["extra"] = 0 },
+                                                     { $0["questions"] = NetworkSpikeCaptureCounts.maximumCount + 1 }] {
+            var copy = raw
+            change(&copy)
+            let bad = try JSONSerialization.data(withJSONObject: copy)
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: bad) }
+        }
+        raw["questions"] = 0
+        #expect(try JSONDecoder().decode(NetworkSpikeTCPCounts.self, from: JSONSerialization.data(withJSONObject: raw)).questions == 0)
+    }
+
+    @Test("Fixture counts: TCP is nil when unmeasured (legacy records), round-trips when present, and its quality failures invalidate")
+    func fixtureCountsTCP() throws {
+        let legacy = try JSONEncoder().encode(NetworkSpikeFixtureCounts())
+        #expect(!String(decoding: legacy, as: UTF8.self).contains("\"tcp\""))
+        #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: legacy).tcp == nil)
+        var fixture = NetworkSpikeFixtureCounts()
+        var tcp = NetworkSpikeTCPCounts()
+        tcp.bump(\.questions)
+        fixture.setTCP(tcp)
+        #expect(!fixture.invalidatesCase)
+        let decoded = try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: JSONEncoder().encode(fixture))
+        #expect(decoded == fixture && decoded.tcp?.questions == 1)
+        tcp.bump(\.dataAfterFIN)
+        fixture.setTCP(tcp)
+        #expect(fixture.invalidatesCase)
+        let record = try NetworkSpikeRecord(caseID: .udpTruncation, method: .getaddrinfo, confidence: .measured, observation: .tcpAttempt,
+            macOSBuild: try .init("26B131"), elapsedMilliseconds: 1, capture: .init(), fixture: fixture)
+        #expect(record.disposition == .inconclusive)
+    }
+
+    @Test("Fixture count deltas and sums keep TCP unmeasured unless an engine ran")
+    func fixtureCountsArithmetic() throws {
+        let none = NetworkSpikeFixtureCounts()
+        #expect(try none.delta(from: none).tcp == nil && none.adding(none).tcp == nil)
+        var before = NetworkSpikeFixtureCounts()
+        var tcp = NetworkSpikeTCPCounts()
+        before.setTCP(tcp)
+        tcp.bump(\.questions); tcp.bump(\.questions)
+        var after = before
+        after.setTCP(tcp)
+        #expect(try after.delta(from: before).tcp?.questions == 2)
+        #expect(throws: NetworkSpikeValidationError.count) { try after.delta(from: none) }
+        #expect(try none.adding(after).tcp?.questions == 2 && after.adding(none).tcp?.questions == 2)
+        #expect(try after.adding(after).tcp?.questions == 4)
+    }
+
+    @Test("A new query keeps the connection open but answers only the new nonce")
+    func setQuery() throws {
+        var e = try engine()
+        let (cseq, sseq) = try open(&e)
+        e.setQuery(try NetworkSpikeNonce(hex: "fedcba9876543210"))
+        let old = framed(query(id: 1))
+        let r = try send(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: old))
+        #expect(frames(r.out).isEmpty && e.counts.unrelatedQuestions == 1 && e.counts.questions == 0)
+        let fresh = word(2) + [1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + name("nfedcba9876543210.probe.a.test") + word(1) + word(1)
+        let r2 = try send(&e, segment(seq: cseq &+ UInt32(old.count), ack: sseq, flags: 24, payload: framed(fresh)))
+        #expect(frames(r2.out).count == 1 && e.counts.questions == 1 && e.counts.handshakes == 1)
+    }
+
+    @Test("A saturated counter refuses window deltas instead of hiding events, for quality and event fields alike")
+    func saturation() throws {
+        for path in [\NetworkSpikeTCPCounts.malformed, \NetworkSpikeTCPCounts.questions] {
+            var before = NetworkSpikeTCPCounts()
+            before[keyPath: path] = NetworkSpikeCaptureCounts.maximumCount
+            var after = before
+            after.bump(path)
+            #expect(before.saturated && after[keyPath: path] == NetworkSpikeCaptureCounts.maximumCount)
+            #expect(throws: NetworkSpikeValidationError.count) { try after.delta(from: before) }
+            #expect(throws: NetworkSpikeValidationError.count) { try before.delta(from: NetworkSpikeTCPCounts()) }
+            var fixtureBefore = NetworkSpikeFixtureCounts(), fixtureAfter = NetworkSpikeFixtureCounts()
+            fixtureBefore.setTCP(before); fixtureAfter.setTCP(after)
+            #expect(throws: NetworkSpikeValidationError.count) { try fixtureAfter.delta(from: fixtureBefore) }
+        }
+        var low = NetworkSpikeTCPCounts(), high = NetworkSpikeTCPCounts()
+        high.bump(\.questions)
+        #expect(throws: NetworkSpikeValidationError.count) { try low.delta(from: high) }
+        low.questions = NetworkSpikeCaptureCounts.maximumCount - 1
+        #expect(throws: NetworkSpikeValidationError.count) { try low.adding(high).adding(high) }
+        #expect(try high.delta(from: NetworkSpikeTCPCounts()).questions == 1)
+    }
+
+    @Test("Tunnel SYNs combine the UDP fixture and the engine, so a timed-out lookup with engine SYNs is a TCP attempt")
+    func tunnelSYNTotal() throws {
+        var engineOnly = NetworkSpikeFixtureCounts()
+        var tcp = NetworkSpikeTCPCounts()
+        tcp.bump(\.syns); tcp.bump(\.syns)
+        engineOnly.setTCP(tcp)
+        let engineTotal = try engineOnly.tunnelSYNs()
+        #expect(engineOnly.tcpSYNs == 0 && engineTotal == 2)
+        #expect(NetworkSpikeInterpretation.observation(outcome: .deadline, receipts: 0, tunnelSYNs: engineTotal) == .tcpAttempt)
+        var legacy = NetworkSpikeFixtureCounts()
+        try legacy.account(.init(result: .tcpSYN, targetsFixture: true))
+        let legacyTotal = try legacy.tunnelSYNs()
+        #expect(legacy.tcp == nil && legacyTotal == 1)
+        let noneTotal = try NetworkSpikeFixtureCounts().tunnelSYNs()
+        #expect(noneTotal == 0)
+        #expect(NetworkSpikeInterpretation.observation(outcome: .deadline, receipts: 0, tunnelSYNs: noneTotal) == .timeout)
+    }
 }

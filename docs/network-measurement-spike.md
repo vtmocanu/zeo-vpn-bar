@@ -17,8 +17,15 @@ separate preparation check included in the focused target above.
 The fixture accepts DNS questions for a generated nonce under `.test` domains
 on documentation server addresses. It answers UDP with positive A, AAAA or
 SOA records, authoritative NXDOMAIN with a negative-cache SOA, SERVFAIL, silence,
-or truncation. For TCP fallback it records a SYN arriving on the owned tunnel
-and sends no response. It implements no TCP connection or reassembly.
+or truncation. By default, for TCP fallback it records a SYN arriving on the
+owned tunnel and sends no response. A case can instead run a bounded IPv4
+DNS-over-TCP engine for its server (`NetworkSpikeTunnelTCP`): it completes the
+handshake, reassembles two-octet framed questions, answers nonce questions
+untruncated, keeps connections open for reuse and retransmits its own segments.
+Its counters appear under `fixture.tcp`; a record without that key did not
+measure TCP. Its quality failures (malformed, unsupported or fragmented input,
+rejected questions, bad frames, table, message or transmit limits, and text
+after the client's FIN) make the record inconclusive. No case enables it yet.
 
 Results use fixed measurement, case, method and observation identifiers.
 Physical TCP SYNs are ambiguous: a count makes the case inconclusive, rather

@@ -62,8 +62,23 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
     /// beyond the limit go to `questionRejectOverflow`.
     public private(set) var questionRejects: [NetworkSpikeQuestionReject: UInt32] = [:]
     public private(set) var questionRejectOverflow: UInt32 = 0
+    /// The fixture TCP engine's counters, when the case ran one. Nil means TCP
+    /// exchanges were not measured (the engine was absent, as in every record
+    /// before it existed), never zero.
+    public private(set) var tcp: NetworkSpikeTCPCounts?
     public static let maximumQuestionRejectBuckets = 16
-    public var invalidatesCase: Bool { criticalFixtureRejects != 0 }
+    public var invalidatesCase: Bool { criticalFixtureRejects != 0 || tcp?.invalidatesCase == true }
+
+    /// The engine's cumulative counters; the service replaces them as they change.
+    public mutating func setTCP(_ counts: NetworkSpikeTCPCounts) { tcp = counts }
+
+    /// SYNs that reached the owned tunnel: the UDP fixture's count plus the
+    /// TCP engine's when one ran. One total for capture and attempt reporting.
+    public func tunnelSYNs() throws -> UInt32 {
+        let total = UInt64(tcpSYNs) + UInt64(tcp?.syns ?? 0)
+        guard total <= NetworkSpikeCaptureCounts.maximumCount else { throw NetworkSpikeValidationError.count }
+        return UInt32(total)
+    }
 
     public init() {}
 
@@ -105,6 +120,11 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         }
         guard before.questionRejects.keys.allSatisfy({ questionRejects[$0] != nil }) else { throw NetworkSpikeValidationError.count }
         result.questionRejectOverflow = try subtract(questionRejectOverflow, before.questionRejectOverflow)
+        switch (tcp, before.tcp) {
+        case (nil, nil): break
+        case (let after?, let old?): result.tcp = try after.delta(from: old)
+        default: throw NetworkSpikeValidationError.count
+        }
         return result
     }
     public func adding(_ other: Self) throws -> Self {
@@ -117,6 +137,8 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         result.tcpSYNs = try sum(tcpSYNs, other.tcpSYNs)
         result.criticalFixtureRejects = try sum(criticalFixtureRejects, other.criticalFixtureRejects)
         result.questionRejectOverflow = try sum(questionRejectOverflow, other.questionRejectOverflow)
+        // Absent engines contribute nothing; the sum stays nil only if none ran.
+        if let extra = other.tcp { result.tcp = try (tcp ?? NetworkSpikeTCPCounts()).adding(extra) }
         for (reject, value) in other.questionRejects {
             if result.questionRejects[reject] != nil || result.questionRejects.count < Self.maximumQuestionRejectBuckets {
                 result.questionRejects[reject] = try sum(result.questionRejects[reject] ?? 0, value)
@@ -125,7 +147,7 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         return result
     }
 
-    private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs, questionRejects, questionRejectOverflow }
+    private enum CodingKeys: String, CodingKey { case ignored, criticalFixtureRejects, udpQueries, tcpSYNs, questionRejects, questionRejectOverflow, tcp }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let raw = try c.decode([String: UInt32].self, forKey: .ignored)
@@ -140,6 +162,9 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
         tcpSYNs = try c.decode(UInt32.self, forKey: .tcpSYNs)
         let buckets = try c.decodeIfPresent([NetworkSpikeQuestionRejectCount].self, forKey: .questionRejects) ?? []
         questionRejectOverflow = try c.decodeIfPresent(UInt32.self, forKey: .questionRejectOverflow) ?? 0
+        // Additive and optional, like questionRejects: schema version 1 records
+        // without it decode with TCP unmeasured.
+        tcp = try c.decodeIfPresent(NetworkSpikeTCPCounts.self, forKey: .tcp)
         guard buckets.count <= Self.maximumQuestionRejectBuckets, buckets.allSatisfy({ $0.count > 0 }),
               Set(buckets.map(\.reject)).count == buckets.count else { throw NetworkSpikeValidationError.count }
         questionRejects = Dictionary(uniqueKeysWithValues: buckets.map { ($0.reject, $0.count) })
@@ -167,6 +192,7 @@ public struct NetworkSpikeFixtureCounts: Codable, Equatable, Sendable {
             try c.encode(sorted, forKey: .questionRejects)
         }
         if questionRejectOverflow > 0 { try c.encode(questionRejectOverflow, forKey: .questionRejectOverflow) }
+        try c.encodeIfPresent(tcp, forKey: .tcp)
     }
 }
 
