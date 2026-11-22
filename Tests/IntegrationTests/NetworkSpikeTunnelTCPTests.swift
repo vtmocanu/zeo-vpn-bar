@@ -674,4 +674,54 @@ struct NetworkSpikeTunnelTCPTests {
         #expect(noneTotal == 0)
         #expect(NetworkSpikeInterpretation.observation(outcome: .deadline, receipts: 0, tunnelSYNs: noneTotal) == .timeout)
     }
+
+    private func workingInputs() throws -> (NetworkSpikeFixtureCounts, NetworkSpikeCaptureCounts) {
+        var fixture = NetworkSpikeFixtureCounts()
+        try fixture.account(.init(result: .udpQuery(type: 1, response: nil), targetsFixture: true))
+        var tcp = NetworkSpikeTCPCounts()
+        for path in [\NetworkSpikeTCPCounts.syns, \.handshakes, \.questions, \.responsesQueued, \.responsesAcknowledged] { tcp.bump(path) }
+        fixture.setTCP(tcp)
+        return (fixture, try NetworkSpikeCaptureCounts(tcp: NetworkSpikeCaptureTCPCounts()))
+    }
+
+    @Test("Only an observed tcpAnswered passes; missing provenance or exposure with a positive answer is inconclusive, never a failure")
+    func tcpWorkingVerdict() throws {
+        let (fixture, capture) = try workingInputs()
+        func verdict(_ outcome: NetworkSpikeLookupOutcome = .firstAnswer, _ f: NetworkSpikeFixtureCounts? = nil, _ c: NetworkSpikeCaptureCounts? = nil,
+                     prerequisites: Bool = true, covered: Bool = true) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+            NetworkSpikeInterpretation.tcpWorking(outcome: outcome, fixture: f ?? fixture, capture: c ?? capture,
+                                                  prerequisites: prerequisites, captureCovered: covered)
+        }
+        #expect(verdict() == (.tcpAnswered, .observed))
+        for outcome in [NetworkSpikeLookupOutcome.secondAnswer, .otherAnswer, .noSuchHost, .temporaryFailure] {
+            #expect(verdict(outcome) == (.tcpUnanswered, .observed))
+        }
+        #expect(verdict(.deadline) == (.tcpUnanswered, .inconclusive))
+        for path in [\NetworkSpikeTCPCounts.handshakes, \.questions, \.responsesQueued, \.responsesAcknowledged] {
+            var f = fixture, tcp = try #require(fixture.tcp)
+            tcp[keyPath: path] = 0
+            f.setTCP(tcp)
+            #expect(verdict(.firstAnswer, f) == (.tcpUnanswered, .inconclusive))
+        }
+        var noUDP = NetworkSpikeFixtureCounts(); noUDP.setTCP(try #require(fixture.tcp))
+        #expect(verdict(.firstAnswer, noUDP) == (.tcpUnanswered, .inconclusive))
+        #expect(verdict(.firstAnswer, NetworkSpikeFixtureCounts()) == (.tcpUnanswered, .inconclusive))
+        #expect(verdict(.firstAnswer, nil, try NetworkSpikeCaptureCounts()) == (.tcpUnanswered, .inconclusive))
+        #expect(verdict(prerequisites: false) == (.tcpAnswered, .inconclusive))
+        #expect(verdict(covered: false) == (.tcpAnswered, .inconclusive))
+        for path in [\NetworkSpikeCaptureTCPCounts.serverTCPSYNs, \.otherTCPSYNs, \.serverTCPDataSegments, \.otherTCPDataSegments,
+                     \.controlTCPSegments, \.matchedPhysicalTCPQueries] {
+            var streams = NetworkSpikeCaptureTCPCounts(); try streams.increment(path)
+            if path == \.matchedPhysicalTCPQueries { try streams.increment(\.serverTCPDataSegments) }
+            #expect(verdict(.firstAnswer, nil, try NetworkSpikeCaptureCounts(tcp: streams)) == (.tcpUnanswered, .inconclusive))
+        }
+        #expect(verdict(.firstAnswer, nil, try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 1, tcp: .init())) == (.tcpUnanswered, .inconclusive))
+        #expect(verdict(.firstAnswer, nil, try NetworkSpikeCaptureCounts(physicalTCPSYNs: 1, tcp: .init())) == (.tcpUnanswered, .inconclusive))
+        var bad = fixture, badTCP = try #require(fixture.tcp)
+        badTCP.bump(\.malformed); bad.setTCP(badTCP)
+        #expect(verdict(.firstAnswer, bad) == (.tcpAnswered, .inconclusive))
+        var capped = fixture, cappedTCP = try #require(fixture.tcp)
+        cappedTCP.questions = NetworkSpikeCaptureCounts.maximumCount; capped.setTCP(cappedTCP)
+        #expect(verdict(.firstAnswer, capped).1 == .inconclusive)
+    }
 }

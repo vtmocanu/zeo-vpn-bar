@@ -18,7 +18,8 @@ struct NetworkSpikeRecordTests {
         #expect(Set(NetworkSpikeCase.allCases.map(\.measurement)) == Set(NetworkSpikeMeasurement.allCases))
         #expect(NetworkSpikeCase.helperKill.measurement == .interfaceRoutePurge)
         #expect(NetworkSpikeCase.udpTruncation.measurement == .unreachableServers)
-        #expect(NetworkSpikeMeasurement.allCases.count == 10 && NetworkSpikeMeasurement.resolverConfinement.rawValue == 9)
+        #expect(NetworkSpikeMeasurement.allCases.count == 11 && NetworkSpikeMeasurement.resolverConfinement.rawValue == 9)
+        #expect(NetworkSpikeMeasurement.workingTCP.rawValue == 11 && NetworkSpikeCase.tcpWorking.measurement == .workingTCP)
         #expect(NetworkSpikeMeasurement.guardConfinement.rawValue == 10 && NetworkSpikeCase.guardTunnelDetached.measurement == .guardConfinement)
         #expect(NetworkSpikeCase.scopedReplacementHandover.measurement == .resolverConfinement)
     }

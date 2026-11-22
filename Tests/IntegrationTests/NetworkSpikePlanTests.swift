@@ -89,6 +89,7 @@ struct NetworkSpikePlanTests {
                             .scopedPublisherClosed, .scopedReplacementHandover]),
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
             (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]), (.guardWithdrawal, [.guardServerWithdrawn]),
+            (.tcpWorking, [.tcpWorking]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -227,10 +228,10 @@ struct NetworkSpikePlanTests {
     @Test("failure controls and cached-name dependencies remain inside each selected worker case")
     func controlsStayInCase() throws {
         let source = try laneSource("RootNetworkSpikeCase.swift")
-        #expect(source.contains("if id.measurement == .unreachableServers { _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid }"))
+        #expect(source.contains("if id.measurement == .unreachableServers || id == .tcpWorking { _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid }"))
         #expect(source.contains("if id == .serverUnreachable { let reachable = try NetworkSpikeDNSConfiguration()"))
         #expect(source.contains("try c.publication(reachable) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0"))
-        #expect(source.contains("if id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable { c.services.first?.setMode(.positive) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0 c.services.first?.setMode(modes[id] ?? .positive) }"))
+        #expect(source.contains("if (id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable) || id == .tcpWorking { c.services.first?.setMode(.positive) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0 c.services.first?.setMode(modes[id] ?? .positive) }"))
         let cached = try #require(source.range(of: "if id == .cachedNegative {"))
         let end = try #require(source.range(of: "} else {", range: cached.upperBound..<source.endIndex))
         let block = String(source[cached.upperBound..<end.lowerBound])
@@ -260,7 +261,7 @@ struct NetworkSpikePlanTests {
         let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
         #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
         let source = try laneSource("RootNetworkSpikeCase.swift")
-        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement].contains(request.caseID.measurement) && variant != .physicalControl"))
+        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP].contains(request.caseID.measurement) && variant != .physicalControl"))
         #expect(source.contains("if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }"))
         let guards = NetworkSpikeBatch.guardConfinement.cases
         #expect(guards == [.guardServerWithdrawn, .guardTunnelDetached] && Set(guards.map(\.measurement)) == [.guardConfinement])

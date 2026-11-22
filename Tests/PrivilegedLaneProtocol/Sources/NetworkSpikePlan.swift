@@ -46,7 +46,7 @@ public enum NetworkSpikePlan {
         .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
         .scopedPublisherClosed, .scopedReplacementHandover,
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
-        .guardServerWithdrawn, .guardTunnelDetached]
+        .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -60,6 +60,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case trustedConfinement = "trusted-confinement"
     case guardConfinement = "guard-confinement"
     case guardWithdrawal = "guard-withdrawal"
+    case tcpWorking = "tcp-working"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -88,6 +89,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
         case .guardConfinement: [.guardServerWithdrawn, .guardTunnelDetached]
         case .guardWithdrawal: [.guardServerWithdrawn]
+        case .tcpWorking: [.tcpWorking]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

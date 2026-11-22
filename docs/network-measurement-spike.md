@@ -25,7 +25,7 @@ untruncated, keeps connections open for reuse and retransmits its own segments.
 Its counters appear under `fixture.tcp`; a record without that key did not
 measure TCP. Its quality failures (malformed, unsupported or fragmented input,
 rejected questions, bad frames, table, message or transmit limits, and text
-after the client's FIN) make the record inconclusive. No case enables it yet.
+after the client's FIN) make the record inconclusive. Only `tcpWorking` (measurement 11) enables it.
 
 Results use fixed measurement, case, method and observation identifiers.
 Physical TCP SYNs are ambiguous: a count makes the case inconclusive, rather
@@ -39,8 +39,8 @@ nonce label and full question against the case match domains. Ethernet, two VLAN
 supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
-A capture window can also reduce physical TCP streams (IPv4 only; no case
-enables it yet). Counts under `capture.tcp` keep path facts (SYNs and data
+A capture window can also reduce physical TCP streams (IPv4 only; only
+`tcpWorking` enables it). Counts under `capture.tcp` keep path facts (SYNs and data
 segments to a fixture server address or elsewhere, and segments without SYN
 or data) apart from name attribution (complete reassembled DNS messages:
 matched, matched elsewhere, control, other); the units differ. A flow epoch
@@ -233,6 +233,7 @@ after Task's `--` separator are rejected before printer execution.
 | trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
 | guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
 | guard-withdrawal | guardServerWithdrawn (subset of guard-confinement) | 10 min |
+| tcp-working | tcpWorking | 5 min |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -856,6 +857,36 @@ check against concurrent foreign writers); otherwise it is preserved
 intent or removal. Verification requires every recorded guard prefix to be
 absent. Key absence alone does not show resolver convergence.
 
+## Working TCP (measurement 11)
+
+The `tcp-working` batch checks that DNS over TCP resolves through the fixture
+tunnel, IPv4 only. The fixture answers UDP for the nonce with a truncated
+response and runs the fixture TCP engine, which answers the same question
+untruncated with the first server's documentation address. The case
+publishes the first server with the base match domain and a host route
+through the tunnel, as the unreachable-server cases do. Per API it runs a
+five-second physical control (for capture coverage), a ten-second UDP seed
+with positive answers (the prerequisite), and the measured lookup with a new
+nonce; the capture reduces physical TCP streams in every window.
+
+After the measured lookup each of `getaddrinfo`, `dscacheutil` and
+`multiResolver` gets one extra record: `tcpAnswered` needs the expected
+client answer, a truncated UDP receipt, a completed fixture handshake, a
+question for this window's nonce, a queued response the client's TCP stack
+acknowledged, and no physical exposure (no matched UDP query, no physical
+SYN, and no TCP segment of any kind or message in the stream reduction).
+Only an observed `tcpAnswered` passes. A positive answer with any of that
+provenance missing, or with exposure, is an inconclusive `tcpUnanswered`, not
+an observed failure: a reused connection or an unobserved ACK leaves the
+exchange uncertified. A negative client result is `tcpUnanswered`, observed
+only with a valid seed, capture coverage, measured TCP counts on both sides
+and clean quality; a deadline is inconclusive. `bindBypass` stays descriptive: `res_query` does not use the
+fixture resolver, so it gets no TCP record. A `tcpAnswered` result shows
+working TCP through the tunnel for that API on this host, over a fresh
+connection with the historical DNS-entry setup and no guard installed. It
+says nothing about reuse, fault confinement under the guard or the product's
+resolver shape, which need their own measurements.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -877,7 +908,7 @@ absent. Key absence alone does not show resolver convergence.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9 and 10 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`) add up to their
+   hours in the slowest matrix; measurements 9, 10 and 11 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

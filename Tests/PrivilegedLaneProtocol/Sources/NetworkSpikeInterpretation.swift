@@ -54,6 +54,30 @@ public enum NetworkSpikeInterpretation {
         let result = detach(state: state, interfaceGone: interfaceGone)
         return (result.0, result.1, result == (.routePurged, .observed))
     }
+    /// Working TCP for one system API (measurement 11). Only an observed
+    /// `tcpAnswered` passes: the expected client answer, a truncated UDP
+    /// receipt, a completed fixture handshake, a received question for this
+    /// window's nonce, a queued response the client stack acknowledged, and no
+    /// physical TCP segment of any kind, matched UDP query or SYN. A positive
+    /// answer with any of that provenance missing (reuse, an unobserved ACK) or
+    /// with exposure is inconclusive, never an observed failure. A negative
+    /// client result is `tcpUnanswered`, observed only with a valid seed,
+    /// capture coverage, measured TCP counts on both sides and clean quality.
+    public static func tcpWorking(outcome: NetworkSpikeLookupOutcome, fixture: NetworkSpikeFixtureCounts, capture: NetworkSpikeCaptureCounts,
+                                  prerequisites: Bool, captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+        guard let engine = fixture.tcp, let streams = capture.tcp else { return (.tcpUnanswered, .inconclusive) }
+        let valid = prerequisites && captureCovered && outcome != .deadline && !fixture.invalidatesCase && !capture.invalidatesCase
+            && !engine.saturated
+        guard outcome == .firstAnswer else { return (.tcpUnanswered, valid ? .observed : .inconclusive) }
+        let exposed = capture.matchedPhysicalUDPQueries > 0 || capture.physicalTCPSYNs > 0
+            || [streams.serverTCPSYNs, streams.otherTCPSYNs, streams.serverTCPDataSegments, streams.otherTCPDataSegments,
+                streams.controlTCPSegments, streams.matchedPhysicalTCPQueries].contains { $0 > 0 }
+        let provenance = fixture.udpQueries > 0 && engine.handshakes > 0 && engine.questions > 0
+            && engine.responsesQueued > 0 && engine.responsesAcknowledged > 0
+        guard provenance, !exposed else { return (.tcpUnanswered, .inconclusive) }
+        return (.tcpAnswered, valid ? .observed : .inconclusive)
+    }
+
     /// One API, server family and fault. Absence of a physical query counts
     /// only when a quality-valid unscoped control leaked under the same fault
     /// in the same case, so the capture could have seen one. The control may

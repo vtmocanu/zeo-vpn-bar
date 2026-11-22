@@ -183,7 +183,8 @@ private final class RootNetworkSpikeCaseContext {
         services.forEach { $0.setQuery(query) }
         let before = try services.map { try $0.snapshot() }
         let capture = try RootNetworkSpikeCapture(nonce: query,
-            matchDomains: domains ?? [channel.nonce.label + ".a.test"], excluding: Set(tunnels.map { $0.1.name }))
+            matchDomains: domains ?? [channel.nonce.label + ".a.test"], excluding: Set(tunnels.map { $0.1.name }),
+            reduceTCP: request.caseID == .tcpWorking)
         defer { capture.close() }
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
@@ -210,7 +211,7 @@ private final class RootNetworkSpikeCaseContext {
         let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: tunnelSYNs)
         let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
             matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
-            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement].contains(request.caseID.measurement) && variant != .physicalControl)
+            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP].contains(request.caseID.measurement) && variant != .physicalControl)
         let record = try NetworkSpikeRecord(caseID: request.caseID, method: request.method, confidence: .measured,
             disposition: disposition, observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
             capture: counts, fixture: fixture, lookup: evidence, variant: variant)
@@ -219,6 +220,14 @@ private final class RootNetworkSpikeCaseContext {
         lastFixtureValid = !fixture.invalidatesCase
         lastLookupValid = record.disposition == .observed
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
+        // bindBypass stays descriptive: res_query does not use the fixture resolver.
+        if request.caseID == .tcpWorking, variant == .primary, request.method != .bindBypass {
+            let (tcpObservation, tcpDisposition) = NetworkSpikeInterpretation.tcpWorking(outcome: outcome, fixture: fixture, capture: counts,
+                prerequisites: prerequisitesMet, captureCovered: captureCovered)
+            try NetworkSpikeWorkerMessage.record(.init(caseID: request.caseID, method: request.method, confidence: .measured,
+                disposition: tcpDisposition, observation: tcpObservation, macOSBuild: build, elapsedMilliseconds: elapsed,
+                capture: counts, fixture: fixture, variant: variant)).frame().write(to: 3)
+        }
         if request.caseID == .udpTruncation, tunnelSYNs > 0 {
             try NetworkSpikeWorkerMessage.record(.init(caseID: request.caseID, method: request.method, confidence: .measured,
                 disposition: prerequisitesMet && captureCovered ? .observed : .inconclusive, observation: .tcpAttempt, macOSBuild: build, elapsedMilliseconds: elapsed, capture: counts, fixture: fixture,
@@ -285,8 +294,9 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
     if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
-        .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative]
-    let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable)
+        .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative, .tcpWorking: .truncated]
+    let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable,
+                                 tcpAnswer: id == .tcpWorking ? .positive : nil)
     let store = try c.store()
     Thread.sleep(forTimeInterval: 0.2)
     let routesBefore = NetworkSpikeInterpretation.publicationRows(try LaneRoutes.capture(interface: interface.name), interface: interface.name)
@@ -303,7 +313,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         let v6 = try NetworkSpikeRouteIdentity(prefix: .ipv6SecondServer, interface: interface)
         unreachableRoutes = [(try RootNetworkSpikeRoutes.add(v4, channel: channel), v4), (try RootNetworkSpikeRoutes.add(v6, channel: channel), v6)]
     }
-    if id.measurement == .unreachableServers {
+    if id.measurement == .unreachableServers || id == .tcpWorking {
         _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
         c.captureCovered = c.lastControlValid
     }
@@ -356,7 +366,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     } else if id == .emptyMatchDefault || id == .unmatchedDefault {
         _ = try c.lookup(.unmatched, domains: [""], seconds: 5)
     } else {
-        if id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable {
+        if (id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable) || id == .tcpWorking {
             c.services.first?.setMode(.positive)
             let control = try c.lookup(variant: .seed, seconds: 10)
             c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0

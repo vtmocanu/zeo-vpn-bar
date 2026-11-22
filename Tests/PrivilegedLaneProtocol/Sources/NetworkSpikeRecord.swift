@@ -3,6 +3,7 @@ import Foundation
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
     case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
+    case workingTCP
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -15,6 +16,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case scopedPublisherClosed, scopedReplacementHandover
     case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
     case guardServerWithdrawn, guardTunnelDetached
+    case tcpWorking
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -30,6 +32,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
              .scopedPublisherClosed, .scopedReplacementHandover,
              .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
+        case .tcpWorking: .workingTCP
         }
     }
 }
@@ -52,6 +55,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case resolverBaselineChanged
     case udpConfined, notConfined, confinementUndetermined, singleResolver, multipleResolvers
     case expectedRendering, unexpectedRendering
+    case tcpAnswered, tcpUnanswered
     case userSkipped
 }
 
