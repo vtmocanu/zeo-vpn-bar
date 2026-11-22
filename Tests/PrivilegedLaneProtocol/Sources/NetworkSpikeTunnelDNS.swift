@@ -313,12 +313,12 @@ public struct NetworkSpikeTunnelDNS: Sendable {
         return Data([0, 0, 0, 2] + header + udp)
     }
 
-    private static func pseudoHeader(_ source: [UInt8], _ destination: [UInt8], _ proto: UInt8, _ count: Int, _ ipv6: Bool) -> [UInt8] {
+    static func pseudoHeader(_ source: [UInt8], _ destination: [UInt8], _ proto: UInt8, _ count: Int, _ ipv6: Bool) -> [UInt8] {
         let length = NetworkSpikeDNS.bytes(UInt16(count))
         return source + destination + (ipv6 ? [0, 0] + length + [0, 0, 0, proto] : [0, proto] + length)
     }
 
-    private static func checksum(_ bytes: [UInt8]) -> UInt16 {
+    static func checksum(_ bytes: [UInt8]) -> UInt16 {
         var sum: UInt32 = 0
         var i = 0
         while i + 1 < bytes.count {
