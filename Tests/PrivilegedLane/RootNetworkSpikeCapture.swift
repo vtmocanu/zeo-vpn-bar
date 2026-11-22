@@ -16,12 +16,16 @@ final class RootNetworkSpikeCapture {
     private var matched: UInt32 = 0, elsewhere: UInt32 = 0, controls: UInt32 = 0, other: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
     /// Physical TCP stream reduction, for windows that enable it.
     private var tcp: NetworkSpikeTCPStreamReducer?
+    /// Timed fault evidence for the configured server, for fault windows.
+    private var fault: NetworkSpikeTCPFaultReducer?
     private var finished = false
 
-    init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = [], reduceTCP: Bool = false) throws {
+    init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = [], reduceTCP: Bool = false,
+         faultServer: NetworkSpikeDNSServer? = nil) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         self.nonce = nonce; self.matchDomains = matchDomains; excluded = ownedInterfaces
         if reduceTCP { tcp = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: matchDomains) }
+        if let faultServer { fault = NetworkSpikeTCPFaultReducer(server: faultServer, nonce: nonce, matchDomains: matchDomains) }
         interfaces = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
         do {
             for interface in interfaces.sorted() {
@@ -39,14 +43,19 @@ final class RootNetworkSpikeCapture {
             for _ in 0..<256 {
                 var count = 0
                 var link: Int32 = 0
-                let result = zeovpn_lane_capture_next(handle, &buffer, buffer.count, &count, &link)
+                var stamp: Int64 = 0
+                let result = zeovpn_lane_capture_next(handle, &buffer, buffer.count, &count, &link, &stamp)
                 if result == 0 { break }
                 guard result == 1, count >= 0, count <= buffer.count, let link = NetworkSpikeCaptureLink(rawValue: link) else {
                     throw RootNetworkSpikeFailure.worker
                 }
                 let frame = Data(buffer.prefix(count))
-                try tcp?.ingest(NetworkSpikeCapturedPacket.tcp(frame, link: link))
-                switch NetworkSpikeCapturedPacket.classify(frame, link: link, nonce: nonce, matchDomains: matchDomains) {
+                let segment = NetworkSpikeCapturedPacket.tcp(frame, link: link)
+                try tcp?.ingest(segment)
+                try fault?.ingest(segment, at: stamp)
+                let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonce: nonce, matchDomains: matchDomains)
+                try fault?.ingestUDP(classified, at: stamp)
+                switch classified {
                 case .matchedUDP: try increment(&matched)
                 case .matchedUDPElsewhere: try increment(&matched); try increment(&elsewhere)
                 case .controlUDP: try increment(&controls)
@@ -59,12 +68,17 @@ final class RootNetworkSpikeCapture {
         }
     }
 
-    /// Terminal: drains, seals the TCP reducer and reports once.
-    func counts(ownedTunnelTCPSYNs: UInt32 = 0) throws -> NetworkSpikeCaptureCounts {
-        guard !finished else { throw RootNetworkSpikeFailure.worker }
+    /// Terminal: drains, seals the reducers and reports once. A fault window
+    /// must pass its anchors and clock (nil when chronology is unavailable);
+    /// any other window must not.
+    func counts(ownedTunnelTCPSYNs: UInt32 = 0,
+                fault input: (anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)], clock: NetworkSpikeFaultClock?)? = nil)
+        throws -> NetworkSpikeCaptureCounts {
+        guard !finished, (fault == nil) == (input == nil) else { throw RootNetworkSpikeFailure.worker }
         finished = true
         try sample()
         let streams = try tcp?.finish()
+        let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock) }
         let dropped = try drops()
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {
             throw RootNetworkSpikeFailure.worker
@@ -72,13 +86,14 @@ final class RootNetworkSpikeCapture {
         let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
         return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, matchedElsewherePhysicalUDPQueries: elsewhere, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
             ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
-            uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces, tcp: streams)
+            uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces, tcp: streams, tcpFault: faultCounts)
     }
 
     func close() {
         for handle in handles { zeovpn_lane_capture_close(handle) }
         handles.removeAll()
         tcp = nil
+        fault = nil
     }
     private func drops() throws -> UInt64 {
         var total: UInt64 = 0

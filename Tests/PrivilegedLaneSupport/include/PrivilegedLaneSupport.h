@@ -146,7 +146,9 @@ int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
-int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link);
+/* *microseconds receives the pcap header timestamp (host wall clock). */
+int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,
+                             long long *microseconds);
 int zeovpn_lane_capture_drops(struct zeovpn_lane_capture *capture, unsigned long long *count);
 void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 /* Desktop-only system API query, closed outcome IDs 0...8. */
