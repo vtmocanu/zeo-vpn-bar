@@ -90,6 +90,7 @@ struct NetworkSpikePlanTests {
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
             (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]), (.guardWithdrawal, [.guardServerWithdrawn]),
             (.tcpWorking, [.tcpWorking]), (.guardTCP, [.guardTCPAttempt, .guardTCPStream]),
+            (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)

@@ -81,10 +81,17 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             guard !failed else { throw RootNetworkSpikeFailure.worker }; return counts
         }
     }
-    func stop() throws {
+    /// Waits for the responder thread until a two-second monotonic deadline,
+    /// in slices of at most 100 ms with `tick` called between them outside
+    /// the lock. A throwing `tick` leaves the service stoppable: nothing is
+    /// consumed or closed.
+    func stop(tick: () throws -> Void = {}) throws {
         if lock.withLock({ stopped }) { return }
         lock.withLock { stopping = true }
-        guard completed.wait(timeout: .now() + 2) == .success else { throw RootNetworkSpikeFailure.worker }
+        let deadline = rootNetworkSpikeClock().monotonic + 2_000_000
+        let done = try networkSpikeAwaitCompletion(until: deadline, now: { rootNetworkSpikeClock().monotonic },
+            wait: { completed.wait(timeout: .now() + .microseconds(Int($0))) == .success }, tick: tick)
+        guard done else { throw RootNetworkSpikeFailure.worker }
         Darwin.close(descriptor)
         lock.withLock { stopped = true }
     }

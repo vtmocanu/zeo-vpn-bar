@@ -151,15 +151,19 @@ final class RootNetworkSpikeCaseContext {
     }
     /// Closes one fixture tunnel and its responder while store sessions stay
     /// open; the kernel and configd handle its routes and resolver entries.
-    func detach(_ identity: NetworkSpikeInterfaceIdentity) throws -> Bool {
+    /// `tick` runs between the bounded waits, so a fault window keeps sampling.
+    func detach(_ identity: NetworkSpikeInterfaceIdentity, tick: () throws -> Void = {}) throws -> Bool {
         guard services.count == tunnels.count, let index = tunnels.firstIndex(where: { $0.1 == identity }) else { throw RootNetworkSpikeFailure.worker }
-        try networkSpikeWorkerStage(.detachClose) { try services[index].stop() }
+        try networkSpikeWorkerStage(.detachClose) { try services[index].stop(tick: tick) }
         services.remove(at: index); tunnels.remove(at: index).2.close()
         retiredUnits.insert(Int(identity.unit))
-        for _ in 0..<50 {
-            if RootNetworkSpikeFeth.observe(identity) == .absent { return true }; Thread.sleep(forTimeInterval: 0.1)
-        }
-        return false
+        // Absence until a five-second monotonic deadline, sampling between polls.
+        return try networkSpikeAwaitCompletion(until: rootNetworkSpikeClock().monotonic + 5_000_000, now: { rootNetworkSpikeClock().monotonic },
+            wait: { remaining in
+                if RootNetworkSpikeFeth.observe(identity) == .absent { return true }
+                Thread.sleep(forTimeInterval: Double(remaining) / 1_000_000)
+                return RootNetworkSpikeFeth.observe(identity) == .absent
+            }, tick: tick)
     }
     func emit(_ observation: NetworkSpikeObservation, method: NetworkSpikeMethod? = nil,
               variant: NetworkSpikeVariant = .primary, disposition: NetworkSpikeDisposition = .observed, elapsed: UInt32 = 0) throws {

@@ -17,7 +17,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
     case guardServerWithdrawn, guardTunnelDetached
     case tcpWorking
-    case guardTCPAttempt, guardTCPStream
+    case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -34,7 +34,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
              .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
-        case .guardTCPAttempt, .guardTCPStream: .guardTCP
+        case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached: .guardTCP
         }
     }
 }

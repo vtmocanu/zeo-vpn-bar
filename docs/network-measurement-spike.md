@@ -271,6 +271,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-withdrawal | guardServerWithdrawn (subset of guard-confinement) | 10 min |
 | tcp-working | tcpWorking | 5 min |
 | guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
+| guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -998,6 +999,35 @@ API recovery, connection reuse or the product guard shape. A TCP
 tunnel-detach measurement (12b) remains required before any publication
 claim; this route-withdrawal measurement does not close it.
 
+The `guard-tcp-detach` batch is that measurement (12b):
+`guardTCPAttemptDetached` and `guardTCPStreamDetached` run the same flow and
+verdict, but the trigger detaches the tunnel instead of withdrawing its route.
+
+The detach stops the responder and closes the tunnel interface. The wait for
+the responder thread has an absolute 2-second monotonic deadline and the wait
+for the interface to disappear a 5-second one. Sampling time inside them
+counts against those deadlines; a sampling step already running when a
+deadline passes may finish late, then one last check decides. A responder
+that does not stop in time fails the case. An interface that does not
+disappear in time is recorded as an observation, so the fault was not
+observed. Before the guarded phase the control's interface must be confirmed
+gone and a fresh read must show its route purged, whether the fault or a
+reset removed it; otherwise the case stops. The capture keeps
+sampling in 100 ms steps throughout, and every gap counts toward window
+completeness: from the window's last sample into the detach, between its
+samples, to its end, and through the snapshot that follows.
+
+The fault counts only when the interface is gone and its route was observed
+purged (the measurement 9 and 10 rule), with the same complete path-loss
+evidence; the 30-second interval starts after that. A control whose own
+detach removed its tunnel needs no between-phase reset.
+
+The listed time is the configured lookup-deadline budget; capture, snapshot
+and cleanup overhead come on top. The evidence limits above apply unchanged:
+a control with no exposure leaves the result undetermined, and a control
+that leaked only over UDP cannot show that established-stream TCP leakage is
+suppressed. Running the batch alone does not close the 12b requirement.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -1019,7 +1049,7 @@ claim; this route-withdrawal measurement does not close it.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

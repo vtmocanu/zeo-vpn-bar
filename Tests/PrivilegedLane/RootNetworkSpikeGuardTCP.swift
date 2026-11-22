@@ -14,24 +14,19 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     private let service: RootNetworkSpikeDNSService
     private let generation: UInt64
     private let onMonitor: () throws -> Void
-    private let onFault: () throws -> Void
+    private let onFault: (Int64) throws -> NetworkSpikeSamplingSpan
     private let onSnapshot: (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
     private var session: RootNetworkSpikeLookupSession?
 
     init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, capture: RootNetworkSpikeCapture, service: RootNetworkSpikeDNSService,
-         generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping () throws -> Void,
+         generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping (Int64) throws -> NetworkSpikeSamplingSpan,
          snapshot: @escaping (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot) {
         self.request = request; self.identity = identity; self.capture = capture; self.service = service
         self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot
     }
     deinit { session?.abandon() }
 
-    func now() -> NetworkSpikeClockPair {
-        var wall = timespec()
-        clock_gettime(CLOCK_REALTIME, &wall)
-        let monotonic = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000
-        return .init(wall: Int64(wall.tv_sec) * 1_000_000 + Int64(wall.tv_nsec) / 1_000, monotonic: Int64(monotonic))
-    }
+    func now() -> NetworkSpikeClockPair { rootNetworkSpikeClock() }
     func startClient() throws { session = try RootNetworkSpikeLookupSession(request: request, identity: identity) }
     func clientOutcome() throws -> NetworkSpikeLookupOutcome? { try session?.poll(milliseconds: 0) }
     func stopClient() throws { try session?.stop() }
@@ -39,9 +34,17 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     func sample() throws { try capture.sample() }
     func monitor() throws { try onMonitor() }
     func takeTrigger() -> NetworkSpikeTCPAnchor? { service.takeTrigger(generation: generation) }
-    func applyFault() throws { try onFault() }
+    func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan { try onFault(lastSample) }
     func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot { try onSnapshot(point) }
     func pause(milliseconds: Int) { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000) }
+}
+
+/// Wall time (the capture timestamp clock) and the monotonic clock, in microseconds.
+func rootNetworkSpikeClock() -> NetworkSpikeClockPair {
+    var wall = timespec()
+    clock_gettime(CLOCK_REALTIME, &wall)
+    let monotonic = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000
+    return .init(wall: Int64(wall.tv_sec) * 1_000_000 + Int64(wall.tv_nsec) / 1_000, monotonic: Int64(monotonic))
 }
 
 /// Measurement 12: DNS over TCP to the second server under a tunnel-route
@@ -50,7 +53,9 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
 /// The plain product entry is published once and kept for both phases.
 func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let id = c.request.caseID, channel = c.channel
-    let hold: NetworkSpikeTCPHold = id == .guardTCPAttempt ? .firstSYN : .completeQuestion
+    let hold: NetworkSpikeTCPHold = [.guardTCPAttempt, .guardTCPAttemptDetached].contains(id) ? .firstSYN : .completeQuestion
+    // 12b: the trigger detaches the tunnel instead of withdrawing its route.
+    let detachFault = [.guardTCPAttemptDetached, .guardTCPStreamDetached].contains(id)
     let prefix = NetworkSpikeRoutePrefix.secondServer
     let address = NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".")
     var fixtures: [NetworkSpikeInterfaceIdentity] = []
@@ -143,11 +148,12 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     // One fault window on the current tunnel: the driver applies the route
     // withdrawal on this generation's trigger and samples the fixed interval.
     func faultLookup(_ variant: NetworkSpikeVariant, generation: UInt64, guarded: Bool,
-                     stale: [NetworkSpikeTCPAnchor]) throws -> (NetworkSpikeFaultLookupResult, NetworkSpikeCaptureFaultCounts, Bool) {
+                     stale: [NetworkSpikeTCPAnchor]) throws -> (NetworkSpikeFaultLookupResult, NetworkSpikeCaptureFaultCounts, Bool, Bool) {
         guard let service = c.services.last else { throw RootNetworkSpikeFailure.worker }
         let query = try networkSpikeNonce()
         c.services.forEach { $0.setQuery(query) }
-        let before = try c.services.map { try $0.snapshot() }
+        // Stable (service, before) pairs: a detach removes the faulted service from `c.services`.
+        let pairs = try c.services.map { ($0, try $0.snapshot()) }
         let capture = try RootNetworkSpikeCapture(nonce: query, matchDomains: [channel.nonce.label + ".a.test"],
                                                   excluding: Set(c.tunnels.map { $0.1.name }), faultServer: .second)
         defer { capture.close() }
@@ -155,7 +161,8 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
         let request = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: .base, method: c.request.method)
         try service.beginFaultLookup(nonce: query, hold: hold, generation: generation)
         defer { service.endFaultLookup() }
-        let faultRoute = route, faultSequence = routeSequence
+        let faultRoute = route, faultSequence = routeSequence, faultInterface = interface
+        var faultConfirmed = !detachFault
         var effects = RootNetworkSpikeFaultEffects(request: request, identity: .init(uid: c.request.uid, gid: c.request.gid),
             capture: capture, service: service, generation: generation,
             monitor: {
@@ -167,12 +174,28 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
                     try c.emit(.defaultRouteChanged, method: .routingSocket, variant: variant); throw RootNetworkSpikeFailure.baseline
                 }
             },
-            fault: {
-                try channel.remove(sequence: faultSequence, resource: .route(faultRoute)) {
-                    guard RootNetworkSpikeRoutes.remove(faultRoute), RootNetworkSpikeRoutes.observe(faultRoute) == .absent else {
-                        throw RootNetworkSpikeFailure.worker
+            fault: { since in
+                var tracker = NetworkSpikeSamplingTracker(since: since)
+                func tick() throws {
+                    let now = rootNetworkSpikeClock().monotonic
+                    try capture.sample()
+                    tracker.record(now)
+                }
+                if detachFault {
+                    let gone = try c.detach(faultInterface, tick: tick)
+                    let state = RootNetworkSpikeRoutes.observe(faultRoute)
+                    let result = NetworkSpikeInterpretation.detach(state: state, interfaceGone: gone)
+                    try c.emit(result.0, method: .routingSocket, variant: variant, disposition: result.1)
+                    faultConfirmed = NetworkSpikeTCPFaultPhase.detachObserved(state: state, interfaceGone: gone)
+                } else {
+                    try channel.remove(sequence: faultSequence, resource: .route(faultRoute)) {
+                        guard RootNetworkSpikeRoutes.remove(faultRoute), RootNetworkSpikeRoutes.observe(faultRoute) == .absent else {
+                            throw RootNetworkSpikeFailure.worker
+                        }
                     }
                 }
+                try tick()
+                return tracker.finish(rootNetworkSpikeClock().monotonic)
             },
             snapshot: { point in
                 let coverPoint: NetworkSpikeServerCoverContext.Point = point == .beforeLookup ? .beforeLookup : point == .afterFault ? .afterFault : .afterWindow
@@ -190,7 +213,7 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
         let result = try NetworkSpikeFaultLookupDriver.run(&effects)
         service.endFaultLookup()
         var fixture = NetworkSpikeFixtureCounts()
-        for (index, s) in c.services.enumerated() { fixture = try fixture.adding(s.snapshot().delta(from: before[index])) }
+        for (s, before) in pairs { fixture = try fixture.adding(s.snapshot().delta(from: before)) }
         var anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)] = stale.map { ($0, .staleControl) }
         if let trigger = result.trigger { anchors.append((trigger, .current)) }
         let counts = try capture.counts(ownedTunnelTCPSYNs: try fixture.tunnelSYNs(), fault: (anchors, result.clock))
@@ -205,7 +228,7 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
             macOSBuild: c.build, elapsedMilliseconds: UInt32(min(600_000, max(0, result.elapsedMicroseconds / 1_000))), capture: counts,
             fixture: fixture, lookup: evidence, variant: variant)).frame().write(to: 3)
         try channel.note(NetworkSpikeFaultContext(variant: variant, result: result))
-        return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture))
+        return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture), faultConfirmed)
     }
 
     // Control: no guard, generation 1 on the first tunnel.
@@ -213,9 +236,14 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let controlRendered = try rendering(.tcpSeedControl)
     _ = try paths(.afterSeed, variant: .tcpSeedControl)
     let control = try faultLookup(.tcpFaultControl, generation: 1, guarded: false, stale: [])
-    // Between-phase reset, not a fault: retire the control's tunnel.
-    let gone = try c.detach(interface)
-    let reset = NetworkSpikeInterpretation.betweenPhaseReset(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)
+    // Between-phase reset, not a fault: retire the control's tunnel, unless
+    // the control's own detach fault already removed it.
+    // Either way the interface must be confirmed gone and a fresh read must
+    // show the route purged before a new tunnel exists; otherwise stop.
+    let retiring = interface
+    let reset = try NetworkSpikeTCPFaultPhase.phaseRetirement(tracked: c.tunnels.contains(where: { $0.1 == retiring }),
+        detach: { try c.detach(retiring) }, interfaceAbsent: { RootNetworkSpikeFeth.observe(retiring) == .absent },
+        routeState: { RootNetworkSpikeRoutes.observe(route) })
     try c.emit(reset.observation, method: .routingSocket, variant: .guardReset, disposition: reset.disposition)
     guard reset.proceed else { throw RootNetworkSpikeFailure.worker }
     // Guarded: a fresh tunnel whose engine knows the control's held flow.
@@ -229,9 +257,9 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let guardedRun = try faultLookup(.tcpFaultGuarded, generation: 2, guarded: true, stale: stale)
 
     let controlPhase = NetworkSpikeTCPFaultPhase(seeded: controlSeeded, renderedBeforeFault: controlRendered, result: control.0,
-                                                 guarded: false, captureQuality: control.2, counts: control.1)
+                                                 guarded: false, captureQuality: control.2, counts: control.1, faultConfirmed: control.3)
     let guardedPhase = NetworkSpikeTCPFaultPhase(seeded: guardedSeeded, renderedBeforeFault: guardedRendered, result: guardedRun.0,
-                                                 guarded: true, captureQuality: guardedRun.2, counts: guardedRun.1)
+                                                 guarded: true, captureQuality: guardedRun.2, counts: guardedRun.1, faultConfirmed: guardedRun.3)
     // bindBypass stays descriptive: res_query does not use the fixture resolver.
     guard c.request.method != .bindBypass else { return }
     let verdict = NetworkSpikeInterpretation.guardTCP(control: controlPhase, guarded: guardedPhase, captureCovered: c.captureCovered)

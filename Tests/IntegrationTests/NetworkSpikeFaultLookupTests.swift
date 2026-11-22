@@ -24,6 +24,13 @@ struct NetworkSpikeFaultLookupTests {
         /// From this time on, each sample takes two seconds.
         var slowSampleAt: Int64?
         var stopThrows = false
+        /// A detach-like fault: its duration and the sampling interval inside it
+        /// (nil: no interleaved samples), plus delays before the first and after the last.
+        var faultDuration: Int64 = 20_000
+        var faultSampleEvery: Int64?
+        var faultLead: Int64 = 0
+        var faultTail: Int64 = 0
+        var afterFaultSnapshotCost: Int64 = 0
         var started = false, stops = 0, abandons = 0, takes = 0, faults = 0
         var samples: [Int64] = []
         var points: [NetworkSpikeFaultSnapshot.Point] = []
@@ -53,14 +60,25 @@ struct NetworkSpikeFaultLookupTests {
             return .init(client: [192, 0, 2, 10], clientPort: 50_000, server: NetworkSpikeDNSServer.second.ipv4, serverPort: 53,
                          clientISN: 1, engine: 7, generation: 1, hold: .firstSYN, frame: nil)
         }
-        mutating func applyFault() throws {
+        mutating func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan {
             faults += 1
             if faultThrows { throw Failure() }
-            monotonic += 20_000
+            var tracker = NetworkSpikeSamplingTracker(since: lastSample)
+            let end = monotonic + faultLead + faultDuration
+            monotonic += faultLead
+            if let every = faultSampleEvery {
+                while monotonic < end { tracker.record(monotonic); samples.append(monotonic); monotonic = min(end, monotonic + every) }
+            } else {
+                monotonic = end
+            }
+            tracker.record(monotonic); samples.append(monotonic)
+            monotonic += faultTail
+            return tracker.finish(monotonic)
         }
         mutating func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot {
             if snapshotThrows == point { throw Failure() }
             points.append(point)
+            if point == .afterFault { monotonic += afterFaultSnapshotCost }
             let afterFault = point != .beforeLookup
             return .init(tunnelSelected: !afterFault, pathLost: afterFault && !(point == .afterFault && survivesAfterFault),
                          tunnelPathSurvives: !afterFault || (point == .afterFault && survivesAfterFault),
@@ -202,6 +220,118 @@ struct NetworkSpikeFaultLookupTests {
         let phaseWithOther = phase(captureQuality: NetworkSpikeTCPFaultPhase.captureQuality(capture: other, fixture: fixture))
         #expect(NetworkSpikeInterpretation.guardTCP(control: phase(counts: leak), guarded: phaseWithOther, captureCovered: true).0
                 == .tcpConfinementUndetermined)
+    }
+
+    @Test("The sampling tracker measures from the boundary, between samples and to the end, and reports the last sample")
+    func samplingTracker() {
+        var t = NetworkSpikeSamplingTracker(since: 1_000)
+        t.record(1_300); t.record(1_350)
+        #expect(t.finish(1_400) == .init(lastSample: 1_350, maximumGap: 300))
+        #expect(t.finish(2_000).maximumGap == 650)
+        #expect(NetworkSpikeSamplingTracker(since: 5).finish(9) == .init(lastSample: 5, maximumGap: 4))
+    }
+
+    @Test("A well-sampled four-second detach keeps the window complete, and the post interval starts after it")
+    func sampledDetach() throws {
+        var fake = Fake(triggerAt: 0, faultDuration: 4_000_000, faultSampleEvery: 100_000)
+        let r = try run(&fake)
+        let clock = try #require(r.clock)
+        #expect(r.windowComplete && (r.mutationMicroseconds ?? 0) >= 4_000_000)
+        #expect(clock.after - clock.before >= 4_000_000 && r.elapsedMicroseconds >= 4_000_000 + NetworkSpikeFaultLookupDriver.window)
+    }
+
+    @Test("An unsampled detach, a late first sample, a late return or a long snapshot after the fault leaves the window incomplete")
+    func detachGaps() throws {
+        var unsampled = Fake(triggerAt: 0, faultDuration: 4_000_000)
+        #expect(try !run(&unsampled).windowComplete)
+        var lead = Fake(triggerAt: 0, faultDuration: 400_000, faultSampleEvery: 100_000, faultLead: 1_200_000)
+        #expect(try !run(&lead).windowComplete)
+        var tail = Fake(triggerAt: 0, faultDuration: 400_000, faultSampleEvery: 100_000, faultTail: 1_200_000)
+        #expect(try !run(&tail).windowComplete)
+        var snapshot = Fake(triggerAt: 0, faultDuration: 4_000_000, faultSampleEvery: 100_000, afterFaultSnapshotCost: 1_500_000)
+        #expect(try !run(&snapshot).windowComplete)
+        var quick = Fake(triggerAt: 0, afterFaultSnapshotCost: 400_000)
+        #expect(try run(&quick).windowComplete)
+    }
+
+    @Test("Awaiting completion: success skips the tick, a throwing tick consumes nothing and a later call succeeds, timeout is false")
+    func awaitCompletion() throws {
+        var clock: Int64 = 0
+        var signals = 1, waits = 0, ticks = 0
+        func wait(_ slice: Int64) -> Bool {
+            waits += 1
+            if signals > 0 && waits >= 3 { signals -= 1; return true }
+            clock += slice; return false
+        }
+        #expect(throws: Failure.self) {
+            _ = try networkSpikeAwaitCompletion(until: 2_000_000, now: { clock }, wait: wait, tick: { ticks += 1; throw Failure() })
+        }
+        #expect(signals == 1 && ticks == 1)
+        let done = try networkSpikeAwaitCompletion(until: 2_000_000, now: { clock }, wait: wait, tick: { ticks += 1 })
+        #expect(done && signals == 0 && ticks == 2)
+        var tickCount = 0
+        let first = try networkSpikeAwaitCompletion(until: 1_000, now: { 0 }, wait: { _ in true }, tick: { tickCount += 1 })
+        #expect(first && tickCount == 0)
+        var t: Int64 = 0
+        let timedOut = try networkSpikeAwaitCompletion(until: 300_000, now: { t }, wait: { t += $0; return false }, tick: {})
+        #expect(!timedOut && t == 300_000)
+    }
+
+    @Test("Tick time consumes the absolute deadline: slices shrink to the remainder and only one running tick can overshoot")
+    func awaitDeadline() throws {
+        var t: Int64 = 0
+        var slices: [Int64] = []
+        let result = try networkSpikeAwaitCompletion(until: 2_000_000, now: { t }, wait: { slices.append($0); t += $0; return false },
+                                                     tick: { t += 300_000 })
+        #expect(!result && slices.allSatisfy { $0 <= 100_000 } && t <= 2_000_000 + 300_000)
+        #expect(slices.count < 20 && slices.last == 0)
+        // A condition that becomes true during the overshooting tick is still seen by the final check.
+        var late: Int64 = 0
+        var ready = false
+        let seen = try networkSpikeAwaitCompletion(until: 250_000, now: { late }, wait: { late += $0; return ready },
+                                                   tick: { late += 300_000; ready = true })
+        #expect(seen)
+    }
+
+    @Test("Retiring the control: bookkeeping alone never lets the guarded phase start")
+    func retirement() throws {
+        func gate(tracked: Bool, detached: Bool = true, absent: Bool, route: NetworkSpikeResourceState) throws -> Bool {
+            try NetworkSpikeTCPFaultPhase.phaseRetirement(tracked: tracked, detach: { detached }, interfaceAbsent: { absent },
+                                                          routeState: { route }).proceed
+        }
+        #expect(try gate(tracked: false, absent: true, route: .absent))
+        #expect(try !gate(tracked: false, absent: false, route: .absent))
+        #expect(try !gate(tracked: false, absent: true, route: .matches))
+        #expect(try !gate(tracked: false, absent: true, route: .unavailable))
+        #expect(try gate(tracked: true, detached: true, absent: false, route: .absent))
+        #expect(try !gate(tracked: true, detached: false, absent: true, route: .absent))
+        #expect(throws: Failure.self) {
+            try NetworkSpikeTCPFaultPhase.phaseRetirement(tracked: true, detach: { throw Failure() }, interfaceAbsent: { true },
+                                                          routeState: { .absent })
+        }
+    }
+
+    @Test("A detach counts as the fault only with the interface gone and the route purged")
+    func detachEvidence() throws {
+        #expect(NetworkSpikeTCPFaultPhase.detachObserved(state: .absent, interfaceGone: true))
+        #expect(!NetworkSpikeTCPFaultPhase.detachObserved(state: .absent, interfaceGone: false))
+        #expect(!NetworkSpikeTCPFaultPhase.detachObserved(state: .matches, interfaceGone: true))
+        #expect(!NetworkSpikeTCPFaultPhase.detachObserved(state: .unavailable, interfaceGone: true))
+        var fake = Fake(triggerAt: 0)
+        let r = try run(&fake)
+        let unconfirmed = NetworkSpikeTCPFaultPhase(seeded: true, renderedBeforeFault: true, result: r, guarded: false, captureQuality: true,
+                                                    counts: .init(), faultConfirmed: false)
+        #expect(!unconfirmed.faultObserved)
+        #expect(NetworkSpikeTCPFaultPhase(seeded: true, renderedBeforeFault: true, result: r, guarded: false, captureQuality: true,
+                                          counts: .init()).faultObserved)
+    }
+
+    @Test("guard-tcp-detach is an online batch of both detach cases with every API")
+    func detachPlan() {
+        #expect(NetworkSpikeBatch.guardTCPDetach.cases == [.guardTCPAttemptDetached, .guardTCPStreamDetached])
+        #expect([NetworkSpikeCase.guardTCPAttemptDetached, .guardTCPStreamDetached].allSatisfy {
+            NetworkSpikePlan.online.contains($0) && $0.measurement == .guardTCP && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs
+        })
     }
 
     // MARK: Verdict

@@ -41,10 +41,54 @@ public protocol NetworkSpikeFaultEffects {
     /// Protected-state check (primary service, default routes).
     mutating func monitor() throws
     mutating func takeTrigger() -> NetworkSpikeTCPAnchor?
-    /// Removes the tunnel route and confirms its absence, or throws.
-    mutating func applyFault() throws
+    /// Applies the fault (route withdrawal or tunnel detach), sampling the
+    /// capture as it goes, or throws. `since` is the driver's last sample;
+    /// the span measures every gap from it to the moment the fault returns.
+    mutating func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan
     mutating func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
     mutating func pause(milliseconds: Int)
+}
+
+/// Capture sampling continuity across one mutation, on the monotonic clock.
+public struct NetworkSpikeSamplingSpan: Equatable, Sendable {
+    /// The latest actual sample; the driver resumes gap tracking from it.
+    public let lastSample: Int64
+    /// The largest gap from the starting boundary, between samples, and
+    /// from the last sample to the end of the mutation.
+    public let maximumGap: Int64
+    public init(lastSample: Int64, maximumGap: Int64) { self.lastSample = lastSample; self.maximumGap = maximumGap }
+}
+
+/// Tracks capture samples taken inside a mutation. Each `record` takes the
+/// monotonic reading made immediately before that sample.
+public struct NetworkSpikeSamplingTracker: Sendable {
+    private var last: Int64
+    private var gap: Int64 = 0
+    public init(since lastSample: Int64) { last = lastSample }
+    public mutating func record(_ now: Int64) {
+        gap = max(gap, now - last)
+        last = now
+    }
+    public func finish(_ now: Int64) -> NetworkSpikeSamplingSpan {
+        .init(lastSample: last, maximumGap: max(gap, now - last))
+    }
+}
+
+/// Waits for a condition until an absolute monotonic deadline (microseconds),
+/// in slices of at most `slice` and never longer than the time remaining,
+/// calling `tick` between failed slices. Tick time consumes the deadline; a
+/// tick already running when it passes may finish late, then one zero-length
+/// check decides. A failed slice consumes nothing, so a thrown `tick` leaves
+/// the condition available to a later caller. True once `wait` succeeds.
+public func networkSpikeAwaitCompletion(until deadline: Int64, now: () -> Int64, slice: Int64 = 100_000,
+                                        wait: (Int64) -> Bool, tick: () throws -> Void) throws -> Bool {
+    while true {
+        let remaining = deadline - now()
+        guard remaining > 0 else { return wait(0) }
+        if wait(min(slice, remaining)) { return true }
+        guard deadline - now() > 0 else { return wait(0) }
+        try tick()
+    }
 }
 
 public struct NetworkSpikeFaultLookupResult: Equatable, Sendable {
@@ -90,6 +134,7 @@ public enum NetworkSpikeFaultLookupDriver {
         while true {
             let now = e.now()
             if now.monotonic - last > maximumGap { complete = false }
+            // The reading taken immediately before the sample is its timestamp.
             last = now.monotonic
             try e.sample()
             if now.monotonic >= nextMonitor { try e.monitor(); nextMonitor = now.monotonic + monitorInterval }
@@ -101,7 +146,9 @@ public enum NetworkSpikeFaultLookupDriver {
                 if let t = e.takeTrigger() {
                     trigger = t; seen = e.now()
                     before = e.now()
-                    try e.applyFault()
+                    let span = try e.applyFault(since: last)
+                    if span.maximumGap > maximumGap { complete = false }
+                    last = span.lastSample
                     after = e.now()
                     afterFault = try e.snapshot(.afterFault)
                     continue
@@ -170,12 +217,14 @@ public struct NetworkSpikeTCPFaultPhase: Equatable, Sendable {
     }
 
     /// From one driver result. `guarded` phases need every guard read intact.
+    /// `faultConfirmed` is the fault's own evidence: the confirmed absence of
+    /// a withdrawn route, or for a detach `detachObserved`.
     public init(seeded: Bool, renderedBeforeFault: Bool, result r: NetworkSpikeFaultLookupResult, guarded: Bool,
-                captureQuality: Bool, counts: NetworkSpikeCaptureFaultCounts) {
+                captureQuality: Bool, counts: NetworkSpikeCaptureFaultCounts, faultConfirmed: Bool = true) {
         let snapshots = [r.healthy, r.afterFault, r.afterWindow].compactMap { $0 }
         let lost = [r.afterFault, r.afterWindow].allSatisfy { ($0?.pathLost ?? false) && !($0?.tunnelPathSurvives ?? true) }
         self.init(seeded: seeded, renderedBeforeFault: renderedBeforeFault, triggered: r.trigger != nil,
-                  faultObserved: r.trigger != nil && r.healthy.tunnelSelected && lost,
+                  faultObserved: r.trigger != nil && faultConfirmed && r.healthy.tunnelSelected && lost,
                   keyBracketed: snapshots.count == 3 && snapshots.allSatisfy(\.keyMatches),
                   guardIntact: !guarded || (snapshots.count == 3 && snapshots.allSatisfy { $0.guardIntact == true }),
                   chronology: r.clock != nil, windowComplete: r.windowComplete, captureQuality: captureQuality, counts: counts)
@@ -190,6 +239,23 @@ public struct NetworkSpikeTCPFaultPhase: Equatable, Sendable {
         return capture.droppedPackets == 0 && capture.uninspectablePackets == 0 && !capture.interfaceSetChanged
             && !fault.qualityFailure && fault.otherDestinationTCP == 0 && fault.otherFixtureTCP == 0
             && !fixture.invalidatesCase && !tcp.saturated
+    }
+
+    /// Retiring the control's tunnel before the guarded phase. A tunnel the
+    /// case still tracks is detached now; one its own detach fault already
+    /// dropped is re-checked for absence. Either way a fresh route read must
+    /// show it purged; nothing is inferred from bookkeeping alone.
+    public static func phaseRetirement(tracked: Bool, detach: () throws -> Bool, interfaceAbsent: () -> Bool,
+                                       routeState: () -> NetworkSpikeResourceState) rethrows
+        -> (observation: NetworkSpikeObservation, disposition: NetworkSpikeDisposition, proceed: Bool) {
+        let gone = tracked ? try detach() : interfaceAbsent()
+        return NetworkSpikeInterpretation.betweenPhaseReset(state: routeState(), interfaceGone: gone)
+    }
+
+    /// A detach is the fault only when the interface is gone and the route
+    /// was observed purged (the measurement 9 and 10 rule).
+    public static func detachObserved(state: NetworkSpikeResourceState, interfaceGone: Bool) -> Bool {
+        NetworkSpikeInterpretation.detach(state: state, interfaceGone: interfaceGone) == (.routePurged, .observed)
     }
 
     /// Seed, trigger, fault, key and guard: everything but chronology.
