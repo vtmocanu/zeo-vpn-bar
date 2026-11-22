@@ -7,7 +7,8 @@ public enum NetworkSpikeCaptureObservation: Equatable, Sendable { case matchedUD
 
 /// Physical capture reducer. No checksums are trusted at NIC offload points.
 /// The entire uncompressed question is classified; an EDNS tail is unnecessary.
-/// Match domains use label boundaries. TCP is SYN-only.
+/// Match domains use label boundaries. `classify` reports TCP as SYNs only;
+/// `tcp(_:link:)` and `NetworkSpikeTCPStreamReducer` read TCP streams.
 public enum NetworkSpikeCapturedPacket {
     private static let fixtureServers: Set<[UInt8]> = [
         NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4, NetworkSpikeDNSServer.first.ipv6, NetworkSpikeDNSServer.second.ipv6,
@@ -15,33 +16,13 @@ public enum NetworkSpikeCapturedPacket {
     public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce, matchDomains: [String] = ["a.test"]) -> NetworkSpikeCaptureObservation {
         guard frame.count <= 2_048 else { return .uninspectable }
         let b = Array(frame)
+        let version: UInt8
         var offset: Int
-        var expectedVersion: UInt8?
-        switch link {
-        case .raw: offset = 0
-        case .null, .loop:
-            guard b.count >= 4 else { return .uninspectable }
-            let tag: UInt32 = link == .null
-                ? UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
-                : UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
-            guard tag == 2 || tag == 30 else { return .uninspectable }
-            expectedVersion = tag == 2 ? 4 : 6
-            offset = 4
-        case .ethernet:
-            guard b.count >= 14 else { return .uninspectable }
-            var type = NetworkSpikeDNS.word(b, 12)
-            offset = 14
-            var tags = 0
-            while type == 0x8100 || type == 0x88a8 {
-                guard tags < 2, b.count - offset >= 4 else { return .uninspectable }
-                type = NetworkSpikeDNS.word(b, offset + 2); offset += 4; tags += 1
-            }
-            guard type == 0x0800 || type == 0x86dd else { return .unrelated }
-            expectedVersion = type == 0x0800 ? 4 : 6
+        switch network(b, link: link) {
+        case .unrelated: return .unrelated
+        case .uninspectable: return .uninspectable
+        case .ip(let start, let ipVersion): offset = start; version = ipVersion
         }
-        guard offset < b.count else { return .uninspectable }
-        let version = b[offset] >> 4
-        guard expectedVersion == nil || expectedVersion == version else { return .uninspectable }
         var proto: UInt8
         var destination: [UInt8] = []
         let declaredEnd: Int
@@ -82,6 +63,50 @@ public enum NetworkSpikeCapturedPacket {
         guard udpLength >= 8 + 12, udpLength <= declaredEnd - offset else { return .uninspectable }
         offset += 8
         let dnsEnd = min(availableEnd, offset + udpLength - 8)
+        return message(b, start: offset, end: dnsEnd, nonce: nonce, matchDomains: matchDomains, destination: destination)
+    }
+
+    enum Network: Equatable { case ip(offset: Int, version: UInt8), unrelated, uninspectable }
+
+    /// Locates the IP header after the link header and checks its version
+    /// against the link's family.
+    static func network(_ b: [UInt8], link: NetworkSpikeCaptureLink) -> Network {
+        var offset: Int
+        var expectedVersion: UInt8?
+        switch link {
+        case .raw: offset = 0
+        case .null, .loop:
+            guard b.count >= 4 else { return .uninspectable }
+            let tag: UInt32 = link == .null
+                ? UInt32(b[0]) | UInt32(b[1]) << 8 | UInt32(b[2]) << 16 | UInt32(b[3]) << 24
+                : UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
+            guard tag == 2 || tag == 30 else { return .uninspectable }
+            expectedVersion = tag == 2 ? 4 : 6
+            offset = 4
+        case .ethernet:
+            guard b.count >= 14 else { return .uninspectable }
+            var type = NetworkSpikeDNS.word(b, 12)
+            offset = 14
+            var tags = 0
+            while type == 0x8100 || type == 0x88a8 {
+                guard tags < 2, b.count - offset >= 4 else { return .uninspectable }
+                type = NetworkSpikeDNS.word(b, offset + 2); offset += 4; tags += 1
+            }
+            guard type == 0x0800 || type == 0x86dd else { return .unrelated }
+            expectedVersion = type == 0x0800 ? 4 : 6
+        }
+        guard offset < b.count else { return .uninspectable }
+        let version = b[offset] >> 4
+        guard expectedVersion == nil || expectedVersion == version else { return .uninspectable }
+        return .ip(offset: offset, version: version)
+    }
+
+    /// Classifies one DNS message's question by its wire labels: matched
+    /// (nonce first label and a match domain at a label boundary), the
+    /// control name, or other. The UDP and TCP reducers share it.
+    static func message(_ b: [UInt8], start: Int, end dnsEnd: Int, nonce: NetworkSpikeNonce, matchDomains: [String],
+                        destination: [UInt8]) -> NetworkSpikeCaptureObservation {
+        let offset = start
         guard dnsEnd - offset >= 12 else { return .uninspectable }
         guard NetworkSpikeDNS.word(b, offset + 2) & 0xf800 == 0,
               NetworkSpikeDNS.word(b, offset + 4) == 1 else { return .unrelated }

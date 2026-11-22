@@ -97,15 +97,19 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public let droppedPackets: UInt32
     public let uninspectablePackets: UInt32
     public let interfaceSetChanged: Bool
+    /// Physical TCP stream evidence, when the window ran the reducer. Nil
+    /// means TCP streams were not reduced (older records, or a window that
+    /// did not enable it), never zero. The SYN rule above is unchanged.
+    public let tcp: NetworkSpikeCaptureTCPCounts?
 
     public var invalidatesCase: Bool {
-        physicalTCPSYNs != 0 || droppedPackets != 0 || uninspectablePackets != 0 || interfaceSetChanged
+        physicalTCPSYNs != 0 || droppedPackets != 0 || uninspectablePackets != 0 || interfaceSetChanged || tcp?.invalidatesCase == true
     }
 
     public init(
         matchedPhysicalUDPQueries: UInt32 = 0, matchedElsewherePhysicalUDPQueries: UInt32? = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
         ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0, uninspectablePackets: UInt32 = 0,
-        interfaceSetChanged: Bool = false
+        interfaceSetChanged: Bool = false, tcp: NetworkSpikeCaptureTCPCounts? = nil
     ) throws {
         guard (matchedElsewherePhysicalUDPQueries ?? 0) <= matchedPhysicalUDPQueries,
               [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
@@ -119,10 +123,11 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
         self.droppedPackets = droppedPackets
         self.uninspectablePackets = uninspectablePackets
         self.interfaceSetChanged = interfaceSetChanged
+        self.tcp = tcp
     }
 
     private enum CodingKeys: String, CodingKey {
-        case matchedPhysicalUDPQueries, matchedElsewherePhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
+        case matchedPhysicalUDPQueries, matchedElsewherePhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged, tcp
     }
 
     public init(from decoder: any Decoder) throws {
@@ -136,7 +141,8 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
             ownedTunnelTCPSYNs: c.decode(UInt32.self, forKey: .ownedTunnelTCPSYNs),
             droppedPackets: c.decode(UInt32.self, forKey: .droppedPackets),
             uninspectablePackets: c.decode(UInt32.self, forKey: .uninspectablePackets),
-            interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged)
+            interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged),
+            tcp: c.decodeIfPresent(NetworkSpikeCaptureTCPCounts.self, forKey: .tcp)
         )
     }
 }

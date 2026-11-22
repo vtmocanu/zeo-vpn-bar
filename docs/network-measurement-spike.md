@@ -39,6 +39,27 @@ nonce label and full question against the case match domains. Ethernet, two VLAN
 supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
+A capture window can also reduce physical TCP streams (IPv4 only; no case
+enables it yet). Counts under `capture.tcp` keep path facts (SYNs and data
+segments to a fixture server address or elsewhere, and segments without SYN
+or data) apart from name attribution (complete reassembled DNS messages:
+matched, matched elsewhere, control, other); the units differ. A flow epoch
+starts at an observed SYN, and bytes are placed by sequence in a fixed
+budget of eight maximum-size frames with a known mask, so retransmissions,
+overlaps and out-of-order arrival never recount. A flow without an observed
+SYN, truncated or conflicting bytes, bytes beyond the budget, a gap or an
+unfinished frame at the end of the window make that epoch unattributed, as
+does a FIN, RST or ACK whose sequence implies bytes that were not captured,
+and a message whose DNS header is not a single-question query. IPv6 TCP to
+port 53 (including behind extension headers), fragments and malformed or
+short headers count as unknown, and flows beyond the table bound count as a
+limit failure. The native `port 53` filter decides which fragments and
+extension-header packets reach the reducer at all; no coverage beyond that
+filter is claimed. Any of these makes the
+record inconclusive. A record without `capture.tcp` did not reduce TCP
+streams. The SYN rule above is unchanged, and zero TCP counters alone never
+show that TCP resolution works.
+
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
 malformed IP header, fragment, DNS question or transport rejection addressed to the fixture makes the case
 inconclusive, so a parser rejection cannot establish that no query arrived.
