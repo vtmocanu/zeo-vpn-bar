@@ -76,7 +76,7 @@ enum RootNetworkSpikeRead {
 
 /// One case/API owns its store sessions, interfaces and responder descriptors.
 /// Only the parent manifest can grant a state mutation.
-private final class RootNetworkSpikeCaseContext {
+final class RootNetworkSpikeCaseContext {
     let channel: RootNetworkSpikeWorkerChannel
     let request: NetworkSpikeCaseRequest
     let build: NetworkSpikeBuild
@@ -89,6 +89,11 @@ private final class RootNetworkSpikeCaseContext {
     var lastControlValid = false
     var lastCaptureValid = false
     var lastFixtureValid = false
+    /// The last lookup's outcome and counts, for rules beyond its own record.
+    var lastOutcome = NetworkSpikeLookupOutcome.deadline
+    var lastElapsed: UInt32 = 0
+    var lastFixture = NetworkSpikeFixtureCounts()
+    var lastCapture: NetworkSpikeCaptureCounts?
     /// A detached unit keeps its applied manifest entry, so it is never reused in the case.
     var retiredUnits: Set<Int> = []
     init(_ request: NetworkSpikeCaseRequest, channel: RootNetworkSpikeWorkerChannel) throws {
@@ -106,9 +111,11 @@ private final class RootNetworkSpikeCaseContext {
         let store = try RootNetworkSpikeStore(nonce: channel.nonce); stores.append(store); return store
     }
     /// `tcpAnswer` runs the fixture TCP engine for this server with that answer mode.
+    /// `priorAnchors` are registered in that engine before its responder
+    /// starts, so an earlier tunnel's delayed SYN is never taken as fresh.
     func tunnel(server: NetworkSpikeDNSServer = .first, mode: NetworkSpikeDNSMode = .positive,
                 routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false,
-                tcpAnswer: NetworkSpikeDNSMode? = nil) throws -> NetworkSpikeInterfaceIdentity {
+                tcpAnswer: NetworkSpikeDNSMode? = nil, priorAnchors: [NetworkSpikeTCPAnchor] = []) throws -> NetworkSpikeInterfaceIdentity {
         let intent = try networkSpikeTunnelIntent { if_nametoindex("utun\($0)") == 0 && !retiredUnits.contains($0) }
         let unit = Int(intent.unit)
         var opened: (any TunnelInterface)?
@@ -131,10 +138,12 @@ private final class RootNetworkSpikeCaseContext {
         }
         let descriptor = try networkSpikeWorkerStage(.descriptorDuplicate) { try opened.duplicateDescriptor() }
         defer { Darwin.close(descriptor) }
-        let engine = try tcpAnswer.map {
+        guard priorAnchors.isEmpty || tcpAnswer != nil else { throw RootNetworkSpikeFailure.worker }
+        var engine = try tcpAnswer.map {
             try NetworkSpikeTunnelTCP(nonce: channel.nonce, zone: .a, server: server, answerMode: $0, isnSeed: UInt32.random(in: .min ... .max),
                                       tag: UInt64.random(in: .min ... .max))
         }
+        try engine?.registerPrior(priorAnchors)
         services.append(try networkSpikeWorkerStage(.responderStart) { try RootNetworkSpikeDNSService(descriptor: descriptor,
             fixture: .init(nonce: channel.nonce, zone: .a, server: server, mode: mode),
             additionalFixtures: silentSecond ? [.init(nonce: channel.nonce, zone: .a, server: .second, mode: .silent)] : [], tcp: engine) })
@@ -185,7 +194,7 @@ private final class RootNetworkSpikeCaseContext {
         let before = try services.map { try $0.snapshot() }
         let capture = try RootNetworkSpikeCapture(nonce: query,
             matchDomains: domains ?? [channel.nonce.label + ".a.test"], excluding: Set(tunnels.map { $0.1.name }),
-            reduceTCP: request.caseID == .tcpWorking)
+            reduceTCP: request.caseID == .tcpWorking || request.caseID.measurement == .guardTCP)
         defer { capture.close() }
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
@@ -212,7 +221,7 @@ private final class RootNetworkSpikeCaseContext {
         let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: tunnelSYNs)
         let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
             matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
-            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP].contains(request.caseID.measurement) && variant != .physicalControl)
+            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP, .guardTCP].contains(request.caseID.measurement) && variant != .physicalControl)
         let record = try NetworkSpikeRecord(caseID: request.caseID, method: request.method, confidence: .measured,
             disposition: disposition, observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
             capture: counts, fixture: fixture, lookup: evidence, variant: variant)
@@ -220,6 +229,7 @@ private final class RootNetworkSpikeCaseContext {
         lastCaptureValid = !counts.invalidatesCase
         lastFixtureValid = !fixture.invalidatesCase
         lastLookupValid = record.disposition == .observed
+        lastOutcome = outcome; lastElapsed = elapsed; lastFixture = fixture; lastCapture = counts
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
         // bindBypass stays descriptive: res_query does not use the fixture resolver.
         if request.caseID == .tcpWorking, variant == .primary, request.method != .bindBypass {
@@ -294,6 +304,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     }
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
     if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
+    if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
         .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative, .tcpWorking: .truncated]
     let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable,

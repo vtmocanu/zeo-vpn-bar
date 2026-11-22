@@ -1,0 +1,240 @@
+#if DEBUG
+import Darwin
+import Foundation
+import PrivilegedLaneProtocol
+import PrivilegedLaneSupport
+import SystemConfiguration
+
+/// The root lane's fault-window effects. The pure driver owns the order;
+/// this only performs each step. The client is stopped on every exit path.
+final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
+    private let request: NetworkSpikeLookupRequest
+    private let identity: InvokingIdentity
+    private let capture: RootNetworkSpikeCapture
+    private let service: RootNetworkSpikeDNSService
+    private let generation: UInt64
+    private let onMonitor: () throws -> Void
+    private let onFault: () throws -> Void
+    private let onSnapshot: (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
+    private var session: RootNetworkSpikeLookupSession?
+
+    init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, capture: RootNetworkSpikeCapture, service: RootNetworkSpikeDNSService,
+         generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping () throws -> Void,
+         snapshot: @escaping (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot) {
+        self.request = request; self.identity = identity; self.capture = capture; self.service = service
+        self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot
+    }
+    deinit { session?.abandon() }
+
+    func now() -> NetworkSpikeClockPair {
+        var wall = timespec()
+        clock_gettime(CLOCK_REALTIME, &wall)
+        let monotonic = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000
+        return .init(wall: Int64(wall.tv_sec) * 1_000_000 + Int64(wall.tv_nsec) / 1_000, monotonic: Int64(monotonic))
+    }
+    func startClient() throws { session = try RootNetworkSpikeLookupSession(request: request, identity: identity) }
+    func clientOutcome() throws -> NetworkSpikeLookupOutcome? { try session?.poll(milliseconds: 0) }
+    func stopClient() throws { try session?.stop() }
+    func abandonClient() { session?.abandon() }
+    func sample() throws { try capture.sample() }
+    func monitor() throws { try onMonitor() }
+    func takeTrigger() -> NetworkSpikeTCPAnchor? { service.takeTrigger(generation: generation) }
+    func applyFault() throws { try onFault() }
+    func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot { try onSnapshot(point) }
+    func pause(milliseconds: Int) { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000) }
+}
+
+/// Measurement 12: DNS over TCP to the second server under a tunnel-route
+/// withdrawal triggered by a held SYN or a held question, first without and
+/// then with the loopback reject guard, each phase on its own fresh tunnel.
+/// The plain product entry is published once and kept for both phases.
+func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
+    let id = c.request.caseID, channel = c.channel
+    let hold: NetworkSpikeTCPHold = id == .guardTCPAttempt ? .firstSYN : .completeQuestion
+    let prefix = NetworkSpikeRoutePrefix.secondServer
+    let address = NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".")
+    var fixtures: [NetworkSpikeInterfaceIdentity] = []
+    func fixture(prior: [NetworkSpikeTCPAnchor]) throws -> (NetworkSpikeInterfaceIdentity, UInt32, NetworkSpikeRouteIdentity) {
+        let tunnel = try c.tunnel(server: .second, mode: .truncated, routes: [], tcpAnswer: .positive, priorAnchors: prior)
+        fixtures.append(tunnel)
+        let route = try NetworkSpikeRouteIdentity(prefix: prefix, interface: tunnel)
+        return (tunnel, try RootNetworkSpikeRoutes.add(route, channel: channel), route)
+    }
+    var (interface, routeSequence, route) = try fixture(prior: [])
+
+    func paths(_ point: NetworkSpikeServerCoverContext.Point, variant: NetworkSpikeVariant) throws -> NetworkSpikeServerCoverContext {
+        var report = zeovpn_lane_spike_cover_report()
+        let indices = fixtures.map(\.index)
+        let status = indices.withUnsafeBufferPointer { zeovpn_lane_spike_cover_inspect(prefix.nativeID, $0.baseAddress, UInt32($0.count), &report) }
+        let covers = status == 0 && report.complete == 1
+            ? try NetworkSpikeServerCovers(complete: true, fixtureUnscoped: report.fixture_unscoped, fixtureScoped: report.fixture_scoped,
+                                           otherUnscoped: report.other_unscoped, otherScoped: report.other_scoped, unusable: report.unusable,
+                                           fixtureLongest: report.fixture_longest == 255 ? nil : report.fixture_longest,
+                                           otherLongest: report.other_longest == 255 ? nil : report.other_longest)
+            : .unavailable
+        func lookup(scope: UInt32) -> NetworkSpikeServerRoute {
+            var index: UInt32 = 0
+            if zeovpn_lane_spike_server_route_get(prefix.nativeID, scope, &index) == 0 {
+                return indices.contains(index) ? .fixtureTunnel : .otherInterface
+            }
+            return errno == ESRCH ? .noRoute : .unavailable
+        }
+        let live = if_nametoindex(interface.name) == interface.index
+        let context = NetworkSpikeServerCoverContext(variant: variant, point: point, covers: covers, unscoped: lookup(scope: 0),
+                                                     scoped: live ? lookup(scope: interface.index) : nil)
+        try channel.note(context)
+        return context
+    }
+
+    let guardIdentity = try RootNetworkSpikeGuard.identity(.secondServerPair)
+    func guardSnapshot(_ point: NetworkSpikeGuardContext.Point, variant: NetworkSpikeVariant) throws -> NetworkSpikeGuardContext {
+        func select(_ target: Int32) -> NetworkSpikeGuardSelection {
+            var selection = zeovpn_lane_spike_selection()
+            let status = zeovpn_lane_spike_guard_select(target, &selection), code = errno
+            let d = selection.destination
+            return .classify(lookupError: status == 0 ? nil : code, replyError: selection.error, valid: selection.valid == 1,
+                             index: selection.index, flags: selection.flags, destination: [d.0, d.1, d.2, d.3],
+                             prefixLength: selection.prefix_length, gatewayFamily: selection.gateway_family,
+                             gatewayIndex: selection.gateway_index, guardIdentity: guardIdentity, fixtures: fixtures.map(\.index))
+        }
+        let context = NetworkSpikeGuardContext(variant: variant, point: point, guardState: .init(RootNetworkSpikeGuard.observe(guardIdentity)),
+                                               server: select(0), neighbour: select(1))
+        try channel.note(context)
+        return context
+    }
+
+    let store = try c.store()
+    Thread.sleep(forTimeInterval: 0.2)
+    let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
+    _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
+    c.captureCovered = c.lastControlValid
+    // The plain product entry: DNS entity only, unscoped, no trust marker.
+    let config = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, productShape: true)
+    _ = try paths(.beforePublication, variant: .tcpSeedControl)
+    let entry = try store.add(slot: 0, value: .dns(config), channel: channel)
+    try c.publication(config, variant: .tcpSeedControl)
+    let current = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
+    try c.emit(current.primaryIdentity == baseline.primaryIdentity ? .primaryUnchanged : .primaryChanged, method: .dynamicStore)
+    try c.emit(current.defaultRoutes == baseline.defaultRoutes ? .defaultRouteUnchanged : .defaultRouteChanged, method: .routingSocket)
+    guard current.primaryIdentity == baseline.primaryIdentity, current.defaultRoutes == baseline.defaultRoutes else { throw RootNetworkSpikeFailure.baseline }
+    guard let observer = SCDynamicStoreCreate(nil, "spike-guard-tcp-reader" as CFString, nil, nil) else { throw RootNetworkSpikeFailure.worker }
+    guard try guardSnapshot(.beforeInstall, variant: .guardBeforeInstall).guardState == .absent else { throw RootNetworkSpikeFailure.baseline }
+
+    func rendering(_ variant: NetworkSpikeVariant) throws -> Bool {
+        let dump = NetworkSpikeResolverSnapshot(try RootNetworkSpikeRead.output("/usr/sbin/scutil", ["--dns"]))
+        let rendered = dump.renders(domain: config.domain(nonce: channel.nonce), server: address, scope: .unscoped(excluding: fixtures))
+        try c.emit(rendered ? .expectedRendering : .unexpectedRendering, method: .resolverConfiguration, variant: variant)
+        return rendered
+    }
+    // A TCP-grade seed: the second server's answer over a fresh fixture TCP exchange.
+    func seed(_ variant: NetworkSpikeVariant) throws -> Bool {
+        c.prerequisitesMet = true
+        let evidence = try c.lookup(variant: variant, seconds: 10)
+        guard let capture = c.lastCapture else { throw RootNetworkSpikeFailure.worker }
+        let (observation, disposition) = NetworkSpikeInterpretation.tcpAnswer(expected: .secondAnswer, outcome: evidence.outcome,
+            fixture: c.lastFixture, capture: capture, prerequisites: c.lastLookupValid, captureCovered: c.captureCovered)
+        try NetworkSpikeWorkerMessage.record(.init(caseID: id, method: c.request.method, confidence: .measured, disposition: disposition,
+            observation: observation, macOSBuild: c.build, elapsedMilliseconds: c.lastElapsed, capture: capture, fixture: c.lastFixture,
+            variant: variant)).frame().write(to: 3)
+        c.prerequisitesMet = observation == .tcpAnswered && disposition == .observed
+        return c.prerequisitesMet
+    }
+
+    // One fault window on the current tunnel: the driver applies the route
+    // withdrawal on this generation's trigger and samples the fixed interval.
+    func faultLookup(_ variant: NetworkSpikeVariant, generation: UInt64, guarded: Bool,
+                     stale: [NetworkSpikeTCPAnchor]) throws -> (NetworkSpikeFaultLookupResult, NetworkSpikeCaptureFaultCounts, Bool) {
+        guard let service = c.services.last else { throw RootNetworkSpikeFailure.worker }
+        let query = try networkSpikeNonce()
+        c.services.forEach { $0.setQuery(query) }
+        let before = try c.services.map { try $0.snapshot() }
+        let capture = try RootNetworkSpikeCapture(nonce: query, matchDomains: [channel.nonce.label + ".a.test"],
+                                                  excluding: Set(c.tunnels.map { $0.1.name }), faultServer: .second)
+        defer { capture.close() }
+        let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
+        let request = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: .base, method: c.request.method)
+        try service.beginFaultLookup(nonce: query, hold: hold, generation: generation)
+        defer { service.endFaultLookup() }
+        let faultRoute = route, faultSequence = routeSequence
+        var effects = RootNetworkSpikeFaultEffects(request: request, identity: .init(uid: c.request.uid, gid: c.request.gid),
+            capture: capture, service: service, generation: generation,
+            monitor: {
+                let now = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
+                if now.primaryIdentity != protected.primaryIdentity {
+                    try c.emit(.primaryChanged, method: .dynamicStore, variant: variant); throw RootNetworkSpikeFailure.baseline
+                }
+                if now.defaultRoutes != protected.defaultRoutes {
+                    try c.emit(.defaultRouteChanged, method: .routingSocket, variant: variant); throw RootNetworkSpikeFailure.baseline
+                }
+            },
+            fault: {
+                try channel.remove(sequence: faultSequence, resource: .route(faultRoute)) {
+                    guard RootNetworkSpikeRoutes.remove(faultRoute), RootNetworkSpikeRoutes.observe(faultRoute) == .absent else {
+                        throw RootNetworkSpikeFailure.worker
+                    }
+                }
+            },
+            snapshot: { point in
+                let coverPoint: NetworkSpikeServerCoverContext.Point = point == .beforeLookup ? .beforeLookup : point == .afterFault ? .afterFault : .afterWindow
+                let guardPoint: NetworkSpikeGuardContext.Point = point == .beforeLookup ? .beforeLookup : point == .afterFault ? .afterFault : .afterWindow
+                let cover = try paths(coverPoint, variant: variant)
+                let key = RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: entry.1, session: observer)
+                if key == .matches || key == .absent {
+                    try c.emit(key == .matches ? .keyPersisted : .keyRemoved, method: .dynamicStore, variant: variant)
+                }
+                let rendered = try rendering(variant)
+                let intact = guarded ? try guardSnapshot(guardPoint, variant: variant).guardState == .intact : nil
+                return .init(tunnelSelected: cover.unscoped == .fixtureTunnel, pathLost: cover.pathLost,
+                             tunnelPathSurvives: cover.tunnelPathSurvives, keyMatches: key == .matches, rendered: rendered, guardIntact: intact)
+            })
+        let result = try NetworkSpikeFaultLookupDriver.run(&effects)
+        service.endFaultLookup()
+        var fixture = NetworkSpikeFixtureCounts()
+        for (index, s) in c.services.enumerated() { fixture = try fixture.adding(s.snapshot().delta(from: before[index])) }
+        var anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)] = stale.map { ($0, .staleControl) }
+        if let trigger = result.trigger { anchors.append((trigger, .current)) }
+        let counts = try capture.counts(ownedTunnelTCPSYNs: try fixture.tunnelSYNs(), fault: (anchors, result.clock))
+        guard let faultCounts = counts.tcpFault else { throw RootNetworkSpikeFailure.worker }
+        let outcome = result.outcome ?? .deadline
+        let evidence = try NetworkSpikeLookupEvidence(method: c.request.method, outcome: outcome,
+            fixtureReceiptCount: fixture.udpQueries, matchedPhysicalCount: counts.matchedPhysicalUDPQueries)
+        // Descriptive: the fault verdict reads the timed counts, not this record's legacy validity.
+        try NetworkSpikeWorkerMessage.record(.init(caseID: id, method: c.request.method, confidence: .measured, disposition: .inconclusive,
+            observation: result.trigger == nil ? .faultNotTriggered
+                : NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: try fixture.tunnelSYNs()),
+            macOSBuild: c.build, elapsedMilliseconds: UInt32(min(600_000, max(0, result.elapsedMicroseconds / 1_000))), capture: counts,
+            fixture: fixture, lookup: evidence, variant: variant)).frame().write(to: 3)
+        try channel.note(NetworkSpikeFaultContext(variant: variant, result: result))
+        return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture))
+    }
+
+    // Control: no guard, generation 1 on the first tunnel.
+    let controlSeeded = try seed(.tcpSeedControl)
+    let controlRendered = try rendering(.tcpSeedControl)
+    _ = try paths(.afterSeed, variant: .tcpSeedControl)
+    let control = try faultLookup(.tcpFaultControl, generation: 1, guarded: false, stale: [])
+    // Between-phase reset, not a fault: retire the control's tunnel.
+    let gone = try c.detach(interface)
+    let reset = NetworkSpikeInterpretation.betweenPhaseReset(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)
+    try c.emit(reset.observation, method: .routingSocket, variant: .guardReset, disposition: reset.disposition)
+    guard reset.proceed else { throw RootNetworkSpikeFailure.worker }
+    // Guarded: a fresh tunnel whose engine knows the control's held flow.
+    let stale = control.0.trigger.map { [$0] } ?? []
+    (interface, routeSequence, route) = try fixture(prior: stale)
+    _ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)
+    _ = try guardSnapshot(.healthy, variant: .tcpSeedGuarded)
+    let guardedSeeded = try seed(.tcpSeedGuarded)
+    let guardedRendered = try rendering(.tcpSeedGuarded)
+    _ = try paths(.afterSeed, variant: .tcpSeedGuarded)
+    let guardedRun = try faultLookup(.tcpFaultGuarded, generation: 2, guarded: true, stale: stale)
+
+    let controlPhase = NetworkSpikeTCPFaultPhase(seeded: controlSeeded, renderedBeforeFault: controlRendered, result: control.0,
+                                                 guarded: false, captureQuality: control.2, counts: control.1)
+    let guardedPhase = NetworkSpikeTCPFaultPhase(seeded: guardedSeeded, renderedBeforeFault: guardedRendered, result: guardedRun.0,
+                                                 guarded: true, captureQuality: guardedRun.2, counts: guardedRun.1)
+    // bindBypass stays descriptive: res_query does not use the fixture resolver.
+    guard c.request.method != .bindBypass else { return }
+    let verdict = NetworkSpikeInterpretation.guardTCP(control: controlPhase, guarded: guardedPhase, captureCovered: c.captureCovered)
+    try c.emit(verdict.0, variant: .confinementVerdict, disposition: verdict.1)
+}
+#endif

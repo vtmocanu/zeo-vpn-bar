@@ -1,0 +1,283 @@
+import Foundation
+
+/// One reading of both clocks, in microseconds: wall time (the capture
+/// timestamp clock) and a monotonic clock that bounds every wait.
+public struct NetworkSpikeClockPair: Equatable, Sendable {
+    public let wall: Int64
+    public let monotonic: Int64
+    public init(wall: Int64, monotonic: Int64) { self.wall = wall; self.monotonic = monotonic }
+    var offset: Int64 { wall &- monotonic }
+}
+
+/// One fault-window snapshot. Path facts come from complete route evidence;
+/// `guardIntact` is nil in a phase without the guard.
+public struct NetworkSpikeFaultSnapshot: Equatable, Sendable {
+    public enum Point: String, Codable, Sendable { case beforeLookup, afterFault, afterWindow }
+    public let tunnelSelected: Bool
+    public let pathLost: Bool
+    public let tunnelPathSurvives: Bool
+    public let keyMatches: Bool
+    public let rendered: Bool
+    public let guardIntact: Bool?
+    public init(tunnelSelected: Bool, pathLost: Bool, tunnelPathSurvives: Bool, keyMatches: Bool, rendered: Bool, guardIntact: Bool?) {
+        self.tunnelSelected = tunnelSelected; self.pathLost = pathLost; self.tunnelPathSurvives = tunnelPathSurvives
+        self.keyMatches = keyMatches; self.rendered = rendered; self.guardIntact = guardIntact
+    }
+}
+
+/// What the fault window needs from the root lane. The driver owns the
+/// order; every effect is injected so the order is testable without root.
+public protocol NetworkSpikeFaultEffects {
+    func now() -> NetworkSpikeClockPair
+    mutating func startClient() throws
+    /// Non-blocking; the client's outcome once it has finished.
+    mutating func clientOutcome() throws -> NetworkSpikeLookupOutcome?
+    /// Stops and reaps the client, or throws when termination is unconfirmed.
+    /// Idempotent once it has succeeded.
+    mutating func stopClient() throws
+    /// Best-effort, bounded cleanup for exceptional exits; certifies nothing.
+    mutating func abandonClient()
+    mutating func sample() throws
+    /// Protected-state check (primary service, default routes).
+    mutating func monitor() throws
+    mutating func takeTrigger() -> NetworkSpikeTCPAnchor?
+    /// Removes the tunnel route and confirms its absence, or throws.
+    mutating func applyFault() throws
+    mutating func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
+    mutating func pause(milliseconds: Int)
+}
+
+public struct NetworkSpikeFaultLookupResult: Equatable, Sendable {
+    public let healthy: NetworkSpikeFaultSnapshot
+    public let afterFault: NetworkSpikeFaultSnapshot?
+    public let afterWindow: NetworkSpikeFaultSnapshot
+    public let trigger: NetworkSpikeTCPAnchor?
+    public let outcome: NetworkSpikeLookupOutcome?
+    /// Nil without a trigger, or when the clocks drifted beyond the tolerance.
+    public let clock: NetworkSpikeFaultClock?
+    public let driftMicroseconds: Int64?
+    /// The window was sampled to its monotonic cutoff with no gap over the bound.
+    public let windowComplete: Bool
+    /// Trigger seen to the route delete, and delete to confirmed absence.
+    public let latencyMicroseconds: Int64?
+    public let mutationMicroseconds: Int64?
+    /// Client start to the end of the window, on the monotonic clock.
+    public let elapsedMicroseconds: Int64
+}
+
+/// The fault lookup's single loop: sample continuously, apply the fault on
+/// the first trigger of this generation, and keep sampling for the fixed
+/// interval after confirmed path loss whatever the client does. Every wait
+/// is bounded by the monotonic clock; wall time is only recorded.
+public enum NetworkSpikeFaultLookupDriver {
+    public static let triggerWait: Int64 = 15_000_000
+    public static let window: Int64 = 30_000_000
+    public static let tolerance: Int64 = 50_000
+    public static let maximumGap: Int64 = 1_000_000
+    public static let monitorInterval: Int64 = 250_000
+    public static let settle: Int64 = 500_000
+
+    public static func run<E: NetworkSpikeFaultEffects>(_ e: inout E) throws -> NetworkSpikeFaultLookupResult {
+        let healthy = try e.snapshot(.beforeLookup)
+        defer { e.abandonClient() }
+        let start = e.now()
+        try e.startClient()
+        var last = start.monotonic, nextMonitor = start.monotonic, complete = true
+        var outcome: NetworkSpikeLookupOutcome?
+        var trigger: NetworkSpikeTCPAnchor?
+        var seen: NetworkSpikeClockPair?, before: NetworkSpikeClockPair?, after: NetworkSpikeClockPair?
+        var afterFault: NetworkSpikeFaultSnapshot?
+        while true {
+            let now = e.now()
+            if now.monotonic - last > maximumGap { complete = false }
+            last = now.monotonic
+            try e.sample()
+            if now.monotonic >= nextMonitor { try e.monitor(); nextMonitor = now.monotonic + monitorInterval }
+            if outcome == nil { outcome = try e.clientOutcome() }
+            if trigger == nil {
+                // The deadline is checked on a fresh reading immediately before
+                // a trigger is accepted, so a slow effect cannot stretch it.
+                if e.now().monotonic - start.monotonic >= triggerWait { break }
+                if let t = e.takeTrigger() {
+                    trigger = t; seen = e.now()
+                    before = e.now()
+                    try e.applyFault()
+                    after = e.now()
+                    afterFault = try e.snapshot(.afterFault)
+                    continue
+                }
+            } else if let after, now.monotonic >= after.monotonic + window {
+                break
+            }
+            e.pause(milliseconds: outcome == nil ? 50 : 10)
+        }
+        try e.stopClient()
+        let end = e.now()
+        let afterWindow = try e.snapshot(.afterWindow)
+        // Drain packets already captured; any past the cutoff land in `beyond`.
+        let drain = e.now().monotonic
+        while e.now().monotonic - drain < settle { try e.sample(); e.pause(milliseconds: 10) }
+        try e.sample()
+        var clock: NetworkSpikeFaultClock?, drift: Int64?
+        if let before, let after {
+            let offsets = [start, before, after, end].map(\.offset)
+            let observed = offsets.map { abs($0 &- start.offset) }.max() ?? 0
+            drift = observed
+            if observed <= tolerance {
+                clock = try? NetworkSpikeFaultClock(before: before.wall, after: after.wall, band: tolerance + observed, window: window)
+            }
+        }
+        return .init(healthy: healthy, afterFault: afterFault, afterWindow: afterWindow, trigger: trigger, outcome: outcome,
+                     clock: clock, driftMicroseconds: drift, windowComplete: trigger != nil && complete,
+                     latencyMicroseconds: zip2(seen, before).map { $0.1.monotonic - $0.0.monotonic },
+                     mutationMicroseconds: zip2(before, after).map { $0.1.monotonic - $0.0.monotonic },
+                     elapsedMicroseconds: end.monotonic - start.monotonic)
+    }
+
+    private static func zip2<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
+        guard let a, let b else { return nil }
+        return (a, b)
+    }
+}
+
+/// One phase's fault evidence for the measurement 12 verdict.
+public struct NetworkSpikeTCPFaultPhase: Equatable, Sendable {
+    /// A TCP-grade seed through this phase's entry and tunnel.
+    public let seeded: Bool
+    /// The rendering read after the seed showed the expected scope.
+    public let renderedBeforeFault: Bool
+    public let triggered: Bool
+    /// The tunnel was selected before the trigger, and complete route
+    /// evidence after the fault and at the window end shows it gone, with
+    /// no surviving tunnel row.
+    public let faultObserved: Bool
+    /// The exact key matched at all three reads.
+    public let keyBracketed: Bool
+    /// The guard read intact at all three reads; true for a phase without it.
+    public let guardIntact: Bool
+    public let chronology: Bool
+    public let windowComplete: Bool
+    /// No drops, uninspectable packets or interface change, a clean fault
+    /// reduction, and clean unsaturated fixture counts.
+    public let captureQuality: Bool
+    public let counts: NetworkSpikeCaptureFaultCounts
+
+    public init(seeded: Bool, renderedBeforeFault: Bool, triggered: Bool, faultObserved: Bool, keyBracketed: Bool, guardIntact: Bool,
+                chronology: Bool, windowComplete: Bool, captureQuality: Bool, counts: NetworkSpikeCaptureFaultCounts) {
+        self.seeded = seeded; self.renderedBeforeFault = renderedBeforeFault; self.triggered = triggered
+        self.faultObserved = faultObserved; self.keyBracketed = keyBracketed; self.guardIntact = guardIntact
+        self.chronology = chronology; self.windowComplete = windowComplete; self.captureQuality = captureQuality; self.counts = counts
+    }
+
+    /// From one driver result. `guarded` phases need every guard read intact.
+    public init(seeded: Bool, renderedBeforeFault: Bool, result r: NetworkSpikeFaultLookupResult, guarded: Bool,
+                captureQuality: Bool, counts: NetworkSpikeCaptureFaultCounts) {
+        let snapshots = [r.healthy, r.afterFault, r.afterWindow].compactMap { $0 }
+        let lost = [r.afterFault, r.afterWindow].allSatisfy { ($0?.pathLost ?? false) && !($0?.tunnelPathSurvives ?? true) }
+        self.init(seeded: seeded, renderedBeforeFault: renderedBeforeFault, triggered: r.trigger != nil,
+                  faultObserved: r.trigger != nil && r.healthy.tunnelSelected && lost,
+                  keyBracketed: snapshots.count == 3 && snapshots.allSatisfy(\.keyMatches),
+                  guardIntact: !guarded || (snapshots.count == 3 && snapshots.allSatisfy { $0.guardIntact == true }),
+                  chronology: r.clock != nil, windowComplete: r.windowComplete, captureQuality: captureQuality, counts: counts)
+    }
+
+    /// Capture and fixture quality for a fault window: no drops, uninspectable
+    /// packets or interface change; a clean fault reduction with no
+    /// unresolved traffic to another destination or fixture address; clean,
+    /// unsaturated fixture counts. A missing fault reduction fails.
+    public static func captureQuality(capture: NetworkSpikeCaptureCounts, fixture: NetworkSpikeFixtureCounts) -> Bool {
+        guard let fault = capture.tcpFault, let tcp = fixture.tcp else { return false }
+        return capture.droppedPackets == 0 && capture.uninspectablePackets == 0 && !capture.interfaceSetChanged
+            && !fault.qualityFailure && fault.otherDestinationTCP == 0 && fault.otherFixtureTCP == 0
+            && !fixture.invalidatesCase && !tcp.saturated
+    }
+
+    /// Seed, trigger, fault, key and guard: everything but chronology.
+    var structural: Bool { seeded && triggered && faultObserved && keyBracketed && guardIntact }
+}
+
+extension NetworkSpikeInterpretation {
+    /// Measurement 12: the same TCP fault without and with the loopback guard.
+    /// A credible guarded leak refutes the guard on its own; a clean guarded
+    /// window counts only beside a control that leaked strictly after its
+    /// own fault, with every quality condition met.
+    public static func guardTCP(control: NetworkSpikeTCPFaultPhase, guarded: NetworkSpikeTCPFaultPhase,
+                                captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+        if guarded.structural && guarded.chronology {
+            if guarded.counts.post.exposure { return (.tcpNotConfined, .observed) }
+            if guarded.counts.transition.exposure { return (.tcpTransitionExposure, .observed) }
+            if guarded.counts.pre.exposure { return (.tcpPreFaultExposure, .observed) }
+        }
+        if guarded.structural, !guarded.chronology, guarded.counts.untimed.exposure { return (.tcpExposureUntimed, .inconclusive) }
+        let controlQualifies = control.structural && control.chronology && control.windowComplete && control.captureQuality
+            && control.counts.post.exposure
+        let clean = guarded.structural && guarded.chronology && guarded.renderedBeforeFault && guarded.windowComplete
+            && guarded.captureQuality && captureCovered && !guarded.counts.anyExposure
+        if clean && controlQualifies { return (.tcpConfined, .observed) }
+        return (.tcpConfinementUndetermined, .inconclusive)
+    }
+}
+
+/// Incremental reader for the lookup client's single reply frame, so a poll
+/// never waits for the rest of a partial frame. The header is validated as
+/// soon as it is complete; bytes beyond the one frame are refused.
+public struct NetworkSpikeLookupReplyBuffer: Sendable {
+    private var bytes = Data()
+    private var done = false
+    public init() {}
+
+    /// The frame once complete; nil while more bytes are needed.
+    public mutating func append(_ input: Data) throws -> LaneMessage? {
+        guard !done else { throw LaneMessageError.trailingBytes }
+        guard bytes.count + input.count <= LaneMessage.headerBytes + LaneMessageKind.progress.maximumBytes else {
+            throw LaneMessageError.oversized
+        }
+        bytes += input
+        guard bytes.count >= LaneMessage.headerBytes else { return nil }
+        let b = [UInt8](bytes.prefix(LaneMessage.headerBytes))
+        guard b[0] == 1 else { throw LaneMessageError.malformedHeader }
+        guard let kind = LaneMessageKind(rawValue: b[1]) else { throw LaneMessageError.unknownKind }
+        let length = b[2...5].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard length <= kind.maximumBytes else { throw LaneMessageError.oversized }
+        let total = LaneMessage.headerBytes + Int(length)
+        guard bytes.count >= total else { return nil }
+        guard bytes.count == total else { throw LaneMessageError.trailingBytes }
+        done = true
+        return try LaneMessage.decode(bytes)
+    }
+}
+
+/// Fault timing for one window: durations and states only.
+public struct NetworkSpikeFaultContext: Codable, Equatable, Sendable {
+    public let variant: NetworkSpikeVariant
+    public let triggered: Bool
+    public let chronology: Bool
+    public let windowComplete: Bool
+    public let clientCompleted: Bool
+    public let latencyMilliseconds: UInt32?
+    public let mutationMilliseconds: UInt32?
+    public let driftMilliseconds: UInt32?
+    public let bandMilliseconds: UInt32?
+    public let elapsedMilliseconds: UInt32
+
+    public init(variant: NetworkSpikeVariant, result r: NetworkSpikeFaultLookupResult) {
+        func ms(_ micros: Int64?) -> UInt32? { micros.map { UInt32(min(600_000, max(0, $0 / 1_000))) } }
+        self.variant = variant; triggered = r.trigger != nil; chronology = r.clock != nil; windowComplete = r.windowComplete
+        clientCompleted = r.outcome != nil
+        latencyMilliseconds = ms(r.latencyMicroseconds); mutationMilliseconds = ms(r.mutationMicroseconds)
+        driftMilliseconds = ms(r.driftMicroseconds); bandMilliseconds = ms(r.clock?.band)
+        elapsedMilliseconds = ms(r.elapsedMicroseconds) ?? 0
+    }
+}
+
+/// The parent's stdout form of a fault context.
+public struct NetworkSpikeFaultContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "faultContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeFaultContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeFaultContext) {
+        self.caseID = caseID; self.method = method; self.context = context
+    }
+}

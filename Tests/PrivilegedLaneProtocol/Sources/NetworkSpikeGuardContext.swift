@@ -43,7 +43,7 @@ public enum NetworkSpikeGuardState: String, Codable, Sendable { case absent, int
 /// lookups for the server and its /31 neighbour selected. Route selection is
 /// not a packet-drop measurement.
 public struct NetworkSpikeGuardContext: Codable, Equatable, Sendable {
-    public enum Point: String, Codable, Sendable { case beforeInstall, healthy, beforeLookup, afterLookup }
+    public enum Point: String, Codable, Sendable { case beforeInstall, healthy, beforeLookup, afterLookup, afterFault, afterWindow }
     public let variant: NetworkSpikeVariant
     public let point: Point
     public let guardState: NetworkSpikeGuardState

@@ -65,10 +65,19 @@ public enum NetworkSpikeInterpretation {
     /// capture coverage, measured TCP counts on both sides and clean quality.
     public static func tcpWorking(outcome: NetworkSpikeLookupOutcome, fixture: NetworkSpikeFixtureCounts, capture: NetworkSpikeCaptureCounts,
                                   prerequisites: Bool, captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+        tcpAnswer(expected: .firstAnswer, outcome: outcome, fixture: fixture, capture: capture, prerequisites: prerequisites,
+                  captureCovered: captureCovered)
+    }
+
+    /// The same rule for a server whose expected answer is `expected`; a
+    /// measurement 12 seed uses it with the second server's answer.
+    public static func tcpAnswer(expected: NetworkSpikeLookupOutcome, outcome: NetworkSpikeLookupOutcome, fixture: NetworkSpikeFixtureCounts,
+                                 capture: NetworkSpikeCaptureCounts, prerequisites: Bool,
+                                 captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
         guard let engine = fixture.tcp, let streams = capture.tcp else { return (.tcpUnanswered, .inconclusive) }
         let valid = prerequisites && captureCovered && outcome != .deadline && !fixture.invalidatesCase && !capture.invalidatesCase
             && !engine.saturated
-        guard outcome == .firstAnswer else { return (.tcpUnanswered, valid ? .observed : .inconclusive) }
+        guard outcome == expected else { return (.tcpUnanswered, valid ? .observed : .inconclusive) }
         let exposed = capture.matchedPhysicalUDPQueries > 0 || capture.physicalTCPSYNs > 0
             || [streams.serverTCPSYNs, streams.otherTCPSYNs, streams.serverTCPDataSegments, streams.otherTCPDataSegments,
                 streams.controlTCPSegments, streams.matchedPhysicalTCPQueries].contains { $0 > 0 }
@@ -233,7 +242,7 @@ public enum NetworkSpikeServerRoute: String, Codable, Sendable { case fixtureTun
 /// lookup scoped to the fixture tunnel while that tunnel exists (nil after it
 /// is gone).
 public struct NetworkSpikeServerCoverContext: Codable, Equatable, Sendable {
-    public enum Point: String, Codable, Sendable { case beforePublication, afterSeed, beforeLookup, afterLookup }
+    public enum Point: String, Codable, Sendable { case beforePublication, afterSeed, beforeLookup, afterLookup, afterFault, afterWindow }
     public let variant: NetworkSpikeVariant
     public let point: Point
     public let covers: NetworkSpikeServerCovers

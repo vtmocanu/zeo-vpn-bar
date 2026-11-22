@@ -89,7 +89,7 @@ struct NetworkSpikePlanTests {
                             .scopedPublisherClosed, .scopedReplacementHandover]),
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
             (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]), (.guardWithdrawal, [.guardServerWithdrawn]),
-            (.tcpWorking, [.tcpWorking]),
+            (.tcpWorking, [.tcpWorking]), (.guardTCP, [.guardTCPAttempt, .guardTCPStream]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -261,7 +261,7 @@ struct NetworkSpikePlanTests {
         let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
         #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
         let source = try laneSource("RootNetworkSpikeCase.swift")
-        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP].contains(request.caseID.measurement) && variant != .physicalControl"))
+        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP, .guardTCP].contains(request.caseID.measurement) && variant != .physicalControl"))
         #expect(source.contains("if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }"))
         let guards = NetworkSpikeBatch.guardConfinement.cases
         #expect(guards == [.guardServerWithdrawn, .guardTunnelDetached] && Set(guards.map(\.measurement)) == [.guardConfinement])

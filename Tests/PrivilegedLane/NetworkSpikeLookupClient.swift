@@ -139,71 +139,135 @@ func networkSpikeLookupClientReply(from descriptor: Int32, child: LaneChild) thr
     catch LaneMessageError.truncated { throw networkSpikeLookupClientDeparture(child) }
 }
 
+/// One spawned lookup client, polled without blocking so a caller can keep
+/// sampling the capture while it runs. `stop` confirms termination and
+/// reaping or throws; `abandon` is best-effort cleanup for failure paths.
+/// Both are bounded and become no-ops once either has finished.
+final class RootNetworkSpikeLookupSession {
+    private var descriptor: Int32
+    private let child: LaneChild
+    private let method: NetworkSpikeMethod
+    private var output = Data()
+    private var reply = NetworkSpikeLookupReplyBuffer()
+    private var endOfOutput = false
+    private var stopped = false
+
+    init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity) throws {
+        guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw RootNetworkSpikeFailure.worker }
+        let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
+        var keep = false
+        defer { if !keep { pair.forEach { if $0 >= 0 { Darwin.close($0) } } } }
+        try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
+        let name = request.queryName
+        let pid: pid_t
+        if request.method == .dscacheutil {
+            let executable = try LaneFiles.openExecutable("/usr/bin/dscacheutil", invokingUID: 0)
+            Darwin.close(executable)
+            pid = name.withCString { zeovpn_lane_spawn_desktop_dscacheutil($0, identity.uid, identity.gid, pair[1]) }
+        } else {
+            pid = source.withCString { zeovpn_lane_spawn_desktop_network_lookup($0, identity.uid, identity.gid, pair[1]) }
+        }
+        guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
+        let child = LaneChild(pid: pid)
+        Darwin.close(pair[1])
+        do {
+            if request.method != .dscacheutil {
+                try networkSpikeLookupClientSetup(LaneMessage(kind: .setup, body: JSONEncoder().encode(request)), to: pair[0], child: child)
+            }
+        } catch {
+            _ = try? child.stop(grace: .seconds(1)); Darwin.close(pair[0]); keep = true; throw error
+        }
+        keep = true
+        descriptor = pair[0]; self.child = child; method = request.method
+    }
+    deinit { abandon() }
+
+    /// Waits at most `milliseconds` for input; the outcome once the client has finished.
+    func poll(milliseconds: Int32) throws -> NetworkSpikeLookupOutcome? {
+        guard !stopped else { throw RootNetworkSpikeFailure.worker }
+        if endOfOutput {
+            guard let status = try child.poll() else { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000); return nil }
+            return NetworkSpikeInterpretation.dscacheutil(output: output, success: status.exitStatus == 0)
+        }
+        var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+        let ready = Darwin.poll(&input, 1, milliseconds)
+        if ready < 0 && errno == EINTR { return nil }
+        guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
+        if ready > 0 && method == .dscacheutil {
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            let count = Darwin.read(descriptor, &buffer, buffer.count)
+            guard count >= 0 else { if errno == EINTR { return nil }; throw RootNetworkSpikeFailure.worker }
+            if count > 0 {
+                guard output.count + count <= 8192 else { throw RootNetworkSpikeFailure.worker }
+                output.append(contentsOf: buffer.prefix(count)); return nil
+            }
+            endOfOutput = true
+            return nil
+        }
+        if ready > 0 {
+            // Only the bytes already available: a partial frame waits for a later poll.
+            var buffer = [UInt8](repeating: 0, count: 512)
+            let count = recv(descriptor, &buffer, buffer.count, MSG_DONTWAIT)
+            if count < 0 {
+                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { return nil }
+                throw RootNetworkSpikeFailure.worker
+            }
+            if count == 0 { throw networkSpikeLookupClientDeparture(child) }
+            let frame: LaneMessage
+            do {
+                guard let complete = try reply.append(Data(buffer.prefix(count))) else { return nil }
+                frame = complete
+            } catch is LaneMessageError { throw RootNetworkSpikeFailure.protocolViolation }
+            guard frame.kind == .progress else { throw RootNetworkSpikeFailure.protocolViolation }
+            let reply = try JSONDecoder().decode(NetworkSpikeLookupReply.self, from: frame.body)
+            guard method.lookupOutcomes.contains(reply.outcome) else { throw RootNetworkSpikeFailure.protocolViolation }
+            return reply.outcome
+        }
+        if method != .dscacheutil, try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
+        return nil
+    }
+
+    func stop() throws {
+        guard !stopped else { return }
+        _ = try child.stop(grace: .seconds(1))
+        stopped = true
+        Darwin.close(descriptor)
+    }
+
+    func abandon() {
+        guard !stopped else { return }
+        stopped = true
+        _ = try? child.stop(grace: .seconds(1))
+        Darwin.close(descriptor)
+    }
+}
+
 func rootNetworkSpikeLookup(request: NetworkSpikeLookupRequest, identity: InvokingIdentity,
                             capture: RootNetworkSpikeCapture?,
                             seconds: Int = 60, monitor: () throws -> Void = {}) throws -> (NetworkSpikeLookupOutcome, UInt32) {
-    guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
-    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-    guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { throw RootNetworkSpikeFailure.worker }
-    let source = String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-    var pair: [Int32] = [-1, -1]
-    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
-    defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
-    try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
-    let name = request.queryName
-    let pid: pid_t
-    if request.method == .dscacheutil {
-        let executable = try LaneFiles.openExecutable("/usr/bin/dscacheutil", invokingUID: 0)
-        Darwin.close(executable)
-        pid = name.withCString { zeovpn_lane_spawn_desktop_dscacheutil($0, identity.uid, identity.gid, pair[1]) }
-    } else {
-        pid = source.withCString { zeovpn_lane_spawn_desktop_network_lookup($0, identity.uid, identity.gid, pair[1]) }
-    }
-    guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
-    let child = LaneChild(pid: pid)
-    defer { _ = try? child.stop(grace: .seconds(1)) }
-    Darwin.close(pair[1]); pair[1] = -1
-    if request.method != .dscacheutil {
-        try networkSpikeLookupClientSetup(LaneMessage(kind: .setup, body: JSONEncoder().encode(request)), to: pair[0], child: child)
-    }
-    var output = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+    let session = try RootNetworkSpikeLookupSession(request: request, identity: identity)
+    // Best effort, as before this session type existed.
+    defer { session.abandon() }
     let start = ContinuousClock.now, deadline = start.advanced(by: .seconds(seconds))
+    func elapsed() -> UInt32 {
+        let e = start.duration(to: .now).components
+        return UInt32(max(0, min(600_000, e.seconds * 1000 + e.attoseconds / 1_000_000_000_000_000)))
+    }
     var nextMonitor = start
     while ContinuousClock.now < deadline {
         try capture?.sample()
         if ContinuousClock.now >= nextMonitor {
             try monitor(); nextMonitor = ContinuousClock.now.advanced(by: .milliseconds(250))
         }
-        var input = pollfd(fd: pair[0], events: Int16(POLLIN), revents: 0)
-        let ready = poll(&input, 1, 50)
-        if ready < 0 && errno == EINTR { continue }
-        guard ready >= 0 else { throw RootNetworkSpikeFailure.worker }
-        if ready > 0 && request.method == .dscacheutil {
-            let count = Darwin.read(pair[0], &buffer, buffer.count)
-            guard count >= 0 else { if errno == EINTR { continue }; throw RootNetworkSpikeFailure.worker }
-            if count > 0 {
-                guard output.count + count <= 8192 else { throw RootNetworkSpikeFailure.worker }
-                output.append(contentsOf: buffer.prefix(count)); continue
-            }
-            while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-            guard let status = try child.poll() else { break }
+        if let outcome = try session.poll(milliseconds: 50) {
             try monitor()
-            let elapsed = start.duration(to: .now).components
-            return (NetworkSpikeInterpretation.dscacheutil(output: output, success: status.exitStatus == 0),
-                UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
+            return (outcome, elapsed())
         }
-        if ready > 0 {
-            let frame = try networkSpikeLookupClientReply(from: pair[0], child: child)
-            guard frame.kind == .progress else { throw RootNetworkSpikeFailure.protocolViolation }
-            let reply = try JSONDecoder().decode(NetworkSpikeLookupReply.self, from: frame.body)
-            guard request.method.lookupOutcomes.contains(reply.outcome) else { throw RootNetworkSpikeFailure.protocolViolation }
-            try monitor()
-            let elapsed = start.duration(to: .now).components
-            return (reply.outcome, UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
-        }
-        if request.method != .dscacheutil, try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
     }
-    let elapsed = start.duration(to: .now).components
-    return (.deadline, UInt32(max(0, min(600_000, elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000))))
+    return (.deadline, elapsed())
 }
 #endif

@@ -25,6 +25,7 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case lanContext(NetworkSpikeLANContext)
     case serverCoverContext(NetworkSpikeServerCoverContext)
     case guardContext(NetworkSpikeGuardContext)
+    case faultContext(NetworkSpikeFaultContext)
 
     public func frame() throws -> LaneMessage {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(self))
@@ -75,7 +76,8 @@ public struct NetworkSpikeSupervisorProtocol {
             return nil
         case (.ready, .baseline):
             return nil
-        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext): return nil
+        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
+             (.ready, .faultContext): return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
                 throw NetworkSpikeOwnershipError.targetChanged

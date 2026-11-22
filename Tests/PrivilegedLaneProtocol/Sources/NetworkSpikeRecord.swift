@@ -3,7 +3,7 @@ import Foundation
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
     case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
-    case workingTCP
+    case workingTCP, guardTCP
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -17,6 +17,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
     case guardServerWithdrawn, guardTunnelDetached
     case tcpWorking
+    case guardTCPAttempt, guardTCPStream
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -33,6 +34,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
              .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
+        case .guardTCPAttempt, .guardTCPStream: .guardTCP
         }
     }
 }
@@ -56,6 +58,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case udpConfined, notConfined, confinementUndetermined, singleResolver, multipleResolvers
     case expectedRendering, unexpectedRendering
     case tcpAnswered, tcpUnanswered
+    case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
+    case faultNotTriggered
     case userSkipped
 }
 
