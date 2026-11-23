@@ -1161,6 +1161,106 @@ failure nor confinement; stage 2 (neighbour reachability and ownership
 regressions) and stage 3 (the fault matrix) are separate. If the candidate is
 not admitted, no fault matrix or product adoption follows.
 
+### Measurement 13, stage 2: neighbour cost of the covering guard (design)
+
+Status: design, not implemented or run. The `guard-neighbour` batch
+(`guardNeighbour`, measurement value 13, stage 2) asks one question: does
+installing the measurement 10 guard (203.0.113.52/31 reject on lo0, guard
+target 8) break traffic to the adjacent address 203.0.113.52 that worked
+immediately before? It is IPv4 and UDP only. It publishes no DNS key, so the
+guard's DNS-absent removal precondition holds throughout.
+
+**Fixture.** One fresh fixture tunnel carries two owned routes: a covering
+route 203.0.113.52/30 (less specific than the guard, the only route that
+reaches the neighbour) and the server's existing /32 to 203.0.113.53. The
+responder answers a fixed-port UDP nonce echo for both addresses through the
+tunnel and records a receipt per nonce. The neighbour is never a local
+address, never gets its own route, and the probe socket is never scoped to the
+tunnel, since each would change the path under test.
+
+**Capture.** The physical capture uses its own closed filter for this case,
+`dst net 203.0.113.48/28`, instead of `port 53`. Before the phases, a route
+lookup for 203.0.113.56 (outside the covering route) must select the physical
+interface the capture is open on; then one control datagram carrying a fresh
+token is sent there, and the capture must see that exact datagram. Only that
+token qualifies coverage; another packet to the same address does not. Without
+it no phase is observed to be free of exposure. A captured packet to the
+neighbour or server on the physical path is exposure.
+
+**Phases.** Each phase makes three attempts, each with a fresh socket and nonce
+and a two-second reply deadline. Each attempt records the client outcome
+(`answered`, the `sendto` or receive errno, or `timedOut`) and the fixture
+receipt. Unscoped route selection for the neighbour and the server is
+recorded around each phase with the existing labels.
+
+1. `beforeInstall`: the guard is confirmed absent, the neighbour selects
+   `fixtureTunnel`, and 3/3 attempts are answered with receipts.
+2. `guardInstalled`: the guard is added through its own manifest (below) with
+   exact readback. The guard state is read before and after the attempts,
+   with both selections and a health control (3 nonce echoes to
+   203.0.113.53, whose /32 should still win). Grading below decides what
+   these must show.
+3. `afterRemoval`: the guard is removed through its manifest and verified
+   absent. With the fixture still live, the neighbour selects
+   `fixtureTunnel`, the health control is answered 3/3, and 3/3 attempts are
+   answered with receipts.
+
+The probe and the health control use one fixed UDP port, set in code and
+reviewed with the implementation.
+
+**Outcomes, fixed before the run.**
+
+Grading has two steps, and the outcomes are mutually exclusive. Every outcome
+other than `neighbourInconclusive` needs a valid phase 1 (3/3 answered,
+`fixtureTunnel` selected), capture coverage and no physical exposure.
+
+Step 1 classifies phase 2, independently of phase 3. It is eligible only with
+the guard intact before and after the attempts, the server selecting
+`fixtureTunnel` and a 3/3 health control. An eligible phase 2 is
+`guardedBlocked` (0/3 answered, the neighbour selecting `guardRoute`) or
+`guardedDelivered` (3/3 answered with matching receipts, the neighbour
+selecting `fixtureTunnel`). Anything else is ineligible: 1 or 2 of 3 answered,
+or contradictory route and delivery evidence, for example `guardRoute` with
+successful delivery.
+
+Step 2 applies phase 3 to an eligible phase 2. Phase 3 is valid when the guard
+was removed and verified absent, the neighbour selects `fixtureTunnel`, the
+health control answers 3/3 and the capture is intact.
+
+- `neighbourDisrupted`: `guardedBlocked`, and phase 3 valid with 3/3 answered.
+- `neighbourReachable`: `guardedDelivered`, and phase 3 valid with 3/3
+  answered.
+- `neighbourNotRestored`: either eligible class, and phase 3 valid with fewer
+  than 3/3 answered.
+- `neighbourInconclusive`: everything else. This includes a failed phase 1,
+  missing capture coverage, physical exposure, a missing or unexpected
+  readback, an unavailable selection, an ineligible phase 2, invalid phase-3
+  evidence, and any harness failure.
+
+The `sendto` errno and the selection labels are descriptive. Delivery decides
+the outcome, and route selection explains it.
+
+**Ownership.** The probe fixture (tunnel, both routes, responder) has its own
+manifest. The guard gets a separate guard-only manifest, created after the
+fixture is up, so its verification baseline includes the live fixture. Both
+manifests are held under the same invocation lock. The guard is added and
+removed only through its existing dedicated writer and guarded remover; the
+worker still cannot request its removal. Order: verify and retire the guard,
+run phase 3 with the fixture live, then clean up the fixture and verify the
+original host baseline. If the guard cannot be proven absent, grading stops
+and both manifests are preserved for recovery. The full cleanup order (routes
+and interfaces before the guard) is never applied while a guard is present.
+
+**What it informs.** A `neighbourDisrupted` result measures the cost of one
+positive in-use case: an adjacent service reached through a covering route.
+It cannot certify an arbitrary neighbour as safe to cover; silence never
+shows an address unused. The product rule stays: skip a resolver whose
+neighbour is in use (a positive exchange, or known configured use such as a
+gateway, resolver or owned endpoint), protected (from owned protection or
+policy state, tested separately), or cannot be assessed (incomplete or
+ambiguous route or policy evidence). Not measured: TCP, IPv6, a neighbour
+with its own host route, and a neighbour on the physical path.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
