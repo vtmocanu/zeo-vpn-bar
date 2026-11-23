@@ -106,6 +106,17 @@ enum RootRouteSliceEvidence {
         routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && !prefixes.contains($0.prefix)) }
             .map { "\($0.prefix.rawValue) \($0.gateway) \($0.interfaceIndex) \($0.flags)" }.sorted()
     }
+    /// Exactly one row per fixture prefix, each the slice's tunnel route on
+    /// the live utun by the production matcher.
+    static func requireTunnelRoutes(_ interface: String) throws {
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw RouteSliceCaseFailure.routesMissing }
+        let rows = fixtureRows(try routes())
+        for prefix in prefixes {
+            guard rows.filter({ $0.prefix == prefix }).count == 1 else { throw RouteSliceCaseFailure.routesMissing }
+            guard tunnelRoute(prefix, index: index, in: rows) == .matching else { throw RouteSliceCaseFailure.routesUnexpected }
+        }
+    }
     /// The journal through the bounded, ownership-checked lane reader: the
     /// schema version written on disk, and the validated snapshot, both from
     /// the same bytes. The decoder normalizes older versions to the build's
@@ -152,18 +163,61 @@ func rootRouteSliceApplyRemove() throws -> RootRouteSliceJourney {
         passReason: "tunnel-routes-applied-on-up-removed-on-disconnect-journal-v2-defaults-and-marked-rows-unchanged",
         splitIncludes: RootRouteSliceEvidence.includes,
         afterUp: { interface, root, pid, uid in
-            let index = if_nametoindex(interface)
-            guard index != 0 else { throw RouteSliceCaseFailure.routesMissing }
-            let rows = RootRouteSliceEvidence.fixtureRows(try RootRouteSliceEvidence.routes())
-            for prefix in RootRouteSliceEvidence.prefixes {
-                guard rows.filter({ $0.prefix == prefix }).count == 1 else { throw RouteSliceCaseFailure.routesMissing }
-                guard RootRouteSliceEvidence.tunnelRoute(prefix, index: index, in: rows) == .matching else {
-                    throw RouteSliceCaseFailure.routesUnexpected
-                }
-            }
+            try RootRouteSliceEvidence.requireTunnelRoutes(interface)
             try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
         },
         afterTeardown: { root in
+            let after = try RootRouteSliceEvidence.routes()
+            guard RootRouteSliceEvidence.fixtureRows(after).isEmpty else { throw RouteSliceCaseFailure.routesRemained }
+            try RootRouteSliceEvidence.requireEngineFree(root)
+            guard RootRouteSliceEvidence.protected(after) == protected else { throw RouteSliceCaseFailure.foreignChanged }
+        })
+}
+
+/// What the S7 crash case adds to the helper-kill case: the includes, the
+/// pre-crash checks on the live tunnel, the route observation after the
+/// driver is reaped and before recovery, and the checks right after startup
+/// recovery (before the separate lease removal).
+struct RootRouteSliceCrash {
+    let caseName: String
+    let splitIncludes: [String]
+    let beforeKill: (_ interface: String, _ root: String, _ pid: Int32, _ uid: UInt32) throws -> Void
+    let presentBeforeRecovery: () throws -> Bool
+    let afterRecovery: (_ root: String) throws -> Void
+    /// Descriptive only: route presence is observed, never attributed. Rows
+    /// present before recovery and absent afterwards do not show that the
+    /// coordinator deleted them, so no removal is credited to it either way.
+    func passReason(_ presentBeforeRecovery: Bool) -> String {
+        presentBeforeRecovery ? "startup-recovery-cleared-engine-journal-v2-routes-present-before-recovery-absent-afterward"
+            : "startup-recovery-cleared-engine-journal-v2-routes-absent-before-recovery"
+    }
+}
+
+/// `network-crash-recovery`: the tunnel comes up with both includes and the
+/// fixture holding it; before SIGKILL the two tunnel routes are verified on
+/// the live owned utun and the v3 journal names the live runner. After the
+/// driver is reaped, the case records whether any row for either fixture
+/// prefix is still present, before a fresh coordinator with the production
+/// route seams runs startup recovery. Right after startup recovery, before
+/// the separate lease removal: no row for either prefix, engine-free v2
+/// written on disk, no quarantine, and default routes and other marked rows
+/// unchanged. Route presence is descriptive; no removal is attributed to the
+/// coordinator. Live protection-route removal is outside this case.
+func rootRouteSliceCrashRecovery() throws -> RootRouteSliceCrash {
+    let before = try RootRouteSliceEvidence.routes()
+    guard RootRouteSliceEvidence.fixtureRows(before).isEmpty else { throw RouteSliceCaseFailure.baseline }
+    let protected = RootRouteSliceEvidence.protected(before)
+    return .init(caseName: "network-crash-recovery", splitIncludes: RootRouteSliceEvidence.includes,
+        beforeKill: { interface, root, pid, uid in
+            try RootRouteSliceEvidence.requireTunnelRoutes(interface)
+            try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
+        },
+        presentBeforeRecovery: {
+            let present = !RootRouteSliceEvidence.fixtureRows(try RootRouteSliceEvidence.routes()).isEmpty
+            report("route-presence-before-recovery", "measured", present ? "fixture-rows-present" : "fixture-rows-absent")
+            return present
+        },
+        afterRecovery: { root in
             let after = try RootRouteSliceEvidence.routes()
             guard RootRouteSliceEvidence.fixtureRows(after).isEmpty else { throw RouteSliceCaseFailure.routesRemained }
             try RootRouteSliceEvidence.requireEngineFree(root)
@@ -202,6 +256,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try run("network-apply-remove") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceApplyRemove())
+        }
+        try run("network-crash-recovery") {
+            try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
+                routes: rootRouteSliceCrashRecovery())
         }
         try cleanup()
         report("route-slice-cases", "pass", "s7-cases-and-owned-resource-cleanup")

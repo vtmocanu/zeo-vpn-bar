@@ -14,7 +14,11 @@ enum HelperKillFailure: String, Error { case snapshot, survived, retainedFile, r
 func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
                         owner: RootResources, cancellation: LaneCancellation,
                         networkBeforeKill: ((RootDriverSnapshot, RootDriverConnection) throws -> Void)? = nil,
-                        networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil) throws {
+                        networkAfterKill: ((RootDriverSnapshot) throws -> Void)? = nil,
+                        routes: RootRouteSliceCrash? = nil) throws {
+    guard routes == nil || (laneRouteSliceBuild && networkBeforeKill == nil && networkAfterKill == nil) else {
+        throw LaneMessageError.malformedHeader
+    }
     try RootPreflight.check()
     // Installed here, not by each caller: the network spike role reaches this
     // case without the root-cases setup. Reinstalling the same pins is a no-op.
@@ -119,15 +123,19 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     owner.retainJourneyCleanup(cleanup)
     do {
         let (gateway, gatewayFD) = try spawn(0)
-        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject:
-            ["directory": files.desktopPath, "clientCertificate": true,
-             "certificateMode": SyntheticCertificateMode.helperCrash.rawValue])).write(to: gatewayFD)
+        // The S7 crash case lets the tunnel come up with the includes pushed;
+        // every other caller holds CSTP before the tunnel is up.
+        var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": true]
+        if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
+        else { gatewaySetup["certificateMode"] = SyntheticCertificateMode.helperCrash.rawValue }
+        try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyFrame = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyFrame.kind == .setup else { throw LaneMessageError.unknownKind }
         let ready = try RootGatewayReady.decode(readyFrame.body, directory: files.desktopPath, certificate: true)
         let (helper, helperFD) = try spawn(2)
         driver = helper
-        try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid))).write(to: helperFD)
+        try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid,
+            routeSlice: routes == nil ? nil : true))).write(to: helperFD)
         try waitForFixedProgress(descriptor: helperFD, code: "driver-ready", lifetime: .seconds(30))
         let remote = RootDriverConnection(descriptor: helperFD)
         connection = remote
@@ -141,7 +149,19 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let heldDeadline = ContinuousClock.now.advanced(by: .seconds(120))
         var held = false
-        while ContinuousClock.now < heldDeadline {
+        if routes != nil {
+            // Up, with the fixture still holding the tunnel until told to stop.
+            while ContinuousClock.now < heldDeadline && !reader.hasConnected {
+                if cancellation.isRequested { throw RootRunFailure.interrupted }
+                guard !reader.hasFailed, reader.terminalProgress == nil,
+                      try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
+                Thread.sleep(forTimeInterval: 0.025)
+            }
+            guard reader.hasConnected else { throw HelperKillFailure.snapshot }
+            try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-established", lifetime: .seconds(15))
+            held = true
+        }
+        while !held && ContinuousClock.now < heldDeadline {
             if cancellation.isRequested { throw RootRunFailure.interrupted }
             guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
                   try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
@@ -156,7 +176,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
         guard held else { throw HelperKillFailure.snapshot }
         if cancellation.isRequested { throw RootRunFailure.interrupted }
-        guard !reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil,
+        guard reader.hasConnected == (routes != nil), !reader.hasFailed, reader.terminalProgress == nil,
               try helper.poll() == nil, try gateway.poll() == nil, try agent.poll() == nil else { throw HelperKillFailure.snapshot }
         let value = try remote.snapshot()
         try resources.adoptDriverEngine(helper, snapshot: value)
@@ -164,6 +184,8 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try identity.verifyRunningProcess(value.p)
         guard if_nametoindex(value.interface) != 0 else { throw HelperKillFailure.snapshot }
         try networkBeforeKill?(value, remote)
+        // Decisive pre-crash evidence on the live owned utun, the fixture still holding.
+        try routes?.beforeKill(value.interface, files.path, value.p, value.u)
         let before = try readOwnedLaneJournal(files.path)
         guard let lease = before.leases.first(where: { $0.leaseID.rawValue == value.l }),
               lease.engine?.process == value.identity, lease.engine?.engineUID == value.u else { throw HelperKillFailure.retainedFile }
@@ -186,17 +208,22 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
         resources.engineReaped(pid: value.p)
         try networkAfterKill?(value)
+        // Whether the kernel already purged the tunnel routes with the utun,
+        // observed after the driver is reaped and before any recovery runs.
+        let presentBeforeRecovery = try routes?.presentBeforeRecovery()
         let crashed = try readOwnedLaneJournal(files.path)
         guard crashed.leases.first(where: { $0.leaseID.rawValue == value.l })?.engine?.process == value.identity else { throw HelperKillFailure.retainedFile }
         try requireRetainedFile()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery")
-        let runtime = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
+        let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil)
         recoveryRuntime = runtime
         try RootPreflight.check()
         let restarted = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
             random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)
         recovery = restarted
+        // Startup recovery's own result, before the separate leaseRecover request can rewrite the journal.
+        if let routes { try routes.afterRecovery(files.path) }
         let after = try readOwnedLaneJournal(files.path)
         guard after.leases.allSatisfy({ $0.engine == nil }), !after.quarantinedIdentities.contains(value.u),
               lstat(certificatePath, &retained) != 0, errno == ENOENT,
@@ -213,7 +240,8 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         guard try gateway.poll()?.exitStatus == 0 else { throw LaneChildError.waitFailed }
         try cleanup()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
-        report("helper-kill-and-restart", "pass", "pre-up-cstp-eof-departure-and-production-startup-identity-journal-uid-recovery")
+        if let routes { report(routes.caseName, "pass", routes.passReason(presentBeforeRecovery ?? false)) }
+        else { report("helper-kill-and-restart", "pass", "pre-up-cstp-eof-departure-and-production-startup-identity-journal-uid-recovery") }
     } catch {
         let failure = error
         do { try cleanup() }

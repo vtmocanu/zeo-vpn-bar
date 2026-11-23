@@ -9,10 +9,16 @@ struct RootDriverSetup: Codable {
     let root: String
     let uid: UInt32
     let gid: UInt32
+    /// The S7 crash case: the driver's runtime gets the production route
+    /// seams. Absent for every other caller; only a route-slice lane accepts it.
+    var routeSlice: Bool? = nil
     static func decode(_ body: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys) == ["root", "uid", "gid"] else { throw LaneMessageError.malformedHeader }
+              Set(fields.keys) == ["root", "uid", "gid"] || Set(fields.keys) == ["root", "uid", "gid", "routeSlice"] else {
+            throw LaneMessageError.malformedHeader
+        }
         let setup = try JSONDecoder().decode(Self.self, from: body)
+        guard setup.routeSlice == nil || (setup.routeSlice == true && laneRouteSliceBuild) else { throw LaneMessageError.malformedHeader }
         let prefix = RootLanePaths.directory + "/run."
         guard setup.root.hasPrefix(prefix), setup.root.dropFirst(prefix.count).utf8.count == 6,
               setup.root.dropFirst(prefix.count).utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }),
