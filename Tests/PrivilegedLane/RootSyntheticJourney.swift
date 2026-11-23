@@ -75,10 +75,12 @@ struct RootGatewayReady: Decodable {
 func rootSyntheticJourney(
     certificate: Bool, invoking: InvokingIdentity, source: String, owner: RootResources,
     fixture: String, runner: URL, identity: RunnerCodeIdentity, killTunnel: Bool = false,
-    certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil
+    certificateMode: SyntheticCertificateMode? = nil, cancellation: LaneCancellation? = nil,
+    routes: RootRouteSliceJourney? = nil
 ) throws {
     guard certificateMode == nil || certificate,
-          !killTunnel || certificateMode != .wrongPassphrase else { throw LaneMessageError.malformedHeader }
+          !killTunnel || certificateMode != .wrongPassphrase,
+          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let files = try RootLaneFiles(identity: invoking)
@@ -152,11 +154,12 @@ func rootSyntheticJourney(
         fixtureChannel = gatewayFD
         var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": certificate]
         if let certificateMode { gatewaySetup["certificateMode"] = certificateMode.rawValue }
+        if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
-        let environment = RootRuntimeEnvironment(runner: runner, files: files, resources: resources)
+        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil)
         runtime = environment
         try RootPreflight.check()
         let helper = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
@@ -242,6 +245,7 @@ func rootSyntheticJourney(
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
             [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+        try routes?.afterUp(interfaceNames[0], files.path, launch.pid, launch.uid)
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,
                   file.mode == 0o400, (1...30_720).contains(file.size), environment.channels.startCount == 1 else {
@@ -297,10 +301,12 @@ func rootSyntheticJourney(
         if killTunnel {
             guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
         }
+        try routes?.afterTeardown(files.path)
         try stopFixture()
         try cleanup()
         reader.invalidate()
         if killTunnel { report("runner-sigkill-detach", "pass", "supervisor-reaped-sigkill-interface-disappeared-before-cleanup") }
+        else if let routes { report(routes.caseName, "pass", routes.passReason) }
         else if certificateMode == .reconnect { report("engine-certificate-reconnect", "pass", "fd5-owned-0400-second-tls-runtime-metadata-same-runner-kernel-host-mtu-cleanup") }
         else { report(certificate ? "synthetic-certificate" : "synthetic-password", "pass", "real-auth-drop-tunnel-kernel-identity-clean-disconnect") }
     } catch {

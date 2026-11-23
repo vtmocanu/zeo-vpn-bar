@@ -556,7 +556,7 @@ do {
         }
         if role == .routeSliceCases {
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
-            finishLane(69)
+            finishLane(0)
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)

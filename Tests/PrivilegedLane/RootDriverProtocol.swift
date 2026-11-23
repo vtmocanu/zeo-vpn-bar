@@ -79,6 +79,11 @@ final class RootDriverConnection: @unchecked Sendable {
 }
 
 func readOwnedLaneJournal(_ root: String) throws -> LeaseJournalSnapshot {
+    try LeaseJournalCodec.decode(readOwnedLaneJournalBytes(root))
+}
+
+/// The journal's bytes, bounded and only from a root-owned regular file.
+func readOwnedLaneJournalBytes(_ root: String) throws -> Data {
     let fd = Darwin.open(root + "/store/journal.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC)
     guard fd >= 0 else { throw LaneFileFailure.open }
     defer { Darwin.close(fd) }
@@ -95,6 +100,6 @@ func readOwnedLaneJournal(_ root: String) throws -> LeaseJournalSnapshot {
         guard data.count + count <= 1_048_576 else { throw LaneFileFailure.unsafe }
         data.append(contentsOf: bytes.prefix(count))
     }
-    return try LeaseJournalCodec.decode(data)
+    return data
 }
 #endif
