@@ -543,4 +543,64 @@ extension NetworkSpikeFaultLookupTests {
         let w = window(healthyResult(), counts: leaked, observation: observation())
         #expect(w.physicalExposure && !w.valid && w.observationUsable && w.tunnelHeld)
     }
+
+    @Test("tcp-hold-healthy is an online batch of both healthy-hold cases with every API, under measurement 12")
+    func healthyPlan() {
+        #expect(NetworkSpikeBatch.tcpHoldHealthy.rawValue == "tcp-hold-healthy")
+        #expect(NetworkSpikeBatch.tcpHoldHealthy.cases == [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream])
+        #expect([NetworkSpikeCase.tcpHoldHealthyAttempt, .tcpHoldHealthyStream].allSatisfy {
+            NetworkSpikePlan.online.contains($0) && $0.measurement == .guardTCP && $0.isHealthyHold
+                && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs
+        })
+        #expect(NetworkSpikeCase.allCases.filter(\.isHealthyHold) == [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream])
+        // An untriggered healthy window names the hold; M12 and 12b keep the fault label.
+        #expect(NetworkSpikeCase.tcpHoldHealthyAttempt.untriggered == .holdNotTriggered)
+        #expect(NetworkSpikeCase.tcpHoldHealthyStream.untriggered == .holdNotTriggered)
+        #expect([NetworkSpikeCase.guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached]
+            .allSatisfy { $0.untriggered == .faultNotTriggered })
+    }
+
+    @Test("The held-flow context records clauses, offsets and the summary without any address, port or sequence")
+    func healthyContextRecord() throws {
+        let o = observation { $0.checkpointRetransmit.note(1_000); $0.postHoldNonceUDP.note(2_500) }
+        let r = healthyResult()
+        let context = NetworkSpikeHeldFlowContext(variant: .tcpHoldHealthy, window: window(r, observation: o), result: r, observation: o)
+        #expect(context.valid && context.triggerTakenOffsetMilliseconds == 10 && context.firstObservedOutcomeOffsetMilliseconds == nil)
+        #expect(context.heldFlow?.checkpointRetransmit == .init(count: 1, firstOffsetMilliseconds: 1_000))
+        #expect(context.heldFlow?.ending == .windowBoundary && context.heldFlow?.hold == .completeQuestion)
+        let data = try JSONEncoder().encode(NetworkSpikeHeldFlowContextRecord(caseID: .tcpHoldHealthyStream, method: .getaddrinfo,
+                                                                             context: context))
+        let text = try #require(String(data: data, encoding: .utf8))
+        #expect(text.contains("\"scope\":\"heldFlowContext\"") && !text.contains("192") && !text.contains("50000")
+            && !text.contains("clientISN") && !text.contains("clientPort") && !text.contains("frame") && !text.contains("engine"))
+        #expect(try JSONDecoder().decode(NetworkSpikeHeldFlowContext.self, from: JSONEncoder().encode(context)) == context)
+        let message = NetworkSpikeWorkerMessage.heldFlowContext(context)
+        #expect(try NetworkSpikeWorkerMessage.decode(message.frame()) == message)
+    }
+
+    @Test("A recorded class decodes strictly: a first offset exactly when counted, within bounds")
+    func healthySeenDecoding() throws {
+        func decode(_ json: String) throws -> NetworkSpikeHeldFlowObservation.Seen {
+            try JSONDecoder().decode(NetworkSpikeHeldFlowObservation.Seen.self, from: Data(json.utf8))
+        }
+        #expect(try decode(#"{"count":0}"#) == .init())
+        #expect(try decode(#"{"count":2,"firstOffsetMilliseconds":7}"#) == .init(count: 2, firstOffsetMilliseconds: 7))
+        for bad in [#"{"count":1}"#, #"{"count":0,"firstOffsetMilliseconds":7}"#, #"{"count":1,"firstOffsetMilliseconds":600001}"#,
+                    #"{"count":4294967295,"firstOffsetMilliseconds":1}"#] {
+            #expect(throws: (any Error).self) { try decode(bad) }
+        }
+    }
+
+    @Test("The supervisor protocol accepts a held-flow context while ready, without ledger changes")
+    func healthyContextProtocol() throws {
+        let digest = { (c: Character) in try NetworkSpikeDigest(String(repeating: String(c), count: 64)) }
+        let manifest = try NetworkSpikeManifest(nonce: try NetworkSpikeNonce(hex: "0123456789abcdef"),
+            baseline: .init(markedRoutes: digest("a"), defaultRoutes: digest("b"), primaryIdentity: digest("c"),
+                            physicalInterfaces: digest("d"), ownedStoreKeyCount: 0))
+        var p = NetworkSpikeSupervisorProtocol(manifest: manifest)
+        _ = try p.receive(.hello(manifest.nonce), save: { _ in })
+        let r = healthyResult()
+        let context = NetworkSpikeHeldFlowContext(variant: .tcpHoldHealthy, window: window(r, observation: nil), result: r, observation: nil)
+        #expect(try p.receive(.heldFlowContext(context), save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+    }
 }

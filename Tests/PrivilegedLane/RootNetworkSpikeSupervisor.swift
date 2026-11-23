@@ -108,8 +108,11 @@ final class RootNetworkSpikeSupervisor {
                 guard [.guardConfinement, .guardTCP].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportGuardContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .faultContext(let context) = message {
-                guard request.caseID.measurement == .guardTCP else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .heldFlowContext(let context) = message {
+                guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished { return }
         }
     }

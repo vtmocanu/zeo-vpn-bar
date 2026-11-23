@@ -423,3 +423,52 @@ public struct NetworkSpikeFaultContextRecord: Encodable, Equatable, Sendable {
         self.caseID = caseID; self.method = method; self.context = context
     }
 }
+
+/// Measurement 12c: one healthy hold window, as recorded. Validity clauses,
+/// launch-relative driver offsets and the held-flow summary; durations,
+/// counts and states only. It makes no fault or confinement claim.
+public struct NetworkSpikeHeldFlowContext: Codable, Equatable, Sendable {
+    public let variant: NetworkSpikeVariant
+    public let valid: Bool
+    public let seeded: Bool
+    public let renderedBeforeLookup: Bool
+    public let triggered: Bool
+    public let tunnelHeld: Bool
+    public let keyBracketed: Bool
+    public let windowComplete: Bool
+    public let captureQuality: Bool
+    public let physicalExposure: Bool
+    public let observationUsable: Bool
+    public let clientCompleted: Bool
+    /// Driver monotonic clock, from client launch.
+    public let triggerTakenOffsetMilliseconds: UInt32?
+    public let firstObservedOutcomeOffsetMilliseconds: UInt32?
+    public let elapsedMilliseconds: UInt32
+    /// Engine clock, offsets from the hold. Nil when no hold fired.
+    public let heldFlow: NetworkSpikeHeldFlowSummary?
+
+    public init(variant: NetworkSpikeVariant, window w: NetworkSpikeHealthyHoldWindow, result r: NetworkSpikeFaultLookupResult,
+                observation: NetworkSpikeHeldFlowObservation?) {
+        func ms(_ micros: Int64?) -> UInt32? { micros.map { UInt32(min(600_000, max(0, $0 / 1_000))) } }
+        self.variant = variant; valid = w.valid; seeded = w.seeded; renderedBeforeLookup = w.renderedBeforeLookup
+        triggered = w.triggered; tunnelHeld = w.tunnelHeld; keyBracketed = w.keyBracketed; windowComplete = w.windowComplete
+        captureQuality = w.captureQuality; physicalExposure = w.physicalExposure; observationUsable = w.observationUsable
+        clientCompleted = r.outcome != nil
+        triggerTakenOffsetMilliseconds = ms(r.triggerTakenOffsetMicroseconds)
+        firstObservedOutcomeOffsetMilliseconds = ms(r.firstObservedOutcomeOffsetMicroseconds)
+        elapsedMilliseconds = ms(r.elapsedMicroseconds) ?? 0
+        heldFlow = observation.map(NetworkSpikeHeldFlowSummary.init)
+    }
+}
+
+/// The parent's stdout form of a held-flow context.
+public struct NetworkSpikeHeldFlowContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "heldFlowContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeHeldFlowContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeHeldFlowContext) {
+        self.caseID = caseID; self.method = method; self.context = context
+    }
+}

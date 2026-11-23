@@ -64,17 +64,20 @@ public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
     public internal(set) var otherSYNEpochs = Seen()
     /// Other SYN epochs that later carried a question for the current nonce.
     public internal(set) var attributedEpochs = Seen()
+    /// Nonce questions over UDP through the tunnel after the hold, reported by
+    /// the owning service. The initial truncated exchange precedes the hold.
+    public internal(set) var postHoldNonceUDP = Seen()
     /// More than `epochLimit` other epochs: their accounting is incomplete.
     public internal(set) var limitExceeded = false
     /// Why collection ended: at the window boundary, or early through a
     /// lifecycle change. Only a boundary ending covers the whole window.
-    public enum Ending: Equatable, Sendable { case windowBoundary, lifecycle }
+    public enum Ending: String, Codable, Equatable, Sendable { case windowBoundary, lifecycle }
     public internal(set) var ending: Ending?
     public var frozen: Bool { ending != nil }
 
     var classes: [Seen] {
         [checkpointRetransmit, otherHeldData, conflictingRetransmit, synRetransmit, finObserved, rstObserved,
-         resetAccepted, fixtureExpiry, fixtureRetransmitExhausted, otherSYNEpochs, attributedEpochs]
+         resetAccepted, fixtureExpiry, fixtureRetransmitExhausted, otherSYNEpochs, attributedEpochs, postHoldNonceUDP]
     }
 
     /// Usable as evidence: complete, unambiguous, unsaturated and without
@@ -157,5 +160,41 @@ public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
         guard lower < upper else { return .none }
         for i in lower..<upper where frame.bytes[Int(i)] != payload[Int(i - d)] { return .conflicting }
         return .matching
+    }
+}
+
+extension NetworkSpikeHeldFlowObservation.Seen: Codable {
+    private enum CodingKeys: String, CodingKey { case count, firstOffsetMilliseconds }
+    /// Strict: within the record count bound, and a first offset exactly when counted.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let count = try c.decode(UInt32.self, forKey: .count)
+        let first = try c.decodeIfPresent(UInt64.self, forKey: .firstOffsetMilliseconds)
+        guard count <= NetworkSpikeCaptureCounts.maximumCount, (count == 0) == (first == nil),
+              first.map({ $0 <= 600_000 }) ?? true else { throw NetworkSpikeValidationError.count }
+        self.init(count: count, firstOffsetMilliseconds: first)
+    }
+}
+
+/// The record form of a held-flow observation: counts, states and engine
+/// millisecond offsets from the hold only. No address, port or sequence.
+public struct NetworkSpikeHeldFlowSummary: Codable, Equatable, Sendable {
+    public let hold: NetworkSpikeTCPHold
+    public let ending: NetworkSpikeHeldFlowObservation.Ending?
+    public let valid: Bool
+    public let limitExceeded: Bool
+    public let checkpointRetransmit, otherHeldData, conflictingRetransmit, synRetransmit: NetworkSpikeHeldFlowObservation.Seen
+    public let finObserved, rstObserved, resetAccepted, fixtureExpiry, fixtureRetransmitExhausted: NetworkSpikeHeldFlowObservation.Seen
+    public let otherSYNEpochs, attributedEpochs, postHoldNonceUDP: NetworkSpikeHeldFlowObservation.Seen
+
+    public init(_ o: NetworkSpikeHeldFlowObservation) {
+        hold = o.hold
+        ending = o.ending
+        valid = o.valid; limitExceeded = o.limitExceeded
+        checkpointRetransmit = o.checkpointRetransmit; otherHeldData = o.otherHeldData
+        conflictingRetransmit = o.conflictingRetransmit; synRetransmit = o.synRetransmit
+        finObserved = o.finObserved; rstObserved = o.rstObserved; resetAccepted = o.resetAccepted
+        fixtureExpiry = o.fixtureExpiry; fixtureRetransmitExhausted = o.fixtureRetransmitExhausted
+        otherSYNEpochs = o.otherSYNEpochs; attributedEpochs = o.attributedEpochs; postHoldNonceUDP = o.postHoldNonceUDP
     }
 }

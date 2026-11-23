@@ -72,6 +72,11 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     func takeTrigger(generation: UInt64) -> NetworkSpikeTCPAnchor? {
         lock.withLock { failed || stopping ? nil : arming.take(generation: generation) }
     }
+    /// Ends held-flow collection at the window boundary, under the lock, so
+    /// nothing the client sends while it is being stopped enters it.
+    func finishObservation() { lock.withLock { tcp?.completeObservation() } }
+    /// The engine's held-flow observation, if a hold has fired.
+    func heldObservation() -> NetworkSpikeHeldFlowObservation? { lock.withLock { tcp?.heldObservation } }
     /// Earlier engines' anchors, registered before this engine is armed.
     func registerPriorAnchors(_ anchors: [NetworkSpikeTCPAnchor]) throws {
         try lock.withLock { guard tcp != nil else { throw RootNetworkSpikeFailure.worker }; try tcp?.registerPrior(anchors) }
@@ -126,6 +131,8 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
                     }
                     let observation = NetworkSpikeTunnelDNS.observe(packet, fixtures: fixtures)
                     try counts.account(observation)
+                    // A nonce question over UDP after a hold is part of the held-flow observation.
+                    if case .udpQuery = observation.result, observation.targetsFixture { tcp?.noteNonceUDP(now: milliseconds()) }
                     let tag = arming.isPending ? arming.tag(for: fixtures[0].observe(packet).result, fixture: fixtures[0]) : nil
                     if case .udpQuery(_, let response?) = observation.result { return ([response], tag) }
                     return ([], nil)

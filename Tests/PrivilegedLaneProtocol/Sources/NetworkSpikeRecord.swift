@@ -18,6 +18,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case guardServerWithdrawn, guardTunnelDetached
     case tcpWorking
     case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
+    case tcpHoldHealthyAttempt, tcpHoldHealthyStream
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -34,9 +35,17 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
              .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
-        case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached: .guardTCP
+        case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
         }
     }
+}
+
+extension NetworkSpikeCase {
+    /// Measurement 12c: a held flow on a healthy tunnel, with no fault.
+    public var isHealthyHold: Bool { self == .tcpHoldHealthyAttempt || self == .tcpHoldHealthyStream }
+    /// A window whose hold never fired: a fault was intended only outside 12c.
+    public var untriggered: NetworkSpikeObservation { isHealthyHold ? .holdNotTriggered : .faultNotTriggered }
 }
 
 public enum NetworkSpikeMethod: String, Codable, Sendable {
@@ -59,7 +68,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case expectedRendering, unexpectedRendering
     case tcpAnswered, tcpUnanswered
     case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
-    case faultNotTriggered
+    case faultNotTriggered, holdNotTriggered
     case userSkipped
 }
 

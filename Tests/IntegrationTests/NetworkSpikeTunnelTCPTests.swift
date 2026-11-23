@@ -1265,4 +1265,18 @@ extension NetworkSpikeTunnelTCPTests {
         #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 2, payload: [1], frame: frame) == .none)
         #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 0xffff_fffd, payload: [1], frame: frame) == .none)
     }
+
+    @Test("Post-hold nonce UDP is counted, timed from the hold, only while the observation collects")
+    func heldNonceUDP() throws {
+        var e = try engine()
+        e.noteNonceUDP(now: 50)
+        #expect(e.heldObservation == nil)
+        _ = try heldQuestion(&e)
+        e.noteNonceUDP(now: 600)
+        e.noteNonceUDP(now: 900)
+        e.completeObservation()
+        e.noteNonceUDP(now: 1_000)
+        let o = try #require(e.heldObservation)
+        #expect(o.postHoldNonceUDP == .init(count: 2, firstOffsetMilliseconds: 500) && o.valid)
+    }
 }

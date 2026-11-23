@@ -272,6 +272,7 @@ after Task's `--` separator are rejected before printer execution.
 | tcp-working | tcpWorking | 5 min |
 | guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
+| tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1028,6 +1029,69 @@ a control with no exposure leaves the result undetermined, and a control
 that leaked only over UDP cannot show that established-stream TCP leakage is
 suppressed. Running the batch alone does not close the 12b requirement.
 
+### Measurement 12c: held flows on a healthy tunnel
+
+No held-question retransmission was observed in the recorded measurement 12
+and 12b evidence, with or without the guard, so no stream control leaked.
+Those runs predate the raw-segment diagnostic below; their zero counters do
+not show that no such traffic reached an earlier processing path. The `tcp-hold-healthy`
+batch asks what each system API does with an unanswered held exchange when
+nothing fails. `tcpHoldHealthyAttempt` holds the first SYN and
+`tcpHoldHealthyStream` the completing question segment, as in measurement 12,
+under the same DNS-only entry and seed. There is one phase, without the guard,
+and no fault: the tunnel and its route stay in place for the same fixed
+30-second window. The window starts after the worker has retrieved the
+trigger and completed the no-op step, not at the engine's hold instant. The cases record under measurement value 12.
+
+The fixture engine keeps a held-flow observation bound to the trigger's exact
+identity (engine, client tuple, initial sequence, generation, hold and
+checkpoint). Each class has a count and the first engine-clock offset from
+the hold:
+
+- `checkpointRetransmit`: held-flow data whose overlap with the held frame
+  matches it byte for byte, including a retransmission of only the
+  unacknowledged tail; `otherHeldData` does not overlap the frame;
+  `conflictingRetransmit` overlaps with a different byte and invalidates the
+  observation;
+- `synRetransmit`: the held SYN's epoch again;
+- `finObserved` and `rstObserved` are observations only; `resetAccepted` is a
+  RST the engine accepted; `fixtureExpiry` and `fixtureRetransmitExhausted`
+  are the engine's own endings of the held connection;
+- `otherSYNEpochs`: other epochs from the held client (full tuple plus initial
+  sequence, each counted once, at most 32, beyond which the observation is
+  invalid); `attributedEpochs`: those that later carried a question for the
+  lookup's nonce;
+- `postHoldNonceUDP`: nonce questions over UDP through the tunnel after the
+  hold.
+
+Collection ends at the window boundary, under the service lock, before the
+client is stopped, so cleanup traffic never enters it. An observation that
+ended earlier (a new query, arm or release) does not cover the window. The
+driver separately records, from client launch, when polling took the trigger
+and when it first observed the client's outcome; either can come first, and
+these offsets do not align with the engine's.
+
+A window is valid only with a TCP-grade seed and its rendering, a trigger, a
+complete route dump, a live interface, the tunnel selected and rendered at
+all three reads, the key held, continuous sampling, clean capture and fixture
+quality, no physical exposure, and an observation from this trigger that
+ended at the boundary. Physical exposure stays in the record even though it
+invalidates the window. Each window emits one `heldFlowContext` record; no
+fault, route-loss or confinement claim is made. The descriptive lookup record
+keeps the capture's timed phases; with no fault they only place physical
+traffic before or after the no-op step. A window whose hold never fired is
+recorded as `holdNotTriggered`.
+
+Interpretation is fixed in advance. A `checkpointRetransmit` (or, for the
+attempt case, a `synRetransmit`) in a valid window shows only that this API
+can retransmit the held exchange under the healthy conditions tested. Beside
+its absence on the physical path after a fault in measurements 12 and 12b, it
+narrows the stream question without telling local suppression from guard
+action. Every other combination, including silence, early completion, FIN or
+RST observations, other SYN epochs and UDP, is descriptive. The client's
+retransmission timer is not measured. The result does not close the 12b
+stream prerequisite either way.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -1049,7 +1113,7 @@ suppressed. Running the batch alone does not close the 12b requirement.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

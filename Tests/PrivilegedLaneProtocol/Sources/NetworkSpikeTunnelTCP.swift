@@ -18,7 +18,7 @@ public struct NetworkSpikeTCPLimits: Equatable, Sendable {
 
 /// A one-shot hold the worker arms before a fault. A held SYN or question
 /// segment is never answered or acknowledged; its retransmissions are counted.
-public enum NetworkSpikeTCPHold: Equatable, Sendable {
+public enum NetworkSpikeTCPHold: String, Codable, Equatable, Sendable {
     /// The first new connection's SYN gets no SYN-ACK.
     case firstSYN
     /// The segment that completes the first nonce-bearing DNS frame is
@@ -833,6 +833,13 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             offset += 2 + length
         }
         return nil
+    }
+
+    /// A nonce question over UDP through the tunnel, reported by the service
+    /// that owns this engine; counted only while the observation collects.
+    public mutating func noteNonceUDP(now: UInt64) {
+        guard let o = heldObservation, !o.frozen else { return }
+        heldObservation?.postHoldNonceUDP.note(o.offset(now))
     }
 
     /// Ends held-flow collection at the window boundary, before the client is

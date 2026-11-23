@@ -10,6 +10,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case handoverBeforeRemove, handoverRemoved, handoverAdded, overlapBefore, overlapBoth, overlapAfter
     case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached, guardReset
     case tcpSeedControl, tcpFaultControl, tcpSeedGuarded, tcpFaultGuarded
+    case tcpSeedHealthy, tcpHoldHealthy
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -48,7 +49,8 @@ public enum NetworkSpikePlan {
         .scopedPublisherClosed, .scopedReplacementHandover,
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
-        .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached]
+        .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -65,6 +67,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case tcpWorking = "tcp-working"
     case guardTCP = "guard-tcp"
     case guardTCPDetach = "guard-tcp-detach"
+    case tcpHoldHealthy = "tcp-hold-healthy"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -96,6 +99,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .tcpWorking: [.tcpWorking]
         case .guardTCP: [.guardTCPAttempt, .guardTCPStream]
         case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
+        case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]
