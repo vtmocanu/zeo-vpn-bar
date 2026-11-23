@@ -72,6 +72,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
     case faultNotTriggered, holdNotTriggered
     case coexistenceAdmitted, coexistenceNotAdmitted, coexistenceBlocked, coexistenceInconclusive, coexistenceFixtureFailure
+    case neighbourDisrupted, neighbourReachable, neighbourNotRestored, neighbourInconclusive
     case userSkipped
 }
 
