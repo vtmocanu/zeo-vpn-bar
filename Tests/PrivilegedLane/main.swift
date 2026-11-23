@@ -32,8 +32,10 @@ enum LaneRole: String {
     case liveAgent = "--live-agent"
     case publicPin = "--public-pin"
     case routeStability = "--route-stability-probe"
+    /// The standalone route-slice lane's cases; only a route-slice build accepts it.
+    case routeSliceCases = "--route-slice-cases"
 
-    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup }
+    var requiresRoot: Bool { self == .rootCases || self == .live || self == .helperKillDriver || self == .networkSpikeWorker || self == .networkSpike || self == .networkSpikeVerify || self == .networkSpikeCleanup || self == .routeSliceCases }
 }
 
 enum GuardFailure: String, Error {
@@ -264,6 +266,7 @@ func selfTest() async throws {
         }
     }
     try await control("framing-controls") { try LaneMessage.selfTest() }
+    try await control("route-slice-lane-controls") { try RouteSliceLaneGate.selfTest() }
     try await control("framing-cap-controls") { try framingCapControls() }
     try await control("report-controls") { try reportControls() }
     try await control("failure-label-controls") { try failureLabelControls() }
@@ -331,7 +334,7 @@ func selfTest() async throws {
         try await runRootCases(invoking: InvokingIdentity(uid: getuid(), gid: getgid()), runner: URL(fileURLWithPath: "/fixture/runner"), cancellation: LaneCancellation())
         throw GuardFailure.buildProductMissing
     } catch GuardFailure.rootRequired {}
-    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup] {
+    for role in [LaneRole.rootCases, .live, .helperKillDriver, .networkSpikeWorker, .networkSpike, .networkSpikeVerify, .networkSpikeCleanup, .routeSliceCases] {
         try refuses(.rootRequired) { try validateRole(role, euid: 501) }
     }
     for role in [LaneRole.authAgent, .selfTest, .isolationProbe, .survivor, .networkSpikePlan, .networkSpikePromptControl, .networkSpikeProgressControl] {
@@ -459,6 +462,10 @@ do {
           let role = LaneRole(rawValue: CommandLine.arguments[1]) else {
         report("entry", "fail", "invalid-role"); exit(64)
     }
+    // A route-slice build runs only S7; a normal build never runs it.
+    guard RouteSliceLaneGate.allowed(role, routeSliceBuild: laneRouteSliceBuild) else {
+        report("entry", "fail", laneRouteSliceBuild ? "role-not-in-route-slice-lane" : "route-slice-lane-only"); exit(64)
+    }
     var spikeSelection: NetworkSpikeBatchSelection?
     if role == .networkSpike || role == .networkSpikePlan {
         do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
@@ -546,6 +553,10 @@ do {
         guard CommandLine.arguments.count == (role == .live ? 4 : 2), let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
+        }
+        if role == .routeSliceCases {
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
+            finishLane(69)
         }
         if role == .rootCases {
             try await runRootCases(invoking: identity, runner: runner, cancellation: cancellation)
