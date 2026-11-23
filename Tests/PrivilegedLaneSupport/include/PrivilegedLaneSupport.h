@@ -55,14 +55,26 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 /* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
-/* Guard route id 8 only (203.0.113.52/31, written as RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT
- * and read back with the kernel-added RTF_PRCLONING,
- * unscoped, AF_LINK gateway and interface lo0 at `loopback`). 0 absent, 1 one
- * exact row, 2 any other or duplicate row for the prefix, -1 unavailable.
+/* Guard route ids 8 and 9 only, unscoped, AF_LINK gateway and interface lo0
+ * at `loopback`. Id 8: 203.0.113.52/31, written as RTF_UP|RTF_STATIC|RTF_PROTO1|
+ * RTF_REJECT and read back with the kernel-added RTF_PRCLONING; every row for
+ * the prefix is in its key. Id 9: 203.0.113.53/32, written and read back as
+ * exactly RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT|RTF_HOST; RTF_IFSCOPE rows
+ * for the host are other keys and skipped. 0 absent, 1 one exact row, 2 any
+ * other or duplicate row in the key, -1 unavailable.
  * State and write are root only and verify lo0's name and index. */
 int zeovpn_lane_spike_guard_snapshot(const unsigned char *bytes, size_t count, unsigned loopback, int id);
 int zeovpn_lane_spike_guard_state(unsigned loopback, int id);
 int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add);
+/* Measurement 13 scoped tunnel host route, route id 1 (203.0.113.53/32) only:
+ * RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_HOST|RTF_IFSCOPE with rtm_index and the
+ * AF_LINK gateway naming the tunnel. The key is the host scoped to `index`;
+ * unscoped rows and rows scoped elsewhere are skipped. Readback is frozen to
+ * the written flags: 0 absent, 1 one exact row, 2 any other or duplicate row
+ * in the key, -1 unavailable. State and write are root only. */
+int zeovpn_lane_spike_scoped_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int id);
+int zeovpn_lane_spike_scoped_route_state(const char *name, unsigned index, int id);
+int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int id, int add);
 /* One validated IPv4 RTM_GET reply. valid is 1 only when the reply carried a
  * full destination and a readable gateway; error is the kernel's lookup
  * error (ESRCH: no route), with nothing else filled. */

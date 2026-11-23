@@ -467,23 +467,54 @@ int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned f
     free(dump); errno = code; return result;
 }
 
-/* Guard routes: closed, unscoped RTF_REJECT prefixes on lo0. Target id 8 is
- * admitted only here; target_for and the tunnel route writer refuse it. */
+/* Guard routes: closed, unscoped RTF_REJECT prefixes on lo0. Target ids 8 and
+ * 9 are admitted only here; target_for and the tunnel route writer refuse them.
+ * Id 8 is the measurement 10 /31 pilot: every row for its prefix is part of
+ * its key. Id 9 is the measurement 13 host reject for 203.0.113.53/32: its key
+ * is the unscoped row only, since an RTF_IFSCOPE row for the same host is a
+ * distinct radix key (the scoped tunnel route it must coexist with). */
 /* guard_flags is what the lane writes. XNU in_addroute adds RTF_PRCLONING to
  * every IPv4 route without RTF_HOST, RTF_CLONING or RTF_MULTICAST, so the
  * installed /31 reads back as guard_observed, exactly. */
 enum { guard_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT, guard_observed = guard_flags | RTF_PRCLONING };
+/* Id 9's readback is frozen to exactly what it writes: no kernel-added flag is
+ * assumed for a host route, so any other flag reads as a changed row. */
+enum { host_guard_flags = guard_flags | RTF_HOST };
+static unsigned guard_written(int id) { return id == 9 ? host_guard_flags : guard_flags; }
+static unsigned guard_expected(int id) { return id == 9 ? host_guard_flags : guard_observed; }
 static const unsigned guard_semantic = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST | RTF_GATEWAY | RTF_IFSCOPE
     | RTF_REJECT | RTF_BLACKHOLE | RTF_DYNAMIC | RTF_MODIFIED | RTF_LOCAL | RTF_PROTO2 | RTF_PROTO3 | RTF_LLINFO
     | RTF_CLONING | RTF_PRCLONING | RTF_BROADCAST | RTF_MULTICAST | RTF_WASCLONED;
 
+/* Every row must be interpretable before its key can count as different or
+ * absent: a full IPv4 destination, a readable gateway and a contiguous mask
+ * (only the netmask may be compressed). 0 when interpretable. */
+static int interpretable_ipv4_row(const struct rt_msghdr *h, const struct sockaddr **sa) {
+    const int offset = (int)offsetof(struct sockaddr_in, sin_addr);
+    const struct sockaddr *dst = sa[RTAX_DST], *gateway = sa[RTAX_GATEWAY];
+    if (!dst || dst->sa_family != AF_INET || dst->sa_len < offset + 4 || !gateway || gateway->sa_len < 2
+        || (gateway->sa_family == AF_LINK && gateway->sa_len < offsetof(struct sockaddr_dl, sdl_data))) return -1;
+    if (!(h->rtm_flags & RTF_HOST) && sa[RTAX_NETMASK]) {
+        unsigned char mask[4] = {0};
+        int bytes = (int)sa[RTAX_NETMASK]->sa_len - offset;
+        if (bytes > 4) bytes = 4;
+        if (bytes > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + offset, (size_t)bytes);
+        for (int i = 0, ended = 0; i < 32; ++i) {
+            int bit = (mask[i / 8] >> (7 - i % 8)) & 1;
+            if (bit && ended) return -1;
+            if (!bit) ended = 1;
+        }
+    }
+    return 0;
+}
+
 static int guard_target(int id, struct target *t) {
-    if (id != 8) { errno = EINVAL; return -1; }
+    if (id != 8 && id != 9) { errno = EINVAL; return -1; }
     memset(t, 0, sizeof(*t));
-    t->family = AF_INET; t->width = 4; t->offset = (int)offsetof(struct sockaddr_in, sin_addr); t->bits = 31;
-    const unsigned char address[] = {203, 0, 113, 52};
+    t->family = AF_INET; t->width = 4; t->offset = (int)offsetof(struct sockaddr_in, sin_addr); t->bits = id == 9 ? 32 : 31;
+    const unsigned char address[] = {203, 0, 113, id == 9 ? 53 : 52};
     memcpy(t->address, address, 4);
-    t->mask[0] = t->mask[1] = t->mask[2] = 0xff; t->mask[3] = 0xfe;
+    t->mask[0] = t->mask[1] = t->mask[2] = 0xff; t->mask[3] = id == 9 ? 0xff : 0xfe;
     return 0;
 }
 
@@ -509,25 +540,11 @@ int zeovpn_lane_spike_guard_snapshot(const unsigned char *dump, size_t count, un
         const struct sockaddr *sa[RTAX_MAX];
         if (addresses(dump + offset, h.rtm_msglen, &h, sa)) { errno = EPROTO; return -1; }
         offset += h.rtm_msglen;
-        /* Every row must be interpretable before its key can count as
-         * different: a full IPv4 destination, a readable gateway and a
-         * contiguous mask (only the netmask may be compressed). */
-        const struct sockaddr *dst = sa[RTAX_DST], *gateway = sa[RTAX_GATEWAY];
-        if (!dst || dst->sa_family != AF_INET || dst->sa_len < t.offset + t.width || !gateway || gateway->sa_len < 2
-            || (gateway->sa_family == AF_LINK && gateway->sa_len < offsetof(struct sockaddr_dl, sdl_data))) { errno = EPROTO; return -1; }
-        if (!(h.rtm_flags & RTF_HOST) && sa[RTAX_NETMASK]) {
-            unsigned char mask[4] = {0};
-            int bytes = (int)sa[RTAX_NETMASK]->sa_len - t.offset;
-            if (bytes > 4) bytes = 4;
-            if (bytes > 0) memcpy(mask, (const unsigned char *)sa[RTAX_NETMASK] + t.offset, (size_t)bytes);
-            for (int i = 0, ended = 0; i < 32; ++i) {
-                int bit = (mask[i / 8] >> (7 - i % 8)) & 1;
-                if (bit && ended) { errno = EPROTO; return -1; }
-                if (!bit) ended = 1;
-            }
-        }
+        if (interpretable_ipv4_row(&h, sa)) { errno = EPROTO; return -1; }
+        const struct sockaddr *gateway = sa[RTAX_GATEWAY];
         if (!same_prefix(&h, sa, &t)) continue;
-        int exact = h.rtm_index == loopback && ((unsigned)h.rtm_flags & guard_semantic) == guard_observed
+        if (id == 9 && (h.rtm_flags & RTF_IFSCOPE)) continue;
+        int exact = h.rtm_index == loopback && ((unsigned)h.rtm_flags & guard_semantic) == guard_expected(id)
             && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
             && ((const struct sockaddr_dl *)gateway)->sdl_index == loopback;
         if (exact) owned++; else other++;
@@ -558,12 +575,98 @@ int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add) {
     struct rt_msghdr h = {0};
     h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
     h.rtm_index = (unsigned short)loopback;
-    h.rtm_flags = guard_flags;
+    h.rtm_flags = (int)guard_written(id);
     h.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFP;
     h.rtm_pid = getpid(); h.rtm_seq = 1;
     struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET }, mask = dst;
     memcpy(&dst.sin_addr, t.address, 4); memcpy(&mask.sin_addr, t.mask, 4);
     struct sockaddr_dl link = { .sdl_len = sizeof(link), .sdl_family = AF_LINK, .sdl_index = (unsigned short)loopback };
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    memcpy(packet + offset, &mask, sizeof(mask)); offset += padded(sizeof(mask));
+    memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    long long started = milliseconds();
+    if (started < 0) { code = errno; goto close_fd; }
+    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
+    code = route_reply(fd, &h, started);
+close_fd:
+    close(fd); errno = code; return code ? -1 : 0;
+}
+
+/* Measurement 13: the second server's host route via a fixture tunnel, scoped
+ * to that tunnel (RTF_IFSCOPE with rtm_index as the scope). Its key is
+ * (203.0.113.53/32, scope = the tunnel index): unscoped rows and rows scoped
+ * to another interface are other keys and are skipped here. Readback is frozen
+ * to exactly the written flags with the tunnel's link gateway; any other row in
+ * the key, or a duplicate, reads as changed (2). Route id 1 only. */
+enum { scoped_route_flags = RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_HOST | RTF_IFSCOPE };
+
+int zeovpn_lane_spike_scoped_route_snapshot(const unsigned char *dump, size_t count, unsigned index, int id) {
+    struct target t;
+    if (id != 1) { errno = EINVAL; return -1; }
+    if (target_for(id, &t)) return -1;
+    if ((!dump && count) || !index || index > USHRT_MAX || count > route_dump_limit) { errno = EINVAL; return -1; }
+    size_t offset = 0;
+    unsigned rows = 0, owned = 0, other = 0;
+    while (offset < count) {
+        struct rt_msghdr h;
+        if (++rows > 32768 || count - offset < sizeof(h)) { errno = EOVERFLOW; return -1; }
+        memcpy(&h, dump + offset, sizeof(h));
+        if (h.rtm_version != RTM_VERSION || h.rtm_msglen < sizeof(h) || h.rtm_msglen > count - offset) { errno = EPROTO; return -1; }
+        const struct sockaddr *sa[RTAX_MAX];
+        if (addresses(dump + offset, h.rtm_msglen, &h, sa)) { errno = EPROTO; return -1; }
+        offset += h.rtm_msglen;
+        /* Fail closed: a row that cannot be classified makes the whole dump
+         * unknown, whatever its prefix or scope. */
+        if (interpretable_ipv4_row(&h, sa)) { errno = EPROTO; return -1; }
+        if (!same_prefix(&h, sa, &t)) continue;
+        if (!(h.rtm_flags & RTF_IFSCOPE) || h.rtm_index != index) continue;
+        const struct sockaddr *gateway = sa[RTAX_GATEWAY];
+        int exact = ((unsigned)h.rtm_flags & guard_semantic) == scoped_route_flags
+            && gateway && gateway->sa_family == AF_LINK && gateway->sa_len >= offsetof(struct sockaddr_dl, sdl_data)
+            && ((const struct sockaddr_dl *)gateway)->sdl_index == index;
+        if (exact) owned++; else other++;
+    }
+    errno = 0;
+    return other || owned > 1 ? 2 : owned;
+}
+
+int zeovpn_lane_spike_scoped_route_state(const char *name, unsigned index, int id) {
+    struct target t;
+    if (id != 1) { errno = EINVAL; return -1; }
+    if (root_target(name, index, id, &t)) return -1;
+    unsigned char *dump; size_t count;
+    if (route_dump(AF_INET, system_route_sysctl, &dump, &count)) return -1;
+    if (!dump) return 0;
+    int result = zeovpn_lane_spike_scoped_route_snapshot(dump, count, index, id), code = errno;
+    free(dump); errno = code; return result;
+}
+
+int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int id, int add) {
+    struct target t;
+    if (id != 1) { errno = EINVAL; return -1; }
+    if (root_target(name, index, id, &t)) return -1;
+    if (add != 0 && add != 1) { errno = EINVAL; return -1; }
+    int state = zeovpn_lane_spike_scoped_route_state(name, index, id);
+    if (state < 0) return -1;
+    if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
+    if (add && if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    unsigned char packet[512] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
+    h.rtm_index = (unsigned short)index;
+    h.rtm_flags = scoped_route_flags;
+    h.rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFP;
+    h.rtm_pid = getpid(); h.rtm_seq = 1;
+    struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET }, mask = dst;
+    memcpy(&dst.sin_addr, t.address, 4); memcpy(&mask.sin_addr, t.mask, 4);
+    struct sockaddr_dl link = { .sdl_len = sizeof(link), .sdl_family = AF_LINK, .sdl_index = (unsigned short)index };
     size_t offset = sizeof(h);
     memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));
     memcpy(packet + offset, &link, sizeof(link)); offset += padded(sizeof(link));

@@ -337,10 +337,15 @@ struct NetworkSpikeRouteParserTests {
         return withUnsafeBytes(of: header) { Data($0) } + Data(dst)
     }
 
-    @Test("guard targets are closed: id 8 only for the guard path, never for tunnel routes, covers or server lookups")
+    @Test("guard targets are closed: ids 8 and 9 only for the guard path, never for tunnel routes, covers or server lookups")
     func guardTargetsAreClosed() {
         let exact = cover([203, 0, 113, 52], bits: 31, flags: guardFlags, index: 1)
-        for id: Int32 in [-1, 0, 1, 7, 9] { #expect(guardState(exact, id: id) == -1 && errno == EINVAL) }
+        for id: Int32 in [-1, 0, 1, 7, 10] { #expect(guardState(exact, id: id) == -1 && errno == EINVAL) }
+        for id: Int32 in [8, 9] {
+            #expect(exact.withUnsafeBytes { zeovpn_lane_spike_route_snapshot($0.bindMemory(to: UInt8.self).baseAddress, exact.count, 1, id) } == -1)
+            #expect(covers(exact, id: id).0 == -1)
+            #expect(scopedState(exact, id: id) == -1 && errno == EINVAL)
+        }
         for loopback: UInt32 in [0, 65_536] { #expect(guardState(exact, loopback: loopback) == -1 && errno == EINVAL) }
         #expect(exact.withUnsafeBytes { zeovpn_lane_spike_route_snapshot($0.bindMemory(to: UInt8.self).baseAddress, exact.count, 1, 8) } == -1)
         #expect(errno == EINVAL)
@@ -349,6 +354,85 @@ struct NetworkSpikeRouteParserTests {
         #expect(zeovpn_lane_spike_guard_state(1, 8) == -1 && errno == EPERM)
         #expect(zeovpn_lane_spike_guard_write(1, 8, 1) == -1 && errno == EPERM)
         #expect(zeovpn_lane_spike_route_write("utun256", 7, 8, 1) == -1 && errno == EPERM)
+    }
+
+    // MARK: Measurement 13: host guard (id 9) and scoped tunnel route
+
+    private let hostGuard = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT)
+    private let scopedRoute = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_IFSCOPE)
+    private func scopedState(_ data: Data, index: UInt32 = 7, id: Int32 = 1) -> Int32 {
+        data.withUnsafeBytes { zeovpn_lane_spike_scoped_route_snapshot($0.bindMemory(to: UInt8.self).baseAddress, data.count, index, id) }
+    }
+
+    @Test("the host guard owns one exact unscoped lo0 reject for 203.0.113.53/32, frozen to its written flags; scoped rows are other keys")
+    func hostGuardOwnership() {
+        let server: [UInt8] = [203, 0, 113, 53]
+        // cover() adds RTF_HOST for a /32.
+        let exact = cover(server, bits: 32, flags: hostGuard, index: 1)
+        let tunnelScoped = cover(server, bits: 32, flags: scopedRoute, index: 7)
+        #expect(guardState(Data(), id: 9) == 0)
+        #expect(guardState(exact, id: 9) == 1)
+        // The scoped tunnel row it must coexist with is another key, before or after it.
+        #expect(guardState(tunnelScoped, id: 9) == 0)
+        #expect(guardState(tunnelScoped + exact, id: 9) == 1 && guardState(exact + tunnelScoped, id: 9) == 1)
+        // The /31 pilot and the neighbour host are other prefixes.
+        #expect(guardState(cover([203, 0, 113, 52], bits: 31, flags: observedGuard, index: 1), id: 9) == 0)
+        #expect(guardState(cover([203, 0, 113, 52], bits: 32, flags: hostGuard, index: 1), id: 9) == 0)
+        // An unscoped tunnel route for the host is a foreign row in the key.
+        #expect(guardState(cover(server, bits: 32, flags: Int32(RTF_UP | RTF_STATIC | RTF_PROTO1), index: 7), id: 9) == 2)
+        // Readback is frozen: no kernel flag is assumed, every semantic flag and the interface are pinned.
+        for extra in [RTF_PRCLONING, RTF_BLACKHOLE, RTF_GATEWAY, RTF_DYNAMIC, RTF_MODIFIED, RTF_LOCAL, RTF_PROTO2, RTF_PROTO3,
+                      RTF_LLINFO, RTF_CLONING, RTF_BROADCAST, RTF_MULTICAST, RTF_WASCLONED] {
+            #expect(guardState(cover(server, bits: 32, flags: hostGuard | Int32(extra), index: 1), id: 9) == 2)
+        }
+        #expect(guardState(cover(server, bits: 32, flags: hostGuard & ~Int32(RTF_REJECT), index: 1), id: 9) == 2)
+        #expect(guardState(cover(server, bits: 32, flags: hostGuard, index: 2), id: 9) == 2)
+        #expect(guardState(cover(server, bits: 32, flags: hostGuard, index: 1, gateway: 2), id: 9) == 2)
+        #expect(guardState(exact + exact, id: 9) == 2)
+        // The /31 pilot's own key is unchanged: a host guard row is not part of it.
+        #expect(guardState(exact) == 0)
+    }
+
+    @Test("the scoped tunnel route owns one exact row in its (host, scope) key, frozen to its written flags")
+    func scopedRouteOwnership() {
+        let server: [UInt8] = [203, 0, 113, 53]
+        let exact = cover(server, bits: 32, flags: scopedRoute, index: 7)
+        let guardRow = cover(server, bits: 32, flags: hostGuard, index: 1)
+        #expect(scopedState(Data()) == 0)
+        #expect(scopedState(exact) == 1)
+        // The unscoped guard and an unscoped tunnel row are other keys; so is a row scoped elsewhere.
+        #expect(scopedState(guardRow + exact) == 1 && scopedState(exact + guardRow) == 1)
+        #expect(scopedState(cover(server, bits: 32, flags: Int32(RTF_UP | RTF_STATIC | RTF_PROTO1), index: 7)) == 0)
+        #expect(scopedState(cover(server, bits: 32, flags: scopedRoute, index: 4)) == 0)
+        #expect(scopedState(cover(server, bits: 32, flags: scopedRoute, index: 7), index: 8) == 0)
+        // In the key: any other flag, gateway or a duplicate is a changed row, never owned.
+        for extra in [RTF_PRCLONING, RTF_REJECT, RTF_BLACKHOLE, RTF_GATEWAY, RTF_DYNAMIC, RTF_MODIFIED, RTF_LOCAL, RTF_PROTO2,
+                      RTF_PROTO3, RTF_LLINFO, RTF_CLONING, RTF_BROADCAST, RTF_MULTICAST, RTF_WASCLONED] {
+            #expect(scopedState(cover(server, bits: 32, flags: scopedRoute | Int32(extra), index: 7)) == 2)
+        }
+        #expect(scopedState(cover(server, bits: 32, flags: scopedRoute & ~Int32(RTF_PROTO1), index: 7)) == 2)
+        #expect(scopedState(cover(server, bits: 32, flags: scopedRoute, index: 7, gateway: 8)) == 2)
+        #expect(scopedState(exact + exact) == 2)
+        // The neighbour host is another prefix.
+        #expect(scopedState(cover([203, 0, 113, 52], bits: 32, flags: scopedRoute, index: 7)) == 0)
+        // A malformed tail is unavailable, not owned; identities are closed.
+        #expect(scopedState(exact + Data([0, 1, 2])) == -1 && errno == EOVERFLOW)
+        // Any row that cannot be classified makes the dump unknown: alone, around an owned row,
+        // and in another prefix or scope.
+        let malformedRows = [headerOnly(), shortDestination(), noGateway(),
+                             cover(server, bits: 31, flags: scopedRoute, index: 7, mask: [255, 0, 255, 254]),
+                             cover([198, 51, 100, 0], bits: 24, index: 4, mask: [255, 255, 0, 255])]
+        for malformed in malformedRows {
+            for dump in [malformed, exact + malformed, malformed + exact] {
+                #expect(scopedState(dump) == -1 && errno == EPROTO)
+            }
+        }
+        for id: Int32 in [-1, 0, 2, 5, 8, 9] { #expect(scopedState(exact, id: id) == -1 && errno == EINVAL) }
+        for index: UInt32 in [0, 65_536] { #expect(scopedState(exact, index: index) == -1 && errno == EINVAL) }
+        guard getuid() != 0 else { return }
+        #expect(zeovpn_lane_spike_scoped_route_state("utun256", 7, 1) == -1 && errno == EPERM)
+        #expect(zeovpn_lane_spike_scoped_route_write("utun256", 7, 1, 1) == -1 && errno == EPERM)
+        #expect(zeovpn_lane_spike_guard_write(1, 9, 1) == -1 && errno == EPERM)
     }
 
     private func selection(_ data: Data) -> (Int32, zeovpn_lane_spike_selection) {
