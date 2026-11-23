@@ -1195,7 +1195,7 @@ recorded around each phase with the existing labels.
 
 1. `beforeInstall`: the guard is confirmed absent, the neighbour selects
    `fixtureTunnel`, and 3/3 attempts are answered with receipts.
-2. `guardInstalled`: the guard is added through its own manifest (below) with
+2. `guardInstalled`: the guard is added through the case manifest (below) with
    exact readback. The guard state is read before and after the attempts,
    with both selections and a health control (3 nonce echoes to
    203.0.113.53, whose /32 should still win). Grading below decides what
@@ -1240,16 +1240,25 @@ health control answers 3/3 and the capture is intact.
 The `sendto` errno and the selection labels are descriptive. Delivery decides
 the outcome, and route selection explains it.
 
-**Ownership.** The probe fixture (tunnel, both routes, responder) has its own
-manifest. The guard gets a separate guard-only manifest, created after the
-fixture is up, so its verification baseline includes the live fixture. Both
-manifests are held under the same invocation lock. The guard is added and
-removed only through its existing dedicated writer and guarded remover; the
-worker still cannot request its removal. Order: verify and retire the guard,
+**Ownership.** The case keeps one manifest, as every case does: the probe
+fixture (tunnel, both routes, responder) and the guard are entries in it. The
+guard is added only through its dedicated writer. The worker still cannot
+remove it. Instead it asks the supervisor to release it (`releaseGuard`), and
+the supervisor, outside the worker, applies the cleanup rules to that one
+entry while the fixture stays live. The entry must be the exact applied /31
+guard. The DNS dependency must hold before a durable removal intent and again
+immediately before the delete. The guard must read back exact before the
+delete and absent after it. Only a durable `removed` is acknowledged. Any
+other result (a refusal, a failed delete or absence check, or a failed save
+before the intent or after the delete) stops grading and leaves the entry for
+guarded cleanup. The supervisor admits a release only for this case, and for
+the whole case it refuses every DNS publication. Order: release the guard,
 run phase 3 with the fixture live, then clean up the fixture and verify the
-original host baseline. If the guard cannot be proven absent, grading stops
-and both manifests are preserved for recovery. The full cleanup order (routes
-and interfaces before the guard) is never applied while a guard is present.
+original host baseline. A successful release proves the guard absent, with a
+durable `removed`, before phase 3 starts, so the final cleanup never sees it.
+A failed release, or any failure before it, stops grading and leaves the
+guard's entry (applied, or at its durable intent) for guarded cleanup, which
+removes it last under its usual dependency rule.
 
 **What it informs.** A `neighbourDisrupted` result measures the cost of one
 positive in-use case: an adjacent service reached through a covering route.

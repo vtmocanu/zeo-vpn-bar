@@ -30,6 +30,10 @@ final class RootNetworkSpikeSupervisor {
         try file.save(manifest)
         let executable = try LaneFiles.openExecutable(source, invokingUID: 0)
         Darwin.close(executable)
+        // A live guard release is admitted only once the run authorizes it for
+        // its case; the supervisor, never the worker, observes and deletes.
+        // Created before the worker is spawned, so a failure here leaves no child.
+        let release = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
         do {
@@ -40,6 +44,9 @@ final class RootNetworkSpikeSupervisor {
             Darwin.close(pair[1]); pair[1] = -1
             var state = NetworkSpikeSupervisorProtocol(manifest: manifest, verifyPurged: { route in
                 RootNetworkSpikeFeth.observe(route.interface) == .absent && RootNetworkSpikeRoutes.observe(route) == .absent
+            }, releaseObserve: release.observe, releaseRemove: { resource in
+                guard case .guardRoute = resource else { return false }
+                return release.remove(resource)
             })
             do {
                 try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
