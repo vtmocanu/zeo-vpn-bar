@@ -123,6 +123,8 @@ public enum NetworkSpikeGuardPrefix: String, Codable, Sendable {
     /// 203.0.113.53/32: the second server only (measurement 13).
     case secondServerHost
     public var destination: String { self == .secondServerHost ? "203.0.113.53" : "203.0.113.52" }
+    /// The destination's four octets, as a route reply carries them.
+    public var destinationBytes: [UInt8] { self == .secondServerHost ? [203, 0, 113, 53] : [203, 0, 113, 52] }
     public var prefixLength: UInt8 { self == .secondServerHost ? 32 : 31 }
     /// Native target id; admitted only by the dedicated guard writer.
     public var nativeID: Int32 { self == .secondServerHost ? 9 : 8 }

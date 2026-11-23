@@ -427,4 +427,28 @@ struct NetworkSpikeInterpretationTests {
         #expect(classify(index: 7, flags: 0x880d, destination: [203, 0, 113, 53], prefixLength: 32, gatewayIndex: 7) == .otherRoute)
         #expect(classify(index: 4, flags: 0x3, destination: [0, 0, 0, 0], prefixLength: 0, gatewayFamily: AF_INET, gatewayIndex: 0) == .otherRoute)
     }
+
+    @Test("guard selection compares against the identity's own destination and length: exact /31 pilot and /32 host guard")
+    func guardSelectionByIdentity() throws {
+        func classify(_ identity: NetworkSpikeGuardIdentity, flags: UInt32, destination: [UInt8], prefixLength: Int32) -> NetworkSpikeGuardSelection {
+            .classify(lookupError: nil, replyError: 0, valid: true, index: 1, flags: flags, destination: destination,
+                      prefixLength: prefixLength, gatewayFamily: AF_LINK, gatewayIndex: 1, guardIdentity: identity, fixtures: [7])
+        }
+        let pair = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
+        let host = try NetworkSpikeGuardIdentity(prefix: .secondServerHost, loopbackIndex: 1)
+        #expect(pair.prefix.destinationBytes == [203, 0, 113, 52] && host.prefix.destinationBytes == [203, 0, 113, 53])
+        // The /31 pilot: its base and length only.
+        #expect(classify(pair, flags: 0x18809, destination: [203, 0, 113, 52], prefixLength: 31) == .guardRoute)
+        #expect(classify(pair, flags: 0x18809, destination: [203, 0, 113, 53], prefixLength: 31) == .otherRoute)
+        #expect(classify(pair, flags: 0x18809, destination: [203, 0, 113, 52], prefixLength: 32) == .otherRoute)
+        // The /32 host guard: the server address, as a host route, with its frozen flags.
+        #expect(classify(host, flags: 0x880D, destination: [203, 0, 113, 53], prefixLength: 32) == .guardRoute)
+        #expect(classify(host, flags: 0x880D | 0x40, destination: [203, 0, 113, 53], prefixLength: 32) == .guardRoute)   // RTF_DONE
+        #expect(classify(host, flags: 0x880D, destination: [203, 0, 113, 52], prefixLength: 32) == .otherRoute)
+        #expect(classify(host, flags: 0x880D, destination: [203, 0, 113, 53], prefixLength: 31) == .otherRoute)
+        // Each identity's readback is its own: the pilot's PRCLONING form is not the host guard, and vice versa.
+        #expect(classify(host, flags: 0x18809, destination: [203, 0, 113, 53], prefixLength: 32) == .otherRoute)
+        #expect(classify(host, flags: 0x1880D, destination: [203, 0, 113, 53], prefixLength: 32) == .otherRoute)
+        #expect(classify(pair, flags: 0x880D, destination: [203, 0, 113, 52], prefixLength: 31) == .otherRoute)
+    }
 }

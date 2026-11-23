@@ -26,7 +26,7 @@ public enum NetworkSpikeGuardSelection: String, Codable, Sendable {
         guard replyError == 0, valid else { return .unavailable }
         let exactGuard = index == guardIdentity.loopbackIndex && flags & semantic == guardIdentity.observedFlags
             && gatewayFamily == AF_LINK && gatewayIndex == guardIdentity.loopbackIndex
-            && destination == [203, 0, 113, 52] && prefixLength == Int32(guardIdentity.prefix.prefixLength)
+            && destination == guardIdentity.prefix.destinationBytes && prefixLength == Int32(guardIdentity.prefix.prefixLength)
         if exactGuard { return .guardRoute }
         if flags & (reject | blackhole) == 0, flags & up != 0, index != 0, fixtures.contains(index) { return .fixtureTunnel }
         return .otherRoute
