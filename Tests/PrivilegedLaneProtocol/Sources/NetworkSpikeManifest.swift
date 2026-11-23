@@ -49,6 +49,8 @@ public struct NetworkSpikeInterfaceIdentity: Codable, Equatable, Sendable {
 
 public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
     case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network, ipv6SecondServer
+    /// 203.0.113.52/30: the only route to the /31 guard's neighbour (measurement 13 stage 2).
+    case neighbourCover
     public var destination: String {
         switch self {
         case .firstServer: "198.51.100.53"
@@ -59,6 +61,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6Server: "2001:db8::53"
         case .ipv6Network: "2001:db8::"
         case .ipv6SecondServer: "2001:db8::54"
+        case .neighbourCover: "203.0.113.52"
         }
     }
     public var prefixLength: UInt8 {
@@ -67,6 +70,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .firstNetwork, .secondNetwork, .lanNetwork: 24
         case .ipv6Server, .ipv6SecondServer: 128
         case .ipv6Network: 64
+        case .neighbourCover: 30
         }
     }
     public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network || self == .ipv6SecondServer }
@@ -74,6 +78,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         switch self {
         case .firstServer: 0; case .secondServer: 1; case .firstNetwork: 2; case .secondNetwork: 3
         case .lanNetwork: 4; case .ipv6Server: 5; case .ipv6Network: 6; case .ipv6SecondServer: 7
+        case .neighbourCover: 10
         }
     }
 }

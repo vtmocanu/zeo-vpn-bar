@@ -121,6 +121,29 @@ public enum NetworkSpikeEcho {
         /// Anything else, including a wrong-token packet to the control
         /// address or another address in the /28: neither coverage nor exposure.
         case unrelated
+        /// A truncated capture, an unreadable link header or an IPv4 length
+        /// that does not fit the frame: the capture is not intact.
+        case uninspectable
+    }
+
+    /// One captured frame. A frame shorter than its original length, an
+    /// unreadable link or IPv4 header, or an IPv4 total length outside the
+    /// captured bytes is uninspectable; link padding after the datagram is
+    /// ignored. Only IPv4 can carry the echo network.
+    public static func classifyFrame(_ frame: [UInt8], link: NetworkSpikeCaptureLink, originalLength: Int,
+                                     control: NetworkSpikeNonce?) -> Physical {
+        guard originalLength == frame.count else { return .uninspectable }
+        switch NetworkSpikeCapturedPacket.network(frame, link: link) {
+        case .unrelated: return .unrelated
+        case .uninspectable: return .uninspectable
+        case .ip(let offset, let version):
+            guard version == 4 else { return .unrelated }
+            let ip = Array(frame[offset...])
+            guard ip.count >= 20 else { return .uninspectable }
+            let headerLength = Int(ip[0] & 15) * 4, total = Int(NetworkSpikeDNS.word(ip, 2))
+            guard headerLength >= 20, total >= headerLength, total <= ip.count else { return .uninspectable }
+            return classifyPhysical(Array(ip[..<total]), control: control)
+        }
     }
 
     public static func classifyPhysical(_ ip: [UInt8], control: NetworkSpikeNonce?) -> Physical {

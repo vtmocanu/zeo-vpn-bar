@@ -160,6 +160,11 @@ int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
  * the selected route's interface index; ESRCH in errno means the kernel
  * reported no route. Root only. */
 int zeovpn_lane_spike_server_route_get(int id, unsigned scope, unsigned *index);
+/* RTM_GET for the measurement 13 stage 2 physical control address
+ * 203.0.113.56, unscoped; lookup only. On success *index is the selected
+ * route's interface index; ESRCH in errno means the kernel reported no route.
+ * Root only. */
+int zeovpn_lane_echo_control_route_get(unsigned *index);
 enum { ZEOVPN_LANE_COVER_FIXTURES = 4 };
 /* Routes whose prefix contains one fixture server: usable ones on a listed
  * fixture tunnel or elsewhere, each unscoped or RTF_IFSCOPE, plus reject,
@@ -184,9 +189,16 @@ int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
+/* Filter 0 is "port 53" (as zeovpn_lane_capture_open); filter 1 is the
+ * measurement 13 stage 2 echo network "dst net 203.0.113.48/28". Root only. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id);
 /* *microseconds receives the pcap header timestamp (host wall clock). */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,
                              long long *microseconds);
+/* As zeovpn_lane_capture_next, with the packet's original length, so the
+ * caller can refuse a truncated capture. */
+int zeovpn_lane_capture_next_original(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity,
+                                     size_t *count, size_t *original, int *link, long long *microseconds);
 int zeovpn_lane_capture_drops(struct zeovpn_lane_capture *capture, unsigned long long *count);
 void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 /* Desktop-only system API query, closed outcome IDs 0...8. */
