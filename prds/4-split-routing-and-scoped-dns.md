@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. Measurement 10 (2026-11-21, at `7e44f43`) shows a loopback `RTF_REJECT` guard with the plain entry keeping IPv4 UDP queries from all three system APIs off the physical path after tunnel detach (`udpConfined`); the server-withdrawal half was undetermined because its guarded seed timed out. Measurement 10b (2026-11-22, at `bc1eb44`) reruns withdrawal on a fresh tunnel: the guarded seeds answer and `getaddrinfo` and `multiResolver` are `udpConfined`; `dscacheutil` had zero matched physical queries but stays undetermined because its guarded lookup hit the deadline. Measurement 11 (2026-11-22, at `8e6fdbc`) shows `getaddrinfo`, `dscacheutil` and `multiResolver` completing DNS over TCP through the tunnel after a truncated UDP answer (`tcpAnswered`, observed), with no physical TCP or matched UDP traffic. Measurement 12 (2026-11-22, at `d29d2eb`) shows, with the DNS-only entry and the loopback guard, that a tunnel-route withdrawal during DNS over TCP did not reach the physical path within 30 seconds: `tcpConfined` for all three system APIs when the first SYN was held (the guard suppressed the new physical SYN attempts their no-guard controls sent), and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is not established. TCP after tunnel detach (12b) and connection reuse remain; IPv6 is deferred by user decision. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. Measurement 10 (2026-11-21, at `7e44f43`) shows a loopback `RTF_REJECT` guard with the plain entry keeping IPv4 UDP queries from all three system APIs off the physical path after tunnel detach (`udpConfined`); the server-withdrawal half was undetermined because its guarded seed timed out. Measurement 10b (2026-11-22, at `bc1eb44`) reruns withdrawal on a fresh tunnel: the guarded seeds answer and `getaddrinfo` and `multiResolver` are `udpConfined`; `dscacheutil` had zero matched physical queries but stays undetermined because its guarded lookup hit the deadline. Measurement 11 (2026-11-22, at `8e6fdbc`) shows `getaddrinfo`, `dscacheutil` and `multiResolver` completing DNS over TCP through the tunnel after a truncated UDP answer (`tcpAnswered`, observed), with no physical TCP or matched UDP traffic. Measurement 12 (2026-11-22, at `d29d2eb`) shows, with the DNS-only entry and the loopback guard, that a tunnel-route withdrawal during DNS over TCP did not reach the physical path within 30 seconds: `tcpConfined` for all three system APIs when the first SYN was held (the guard suppressed the new physical SYN attempts their no-guard controls sent), and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is not established. Measurement 12b (2026-11-23, at `3f7ba0f`) repeats that after tunnel detach: `tcpConfined` for all three system APIs when the first SYN was held, and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is still not established and the 12b prerequisite is not closed by this run alone. Connection reuse remains; IPv6 is deferred by user decision. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -1869,6 +1869,80 @@ streams did not move to the physical path in this window either.
 
 Not established: TCP behaviour after tunnel detach (measurement 12b, required
 before any publication claim), later retransmission or fallback beyond 30
+seconds, API recovery, connection reuse, the product guard shape and its
+collateral neighbour address, and behaviour after a real disconnect. IPv6
+stays deferred.
+
+### Measurement 12b: guarded TCP after tunnel detach (2026-11-23)
+
+Run at `3f7ba0f` on macOS build `26B131`, `guard-tcp-detach` only. The batch
+and the independent overall verify both passed (all manifest resources absent
+and baseline restored). The flow and verdict are measurement 12's; the
+trigger detaches the tunnel (responder stopped, interface closed) instead of
+withdrawing its route. Every fault window used the plain DNS-only product
+entry for the second server. Each API ran a no-guard control on one tunnel;
+the between-phase retirement confirmed that tunnel's interface gone and its
+route purged (`routePurged`, observed, 8 of 8); then the same fault ran on a
+fresh tunnel with the loopback reject guard.
+
+All twelve seeds of the three system APIs were `tcpAnswered`, observed, under
+the DNS-only entry. Every system-API window was triggered:
+
+- trigger-to-detach latency 0 ms;
+- detach-to-confirmed path loss (interface gone, route observed purged) 50
+  to 123 ms;
+- clock drift 0 ms, band 50 ms;
+- every window complete, at 30.1 to 30.2 s;
+- no dropped or uninspectable packets, no interface-set changes, no
+  unresolved, conflicting or over-limit TCP evidence, no TCP to another
+  address, no stale SYNs, and no epoch-history limit.
+
+Guard reads were intact before the lookup, after the fault and at the window
+end. After each fault the server's unscoped route lookup recorded
+`otherInterface`; physical exposure is established separately, by capture.
+
+| Case | API | control: post-fault exposure | guarded: exposure, all phases | verdict |
+|---|---|---|---|---|
+| attempt (held SYN) | `getaddrinfo` | 20 physical SYN segments to the server, outside the held flow | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `dscacheutil` | 20 physical SYN segments, outside the held flow, and 1 matched physical UDP query | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `multiResolver` | 20 physical SYN segments, outside the held flow | 0 | `tcpConfined`, observed |
+| stream (held question) | `getaddrinfo` | 0 | 0 | undetermined (control did not leak) |
+| stream (held question) | `dscacheutil` | 1 matched physical UDP query, no TCP | 0 | `tcpConfined`, observed (qualified through UDP fallback) |
+| stream (held question) | `multiResolver` | 0 | 0 | undetermined (control did not leak) |
+
+- In the attempt case every physical SYN segment after the fault was outside
+  the held flow (new-attempt epochs; segments, not distinct connections). The
+  held SYN was never retransmitted through the tunnel or the physical
+  interface, in either phase.
+- In the stream case the held question was never retransmitted through the
+  tunnel or the physical interface, with or without the guard. No stream
+  control showed physical TCP traffic; the only exposure was `dscacheutil`
+  re-asking over UDP, which is what qualified its control. That UDP fallback
+  is not TCP stream evidence.
+- Nothing was counted after the 30-second cutoff (`beyond`) in any window.
+- Client results matched between phases: `getaddrinfo` no such host,
+  `multiResolver` temporary failure, `dscacheutil` unfinished within the
+  window.
+- `bindBypass` (the `res_query` path) never reached the fixture, never
+  triggered (`faultNotTriggered` in all 4 windows) and got no verdict, as
+  designed.
+
+Product consequence: with the loopback reject guard installed, a tunnel
+detach while a connection attempt was held kept the follow-up physical SYN
+attempts that the no-guard control sent off the physical interface for 30
+seconds, for all three system APIs. This matches measurement 12 for route
+withdrawal. It is suppression of new attempts; it does not show suppression
+of a retransmitted held SYN, which appeared in neither phase. No stream
+control showed physical TCP retransmission after detach either, so the run
+does not establish that the guard suppresses established-stream TCP leakage
+for any API; `dscacheutil`'s stream `tcpConfined` rests on its UDP fallback
+being suppressed.
+
+This run does not by itself close the 12b prerequisite. The attempt-path half
+is measured for all three system APIs; the established-stream half stays
+undetermined for `getaddrinfo` and `multiResolver`, and is covered for
+`dscacheutil` only through UDP. Not established: established-stream TCP
+leakage and its suppression, later retransmission or fallback beyond 30
 seconds, API recovery, connection reuse, the product guard shape and its
 collateral neighbour address, and behaviour after a real disconnect. IPv6
 stays deferred.
