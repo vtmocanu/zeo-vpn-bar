@@ -10,14 +10,22 @@ enum RootNetworkSpikeRoutes {
     }
     /// The errno accompanies `.unavailable` and is read before any other call.
     static func observeDetailed(_ identity: NetworkSpikeRouteIdentity) -> (NetworkSpikeResourceState, Int32) {
-        let state = zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
+        let state = identity.scope == .interfaceScoped
+            ? zeovpn_lane_spike_scoped_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
+            : zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
         let code = errno
         switch state {
         case 0: return (.absent, 0); case 1: return (.matches, 0); case 2: return (.changed, 0)
         default: return (.unavailable, code)
         }
     }
-    static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
+    /// `phase` names the measurement 13 phase; a scoped route is added only in one.
+    static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel,
+                    phase: NetworkSpikeCoexistencePhaseKind? = nil) throws -> UInt32 {
+        if identity.scope == .interfaceScoped {
+            guard let phase else { throw RootNetworkSpikeFailure.protocolViolation }
+            return try addScoped(identity, channel: channel, phase: phase)
+        }
         let (state, conflict, ignored) = inspect(identity)
         guard state == .absent else {
             // The refusal is unchanged; only its diagnostic is richer.
@@ -45,9 +53,51 @@ enum RootNetworkSpikeRoutes {
                                                  interfaceKind: networkSpikeInterfaceKind), report.ignored)
     }
 
+    /// The scoped host route (measurement 13): the same intent, grant, write
+    /// and exact readback as an unscoped route, through the staged scoped
+    /// writer. A row already in its key refuses the add before any intent; it
+    /// is never replaced or adopted. After the grant, a write that does not end
+    /// accepted is reported with its phase and native stage, and the intent
+    /// stays for guarded cleanup.
+    private static func addScoped(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel,
+                                  phase: NetworkSpikeCoexistencePhaseKind) throws -> UInt32 {
+        let (state, code) = observeDetailed(identity)
+        guard state == .absent else { throw networkSpikePrecheckFailure(state: state, errnoCode: code, phase: phase, guardWrite: false) }
+        return try channel.mutate(.route(identity)) {
+            var stage: Int32 = 0
+            let status = zeovpn_lane_spike_scoped_route_write_detailed(identity.interface.name, identity.interface.index,
+                                                                       identity.prefix.nativeID, 1, &stage)
+            let code = status == 0 ? 0 : errno
+            try networkSpikeCoexistenceWrite(stage: stage, errnoCode: code, readback: observe(identity), phase: phase, guardWrite: false)
+            return .route(identity)
+        }
+    }
+
     static func remove(_ identity: NetworkSpikeRouteIdentity) -> Bool {
         guard observe(identity) == .matches else { return false }
+        if identity.scope == .interfaceScoped {
+            return zeovpn_lane_spike_scoped_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 0) == 0
+        }
         return zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 0) == 0
+    }
+}
+/// A measurement 13 add refused before any intent: a row in its key (blocked)
+/// or an unreadable table.
+func networkSpikePrecheckFailure(state: NetworkSpikeResourceState, errnoCode: Int32, phase: NetworkSpikeCoexistencePhaseKind,
+                                 guardWrite: Bool) -> NetworkSpikeWorkerFailure {
+    .init(stage: guardWrite ? .coexistenceGuardWrite : .coexistenceRouteWrite,
+          errorID: state == .unavailable ? .routeObservationUnavailable : .keyOccupied,
+          errnoCode: state == .unavailable ? errnoCode : nil, coexistencePhase: phase, writeStage: .precheck, readback: state)
+}
+/// Throws the classified failure unless the staged write ended accepted.
+func networkSpikeCoexistenceWrite(stage: Int32, errnoCode: Int32, readback: NetworkSpikeResourceState,
+                                  phase: NetworkSpikeCoexistencePhaseKind, guardWrite: Bool) throws {
+    // An unknown stage value is treated as a send whose fate is unknown.
+    let staged = NetworkSpikeWriteStage(rawValue: stage) ?? .send
+    let write = NetworkSpikeCoexistenceWrite.classify(stage: staged, errno: errnoCode, readback: readback)
+    if let failure = NetworkSpikeWorkerFailure.coexistence(phase: phase, guardWrite: guardWrite, write: write, stage: staged,
+                                                           errnoCode: errnoCode, readback: readback) {
+        throw failure
     }
 }
 struct RootNetworkSpikeRouteRefusal: Error { let conflict: NetworkSpikeRouteConflict }

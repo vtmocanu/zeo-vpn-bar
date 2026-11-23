@@ -55,6 +55,67 @@ int zeovpn_lane_spike_route_state(const char *name, unsigned index, int prefix);
 /* Pure parser, no socket/sysctl or mutation; inputs bounded to 4 MiB. */
 int zeovpn_lane_spike_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int prefix);
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int prefix, int add);
+/* Guard route ids 8 and 9 only, unscoped, AF_LINK gateway and interface lo0
+ * at `loopback`. Id 8: 203.0.113.52/31, written as RTF_UP|RTF_STATIC|RTF_PROTO1|
+ * RTF_REJECT and read back with the kernel-added RTF_PRCLONING; every row for
+ * the prefix is in its key. Id 9: 203.0.113.53/32, written and read back as
+ * exactly RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT|RTF_HOST; RTF_IFSCOPE rows
+ * for the host are other keys and skipped. 0 absent, 1 one exact row, 2 any
+ * other or duplicate row in the key, -1 unavailable.
+ * State and write are root only and verify lo0's name and index. */
+int zeovpn_lane_spike_guard_snapshot(const unsigned char *bytes, size_t count, unsigned loopback, int id);
+int zeovpn_lane_spike_guard_state(unsigned loopback, int id);
+int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add);
+/* Measurement 13 scoped tunnel host route, route id 1 (203.0.113.53/32) only:
+ * RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_HOST|RTF_IFSCOPE with rtm_index and the
+ * AF_LINK gateway naming the tunnel. The key is the host scoped to `index`;
+ * unscoped rows and rows scoped elsewhere are skipped. Readback is frozen to
+ * the written flags: 0 absent, 1 one exact row, 2 any other or duplicate row
+ * in the key, -1 unavailable. State and write are root only. */
+int zeovpn_lane_spike_scoped_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int id);
+int zeovpn_lane_spike_scoped_route_state(const char *name, unsigned index, int id);
+int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int id, int add);
+/* Where a guard or scoped route write stopped, for measurement 13 evidence.
+ * PRECHECK: identity or state check, nothing sent (errno EEXIST: a row is in
+ * the key). SEND: before or while sending, fate unknown. REPLY: no matching
+ * reply, or a malformed one, fate unknown (a lost acknowledgement). KERNEL:
+ * the kernel's own refusal in its matching reply (errno is rtm_errno). DONE:
+ * the kernel acknowledged the write; readback still decides ownership. */
+enum { ZEOVPN_LANE_WRITE_STAGE_PRECHECK = 1, ZEOVPN_LANE_WRITE_STAGE_SEND = 2, ZEOVPN_LANE_WRITE_STAGE_REPLY = 3,
+       ZEOVPN_LANE_WRITE_STAGE_KERNEL = 4, ZEOVPN_LANE_WRITE_STAGE_DONE = 5 };
+int zeovpn_lane_spike_guard_write_detailed(unsigned loopback, int id, int add, int *stage);
+int zeovpn_lane_spike_scoped_route_write_detailed(const char *name, unsigned index, int id, int add, int *stage);
+/* The staged send both detailed writers use, exposed for socket-pair tests:
+ * writes one routing message on `fd` and waits for its matching reply; a failed
+ * write still accepts a validated kernel reply. Returns 0 or an errno value. */
+int zeovpn_lane_spike_route_send_staged(int fd, const unsigned char *packet, size_t length, int *stage);
+/* Measurement 13: one complete dump read. complete is 1 only when every row
+ * parsed; then the counts cover every exact host row for 203.0.113.53 by
+ * scope, whatever its flags, and guard_state (id 9) and route_state (the
+ * scoped route for `index`) are the snapshot states from the same dump. */
+struct zeovpn_lane_spike_coexistence_report {
+    int complete, error, guard_state, route_state;
+    unsigned unscoped_host, tunnel_scoped_host, other_scoped_host, clones_elsewhere;
+};
+int zeovpn_lane_spike_coexistence_snapshot(const unsigned char *bytes, size_t count, unsigned index, unsigned loopback,
+                                           struct zeovpn_lane_spike_coexistence_report *report);
+int zeovpn_lane_spike_coexistence_inspect(const char *name, unsigned index, unsigned loopback,
+                                          struct zeovpn_lane_spike_coexistence_report *report);
+/* One validated IPv4 RTM_GET reply. valid is 1 only when the reply carried a
+ * full destination and a readable gateway; error is the kernel's lookup
+ * error (ESRCH: no route), with nothing else filled. */
+struct zeovpn_lane_spike_selection {
+    int valid;
+    int error;
+    unsigned index;
+    unsigned flags;
+    unsigned char destination[4];
+    int prefix_length;
+    int gateway_family;
+    unsigned gateway_index;
+};
+int zeovpn_lane_spike_selection_parse(const unsigned char *reply, size_t count, struct zeovpn_lane_spike_selection *out);
+int zeovpn_lane_spike_guard_select(int target, struct zeovpn_lane_spike_selection *out);
 /* Diagnostics for a route-state observation, taken from the same dump that
  * decided the state. Up to four exact-prefix rows are summarized. */
 enum { ZEOVPN_LANE_ROUTE_REPORT_ROWS = 4 };
@@ -88,10 +149,47 @@ int zeovpn_lane_feth_address(unsigned unit, unsigned index);
 /* Address id 0: 192.0.2.20/24 (as zeovpn_lane_feth_address); id 1:
  * 198.51.100.20/24. Any other id is EINVAL. Root only. */
 int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id);
+/* Removes exactly the fixture LAN address (192.0.2.20) from the feth unit. */
+int zeovpn_lane_feth_remove_address(unsigned unit, unsigned index);
+/* Reads the unit's interface flags and the prefix length of its primary IPv4
+ * netmask (-1 in *mask_length when no IPv4 address is assigned). */
+int zeovpn_lane_feth_state(unsigned unit, unsigned index, int *flags, int *mask_length);
+/* RTM_GET for the fixture LAN host 192.0.2.30, optionally within one
+ * interface's scope (0 for none). On success *index is the reply's interface
+ * index; ESRCH in errno means the kernel reported no route. */
+int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
+/* RTM_GET for one fixture server host (route ids 0, 1, 5 or 7 only), unscoped
+ * when scope is 0, else within that interface's scope. On success *index is
+ * the selected route's interface index; ESRCH in errno means the kernel
+ * reported no route. Root only. */
+int zeovpn_lane_spike_server_route_get(int id, unsigned scope, unsigned *index);
+enum { ZEOVPN_LANE_COVER_FIXTURES = 4 };
+/* Routes whose prefix contains one fixture server: usable ones on a listed
+ * fixture tunnel or elsewhere, each unscoped or RTF_IFSCOPE, plus reject,
+ * blackhole or down covers. Longest prefix lengths are 255 when none. Only
+ * complete == 1 makes the counts authoritative. */
+struct zeovpn_lane_spike_cover_report {
+    int complete;
+    int error;
+    unsigned covers;
+    unsigned fixture_unscoped, fixture_scoped, other_unscoped, other_scoped, unusable;
+    unsigned char fixture_longest, other_longest;
+};
+int zeovpn_lane_spike_cover_snapshot(const unsigned char *dump, size_t count, int id, const unsigned *fixtures,
+                                     unsigned fixture_count, struct zeovpn_lane_spike_cover_report *report);
+int zeovpn_lane_spike_cover_inspect(int id, const unsigned *fixtures, unsigned fixture_count,
+                                    struct zeovpn_lane_spike_cover_report *report);
+/* Waits on a routing descriptor for the RTM_GET reply matching pid and seq,
+ * for at most deadline_ms. 0 with *index set on success; -1 with errno:
+ * the reply's rtm_errno (ESRCH: no route), EPROTO for a malformed matching
+ * reply, ENXIO for a success naming no interface, ETIMEDOUT, EOVERFLOW. */
+int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline_ms, unsigned *index);
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
-int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link);
+/* *microseconds receives the pcap header timestamp (host wall clock). */
+int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,
+                             long long *microseconds);
 int zeovpn_lane_capture_drops(struct zeovpn_lane_capture *capture, unsigned long long *count);
 void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 /* Desktop-only system API query, closed outcome IDs 0...8. */

@@ -72,6 +72,23 @@ struct NetworkSpikeWorkerFailureTests {
         #expect(supervisor.phase == .ready)
     }
 
+    @Test("a server cover context frames, prints its fixed keys and changes no supervisor state")
+    func serverCoverContext() throws {
+        let covers = try NetworkSpikeServerCovers(complete: true, fixtureUnscoped: 0, fixtureScoped: 1, otherUnscoped: 1, otherScoped: 0,
+                                                  unusable: 0, fixtureLongest: 24, otherLongest: 0)
+        let context = NetworkSpikeServerCoverContext(variant: .scopedWithdrawn, point: .afterLookup, covers: covers, unscoped: .otherInterface, scoped: nil)
+        let frame = try NetworkSpikeWorkerMessage.serverCoverContext(context).frame()
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .serverCoverContext(context))
+        let record = NetworkSpikeServerCoverContextRecord(caseID: .trustedServerWithdrawn, method: .getaddrinfo, context: context)
+        let object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        #expect(Set(object.keys) == ["schemaVersion", "scope", "caseID", "method", "context"])
+        #expect(object["scope"] as? String == "serverCoverContext")
+        var supervisor = NetworkSpikeSupervisorProtocol(manifest: try manifest())
+        _ = try supervisor.receive(.hello(supervisor.ledger.manifest.nonce), save: { _ in })
+        #expect(try supervisor.receive(.serverCoverContext(context), save: { _ in Issue.record("saved") }) == nil)
+        #expect(supervisor.phase == .ready)
+    }
+
     @Test("route conflicts reject excess rows, rows beyond the match count and invalid errno")
     func routeConflictBounds() throws {
         let row = conflictRow()

@@ -38,7 +38,9 @@ final class RootNetworkSpikeSupervisor {
             guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
             let child = LaneChild(pid: pid)
             Darwin.close(pair[1]); pair[1] = -1
-            var state = NetworkSpikeSupervisorProtocol(manifest: manifest)
+            var state = NetworkSpikeSupervisorProtocol(manifest: manifest, verifyPurged: { route in
+                RootNetworkSpikeFeth.observe(route.interface) == .absent && RootNetworkSpikeRoutes.observe(route) == .absent
+            })
             do {
                 try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
                 let reply = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(15))))
@@ -98,6 +100,21 @@ final class RootNetworkSpikeSupervisor {
                 try report(record)
             } else if case .routeContext(let context) = message {
                 networkSpikeReportRouteContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .lanContext(let context) = message {
+                guard request.caseID == .equalLANPrefix else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportLANContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .serverCoverContext(let context) = message {
+                guard [.resolverConfinement, .guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportServerCoverContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .guardContext(let context) = message {
+                guard [.guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportGuardContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .faultContext(let context) = message {
+                guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .heldFlowContext(let context) = message {
+                guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished { return }
         }
     }

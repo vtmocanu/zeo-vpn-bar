@@ -60,6 +60,51 @@ int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id) {
     int code = errno; close(fd); errno = code; return result;
 }
 
+int zeovpn_lane_feth_remove_address(unsigned unit, unsigned index) {
+    char name[IFNAMSIZ] = {0};
+    if (named(unit, name)) return -1;
+    if (!index || if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    struct ifreq request = {0}; memcpy(request.ifr_name, name, strlen(name) + 1);
+    struct sockaddr_in *address = (struct sockaddr_in *)&request.ifr_addr;
+    address->sin_len = sizeof(*address); address->sin_family = AF_INET;
+    const unsigned char address_bytes[] = {192, 0, 2, 20};
+    memcpy(&address->sin_addr, address_bytes, 4);
+    int result = ioctl(fd, SIOCDIFADDR, &request);
+    int code = errno; close(fd); errno = code; return result;
+}
+
+int zeovpn_lane_feth_state(unsigned unit, unsigned index, int *flags, int *mask_length) {
+    char name[IFNAMSIZ] = {0};
+    if (named(unit, name)) return -1;
+    if (!flags || !mask_length) { errno = EINVAL; return -1; }
+    if (!index || if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    struct ifreq request = {0}; memcpy(request.ifr_name, name, strlen(name) + 1);
+    int result = ioctl(fd, SIOCGIFFLAGS, &request);
+    if (!result) {
+        *flags = request.ifr_flags & 0xffff;
+        struct ifreq mask = {0}; memcpy(mask.ifr_name, name, strlen(name) + 1);
+        if (ioctl(fd, SIOCGIFNETMASK, &mask) == 0) {
+            const unsigned char *bytes = (const unsigned char *)&((struct sockaddr_in *)&mask.ifr_addr)->sin_addr;
+            int length = 0, ended = 0, contiguous = 1;
+            for (int i = 0; i < 32; ++i) {
+                int set = (bytes[i / 8] >> (7 - i % 8)) & 1;
+                if (set && ended) contiguous = 0;
+                if (set) ++length; else ended = 1;
+            }
+            *mask_length = contiguous ? length : -2;
+        } else if (errno == EADDRNOTAVAIL) {
+            *mask_length = -1;
+        } else {
+            result = -1;
+        }
+    }
+    int code = errno; close(fd); errno = code; return result;
+}
+
 int zeovpn_lane_feth_up(unsigned unit, unsigned index) {
     char name[IFNAMSIZ] = {0};
     if (named(unit, name)) return -1;

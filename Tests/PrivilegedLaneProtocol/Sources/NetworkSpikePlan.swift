@@ -2,9 +2,16 @@ import Foundation
 
 public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case physicalControl, withoutServerRoute, writerClosed
-    case beforeRemovalScoped, afterRemovalScoped
+    case beforeRemovalScoped, afterRemovalScoped, afterReassign, afterReassignScoped
     case ipv4Host, ipv4Network, ipv6Host, ipv6Network
     case primary, reversed, interfaceOmitted, interfacePresent, seed, repeatCached, moreSpecific, ipv4, ipv6, beforeRemoval, afterRemoval
+    case scopedSeed, scopedWithdrawn, scopedDetached, unscopedSeed, unscopedWithdrawn, unscopedDetached, confinementVerdict
+    case publisherOpen, publisherClosing, publisherClosed
+    case handoverBeforeRemove, handoverRemoved, handoverAdded, overlapBefore, overlapBoth, overlapAfter
+    case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached, guardReset
+    case tcpSeedControl, tcpFaultControl, tcpSeedGuarded, tcpFaultGuarded
+    case tcpSeedHealthy, tcpHoldHealthy
+    case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -38,7 +45,13 @@ public enum NetworkSpikePlan {
     public static let online: [NetworkSpikeCase] = [.dnsOnlyOnline, .dnsWithIPv4Online,
         .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation,
         .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .cachedNegative,
-        .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix]
+        .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
+        .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+        .scopedPublisherClosed, .scopedReplacementHandover,
+        .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
+        .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
+        .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardCoexistence]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -48,9 +61,21 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case positive, silent, failure, negative, unreachable, truncation
     case resolverOptions = "resolver-options", resolverSelection = "resolver-selection"
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
-    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
+    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
+    case trustedConfinement = "trusted-confinement"
+    case guardConfinement = "guard-confinement"
+    case guardWithdrawal = "guard-withdrawal"
+    case tcpWorking = "tcp-working"
+    case guardTCP = "guard-tcp"
+    case guardTCPDetach = "guard-tcp-detach"
+    case tcpHoldHealthy = "tcp-hold-healthy"
+    case guardCoexistence = "guard-coexistence"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
+
+    /// Selectors for a subset of another batch's cases. Selection dedupes
+    /// through a set, so a case still runs once.
+    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal]
 
     public var cases: [NetworkSpikeCase] {
         switch self {
@@ -68,6 +93,16 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .detach: [.normalDetach]
         case .helperKill: [.helperKill]
         case .lanPrefix: [.equalLANPrefix]
+        case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+                            .scopedPublisherClosed, .scopedReplacementHandover]
+        case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
+        case .guardConfinement: [.guardServerWithdrawn, .guardTunnelDetached]
+        case .guardWithdrawal: [.guardServerWithdrawn]
+        case .tcpWorking: [.tcpWorking]
+        case .guardTCP: [.guardTCPAttempt, .guardTCPStream]
+        case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
+        case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
+        case .guardCoexistence: [.guardCoexistence]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

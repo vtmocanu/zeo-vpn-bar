@@ -19,7 +19,8 @@ struct NetworkSpikeNativeGuardTests {
         #expect(zeovpn_lane_capture_open("en0") == nil && errno == EPERM)
         var bytes = [UInt8](repeating: 0, count: 1024), count = 0
         var link: Int32 = 0
-        #expect(zeovpn_lane_capture_next(nil, &bytes, bytes.count, &count, &link) == -1 && errno == EPERM)
+        var stamp: Int64 = 0
+        #expect(zeovpn_lane_capture_next(nil, &bytes, bytes.count, &count, &link, &stamp) == -1 && errno == EPERM)
         var drops: UInt64 = 0
         #expect(zeovpn_lane_capture_drops(nil, &drops) == -1 && errno == EPERM)
     }

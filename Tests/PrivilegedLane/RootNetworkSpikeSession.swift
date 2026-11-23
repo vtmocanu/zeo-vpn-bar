@@ -407,6 +407,11 @@ func networkSpikeRecoveryCommand(nonce: NetworkSpikeNonce, cleanup: Bool) throws
         throw RootNetworkSpikeFailure.baseline
     }
     guard NetworkSpikeCleanup.orderedEntries(ledger.manifest).allSatisfy({ adapter.observe($0.resource) == .absent }) else { throw RootNetworkSpikeFailure.cleanup }
+    // Every guard prefix ever recorded, removed entries included: no row of any shape may remain.
+    for entry in ledger.manifest.entries {
+        guard case .guardRoute = entry.resource else { continue }
+        guard adapter.observe(entry.resource) == .absent else { throw RootNetworkSpikeFailure.cleanup }
+    }
     report("network-spike-verify", "pass", "manifest-resources-absent-and-baseline-restored")
 }
 

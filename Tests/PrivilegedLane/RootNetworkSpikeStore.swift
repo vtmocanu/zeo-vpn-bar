@@ -30,7 +30,7 @@ final class RootNetworkSpikeStore {
 
     func add(slot: UInt8, value: NetworkSpikeStoreValue, channel: RootNetworkSpikeWorkerChannel) throws -> (UInt32, NetworkSpikeStoreIdentity) {
         guard let session, channel.nonce == nonce else { throw RootNetworkSpikeFailure.worker }
-        let body = try value.dictionary(nonce: nonce)
+        let body = try value.dictionary(nonce: nonce, slot: slot)
         let identity = try NetworkSpikeStoreIdentity(slot: slot, entity: value.entity, valueDigest: RootNetworkSpikeValueDigest.digest(body))
         guard Self.observe(nonce: nonce, identity: identity, session: session) == .absent else { throw RootNetworkSpikeFailure.baseline }
         let sequence = try channel.mutate(.store(identity)) {
@@ -45,7 +45,7 @@ final class RootNetworkSpikeStore {
                  channel: RootNetworkSpikeWorkerChannel) throws -> (UInt32, NetworkSpikeStoreIdentity) {
         guard let session, channel.nonce == nonce, old.entity == value.entity,
               Self.observe(nonce: nonce, identity: old, session: session) == .matches else { throw RootNetworkSpikeFailure.worker }
-        let body = try value.dictionary(nonce: nonce)
+        let body = try value.dictionary(nonce: nonce, slot: old.slot)
         let identity = try NetworkSpikeStoreIdentity(slot: old.slot, entity: value.entity, valueDigest: RootNetworkSpikeValueDigest.digest(body))
         let sequence = try channel.mutate(.store(identity), replacing: previous) {
             guard Self.observe(nonce: self.nonce, identity: old, session: session) == .matches,
@@ -54,6 +54,14 @@ final class RootNetworkSpikeStore {
             return .store(identity)
         }
         return (sequence, identity)
+    }
+
+    func remove(sequence: UInt32, identity: NetworkSpikeStoreIdentity, channel: RootNetworkSpikeWorkerChannel) throws {
+        guard let session, channel.nonce == nonce else { throw RootNetworkSpikeFailure.worker }
+        try channel.remove(sequence: sequence, resource: .store(identity)) {
+            guard Self.remove(nonce: nonce, identity: identity, session: session),
+                  Self.observe(nonce: nonce, identity: identity, session: session) == .absent else { throw RootNetworkSpikeFailure.worker }
+        }
     }
 
     static func observe(nonce: NetworkSpikeNonce, identity: NetworkSpikeStoreIdentity, session: SCDynamicStore) -> NetworkSpikeResourceState {

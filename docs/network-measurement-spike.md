@@ -17,8 +17,26 @@ separate preparation check included in the focused target above.
 The fixture accepts DNS questions for a generated nonce under `.test` domains
 on documentation server addresses. It answers UDP with positive A, AAAA or
 SOA records, authoritative NXDOMAIN with a negative-cache SOA, SERVFAIL, silence,
-or truncation. For TCP fallback it records a SYN arriving on the owned tunnel
-and sends no response. It implements no TCP connection or reassembly.
+or truncation. By default, for TCP fallback it records a SYN arriving on the
+owned tunnel and sends no response. A case can instead run a bounded IPv4
+DNS-over-TCP engine for its server (`NetworkSpikeTunnelTCP`): it completes the
+handshake, reassembles two-octet framed questions, answers nonce questions
+untruncated, keeps connections open for reuse and retransmits its own segments.
+Its counters appear under `fixture.tcp`; a record without that key did not
+measure TCP. Its quality failures (malformed, unsupported or fragmented input,
+rejected questions, bad frames, table, message or transmit limits, and text
+after the client's FIN) make the record inconclusive. `tcpWorking` (measurement 11)
+and the `guard-tcp` cases (measurement 12) enable it. For measurement 12 the
+engine also takes a one-shot hold that never answers the first new SYN or
+the segment completing the first nonce question. A fault window installs the
+hold as pending; it arms only after the truncated UDP answer for that
+window's nonce has been written. A SYN hold never triggers on an epoch
+(client tuple and initial sequence number) the engine already opened or was
+told about by an earlier tunnel; a question hold may catch a new nonce
+question on an existing connection. If the bounded epoch history overflows,
+no SYN hold triggers and the record is inconclusive. The
+held flow's identity stays in memory to name it in the capture and is never
+recorded.
 
 Results use fixed measurement, case, method and observation identifiers.
 Physical TCP SYNs are ambiguous: a count makes the case inconclusive, rather
@@ -32,9 +50,60 @@ nonce label and full question against the case match domains. Ethernet, two VLAN
 supported; unsupported or incomplete packet headers make the case
 inconclusive. Packet data is never written to a file.
 
+A capture window can also reduce physical TCP streams (IPv4 only; `tcpWorking`
+and the measurement 12 seeds enable it). Counts under `capture.tcp` keep path facts (SYNs and data
+segments to a fixture server address or elsewhere, and segments without SYN
+or data) apart from name attribution (complete reassembled DNS messages:
+matched, matched elsewhere, control, other); the units differ. A flow epoch
+starts at an observed SYN, and bytes are placed by sequence in a fixed
+budget of eight maximum-size frames with a known mask, so retransmissions,
+overlaps and out-of-order arrival never recount. A flow without an observed
+SYN, truncated or conflicting bytes, bytes beyond the budget, a gap or an
+unfinished frame at the end of the window make that epoch unattributed, as
+does a FIN, RST or ACK whose sequence implies bytes that were not captured,
+and a message whose DNS header is not a single-question query. IPv6 TCP to
+port 53 (including behind extension headers), fragments and malformed or
+short headers count as unknown, and flows beyond the table bound count as a
+limit failure. The native `port 53` filter decides which fragments and
+extension-header packets reach the reducer at all; no coverage beyond that
+filter is claimed. Any of these makes the
+record inconclusive. A record without `capture.tcp` did not reduce TCP
+streams. The SYN rule above is unchanged, and zero TCP counters alone never
+show that TCP resolution works.
+
+A measurement 12 fault window uses a separate timed reduction under
+`capture.tcpFault`. Each packet keeps its capture timestamp in memory.
+Segments are resolved once at the end of the window against the held flow
+of this window (current), the held flow of the earlier no-guard phase
+(stale control) and observed SYNs (new attempts). A segment that fits no
+epoch or several, a tuple seen without a SYN and with no known flow,
+conflicting bytes and every bound make the evidence unusable for a clean
+result. Only bytes observed on a physical interface count toward a
+question. The held frame as the tunnel saw it only names the flow and
+checks consistency; a partial physical copy of it is transport exposure,
+and a stale-control frame is never credited to the current lookup. Counts
+fall into phases around the route withdrawal. `tBefore` is read just before
+the delete, `tAfter` once a fresh read confirms the route absent, and `B` is
+the uncertainty band:
+- **pre:** before `tBefore - B`;
+- **transition:** from `tBefore - B` until `tAfter + B`;
+- **post:** from `tAfter + B` through `tAfter + 30 s - B`;
+- **beyond:** capture timestamps after that cutoff. Reading a packet during
+  the final drain does not change its phase. Beyond and the cutoff band never
+  qualify the control.
+- **untimed:** everything, when no trigger arrived or the clocks drifted too
+  far to map timestamps.
+
+Server path facts count only the configured server address.
+
 Each case also reports every tunnel-packet rejection reason. A bad checksum,
 malformed IP header, fragment, DNS question or transport rejection addressed to the fixture makes the case
 inconclusive, so a parser rejection cannot establish that no query arrived.
+A refused DNS question is bucketed by parse reason, query type, nonce presence
+and, when a strict parse matches an allowlisted name, a name class; names are
+never recorded. The only class is `ddr`: an IN SVCB query for exactly
+`_dns.resolver.arpa.` (RFC 9462 designated-resolver discovery). It is
+diagnostic only and stays critical.
 
 The supervisor persists an ownership manifest before granting a mutation and
 before deleting an owned resource. Applied entries carry the created interface
@@ -122,7 +191,13 @@ is not evidence of public-DNS use. Physical UDP counts compare wire label arrays
 under the case's actual match domains, the explicit unmatched control, and
 other traffic. Only matched questions support a leak observation. Interleaved
 control traffic cannot contribute to that count. A physical port-53 SYN remains
-ambiguous and makes the case inconclusive.
+ambiguous and makes the case inconclusive. Each window also counts the subset
+of matched questions whose destination is none of the four fixture server
+addresses (both servers, both families) as `matchedElsewherePhysicalUDPQueries`.
+It separates those destinations only; it cannot tell a retry to the configured
+server from a fallback to the other fixture server. Neither count records an
+address. Records from earlier runs lack this field, which then means unknown,
+not zero.
 
 The adapters have these reachable outcomes (each also permits the harness
 `deadline`, which is inconclusive and distinct from API `temporaryFailure`):
@@ -190,6 +265,15 @@ after Task's `--` separator are rejected before printer execution.
 | detach | normalDetach | No API lookups |
 | helper-kill | helperKill | No API lookups |
 | lan-prefix | equalLANPrefix | No API lookups |
+| confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
+| trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
+| guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
+| guard-withdrawal | guardServerWithdrawn (subset of guard-confinement) | 10 min |
+| tcp-working | tcpWorking | 5 min |
+| guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
+| guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
+| tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
+| guard-coexistence | guardCoexistence | 4 min 20 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -411,7 +495,7 @@ installing a more-specific positive resolver for the same name. If the seed
 and receipt-free repeat do not establish a cached negative, the installation
 interpretation is inconclusive.
 
-With no batch selection, the online matrix runs measurements 1-7 first, after a keypress confirming
+With no batch selection, the online matrix runs measurements 1-7 and 9 first, after a keypress confirming
 the plain-DNS preflight. Measurements 2-4 include
 retries, so the slowest matrix can take roughly two hours; typical timing is
 not established until the user run. Every API window has a 60-second harness
@@ -554,6 +638,529 @@ are hard failures. Read-command children have their own process groups so a
 terminal interrupt reaches the lane without terminating cleanup's scutil/netstat.
 Dscacheutil names cannot begin with an option-like hyphen.
 
+## Scoped resolver confinement (measurement 9)
+
+Run 2 showed that withdrawing the route to a published resolver sends its
+match-domain queries out the physical path. The `confinement` batch measures
+whether a scoped entry, a Service DNS entity carrying `InterfaceName` set to
+the fixture tunnel, keeps those queries off the physical network when the path
+to its server disappears. It is UDP only and adds no TCP endpoint; physical TCP
+SYNs still make a lookup inconclusive. The product keeps publishing scoped
+resolvers gated until working TCP coverage exists, and UDP-only results never
+mark a family confined: the strongest positive verdict is `udpConfined`.
+
+Every case uses one fixture tunnel whose responder answers as the second
+server, and an owned host route to that server for one family only. The
+resolver is a `DNS` entity alone, as the product publishes it (measurement 1),
+with no Service IPv4 entity, and it points at the second server. Its value has
+the product's exact shape: `ServerAddresses`, `SupplementalMatchDomains`,
+`SupplementalMatchOrders` of 100000 and, in scoped phases, `InterfaceName`; it
+has no `SearchOrder` or `SearchDomains`. The earlier measurements keep their
+own values. Every API is asked the absolute name with a trailing dot, so
+search-domain expansion cannot produce a name the capture would not match; the
+wire question carries the same labels. An unmatched physical capture control
+runs first and sets capture coverage, as in measurement 2; without it no lookup
+in the case is observed unless it saw a query. Each phase starts with a
+ten-second seed that must reach the fixture with a second-server answer. Every
+later lookup uses a fresh query nonce, which prevents exact-name replay but
+not every cached failure or resolver-health suppression. All four APIs
+run; the BIND bypass control may stay inconclusive by the existing rules,
+because it does not use the scoped entry its seed requires.
+
+- `scopedServerWithdrawn` (IPv4 server) and `scopedServerWithdrawnIPv6`: the
+  scoped phase publishes the entry with `InterfaceName`, seeds (`scopedSeed`),
+  withdraws that family's host route and looks up (`scopedWithdrawn`). The
+  leak-control phase re-adds the route, replaces the entry with the same
+  configuration without `InterfaceName`, seeds (`unscopedSeed`), withdraws the
+  route again and looks up (`unscopedWithdrawn`). One store session publishes
+  throughout.
+- `scopedTunnelDetached` (IPv4 server) and `scopedTunnelDetachedIPv6`: the same
+  two phases, but the fault closes the fixture tunnel itself while the store
+  session stays open (`scopedDetached`, `unscopedDetached`). Each detach
+  reports the route state with the detach rule. The control phase uses a fresh
+  tunnel on a unit not used before in the case.
+
+Each fault lookup is bracketed by two single-shot publication reads, one
+immediately before it and one immediately after it, both under the fault
+variant. A read checks the exact store key this phase wrote, through a session
+that never wrote it, against the full written value (`keyPersisted` when it
+matches, `keyRemoved` when absent, no record when changed or unreadable), then
+takes one `scutil --dns` snapshot (`resolverPresent` or `resolverAbsent`). In the
+scoped phase the resolver must carry the domain, the server and an `if_index`
+line naming exactly the fixture tunnel's index and name; in the unscoped phase
+any resolver with the domain and server counts, and the key check shows the
+entry is the unscoped one. A later publication poll (up to two seconds) is
+recorded as extra evidence and never feeds the verdict, so a resolver missing
+at the bracket that reappears later does not certify the window. The first
+root run (2026-11-21) never observed the scoped `if_index` line at a bracket
+read, and the seed and poll do not check scope. Without that line the
+publication bracket fails, so `udpConfined` is impossible, while a leak with
+the key bracket held is still `notConfined`.
+
+- `scopedPublisherClosed` (descriptive): a separate store session publishes the
+  scoped entry, and the tunnel stays up throughout. In record order: the seed;
+  the key read through another session before the close (`publisherOpen`); the
+  close; one immediate key read with no lookup between (`publisherClosing`);
+  a lookup (`publisherClosing`); a key read that waits up to five seconds for
+  removal (`publisherClosed`); one more lookup (`publisherClosed`). The two key
+  records after the close carry the milliseconds since the close in
+  `elapsedMilliseconds`; lookup records carry their own duration instead.
+  Unpublication followed by normal system resolution is allowed. This is not a
+  helper-crash test.
+- `scopedReplacementHandover` (descriptive): after the seed, each step reads
+  the relevant store keys through another session in ascending slot order, then
+  takes one resolver snapshot, then runs one fresh lookup, all under the step's
+  variant:
+
+  | Step | Store change before it | Keys read, in order |
+  | --- | --- | --- |
+  | `handoverBeforeRemove` | none | slot 0 |
+  | `handoverRemoved` | slot 0 removed | slot 0 |
+  | `handoverAdded` | identical entry added at slot 1 | slot 0, slot 1 |
+  | `overlapBefore` | none | slot 1 |
+  | `overlapBoth` | identical entry added at slot 2 | slot 1, slot 2 |
+  | `overlapAfter` | slot 1 removed | slot 1, slot 2 |
+
+  Records carry no slot, so the order above identifies each key record
+  (`keyPersisted` means present at that read). The snapshot is one
+  `scutil --dns` read, not a poll: `resolverPresent` or `resolverAbsent` for a
+  resolver with the match domain and server, and when present
+  `singleResolver` or `multipleResolvers` for the number of matching resolver
+  blocks. The count covers every section of the dump, including the scoped-query
+  section, so one entry can be counted more than once; it shows how configd
+  rendered the entries, not which store key they came from. Identical entries
+  may coalesce, and identical servers cannot show which key answered a lookup.
+
+The fault lookups keep their per-lookup records, under which a failure with no
+fixture receipt and no matched physical packet stays inconclusive. The lane
+also emits one `confinementVerdict` record per API, family and fault for the
+four two-phase cases:
+
+- `notConfined` (observed) when the scoped seed succeeded, the intended fault
+  was observed, the scoped key bracket held (the exact key this phase wrote,
+  `InterfaceName` included, matched its full written value at both the read
+  before and the read after the fault lookup) and that window has a matched
+  physical UDP query. Effective scope is not required: a leak while the raw
+  value is still present shows the candidate being ignored. Reaching the API
+  deadline does not discard the packet evidence. A leak after the key was
+  missing, changed or unreadable at either read cannot be attributed and is
+  undetermined.
+- `udpConfined` (observed) only when all of these hold: the capture control is
+  valid; for the scoped phase, its seed succeeded, its fault was observed (route
+  absent after withdrawal, or interface gone and route purged after detach), its
+  publication was bracketed (the key bracket held and both resolver reads
+  showed the expected scope), its lookup returned before its deadline, its
+  capture was not invalidated, the fixture saw no critical rejects and it had
+  zero matched physical packets; and for the unscoped control, its seed
+  succeeded, its fault was observed, its publication was bracketed, its capture
+  was not invalidated, the fixture saw no critical rejects and it leaked
+  (matched physical UDP). The control may reach its API deadline, because its
+  packets are the evidence.
+- `confinementUndetermined` (inconclusive) otherwise, including any unknown
+  prerequisite.
+
+The publisher-closed and replacement-handover cases emit no verdict.
+
+### Trusted scoped entry (measurement 9b)
+
+The first measurement 9 run never observed the scoped entry's `if_index`
+line. Published configd source (configd-1405.100.8) explains why: when it
+builds a supplemental resolver, configd removes `InterfaceName` unless the
+entry is marked for scoped queries
+(`Plugins/IPMonitor/dns-configuration.c`). It marks a `State:` DNS entity
+without `Setup:` content that way only when the entity's
+`ConfirmedServiceID` equals the service ID of the key it sits under
+(`Plugins/IPMonitor/ip_plugin.c`). It then keeps the interface and adds an
+`if_index` to the resolver. That key is undocumented: the
+`trusted-confinement` batch is research evidence about the installed build,
+not an approved product dependency.
+
+The four trusted cases repeat the two-phase server-withdrawn and
+tunnel-detached cases for each family. The scoped phase writes a separate
+candidate, the product-shaped scoped entry plus `ConfirmedServiceID` naming
+the exact key's own service, derived from the key's nonce and slot. The
+product-shaped value itself never carries the field. For the leak control
+the lane removes the trusted key (the guarded remove verifies its absence),
+then polls the dump for up to two seconds until no block with the match
+domain and server remains, and then publishes the unscoped entry through a
+fresh store session under a new slot. Publication continues on a timeout, but
+a reset not seen within that budget leaves the control descriptive: the case
+cannot reach `udpConfined` however the control renders later, while a scoped
+`notConfined` stands. The trusted control's expected rendering is unscoped: a
+matching block with no `if_index` line, and no matching block whose `if_index`
+is the index of any fixture tunnel the case created, whatever name it prints,
+or cannot be parsed. A lingering block on the detached tunnel therefore still
+fails it. Positive scope matching stays strict: index and name. Measurement 9's own
+control keeps its same-session replacement and accepts any matching block.
+
+Every two-phase confinement case, original or trusted, now also records:
+
+- after each phase's seed and before its fault, one rendering read
+  (`expectedRendering` or `unexpectedRendering`) against that phase's
+  expected scope. A seed answer proves reachability, not binding. `udpConfined`
+  needs the expected rendering in both phases; a leak does not.
+- server-path snapshots (`serverCoverContext` lines) before publication,
+  after each seed, and immediately before and after each fault lookup. Each
+  holds the rows of one complete routing-table dump whose prefix contains the
+  server, counted by class (usable on a fixture tunnel of the case or
+  elsewhere, unscoped or interface-scoped, plus reject, blackhole or down
+  covers), the longest usable prefix length on fixture tunnels and elsewhere,
+  and the interface class an
+  unscoped lookup selects. While the fixture tunnel exists it adds a lookup
+  scoped to that tunnel. No address is recorded and no row is changed. A row
+  without a full destination of the table's family or a readable gateway makes
+  the snapshot unknown.
+- the unscoped selection before the fault lookup as a record:
+  `tunnelSelected`, `otherRouteSelected`, `noRouteSelected` or
+  `routeObservationUnavailable`.
+
+A usable fixture cover or a lookup that selects the fixture tunnel, before or
+after the lookup, means a tunnel path survived: the fault is not observed.
+Path loss needs both snapshots complete, with no usable fixture cover and
+neither lookup on the fixture tunnel. A failed lookup or an unreadable,
+truncated or overflowing dump is unknown, which is neither loss nor survival
+and cannot permit `udpConfined`. A failed scoped lookup is distinct from the
+kernel's no-route reply.
+
+If a detach changes how the interface is printed, the bracket stays strict
+and the verdict conservative. IPv6 remains undetermined without a leaking
+control. A UDP-confined result leads to working-TCP testing, not
+publication.
+
+### Loopback reject guard (measurement 10)
+
+The `guard-confinement` and `guard-withdrawal` batches are an IPv4, UDP-only pilot of one fail-closed
+candidate: an unscoped `RTF_REJECT` route for `203.0.113.52/31` on `lo0`
+(written as `RTF_UP|RTF_STATIC|RTF_PROTO1|RTF_REJECT`, link gateway and interface
+`lo0`; the kernel adds `RTF_PRCLONING` to every IPv4 route without `RTF_HOST`,
+`RTF_CLONING` or `RTF_MULTICAST`, so the lane
+requires exactly those five flags when it reads the guard back).
+The fixture tunnel's `/32` to the second server is more specific, so it wins
+while it exists; after it goes, the reject route covers the server. The /31
+also covers the documentation neighbour `203.0.113.52`, which is exposed
+collateral, not hidden by an extra tunnel route. IPv6 is not part of the pilot:
+this host's IPv6 leak control failed in measurements 9 and 9b. Blackhole and a
+scoped guard are separate candidates.
+
+Each of `guardServerWithdrawn` and `guardTunnelDetached` publishes the plain
+product-shaped entry (no `InterfaceName`, no trust marker) once and keeps it
+published through both phases, control first:
+
+1. guard absent (a `guardContext` line at `beforeInstall`), then the
+   measurement 9 phase: seed, rendering read, fault, bracketed lookup. This
+   is the no-guard leak control.
+2. a fresh fixture tunnel with the same server address and a new owned
+   `/32`, the guard added through a durable manifest intent and
+   verified, a `guardContext` at `healthy`, a fresh seed that must reach the
+   fixture, the same fault, and the bracketed lookup with `guardContext`
+   lines immediately before and after it.
+
+For `guardServerWithdrawn`, a between-phase reset runs first. It is not the
+fault: the control's tunnel, whose server just failed, is closed, and the
+guarded phase may start only when that interface is gone and a fresh read
+shows its route absent. The lane records this as a `routingSocket` line with
+variant `guardReset`. Any other result stops the case before a new tunnel or
+the guard exists. The guarded withdrawal then removes only the new tunnel's
+route and leaves that tunnel up. The first measurement 10 run reused the
+control's tunnel; its guarded seed timed out. The reset budget adds up to 5 s
+per API. `guard-withdrawal` is a subset selector for this case alone; selecting
+it together with `guard-confinement` still runs the case once.
+
+The expected rendering in both phases is unscoped and excludes every fixture
+tunnel the case created. A `guardContext` records the guard's exact
+whole-table state (`absent`, `intact`, `changed`, `unavailable`) and what an
+unscoped route lookup selects for the server and for its neighbour:
+`guardRoute` only when a valid reply carries the exact guard identity
+(prefix, mask, semantic flags, `lo0` index and link gateway), otherwise
+`fixtureTunnel`, `otherRoute`, `noRoute` (the kernel's no-route reply) or
+`unavailable` (any failed lookup, whatever its errno). Route selection is not
+a packet-drop measurement.
+
+The verdict needs the guard `intact` at both reads around the guarded lookup;
+otherwise it is `confinementUndetermined`. With it, the measurement 9 rule
+applies unchanged, the guarded phase in place of the scoped one: a matched
+physical query after a healthy seed, the intended fault and the held key is
+`notConfined`, and `udpConfined` needs a healthy guarded
+seed, path loss, the key and rendering bracket, a completed lookup and a
+leaking control. A lookup that reaches its deadline stays descriptive.
+
+The guard is a closed manifest resource. Only its dedicated writer admits
+target id 8; the tunnel route writer, cover snapshots and server lookups
+refuse it. An existing row for the prefix, or a duplicate, is a change and is
+never adopted, and a row the parser cannot fully read makes the whole table
+unknown. The worker cannot request its removal. Supervisor cleanup and
+recovery remove it last, and only when every DNS entry the manifest ever
+recorded is freshly observed absent, both before its durable removal intent
+and again immediately before the delete (sequential reads, not an atomic
+check against concurrent foreign writers); otherwise it is preserved
+(`preservedDependency`) and cleanup is unconfirmed, as is an interrupted
+intent or removal. Verification requires every recorded guard prefix to be
+absent. Key absence alone does not show resolver convergence.
+
+## Working TCP (measurement 11)
+
+The `tcp-working` batch checks that DNS over TCP resolves through the fixture
+tunnel, IPv4 only. The fixture answers UDP for the nonce with a truncated
+response and runs the fixture TCP engine, which answers the same question
+untruncated with the first server's documentation address. The case
+publishes the first server with the base match domain and a host route
+through the tunnel, as the unreachable-server cases do. Per API it runs a
+five-second physical control (for capture coverage), a ten-second UDP seed
+with positive answers (the prerequisite), and the measured lookup with a new
+nonce; the capture reduces physical TCP streams in every window.
+
+After the measured lookup each of `getaddrinfo`, `dscacheutil` and
+`multiResolver` gets one extra record: `tcpAnswered` needs the expected
+client answer, a truncated UDP receipt, a completed fixture handshake, a
+question for this window's nonce, a queued response the client's TCP stack
+acknowledged, and no physical exposure (no matched UDP query, no physical
+SYN, and no TCP segment of any kind or message in the stream reduction).
+Only an observed `tcpAnswered` passes. A positive answer with any of that
+provenance missing, or with exposure, is an inconclusive `tcpUnanswered`, not
+an observed failure: a reused connection or an unobserved ACK leaves the
+exchange uncertified. A negative client result is `tcpUnanswered`, observed
+only with a valid seed, capture coverage, measured TCP counts on both sides
+and clean quality; a deadline is inconclusive. `bindBypass` stays descriptive: `res_query` does not use the
+fixture resolver, so it gets no TCP record. A `tcpAnswered` result shows
+working TCP through the tunnel for that API on this host, over a fresh
+connection with the historical DNS-entry setup and no guard installed. It
+says nothing about reuse, fault confinement under the guard or the product's
+resolver shape, which need their own measurements.
+
+## Guarded TCP faults (measurement 12)
+
+The `guard-tcp` batch asks whether DNS over TCP to the second server stays off
+the physical path under the loopback reject guard of measurement 10 when the
+tunnel route is withdrawn during a TCP exchange. IPv4 only, route withdrawal
+only. `guardTCPAttempt` holds the first new SYN, so the withdrawal happens
+while the connection attempt is unanswered. `guardTCPStream` holds the segment
+that completes the nonce question, so it happens after the question was sent
+but not acknowledged. The fixture answers UDP for the nonce truncated and runs
+the fixture TCP engine.
+
+Each case publishes the plain product-shaped entry (DNS entity only,
+unscoped, no trust marker) once and keeps it through both phases. Per API:
+
+1. A five-second physical control, for capture coverage.
+2. The guard must read absent.
+3. A no-guard control phase on a first tunnel:
+   - a ten-second seed, which must be a working DNS-over-TCP exchange with the
+     second server's answer and no physical exposure (the measurement 11 rule);
+   - a rendering read;
+   - the fault window.
+4. A between-phase reset that closes the first tunnel (`guardReset`).
+5. The same steps on a fresh tunnel with the guard installed, with
+   `guardContext` reads before the window, after the fault and at its end.
+
+The fresh tunnel's engine is told the control's held flow before it starts.
+
+A fault window opens the capture, installs the pending hold and starts the lookup. On the
+first trigger of this window, at most 15 seconds after the client starts, it
+records both clocks, withdraws the route through the manifest, confirms its
+absence, and records both clocks again. It then keeps sampling for 30 seconds
+after the confirmed path loss on the monotonic clock, whatever the client
+does. Wall time is only recorded. Route evidence and the exact key are read
+before the window, after the fault and at its end. Without a trigger no fault
+is applied and the phase is inconclusive (`faultNotTriggered`).
+
+Chronology is unavailable when wall and monotonic time drift apart by more
+than 50 ms over the window. Otherwise the uncertainty band is 50 ms plus the
+observed drift. Each window adds a `faultContext` line with its trigger
+latency, mutation time, drift, band and duration in milliseconds.
+
+The verdict:
+- **`tcpNotConfined` (observed):** the guarded phase had its seed, trigger,
+  observed path loss, exact key and intact guard at all three reads, and
+  chronology, and shows post-fault exposure. Exposure means any of:
+  - physical segments to the server;
+  - the held flow's traffic;
+  - a physically observed nonce question or part of the held frame;
+  - a matched UDP query.
+  It does not need the control.
+- **`tcpTransitionExposure` and `tcpPreFaultExposure` (observed):** the same
+  prerequisites, with exposure only around or before the withdrawal. These
+  refute an installed-guard claim, not a post-withdrawal one.
+- **`tcpExposureUntimed`:** guarded exposure without chronology; descriptive
+  only.
+- **`tcpConfined` (observed):** needs a clean guarded phase: the
+  prerequisites above, the rendering read, a complete window, clean capture
+  and fixture quality, capture coverage, and no exposure in any phase or
+  spread across phases. Clean capture quality means no drops, uninspectable
+  packets, interface changes or unresolved segments, and no TCP segments to
+  the other fixture address or to any other destination. It also needs a control that leaked strictly after its own fault,
+  with the same quality.
+- Anything else is `tcpConfinementUndetermined`.
+
+Each fault window's own lookup record is emitted as inconclusive whatever it
+contains, physical SYNs or not; the separate verdict applies the rules above
+to `capture.tcpFault`. `bindBypass` runs the same flow
+descriptively and gets no verdict. A
+`tcpConfined` result covers this fault, hold and 30-second interval on this
+host. It says nothing about tunnel detach, later retransmission or fallback,
+API recovery, connection reuse or the product guard shape. A TCP
+tunnel-detach measurement (12b) remains required before any publication
+claim; this route-withdrawal measurement does not close it.
+
+The `guard-tcp-detach` batch is that measurement (12b):
+`guardTCPAttemptDetached` and `guardTCPStreamDetached` run the same flow and
+verdict, but the trigger detaches the tunnel instead of withdrawing its route.
+
+The detach stops the responder and closes the tunnel interface. The wait for
+the responder thread has an absolute 2-second monotonic deadline and the wait
+for the interface to disappear a 5-second one. Sampling time inside them
+counts against those deadlines; a sampling step already running when a
+deadline passes may finish late, then one last check decides. A responder
+that does not stop in time fails the case. An interface that does not
+disappear in time is recorded as an observation, so the fault was not
+observed. Before the guarded phase the control's interface must be confirmed
+gone and a fresh read must show its route purged, whether the fault or a
+reset removed it; otherwise the case stops. The capture keeps
+sampling in 100 ms steps throughout, and every gap counts toward window
+completeness: from the window's last sample into the detach, between its
+samples, to its end, and through the snapshot that follows.
+
+The fault counts only when the interface is gone and its route was observed
+purged (the measurement 9 and 10 rule), with the same complete path-loss
+evidence; the 30-second interval starts after that. A control whose own
+detach removed its tunnel needs no between-phase reset.
+
+The listed time is the configured lookup-deadline budget; capture, snapshot
+and cleanup overhead come on top. The evidence limits above apply unchanged:
+a control with no exposure leaves the result undetermined, and a control
+that leaked only over UDP cannot show that established-stream TCP leakage is
+suppressed. Running the batch alone does not close the 12b requirement.
+
+### Measurement 12c: held flows on a healthy tunnel
+
+No held-question retransmission was observed in the recorded measurement 12
+and 12b evidence, with or without the guard, so no stream control leaked.
+Those runs predate the raw-segment diagnostic below; their zero counters do
+not show that no such traffic reached an earlier processing path. The `tcp-hold-healthy`
+batch asks what each system API does with an unanswered held exchange when
+nothing fails. `tcpHoldHealthyAttempt` holds the first SYN and
+`tcpHoldHealthyStream` the completing question segment, as in measurement 12,
+under the same DNS-only entry and seed. There is one phase, without the guard,
+and no fault: the tunnel and its route stay in place for the same fixed
+30-second window. The window starts after the worker has retrieved the
+trigger and completed the no-op step, not at the engine's hold instant. The cases record under measurement value 12.
+
+The fixture engine keeps a held-flow observation bound to the trigger's exact
+identity (engine, client tuple, initial sequence, generation, hold and
+checkpoint). Each class has a count and the first engine-clock offset from
+the hold:
+
+- `checkpointRetransmit`: held-flow data whose overlap with the held frame
+  matches it byte for byte, including a retransmission of only the
+  unacknowledged tail; `otherHeldData` does not overlap the frame;
+  `conflictingRetransmit` overlaps with a different byte and invalidates the
+  observation;
+- `synRetransmit`: the held SYN's epoch again;
+- `finObserved` and `rstObserved` are observations only; `resetAccepted` is a
+  RST the engine accepted; `fixtureExpiry` and `fixtureRetransmitExhausted`
+  are the engine's own endings of the held connection;
+- `otherSYNEpochs`: other epochs from the held client (full tuple plus initial
+  sequence, each counted once, at most 32, beyond which the observation is
+  invalid); `attributedEpochs`: those that later carried a question for the
+  lookup's nonce;
+- `postHoldNonceUDP`: nonce questions over UDP through the tunnel after the
+  hold.
+
+Collection ends at the window boundary, under the service lock, before the
+client is stopped, so cleanup traffic never enters it. An observation that
+ended earlier (a new query, arm or release) does not cover the window. The
+driver separately records, from client launch, when polling took the trigger
+and when it first observed the client's outcome; either can come first, and
+these offsets do not align with the engine's.
+
+A window is valid only with a TCP-grade seed and its rendering, a trigger, a
+complete route dump, a live interface, the tunnel selected and rendered at
+all three reads, the key held, continuous sampling, clean capture and fixture
+quality, no physical exposure, and an observation from this trigger that
+ended at the boundary. Physical exposure stays in the record even though it
+invalidates the window. Each window emits one `heldFlowContext` record; no
+fault, route-loss or confinement claim is made. The descriptive lookup record
+keeps the capture's timed phases; with no fault they only place physical
+traffic before or after the no-op step. A window whose hold never fired is
+recorded as `holdNotTriggered`.
+
+Interpretation is fixed in advance. A `checkpointRetransmit` (or, for the
+attempt case, a `synRetransmit`) in a valid window shows only that this API
+can retransmit the held exchange under the healthy conditions tested. Beside
+its absence on the physical path after a fault in measurements 12 and 12b, it
+narrows the stream question without telling local suppression from guard
+action. Every other combination, including silence, early completion, FIN or
+RST observations, other SYN epochs and UDP, is descriptive. The client's
+retransmission timer is not measured. The result does not close the 12b
+stream prerequisite either way.
+
+### Measurement 13, stage 1: guard coexistence and healthy-path admission
+
+The measurement 10 guard is a /31 that also covers the documentation
+neighbour, and an unscoped /32 host guard would share the tunnel's own /32
+route key. The `guard-coexistence` batch (`guardCoexistence`, measurement
+value 13) tests one candidate shape: a host reject for the second server
+(203.0.113.53/32 on lo0, guard target 9) beside a host route to the same
+server scoped to the fixture tunnel (`RTF_IFSCOPE`, with the tunnel's index as
+the scope). The two are distinct kernel keys.
+
+Each API runs three fresh, bounded phases, each on its own tunnel with fresh
+nonces and its own publication lifetime:
+
+1. an unscoped tunnel route, no guard: the fixture baseline;
+2. the scoped route, no guard;
+3. the host guard, then the scoped route: the candidate.
+
+Each phase checks, from one complete route dump, that no host row for the
+server exists in any scope, usable or not; the one explicit exception is a
+kernel host clone scoped to another interface.
+It then writes its rows, protection before publication, with exact readback
+frozen to the written flags. The candidate publishes only after one complete
+snapshot shows exactly the host guard in the unscoped key, exactly the scoped
+route in the tunnel's key and no foreign host row in another scope; otherwise it records the mismatch or the
+unavailable read without publishing. Each phase publishes the plain DNS-only
+entry only after its rows are verified; its seeds are graded only once the
+entry is seen rendered in the resolver configuration (otherwise the phase is
+inconclusive). It runs one UDP seed and one TCP-grade seed,
+and removes the key, verified absent, before its tunnel is retired or the
+next phase starts. The first two phases remove their own route before
+detaching, and a phase advances only once its interface is confirmed gone;
+the candidate's guard and route stay for supervisor cleanup, which
+releases the guard only after every DNS key is observed absent. Server and
+neighbour route selection against the host guard is recorded before install,
+once both rows exist and after the seeds, so stage 1 compares the neighbour
+only before and during installation; selection after removal and neighbour
+reachability are left for stage 2. Capture integrity (nothing dropped or
+uninspectable, no interface change, a clean TCP reduction) is judged apart
+from the traffic seen: with an intact capture, any physical exposure in
+either seed (a matched UDP query, a physical SYN or TCP stream evidence) fails
+the path. There is one attempt per phase and no retry.
+
+Each phase records one outcome under its own variant:
+
+- `coexistenceAdmitted`: every expected write accepted with exact readback,
+  both rows read back together for the candidate, and the UDP seed, TCP seed
+  and tunnel-only packet path all passed;
+- `coexistenceNotAdmitted`: a confirmed kernel refusal (read back absent), the
+  two rows not coexisting, a measured physical path, or a completed failed
+  seed, under the tested conditions only;
+- `coexistenceBlocked`: a foreign row in a key the phase needs, never replaced
+  or adopted;
+- `coexistenceInconclusive`: missing or incomplete evidence, an uncertain or
+  unexpected write, or any harness failure.
+
+The candidate's verdict (`coexistenceVerdict`) counts only beside an admitted
+baseline for the same API; otherwise it is `coexistenceFixtureFailure`, while
+a blocked or inconclusive candidate keeps that result. A write that does not
+end accepted after its grant stops the case with a worker failure naming the
+phase, the native write stage, the errno and a fresh readback, and leaves its
+intent for guarded cleanup. `bindBypass` is descriptive and gets no verdict.
+
+Admission establishes only that the rows coexist and that the healthy DNS-only
+path stays on the tunnel. It establishes neither guard selection after a
+failure nor confinement; stage 2 (neighbour reachability and ownership
+regressions) and stage 3 (the fault matrix) are separate. If the candidate is
+not admitted, no fault matrix or product adoption follows.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -575,7 +1182,8 @@ Dscacheutil names cannot begin with an option-like hyphen.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix. Review the printed selection record. At each
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`) add up to their
+   own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a
    questions unresolved. Never silently shorten a case or call omitted/skipped

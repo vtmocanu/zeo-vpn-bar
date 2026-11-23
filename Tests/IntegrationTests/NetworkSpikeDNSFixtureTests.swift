@@ -139,9 +139,10 @@ struct NetworkSpikeDNSFixtureTests {
         source + destination + (ipv6 ? [0, 0] + word(UInt16(length)) + [0, 0, 0, proto] : [0, proto] + word(UInt16(length)))
     }
 
-    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil, server: NetworkSpikeDNSServer = .first) -> Data {
+    private func packet(ipv6: Bool, tcp: Bool = false, tcpFlags: UInt8 = 2, dns: Data? = nil, server: NetworkSpikeDNSServer = .first,
+                        destination override: [UInt8]? = nil) -> Data {
         let source: [UInt8] = ipv6 ? [0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x10] : [192, 0, 2, 10]
-        let destination = ipv6 ? server.ipv6 : server.ipv4
+        let destination = override ?? (ipv6 ? server.ipv6 : server.ipv4)
         var transport: [UInt8]
         let proto: UInt8 = tcp ? 6 : 17
         if tcp {
@@ -267,7 +268,7 @@ struct NetworkSpikeDNSFixtureTests {
         // Resolver discovery probe: underscore labels, SVCB.
         let probe = fixture().observe(packet(ipv6: ipv6, dns: query(64, domain: "_dns.resolver.arpa")))
         #expect(probe.result == .ignored(.dnsQuestion) && probe.targetsFixture)
-        #expect(probe.questionReject == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false))
+        #expect(probe.questionReject == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false, nameClass: .ddr))
         // A nonce-carrying question with a forbidden character in another label.
         let odd = fixture().observe(packet(ipv6: ipv6, dns: query(65, domain: nonce.label + ".pr*be.a.test")))
         #expect(odd.questionReject == .init(reason: .label, queryType: .https, carriesNonce: true))
@@ -290,6 +291,92 @@ struct NetworkSpikeDNSFixtureTests {
         let encoded = String(decoding: try JSONEncoder().encode(counts), as: UTF8.self)
         #expect(!encoded.contains("resolver") && !encoded.contains(nonce.label))
         #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: Data(encoded.utf8)) == counts)
+    }
+
+    @Test("only a strictly valid IN SVCB query for exactly _dns.resolver.arpa is classed ddr, and it stays critical", arguments: [false, true])
+    func resolverDiscoveryClass(ipv6: Bool) throws {
+        func observe(_ dns: Data) -> NetworkSpikePacketObservation { fixture().observe(packet(ipv6: ipv6, dns: dns)) }
+        var edns = Array(query(64, domain: "_dns.resolver.arpa")); edns[11] = 1
+        edns += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(0)
+        for dns in [query(64, domain: "_dns.resolver.arpa"), query(64, domain: "_DNS.Resolver.ARPA"), Data(edns)] {
+            let probe = observe(dns)
+            #expect(probe.result == .ignored(.dnsQuestion) && probe.questionReject?.nameClass == .ddr)
+            var counts = NetworkSpikeFixtureCounts()
+            try counts.account(probe)
+            #expect(counts.criticalFixtureRejects == 1 && counts.invalidatesCase)
+            let encoded = try JSONEncoder().encode(counts)
+            #expect(!String(decoding: encoded, as: UTF8.self).contains("resolver"))
+            #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: encoded) == counts)
+        }
+        let unclassed: [Data] = [
+            query(65, domain: "_dns.resolver.arpa"),                         // HTTPS, not SVCB
+            query(1, domain: "_dns.resolver.arpa"),                          // A
+            query(64, domain: "_dns.resolver.arpa.a.test"),                  // longer name
+            query(64, domain: "x._dns.resolver.arpa"),                       // extra leading label
+            query(64, domain: "_dns._dns.resolver.arpa"),                    // underscore outside the first label
+            query(64, domain: "_dot.resolver.arpa"),                         // other underscore label
+            query(64, domain: "_dns.resolver"),                              // truncated name
+            query(64, domain: "_dns.pr*be.arpa"),                            // invalid label
+            query(64, domain: "_" + nonce.label + ".resolver.arpa"),         // nonce-bearing
+        ]
+        for dns in unclassed { #expect(observe(dns).questionReject?.nameClass == nil) }
+        let valid = Array(query(64, domain: "_dns.resolver.arpa"))
+        var chaos = valid; chaos[chaos.count - 1] = 3                      // class CH
+        var response = valid; response[2] |= 0x80                          // QR set
+        var twoQuestions = valid; twoQuestions[5] = 2
+        var compressed = valid; compressed[12] = 0xc0
+        var badOPT = valid; badOPT[11] = 1; badOPT += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(4)
+        for dns in [chaos, response, twoQuestions, compressed, badOPT, valid + [0], Array(valid.dropLast())] {
+            let observed = observe(Data(dns))
+            #expect(observed.result == .ignored(.dnsQuestion) && observed.questionReject?.nameClass == nil)
+        }
+        // Buckets without the class still decode.
+        let legacy = Data(#"{"reason":"underscoreLabel","queryType":"svcb","carriesNonce":false}"#.utf8)
+        #expect(try JSONDecoder().decode(NetworkSpikeQuestionReject.self, from: legacy) == .init(reason: .underscoreLabel, queryType: .svcb, carriesNonce: false))
+        let unknown = Data(#"{"reason":"underscoreLabel","queryType":"svcb","carriesNonce":false,"nameClass":"other"}"#.utf8)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeQuestionReject.self, from: unknown) }
+    }
+
+    @Test("only a strictly valid DNS-SD domain-enumeration PTR without the lookup nonce is non-critical", arguments: [false, true])
+    func serviceDiscoveryProbes(ipv6: Bool) throws {
+        let owner = try NetworkSpikeNonce(hex: "0123456789abcdee").label  // the case owner, as published
+        func observe(_ dns: Data) -> NetworkSpikePacketObservation { fixture().observe(packet(ipv6: ipv6, dns: dns)) }
+        for prefix in ["b", "db", "r", "dr", "lb", "LB"] {
+            let probe = observe(query(12, domain: prefix + "._dns-sd._UDP." + owner + ".a.test"))
+            #expect(probe.result == .ignored(.serviceDiscovery) && probe.targetsFixture && probe.questionReject == nil)
+            var counts = NetworkSpikeFixtureCounts()
+            try counts.account(probe)
+            #expect(counts.criticalFixtureRejects == 0 && counts.ignored[.serviceDiscovery] == 1 && !counts.invalidatesCase)
+            #expect(try JSONDecoder().decode(NetworkSpikeFixtureCounts.self, from: try JSONEncoder().encode(counts)) == counts)
+        }
+        var edns = Array(query(12, domain: "lb._dns-sd._udp.a.test")); edns[11] = 1
+        edns += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(0)
+        #expect(observe(Data(edns)).result == .ignored(.serviceDiscovery))
+        let critical: [Data] = [
+            query(12, domain: "lb._dns-sd._udp." + nonce.label + ".a.test"),  // carries the lookup nonce
+            query(12, domain: "lb._dns-sd._udp"),                            // empty domain
+            query(12, domain: "x._dns-sd._udp.a.test"),                      // not an enumeration prefix
+            query(12, domain: "_http._tcp.a.test"),                          // service browse, not enumeration
+            query(12, domain: "lb._udp._dns-sd.a.test"),                     // labels out of order
+            query(12, domain: "lb._dns-sd._udp._x.a.test"),                  // underscore in the domain
+            query(12, domain: "lb._dns-sd._udp.pr*be.a.test"),               // invalid domain label
+            query(1, domain: "lb._dns-sd._udp.a.test"),                      // not PTR
+            query(64, domain: "_dns.resolver.arpa"),
+        ]
+        for dns in critical { #expect(observe(dns).result == .ignored(.dnsQuestion)) }
+        let valid = Array(query(12, domain: "lb._dns-sd._udp.a.test"))
+        var chaos = valid; chaos[chaos.count - 1] = 3                      // class CH
+        var response = valid; response[2] |= 0x80                          // QR set
+        var twoQuestions = valid; twoQuestions[5] = 2
+        var compressed = valid; compressed[12] = 0xc0
+        var badOPT = valid; badOPT[11] = 1; badOPT += [0] + word(41) + word(1232) + [0, 0, 0, 0] + word(4)
+        for dns in [chaos, response, twoQuestions, compressed, badOPT, valid + [0], Array(valid.dropLast())] {
+            #expect(observe(Data(dns)).result == .ignored(.dnsQuestion))
+        }
+        // Envelope checks still come first: a corrupted checksum stays critical.
+        var corrupted = Array(packet(ipv6: ipv6, dns: query(12, domain: "lb._dns-sd._udp.a.test")))
+        corrupted[corrupted.count - 1] ^= 0xff
+        #expect(fixture().observe(Data(corrupted)).result == .ignored(.checksum))
     }
 
     @Test("question reject buckets are bounded, survive delta and sum, and decode only within the critical count")
@@ -386,6 +473,26 @@ struct NetworkSpikeDNSFixtureTests {
             nonce: nonce, matchDomains: [owner + ".a.test"]) == .otherUDP)
     }
 
+    @Test("absolute lookup names carry the same wire labels the capture and fixture match")
+    func absoluteNames() throws {
+        let owner = try NetworkSpikeNonce(hex: "1122334455667788")
+        for (kind, expected) in [(NetworkSpikeLookupName.base, NetworkSpikeCaptureObservation.matchedUDP), (.unmatched, .controlUDP)] {
+            let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: kind, method: .getaddrinfo)
+            #expect(request.queryName == request.hostname + "." && request.queryName.hasSuffix(".a.test."))
+            // The trailing dot is the root label, encoded as the terminating zero.
+            #expect(name(request.queryName) == name(request.hostname))
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: false, dns: query(domain: request.queryName)), link: .loop,
+                nonce: nonce, matchDomains: [owner.label + ".a.test"]) == expected)
+        }
+        let short = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .short, method: .getaddrinfo)
+        #expect(short.queryName == nonce.label)
+        let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .base, method: .getaddrinfo)
+        let observation = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: .second, mode: .positive)
+            .observe(packet(ipv6: true, dns: query(domain: request.queryName), server: .second))
+        guard case .udpQuery(type: 1, response: .some) = observation.result else { Issue.record("fixture did not answer the absolute name"); return }
+        #expect(observation.targetsFixture)
+    }
+
     @Test("interleaved matched, control and other questions keep independent counts")
     func interleavedPhysicalQuestions() {
         let domain = "n1122334455667788.a.test"
@@ -414,6 +521,36 @@ struct NetworkSpikeDNSFixtureTests {
         // Attribution still follows the query nonce, not a checksum verdict.
         var offloaded = Array(packet(ipv6: ipv6)); offloaded[ipv6 ? 50 : 30] ^= 1
         #expect(NetworkSpikeCapturedPacket.classify(Data(offloaded), link: .loop, nonce: nonce) == .matchedUDP)
+    }
+
+    @Test("matched queries are split by whether they target a fixture server", arguments: [false, true])
+    func matchedDestination(ipv6: Bool) throws {
+        for server in [NetworkSpikeDNSServer.first, .second] {
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, server: server), link: .loop, nonce: nonce) == .matchedUDP)
+        }
+        // Documentation addresses that are not fixture servers, including a
+        // neighbour of each server address.
+        let elsewhere: [[UInt8]] = ipv6
+            ? [[0x20, 1, 0x0d, 0xb8] + Array(repeating: 0, count: 11) + [0x55], [0x20, 1, 0x0d, 0xb9] + Array(repeating: 0, count: 11) + [0x53]]
+            : [[203, 0, 113, 52], [198, 51, 100, 54], [192, 0, 2, 53]]
+        for address in elsewhere {
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, destination: address), link: .loop, nonce: nonce) == .matchedUDPElsewhere)
+            // Destination never affects unmatched or control questions.
+            #expect(NetworkSpikeCapturedPacket.classify(packet(ipv6: ipv6, dns: query(domain: "foreign.test"), destination: address),
+                link: .loop, nonce: nonce) == .otherUDP)
+        }
+        let counts = try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 3, matchedElsewherePhysicalUDPQueries: 3)
+        #expect(counts.matchedElsewherePhysicalUDPQueries == 3 && !counts.invalidatesCase)
+        #expect(throws: NetworkSpikeValidationError.count) {
+            try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 1, matchedElsewherePhysicalUDPQueries: 2)
+        }
+        // A record written before the counter existed decodes as unknown, not zero.
+        let legacy = #"{"matchedPhysicalUDPQueries":2,"controlPhysicalUDPQueries":0,"otherPhysicalUDPQueries":0,"physicalTCPSYNs":0,"#
+            + #""ownedTunnelTCPSYNs":0,"droppedPackets":0,"uninspectablePackets":0,"interfaceSetChanged":false}"#
+        let decoded = try JSONDecoder().decode(NetworkSpikeCaptureCounts.self, from: Data(legacy.utf8))
+        #expect(decoded.matchedPhysicalUDPQueries == 2 && decoded.matchedElsewherePhysicalUDPQueries == nil)
+        let current = try JSONDecoder().decode(NetworkSpikeCaptureCounts.self, from: JSONEncoder().encode(counts))
+        #expect(current.matchedElsewherePhysicalUDPQueries == 3)
     }
 
     @Test("Ethernet and bounded VLAN headers locate the same question", arguments: [false, true])

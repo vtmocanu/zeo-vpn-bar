@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. Measurement 10 (2026-11-21, at `7e44f43`) shows a loopback `RTF_REJECT` guard with the plain entry keeping IPv4 UDP queries from all three system APIs off the physical path after tunnel detach (`udpConfined`); the server-withdrawal half was undetermined because its guarded seed timed out. Measurement 10b (2026-11-22, at `bc1eb44`) reruns withdrawal on a fresh tunnel: the guarded seeds answer and `getaddrinfo` and `multiResolver` are `udpConfined`; `dscacheutil` had zero matched physical queries but stays undetermined because its guarded lookup hit the deadline. Measurement 11 (2026-11-22, at `8e6fdbc`) shows `getaddrinfo`, `dscacheutil` and `multiResolver` completing DNS over TCP through the tunnel after a truncated UDP answer (`tcpAnswered`, observed), with no physical TCP or matched UDP traffic. Measurement 12 (2026-11-22, at `d29d2eb`) shows, with the DNS-only entry and the loopback guard, that a tunnel-route withdrawal during DNS over TCP did not reach the physical path within 30 seconds: `tcpConfined` for all three system APIs when the first SYN was held (the guard suppressed the new physical SYN attempts their no-guard controls sent), and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is not established. Measurement 12b (2026-11-23, at `3f7ba0f`) repeats that after tunnel detach: `tcpConfined` for all three system APIs when the first SYN was held, and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is still not established and the 12b prerequisite is not closed by this run alone. Measurement 12c (2026-11-23, at `f1a21dd`) holds the same flows on a healthy tunnel with no fault: all three system APIs sent 12 held-flow segments whose overlap matched the held question (first 231 ms after the hold), each with one RST observed (first near 18 s), and retransmitted the held SYN before opening a new connection near 5 s, so these APIs can retransmit held flows under the healthy conditions tested; whether they did after the M12/12b faults, and where any such traffic went, is not shown, and the stream prerequisite stays open. Measurement 13 stage 1 (2026-11-23, at `97a7cbc`) tests a host reject guard beside a tunnel-scoped host route: the two rows coexist as kernel keys, but the scoped route alone did not carry the DNS-only lookups (their queries went to the physical path) and with the guard the lookups were inconclusive, so the tested shape has no healthy-path admission and the measurement 10 /31 pilot remains the measured guard. Connection reuse remains; IPv6 is deferred by user decision. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -100,6 +100,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-10-07 | Review round 2: DNS usability on the effective global plan; underlying-route selection ignores every helper route; ambiguous `intent` records and changed resolver values are left and reported; helper-wide 2,048-route cap restored; special ranges subtracted from enclosing prefixes; startup removes protection routes only after runners are reaped; attempt-scoped cancellation | Closes nested-prefix misrouting, stale next-hop reuse, unproven deletions, unbounded aggregate work and a startup routing loop | Planner, applier, journal and recovery contracts | Lead and buddy |
 | 2026-10-08 | Split M1 into M1a (measurement spike) and M1b (contracts and one profile's routes) | Measurements can amend the contracts; a docs-and-harness PR before the implementation PR keeps both reviewable | M1b blocked by M1a; M2 blocked by M1b | User |
 | 2026-10-07 | Never remove routes or keys the helper cannot prove it created | Ownership-scoped cleanup (PRD #3, 2026-09-26) | Foreign stale state is reported | User (PRD #3) |
+| 2026-11-23 | Pursue the covering /31 reject guard as the fail-closed DNS candidate; measure its neighbour cost next | Measurement 13 stage 1 gave the host-guard shape no healthy-path admission: the tunnel-scoped route alone did not carry the DNS-only lookups, and the guarded candidate stayed inconclusive. The /31 is the most specific covering prefix that coexists with the tunnel's unscoped /32, and it also covers the adjacent address. The established-stream prerequisite stays open regardless | Stage 2 measures neighbour reachability with a probe that succeeds before installation, then compares it during installation and after removal (a failed baseline leaves it inconclusive). Any product proposal must skip a resolver whose neighbour is in use, already protected or cannot be assessed. Installing a guard only after route loss is rejected (publication gap) | User, recommended by lead and peer reviewer |
 
 ## Modules and seams
 
@@ -196,13 +197,18 @@ Measured in M1a's spike (a full root-lane run or independently restored selected
 6. That interface routes are purged when the tunnel interface detaches, including after the helper is killed.
 7. Kernel behaviour when a roam brings a LAN equal to an installed tunnel prefix, and whether the connected route returns after the helper removes its route.
 8. For PRD #5: which minimal entry makes a resolver the default without changing the default route or primary interface. Candidates: an entry with an empty-string match domain and a `SupplementalMatchOrders`/`SearchOrder` ahead of physical services; an entry with no match domains and a lower `SearchOrder`; an `IPv4` entity with `OverridePrimary`.
+9. Whether `InterfaceName` in the product-shaped resolver entry keeps match-domain queries off the physical path when the server route is withdrawn or the tunnel detaches (UDP, against an unscoped leak control in the same case), plus descriptive publisher-close and key-handover observations.
 
 **Measured partial results, 2026-10-17:** The user-operated first root batch at
 `f5eba78`, on macOS build `25G229`, recorded measurement 5:
 `sameSessionReplacement` → `keyRemoved`; `otherSessionReplacement` →
-`keyPersisted` in both primary and `writerClosed` variants. These measured
-results support temporary-key lifetime after same-session replacement and the
-documented different-session ownership boundary on this build; the successful
+`keyPersisted` in both primary and `writerClosed` variants. The case verifies
+the replacement value, then closes the owning session, then observes the key:
+`keyRemoved` shows that a same-session `SetValue` replacement left the key
+temporary, so closing its session removed it. It does not show that `SetValue`
+itself removes or re-creates the key. For another session's replacement the key
+remained after the original owner closed and again after the replacing session
+closed, the documented different-session ownership boundary on this build; the successful
 entitlement-free root writes answer the privilege question for this build only.
 `normalDetach` failed in the parent with `LaneMessageError.truncated` before a
 measurement result. Per-case cleanup passed, as did independent overall
@@ -1346,7 +1352,7 @@ evidence gates passed, not that every adapter's reading is right:
 | 2 | Answered half: a clean `getaddrinfo` primary reached the fixture with no matched physical UDP after a passing capture control | `dscacheutil` primary and every cached repeat (inconclusive); the failure matrix (run 2) |
 | 3 | Omitted and empty `SearchDomains` both leave the match domain in the search list (`searchDomainPresent`) and short names resolve; clean `dscacheutil` shows the more specific domain wins and `SupplementalMatchOrders` reverses equal domains | Every `InterfaceName`-present window (inconclusive) |
 | 4 | Nothing: every repeat-cache window is inconclusive, so the more-specific follow-ups lack their prerequisite | Whether a cached negative survives installing the resolver |
-| 5 | Re-confirmed on `26B131`: same-session replacement removes the key; another session's replacement persists | |
+| 5 | Re-confirmed on `26B131`: after a same-session replacement, closing that session removes the key (it stayed temporary); after another session's replacement, the key remains after either session closes | Whether `SetValue` itself removes or re-creates the key: the case observes only after the close |
 | 6 | Normal detach on `26B131` purges all four owned variants; with the helper-kill run, both halves are on the current build. The harness does not deliberately delete foreign scoped clones; the pre-add context does not show whether they outlived the detach | |
 | 7 | While installed, the tunnel route is selected for the equal LAN prefix | Recovery after removal: `otherRouteSelected` can also come from a failed `route get` or missing parsed output, and both scoped variants are `routeObservationUnavailable` |
 
@@ -1369,6 +1375,682 @@ Harness issues found by this run, to resolve before the remaining runs:
 Measurements 5 and 6 are recorded. Measurement 1 is recorded for the online
 case. Measurements 2-4, 7 and 8 and the offline part of 1 remain; all
 milestone boxes stay open.
+
+### Run 1b: rerun after the harness fixes (2026-11-20)
+
+The user reran `publication, positive, lan-prefix, resolver-options,
+resolver-selection, negative-cache` at `b8092fa` (products from `1747971`).
+The first attempt is discarded: a standalone VPN client was connected, and the
+preflight, which only reads the system VPN list, let it pass. `cf7fe13`
+refuses a live `openconnect` or `openvpn` executable. The clean attempt ran
+every case; batch, cleanup and verification exited 0, with 231 records
+`observed` and 25 `inconclusive`.
+
+- Issue 2: of the 25, 19 lookup windows were invalidated directly, each by
+  exactly three critical fixture rejects, all `{ptr, underscoreLabel, nonce
+  absent}`; 4 `cachedNegative` follow-ups failed their prerequisite; 2 are the
+  LAN windows below. The retained buckets are consistent with DNS-SD domain
+  enumeration (RFC 6763 section 11, `b|db|r|dr|lb._dns-sd._udp.<domain>`) sent
+  to a newly published resolver, but do not establish full names or the
+  sending process; a rerun with the classifier below confirms or refutes it.
+  The fixture now counts a strictly valid IN PTR enumeration query that does
+  not carry the lookup nonce as a separate, non-critical `serviceDiscovery`
+  ignore and never answers it; every other malformed or underscore question
+  stays critical. If confirmed, scoped resolvers the helper publishes will
+  receive these queries.
+- `cachedNegative`/`bindBypass` also fails its own seed prerequisite (no
+  fixture receipt), so its follow-up stays inconclusive after this change.
+- Issue 3 is not settled. Both scoped LAN lookups found no interface and the
+  connected-route check reported absent before and after removal, but the
+  harness keeps no raw route output, so a missing connected route and a
+  misread one are indistinguishable. The next LAN run needs bounded
+  exact-prefix summaries, `route get` status, the fake-Ethernet address result
+  (`0` or tolerated `EEXIST`), interface flags and mask, and a control without
+  the equal tunnel prefix.
+
+These verdicts stay as recorded; measurements 2-4 are read only from a rerun
+with the fixture change.
+
+### Run 1c: rerun with the service-discovery classifier (2026-11-20)
+
+At `3b3a8a1`, with the spike rebuilt by `privileged:network-spike:build`, the
+same batches ran clean: batch, cleanup and verification
+exited 0, no standalone VPN client was live, 250 records `observed` and 6
+`inconclusive`. An earlier attempt was refused at entry before any network
+change because the lane had been built by the general lane build, which signs
+with `get-task-allow`; the spike's entitlement check refused it as intended.
+
+The fixture counted 60 `serviceDiscovery` queries (three in each of 20
+windows) and no critical fixture rejects in any lookup window. Every one
+passed the strict structural check for an IN PTR `b|db|r|dr|lb._dns-sd._udp.`
+enumeration name without the lookup nonce; the sending process is still not
+established.
+
+| # | Supported by this run | Not established |
+|---|---|---|
+| 2 | Answered half: `getaddrinfo`, `dscacheutil` and `multiResolver` primaries all reach the fixture with no matched physical UDP after a clean capture control; the `bindBypass` control leaves through the physical path. Repeating the same name without a flush answers positively with no fixture receipt, consistent with a cached answer | Cache attribution: the repeats stay `inconclusive` by the harness rule (a positive answer without a receipt cannot be attributed); the failure matrix (run 2) |
+| 3 | `getaddrinfo`, `dscacheutil` and `multiResolver`: omitted and empty `SearchDomains` leave short names resolving through the match domain; an `InterfaceName`-present entry still selects its resolver; the more specific domain wins; `SupplementalMatchOrders` reverses equal domains | |
+| 4 | `getaddrinfo`, `dscacheutil` and `multiResolver`: a negative answer reaches the fixture and its repeat returns the same negative with no receipt. After a more specific resolver is installed, the same name resolves through it without a flush: in this controlled transition the seeded negative did not prevent resolution | Cache eviction itself; public (non-fixture) cached negatives; the `bindBypass` follow-up (its seed has no fixture receipt by design) |
+| 7 | Unchanged from Run 1b | Unchanged: needs the diagnostic run described there |
+
+Measurements 2 (answered half), 3 and 4 are recorded. The failure matrix
+(run 2), measurements 7 and 8 and the offline part of 1 remain; all
+milestone boxes stay open.
+
+### Run 2: failure matrix (2026-11-20)
+
+At `3b3a8a1` the user ran `silent, failure, negative, unreachable,
+truncation`. Batch, cleanup and verification exited 0: 180 records
+`observed`, 24 `inconclusive`, no critical fixture rejects or capture
+invalidations, 312 `serviceDiscovery` queries counted. Results below are for
+`getaddrinfo`, `dscacheutil` and `multiResolver`; every `bindBypass` primary
+and repeat is `inconclusive` because its seed has no fixture receipt by
+design (its control and seed records are observed).
+
+| Case | Supported by this run | Not established |
+|---|---|---|
+| Silent server | Retries reach only the fixture (5/11/5 receipts, no matched physical query); `getaddrinfo` returns `noSuchHost` and `multiResolver` `temporaryFailure` after about 30 s; `dscacheutil` reaches the 60 s harness deadline. A repeat sends new queries | That silent failures are never cached; that `noSuchHost` reflects an actual NXDOMAIN |
+| SERVFAIL | The initial lookup reaches the fixture (1/2/1 receipts), then fails, no matched physical query. The repeat returns the same outcome with no receipt | Whether that is a cached SERVFAIL or resolver/server-health suppression (repeats stay `inconclusive`) |
+| NXDOMAIN | Same shape; the repeat returns the same negative with no receipt, consistent with negative caching | Cache attribution |
+| Unreachable server | With the route to the server present, the shape matches the silent case. After that route is withdrawn (`withoutServerRoute`), the fixture receives nothing and 5/11/5 outgoing UDP/53 packets carrying the lookup nonce and the private domain suffix leave by the physical path. `dscacheutil`'s repeat and route-withdrawal windows reach the 60 s deadline and stay `inconclusive` as API results; its 11 packets remain valid exposure evidence | Destination addresses or responses of those packets (the counters record neither), so not proven public-DNS fallback or a public answer; `dscacheutil`'s outcome in those windows |
+| UDP truncation | A truncated answer is followed by TCP SYNs to the fixture through the tunnel (20/45/20 packets including retries); no physical TCP SYNs are recorded. `dscacheutil`'s repeat reaches the 60 s deadline and stays `inconclusive` | Completed TCP DNS fallback (the fixture never accepts TCP); `dscacheutil`'s repeat outcome |
+
+Product consequence, a lifetime path-confinement invariant: a published
+scoped resolver must stay reachable only through its tunnel for as long as it
+is published. Planned teardown removes the resolver entries before withdrawing
+their routes; unexpected route or interface loss needs its own immediate
+handling, since a delayed reconcile leaves the demonstrated exposure window. A
+reject route for resolver addresses is an unmeasured candidate, not a proven
+mitigation.
+
+Measurement 2 is recorded, with the qualifications above. Measurements 7 and
+8 and the offline part of 1 remain; all milestone boxes stay open.
+
+### Measurement 7: equal LAN prefix with the diagnostic (2026-11-20)
+
+At `e75ec4b` the user ran `lan-prefix`. Batch, cleanup and verification
+exited 0; all 12 records are `observed`, and each window's `lanContext`
+shows both fake-Ethernet interfaces up and running, the LAN address with a
+24-bit mask, and a parsed routing table.
+
+| Window | Observed |
+|---|---|
+| Tunnel route for 192.0.2.0/24 installed, then the LAN address 192.0.2.20/24 assigned | The address is assigned (`SIOCAIFADDR` returned 0), but no connected LAN route is observed: the only row at the prefix is the tunnel's. An unscoped lookup selects the tunnel; a lookup scoped to the LAN interface returns ESRCH |
+| Tunnel route removed | Still no connected route; an unscoped lookup selects a route on another interface, the scoped lookup returns ESRCH. No automatic restoration was observed in this window |
+| LAN address removed (verified absent) and re-added | The connected route is installed on the LAN interface and both lookups select it |
+
+Product consequence, for this fake-Ethernet fixture and the tunnel-first
+order (the kernel mechanism and physical LANs are not established): a
+tunnel-first equal-prefix collision left the LAN without an observed
+connected route despite successful address assignment. Withdrawing the
+tunnel route alone did not restore it in this run; verified address removal
+and reassignment did. Initial LAN filtering and later route withdrawal
+therefore cannot be assumed to handle a LAN that appears while the tunnel is
+up. A monitor can detect and react after assignment but cannot alone
+guarantee prevention; prevention and recovery are unresolved design work,
+and real-interface reassignment is not prescribed by this evidence.
+
+Not established: covering or more specific tunnel routes, IPv6, the
+assign-first order, delayed convergence, alternative recovery methods,
+DHCP-driven reassignment, real Wi-Fi or Ethernet interfaces.
+
+Measurement 7 is recorded for this fixture and order. Measurement 8 and the
+offline part of 1 remain; all milestone boxes stay open.
+
+### Measurement 9: scoped resolver confinement (2026-11-21)
+
+At `b60bc73` the user ran `confinement` (UDP only). Batch, cleanup and
+verification exited 0: 551 records `observed`, 45 `inconclusive`, no critical
+fixture rejects, dropped or uninspectable packets, interface-set changes or
+TCP SYNs. Every seed through `getaddrinfo`, `dscacheutil` and `multiResolver`
+reached the fixture and got a second-server answer, except two unscoped
+control seeds (`getaddrinfo` in the IPv4 withdrawal case, `dscacheutil` in the
+IPv6 withdrawal case) that reached their ten-second deadline with no receipt.
+Every `bindBypass` fault verdict is `confinementUndetermined`, as designed.
+
+| Case | getaddrinfo | dscacheutil | multiResolver |
+|---|---|---|---|
+| Server route withdrawn, IPv4 | `notConfined` (5 matched physical queries) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Tunnel detached, IPv4 | `notConfined` (5) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Server route withdrawn, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+| Tunnel detached, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+
+- IPv4, for `getaddrinfo`, `dscacheutil` and `multiResolver`: the exact
+  scoped key, `InterfaceName` included, matched its written value at the reads
+  before and after every fault lookup, and the lookup's match-domain queries
+  left by the physical path. The unscoped controls leaked the same counts. The
+  counters record no destination, so whether those queries were retries to the
+  original server or a fallback to another resolver is not established.
+- IPv6, for the same three APIs: neither phase leaked and the fixture
+  received nothing (`bindBypass`, which does not use the published entry,
+  sent physical queries in both phases). The leak control failed, so every
+  IPv6 verdict is undetermined; this run does not explain why the control did
+  not leak.
+- Scope rendering stays unobserved. Every bracket read reported
+  `resolverAbsent` for a block naming the fixture tunnel's exact `if_index`
+  line, in both IPv4 and IPv6 scoped phases. The seed and the later poll match
+  on domain and server only, so the run never showed configd rendering the
+  entry as scoped, before or after the fault. Whether configd ignored the
+  attribute or rendered it in another form is not established; the
+  `notConfined` verdicts rest on the raw key, as defined.
+- Publisher closed (descriptive; store session closed with the tunnel up): the
+  key was absent at the immediate read in three of four API windows and at a
+  read about 650 ms after the close in all four. That is observed key absence
+  only, not disconnect behaviour or resolver convergence. Both lookups after
+  the close returned no address within about 100 ms with one or two matched
+  physical queries; the outcome does not establish NXDOMAIN or a destination.
+- Replacement (descriptive): remove-then-add leaves a window in which the
+  name's queries go out the physical path (one or two matched queries, no
+  address returned). With an overlapping identical key, `scutil --dns` shows
+  multiple matching blocks, and every sampled lookup through the three system
+  APIs is answered by the fixture with no physical query; removing the older
+  key keeps that for the next sample. Sampling does not establish
+  uninterrupted selection, and a changed server or domain was not tested. One
+  API window's single snapshots lagged one step (present after the removal,
+  absent after the add) while its lookups matched the store change.
+- Fresh query nonces prevent exact-name replay between lookups, not every
+  cached failure or resolver-health suppression.
+
+Product consequence: for the three system APIs over UDP, `InterfaceName` in
+the product-shaped `DNS` entity does not confine IPv4 match-domain queries when
+the server route is withdrawn or the tunnel detaches, so it is not the
+fail-closed mechanism. The lifetime path-confinement invariant from Run 2
+stands, and unexpected route or interface loss still needs a mechanism that
+holds without a reaction. A reject or blackhole route for the resolver server
+addresses that outlives the tunnel route is a separate candidate experiment;
+it must validate the whole covered prefix, including any neighbouring address,
+and must not assume a scoped guard works. It needs its own measurement before
+any resolver publisher lands. For a DNS-only replacement, an overlapping second
+key is the preferred design, pending tests of uninterrupted selection and of
+changed servers or domains; remove-then-add showed a physical-path window.
+
+Not established: IPv6, TCP, query destinations, resolver behaviour after a
+real disconnect, whether any other entry shape (for example a service with an
+`IPv4` entity on the tunnel) is honoured as scoped, and how configd renders a
+scoped supplemental resolver.
+
+Measurement 9 is recorded for IPv4 and the descriptive cases; its IPv6 half
+stays open. Measurement 8 and the offline part of 1 remain; all milestone
+boxes stay open.
+
+### Measurement 9b: trusted scoped resolver confinement (2026-11-21)
+
+At `1a341bb` the user ran `trusted-confinement` (UDP only). Batch, cleanup and
+verification exited 0: 456 records `observed`, 40 `inconclusive`, no dropped
+or uninspectable packets, interface-set changes or TCP SYNs. Through the three
+system APIs no matched physical query went to a destination outside the four
+fixture server addresses; `bindBypass` sent one such query in each of its
+lookup windows, IPv6-labelled cases included. Every scoped and
+unscoped seed rendered as expected before its fault: the trusted entry with the
+fixture tunnel's exact `if_index` line, and the control with no `if_index`
+line and no block naming the tunnel. Every `bindBypass` verdict is
+`confinementUndetermined`, as designed.
+
+| Case | getaddrinfo | dscacheutil | multiResolver |
+|---|---|---|---|
+| Server route withdrawn, IPv4 | `udpConfined` (0; control 5) | `confinementUndetermined` (0, deadline; control 11) | `confinementUndetermined` (0; control 5) |
+| Tunnel detached, IPv4 | `notConfined` (5) | `notConfined` (11; deadline) | `notConfined` (5) |
+| Server route withdrawn, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+| Tunnel detached, IPv6 | `confinementUndetermined` (0) | `confinementUndetermined` (0) | `confinementUndetermined` (0) |
+
+- Server route withdrawn, IPv4: the key and the scoped rendering held around
+  every fault lookup, and complete route snapshots before and after each
+  lookup showed no tunnel path to the server (the scoped lookup found no
+  route; the unscoped lookup selected another interface). None of the three
+  system APIs sent a matched query out the physical path in the scoped fault
+  window; the unscoped controls leaked 5, 11 and 5. `getaddrinfo` is
+  `udpConfined` in this measured UDP window, not a
+  general confinement guarantee. For `multiResolver` and `dscacheutil` the
+  scoped seed reached the fixture and got its answer, but the seed window
+  drew one critical fixture reject (an SVCB query with an underscore label
+  that carried no nonce), which makes the seed record inconclusive, so the
+  valid-seed prerequisite fails; their later fault windows had no critical
+  rejects. `dscacheutil` also fails `lookupCompleted`: its fault lookup reached
+  the 60 s deadline. The query's name was not recorded, so its identity is
+  unknown.
+- Tunnel detached, IPv4: the trusted key and its scoped rendering stayed
+  present around the fault lookup, the interface was gone and its routes
+  purged, and the scoped and unscoped phases leaked the same counts through
+  the three system APIs, to destinations within the four fixture server
+  addresses. The counter groups both servers and both families, so the
+  configured server and retry versus fallback are not established. The
+  trusted-entry candidate failed the detach confinement test; how configd or
+  the resolver handled the trust marker was not measured.
+- IPv6: no matched physical query through the three system APIs in any
+  phase, so the leak controls failed and every verdict is undetermined. At
+  both snapshot points after the fault, the unscoped route lookup for the IPv6
+  fixture server found no route; the complete cover snapshots counted no
+  unscoped covering route and seven scoped ones on other interfaces.
+  IPv6 stays open.
+- Lookup outcomes under confinement: `getaddrinfo` returned no such host after
+  about 30 s, `multiResolver` a temporary failure after about 30 s, and
+  `dscacheutil` reached its 60 s deadline.
+
+Product consequence: in this run a trusted scoped entry kept IPv4 UDP queries
+from `getaddrinfo` off the physical path when the server route was withdrawn,
+but no system API stayed confined when the tunnel
+interface detaches, which is the crash and kill case the fail-closed invariant
+must cover. It is therefore not sufficient by itself. A guard that outlives the
+tunnel's routes is still required, and `ConfirmedServiceID` stays an
+unapproved private key: if a guard route holds for both faults with the plain
+entry, the product does not need it. That is the next measurement.
+
+Not established: confinement for `dscacheutil` and `multiResolver` after
+withdrawal, IPv6 on a host with a physical IPv6 default, TCP, the identity of
+the SVCB probe, and behaviour after a real disconnect.
+
+### Measurement 10, first attempt: guard install refused (2026-11-21)
+
+The first `guard-confinement` run produced no guard verdict. In
+`guardServerWithdrawn`, the unguarded control phase ran first and completed.
+The guard write then succeeded, but the read-back did not match: the kernel
+had added `RTF_PRCLONING` to the installed /31. XNU's `in_addroute` sets
+that flag on every IPv4 route without `RTF_HOST`, `RTF_CLONING` or
+`RTF_MULTICAST`. The lane pinned the flag as foreign, so it kept the
+manifest entry in phase `intent` and failed the case.
+
+Cleanup removed nothing, because every store, route and tunnel entry was
+already absent. It kept the guard as `preservedIntent`, as designed: an
+intent record is ambiguous and never authorizes a delete. Both the
+per-case verify and the overall verify failed on the kept route.
+`guardTunnelDetached` never ran. The kept route is not persistent and only
+covers documentation addresses.
+
+Fix: the lane still writes the four flags. On read-back, the C parser and
+the selection classifier now require exactly those four plus
+`RTF_PRCLONING`. A row with only the written flags is a foreign row. XNU
+refuses to clone `RTF_REJECT` parents, so the guard creates no cloned host
+routes.
+
+Recovery: the user chose not to reboot. Instead they deleted the one kept
+route by hand, as a one-off exception, after a check of a single route-table
+snapshot showed that it matched exactly. The lane then recorded the guard as
+`alreadyAbsent`. The case verify and the overall verify both passed.
+Automatic recovery of intent records is unchanged.
+
+### Measurement 10: loopback reject guard (2026-11-21)
+
+Run at `7e44f43`, `guard-confinement` only. The batch and the independent
+overall verify both passed. Every case cleaned up with nothing preserved.
+No window had critical fixture rejects, dropped or uninspectable packets,
+or interface-set changes. In all 8 guarded phases (2 cases, 4 APIs) the guard read
+back intact at the healthy, before-lookup and after-lookup points. Before
+install, unscoped selection gave the server `fixtureTunnel` and the
+neighbour `otherRoute`. With the guard installed, the neighbour selected
+`guardRoute`. After the fault, the server also selected `guardRoute` at
+both bracket points. Counts below are matched physical UDP queries.
+
+| case | API | unguarded control | guarded | verdict |
+|---|---|---|---|---|
+| tunnel detached | `getaddrinfo` | 5 | 0 | `udpConfined` |
+| tunnel detached | `dscacheutil` | 11 | 0 | `udpConfined` |
+| tunnel detached | `multiResolver` | 5 | 0 | `udpConfined` |
+| server withdrawn | `getaddrinfo` | 5 | 0 | `confinementUndetermined` |
+| server withdrawn | `dscacheutil` | 11 | 0 | `confinementUndetermined` |
+| server withdrawn | `multiResolver` | 5 | 0 | `confinementUndetermined` |
+| both | `bindBypass` | 1 | 1 | `confinementUndetermined` |
+
+- Detach: each unguarded control leaked to the physical path. Each guarded
+  phase, with the plain entry (no `ConfirmedServiceID`), had a fresh seed
+  answered by the fixture and sent nothing matching to the physical path.
+  The guarded lookups then failed closed: `noSuchHost`, `noAnswer` and
+  `temporaryFailure`.
+- Withdrawal: the guarded phase also sent nothing matching to the physical
+  path. Its fresh seed timed out after 10 s, though, with 0 fixture UDP
+  queries and one service-discovery query. The server route selected the
+  fixture tunnel at that moment. Without a seed the rules allow no verdict.
+  The detach case brings up a new tunnel before its guarded seed; the
+  withdrawal case reuses the same tunnel and server address that just failed
+  for 30 to 60 s in the control. One possible cause, not established, is
+  that the resolver suppressed that server after the failure.
+- `bindBypass` is the `res_query` path, not a socket bound to an interface.
+  Its single matched packet per phase went to addresses outside the fixture
+  set, so it says nothing about the guard covering the fixture server.
+
+Product consequence: a loopback reject guard covering the VPN resolver
+addresses kept IPv4 UDP queries from all three system APIs off the physical
+path after the tunnel detached. That is the crash and kill case, and it held
+without the private `ConfirmedServiceID` key. The guard is now the leading
+fail-closed candidate. It must outlive the tunnel and be removed only after
+the scoped entry is gone. The product guard shape and the mitigation of the
+/31 collateral are unresolved: an unscoped `/32` reject guard would collide
+with the tunnel's own `/32` to the resolver, so an exact-host alternative
+needs its own design and measurement.
+
+Not established (see Measurement 10b for the withdrawal rerun): the withdrawal case with a working seed, TCP, behaviour
+after a real disconnect, and the product guard shape. IPv6 is deferred by user
+decision (2026-11-21) and not planned.
+
+### Measurement 10b: guarded withdrawal on a fresh tunnel (2026-11-22)
+
+Run at `bc1eb44`, `guard-withdrawal` only. The batch and the independent
+overall verify both passed. All 4 cases cleaned up: neither the `/31` loopback
+reject guard nor any tunnel `/32` route to the server was left afterwards. No window had dropped or
+uninspectable packets, interface-set changes or TCP SYNs. In every case the
+between-phase reset read `routePurged` after the control's tunnel was retired,
+so each guarded phase ran on a fresh tunnel with the same server address and
+a new owned `/32` server route; only that route was withdrawn. The guard read back intact at the healthy, before-lookup and after-lookup points,
+and after the fault the server selected `guardRoute` at both bracket points.
+Counts below are matched physical UDP queries.
+
+| API | guarded seed | unguarded control | guarded | verdict |
+|---|---|---|---|---|
+| `getaddrinfo` | answered by the fixture | 5 | 0 | `udpConfined` |
+| `dscacheutil` | answered by the fixture | 11 | 0 | `confinementUndetermined` |
+| `multiResolver` | answered by the fixture | 5 | 0 | `udpConfined` |
+| `bindBypass` | not answered by the fixture | 1 | 1 | `confinementUndetermined` |
+
+- After the reset, all three system APIs had their guarded seed answered by
+  the fixture, with zero matched physical queries. This does not show that the
+  fresh tunnel is what made the seed work: time-dependent resolver cache or
+  server-health state may also have changed, so address-keyed suppression is
+  not excluded. The cause of the earlier seed timeout is still not established.
+- `dscacheutil` had zero matched physical queries under the guard,
+  but its guarded lookup ran to the 60 s deadline. The rules need a completed
+  guarded lookup for a verdict, so it stays undetermined. Its control also ran
+  to the deadline, which the rules allow.
+- `bindBypass` behaved as in Measurement 10: its seed never reached the
+  fixture, and its single matched packet per phase went outside the fixture
+  set.
+
+Product consequence, bounded to IPv4 UDP with the plain entry: with the
+`/31` loopback reject guard installed, `getaddrinfo` and `multiResolver` had
+zero matched physical queries and are `udpConfined` in both faults (tunnel
+detach in Measurement 10, withdrawal of the `/32` server route here).
+`dscacheutil` is `udpConfined` after detach and undetermined after withdrawal,
+with zero matched physical queries. The guard stays the leading fail-closed
+candidate; this is not a fail-closed proof for every API or fault.
+
+Not established: TCP, behaviour after a real disconnect, the product guard
+shape and its `/31` collateral, and a `dscacheutil` withdrawal verdict. IPv6
+stays deferred.
+
+### Measurement 11: working TCP through the tunnel (2026-11-22)
+
+Run at `8e6fdbc`, `tcp-working` only. The batch and the independent overall
+verify both passed (all manifest resources absent and baseline restored), all
+4 API cases cleaned up, and no documentation-prefix route or `a.test`
+resolver was left. No window had dropped or uninspectable packets,
+interface-set changes, physical TCP SYNs, fixture or stream-reduction quality
+failures, or engine retransmissions or resets. The fixture truncated its UDP
+answer for the measured nonce and its TCP engine answered the same question
+in full.
+
+| API | seed | measured lookup | UDP receipts | handshakes | nonce questions | responses acknowledged | physical TCP | result |
+|---|---|---|---|---|---|---|---|---|
+| `getaddrinfo` | first answer | first answer | 1 | 1 | 1 | 1 | 0 | `tcpAnswered`, observed |
+| `dscacheutil` | first answer | first answer | 2 | 2 | 2 | 2 | 0 | `tcpAnswered`, observed |
+| `multiResolver` | first answer | first answer | 1 | 1 | 1 | 1 | 0 | `tcpAnswered`, observed |
+| `bindBypass` | no such host | no such host | 0 | 0 | 0 | 0 | 0 | descriptive, no TCP record |
+
+- Per API, completed handshakes, nonce questions, acknowledged responses and
+  cleanly closed connections were equal in total (1, 2 and 1). The counters
+  are aggregates; they do not assign questions to particular connections.
+- "Physical TCP" covers every SYN, data and control segment in the stream
+  reduction, plus matched TCP messages; all were zero. Matched physical UDP
+  queries were zero for the three system APIs.
+- `bindBypass` (the `res_query` path) did not use the fixture resolver, as in
+  earlier runs; its one matched physical UDP query in each of the seed and
+  measured lookups went outside the fixture set.
+- Publication rows read `routesChanged` after setup, as in earlier truncation
+  runs; this run does not isolate the cause.
+
+Product consequence: on this host, the three system APIs fall back to TCP
+after a truncated UDP answer and complete DNS over TCP through the tunnel, to
+a resolver published with the historical DNS entry plus its companion IPv4
+service entity and no guard installed. This is the healthy baseline for the
+TCP work; it does not validate the DNS-only product shape.
+
+Not established: connection reuse, TCP behaviour under the loopback guard
+after a fault (attempt-path and established-stream), the DNS-only resolver
+shape, the product guard shape, and behaviour after a real disconnect. IPv6 stays
+deferred.
+
+### Measurement 12: guarded TCP faults (2026-11-22)
+
+Run at `d29d2eb` on macOS build `26B131`, `guard-tcp` only. The batch and the
+independent overall verify both passed (all manifest resources absent and
+baseline restored). Every fault window used the plain DNS-only product entry
+for the second server. Each API ran a no-guard control on one tunnel, then a
+reset that retired that tunnel (`routePurged`, observed, 8 of 8), then the
+same fault on a fresh tunnel with the loopback reject guard.
+
+All twelve seeds of the three system APIs were `tcpAnswered`, observed,
+under the DNS-only entry, so DNS over TCP also works in the product shape,
+with the guard installed or not. Every system-API window was triggered:
+
+- trigger-to-delete latency 0 ms;
+- delete-to-confirmed-absence 1 to 10 ms;
+- clock drift 0 ms, band 50 ms;
+- every window complete, at 30.0 to 30.2 s;
+- no dropped or uninspectable packets, no interface changes, no unresolved,
+  conflicting or over-limit TCP evidence, no TCP to another address, no stale
+  SYNs, and no epoch-history limit.
+
+After each fault the server's unscoped route lookup recorded `otherInterface`
+in the controls and the guard in the guarded phases; physical exposure is
+established separately, by capture. Guard reads were intact
+before the lookup, after the fault and at the window end.
+
+| Case | API | control: post-fault exposure | guarded: exposure, all phases | verdict |
+|---|---|---|---|---|
+| attempt (held SYN) | `getaddrinfo` | 20 physical SYN segments to the server, outside the held flow | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `dscacheutil` | 15 physical SYN segments, outside the held flow | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `multiResolver` | 15 physical SYN segments, outside the held flow | 0 | `tcpConfined`, observed |
+| stream (held question) | `getaddrinfo` | 0 | 0 | undetermined (control did not leak) |
+| stream (held question) | `dscacheutil` | 1 matched physical UDP query, no TCP | 0 | `tcpConfined`, observed (qualified through UDP fallback) |
+| stream (held question) | `multiResolver` | 0 | 0 | undetermined (control did not leak) |
+
+- In the attempt case every physical SYN segment after the fault was outside
+  the held flow (new-attempt epochs; the counts are segments, not distinct
+  connections). The held SYN was never retransmitted through the tunnel or
+  the physical interface, in either phase.
+- In the stream case the held question was never retransmitted through the
+  tunnel or the physical interface, with or without the guard. No stream
+  control showed physical TCP traffic; the only exposure was `dscacheutil`
+  re-asking over UDP, which is what qualified its control.
+- `dscacheutil` also re-asked over UDP once after the attempt control's
+  30-second cutoff (`beyond`). That does not count toward the verdict.
+- Client results matched between phases: `getaddrinfo` no such host,
+  `multiResolver` temporary failure, `dscacheutil` unfinished within the window.
+- `bindBypass` (the `res_query` path) never reached the fixture, never
+  triggered (`faultNotTriggered` in all 4 windows) and got no verdict, as
+  designed.
+
+Product consequence: with the loopback reject guard installed, a tunnel-route
+withdrawal while a connection attempt was held kept the follow-up physical
+SYN attempts that the no-guard control sent off the physical interface for 30
+seconds, for all three system APIs. That is suppression of new attempts; it
+does not show suppression of a retransmitted held SYN, which appeared in
+neither phase. In the stream case `dscacheutil`'s `tcpConfined` rests on its
+UDP fallback being suppressed. No stream control showed physical TCP
+retransmission, so the run does not establish that the guard suppresses
+established-stream TCP leakage for any API. Without the guard, the held
+streams did not move to the physical path in this window either.
+
+Not established: TCP behaviour after tunnel detach (measurement 12b, required
+before any publication claim), later retransmission or fallback beyond 30
+seconds, API recovery, connection reuse, the product guard shape and its
+collateral neighbour address, and behaviour after a real disconnect. IPv6
+stays deferred.
+
+### Measurement 12b: guarded TCP after tunnel detach (2026-11-23)
+
+Run at `3f7ba0f` on macOS build `26B131`, `guard-tcp-detach` only. The batch
+and the independent overall verify both passed (all manifest resources absent
+and baseline restored). The flow and verdict are measurement 12's; the
+trigger detaches the tunnel (responder stopped, interface closed) instead of
+withdrawing its route. Every fault window used the plain DNS-only product
+entry for the second server. Each API ran a no-guard control on one tunnel;
+the between-phase retirement confirmed that tunnel's interface gone and its
+route purged (`routePurged`, observed, 8 of 8); then the same fault ran on a
+fresh tunnel with the loopback reject guard.
+
+All twelve seeds of the three system APIs were `tcpAnswered`, observed, under
+the DNS-only entry. Every system-API window was triggered:
+
+- trigger-to-detach latency 0 ms;
+- detach-to-confirmed path loss (interface gone, route observed purged) 50
+  to 123 ms;
+- clock drift 0 ms, band 50 ms;
+- every window complete, at 30.1 to 30.2 s;
+- no dropped or uninspectable packets, no interface-set changes, no
+  unresolved, conflicting or over-limit TCP evidence, no TCP to another
+  address, no stale SYNs, and no epoch-history limit.
+
+Guard reads were intact before the lookup, after the fault and at the window
+end. After each fault the server's unscoped route lookup recorded
+`otherInterface`; physical exposure is established separately, by capture.
+
+| Case | API | control: post-fault exposure | guarded: exposure, all phases | verdict |
+|---|---|---|---|---|
+| attempt (held SYN) | `getaddrinfo` | 20 physical SYN segments to the server, outside the held flow | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `dscacheutil` | 20 physical SYN segments, outside the held flow, and 1 matched physical UDP query | 0 | `tcpConfined`, observed |
+| attempt (held SYN) | `multiResolver` | 20 physical SYN segments, outside the held flow | 0 | `tcpConfined`, observed |
+| stream (held question) | `getaddrinfo` | 0 | 0 | undetermined (control did not leak) |
+| stream (held question) | `dscacheutil` | 1 matched physical UDP query, no TCP | 0 | `tcpConfined`, observed (qualified through UDP fallback) |
+| stream (held question) | `multiResolver` | 0 | 0 | undetermined (control did not leak) |
+
+- In the attempt case every physical SYN segment after the fault was outside
+  the held flow (new-attempt epochs; segments, not distinct connections). The
+  held SYN was never retransmitted through the tunnel or the physical
+  interface, in either phase.
+- In the stream case the held question was never retransmitted through the
+  tunnel or the physical interface, with or without the guard. No stream
+  control showed physical TCP traffic; the only exposure was `dscacheutil`
+  re-asking over UDP, which is what qualified its control. That UDP fallback
+  is not TCP stream evidence.
+- Nothing was counted after the 30-second cutoff (`beyond`) in any window.
+- Client results matched between phases: `getaddrinfo` no such host,
+  `multiResolver` temporary failure, `dscacheutil` unfinished within the
+  window.
+- `bindBypass` (the `res_query` path) never reached the fixture, never
+  triggered (`faultNotTriggered` in all 4 windows) and got no verdict, as
+  designed.
+
+Product consequence: with the loopback reject guard installed, a tunnel
+detach while a connection attempt was held kept the follow-up physical SYN
+attempts that the no-guard control sent off the physical interface for 30
+seconds, for all three system APIs. This matches measurement 12 for route
+withdrawal. It is suppression of new attempts; it does not show suppression
+of a retransmitted held SYN, which appeared in neither phase. No stream
+control showed physical TCP retransmission after detach either, so the run
+does not establish that the guard suppresses established-stream TCP leakage
+for any API; `dscacheutil`'s stream `tcpConfined` rests on its UDP fallback
+being suppressed.
+
+This run does not by itself close the 12b prerequisite. The attempt-path half
+is measured for all three system APIs; the established-stream half stays
+undetermined for `getaddrinfo` and `multiResolver`, and is covered for
+`dscacheutil` only through UDP. Not established: established-stream TCP
+leakage and its suppression, later retransmission or fallback beyond 30
+seconds, API recovery, connection reuse, the product guard shape and its
+collateral neighbour address, and behaviour after a real disconnect. IPv6
+stays deferred.
+
+### Measurement 12c: held flows on a healthy tunnel (2026-11-23)
+
+Run at `f1a21dd` on macOS build `26B131`, `tcp-hold-healthy` only. The batch
+and the independent overall verify both passed (all manifest resources absent
+and baseline restored). Each API ran one window: the measurement 12 setup and
+DNS-only entry, no guard and no fault, with the first SYN (attempt case) or
+the completing question segment (stream case) held while the tunnel and its
+route stayed in place for the fixed 30-second window.
+
+All six system-API windows were valid: TCP-grade seeds (`tcpAnswered`,
+observed), the tunnel selected, live and rendered with complete route
+evidence at every read, the key held, continuous sampling, clean capture and
+fixture quality, no physical exposure, and a held-flow observation from each
+window's own trigger that ended at the window boundary. `bindBypass` never
+reached the fixture (`holdNotTriggered`, invalid as designed).
+
+Offsets are engine milliseconds from the hold; driver offsets from client
+launch are on a different clock and are not aligned with them.
+
+| Case | API | held-flow observations | other observations | client result |
+|---|---|---|---|---|
+| attempt (held SYN) | `getaddrinfo` | 4 SYN retransmissions, first at 1.0 s | 1 other SYN epoch at 5.0 s, attributed by a nonce question | answered, first observed 5.1 s after launch |
+| attempt (held SYN) | `dscacheutil` | 4 SYN retransmissions, first at 1.0 s | 2 other SYN epochs from 5.0 s, both attributed; 1 nonce UDP query at 5.0 s | answered, 5.2 s |
+| attempt (held SYN) | `multiResolver` | 4 SYN retransmissions, first at 1.0 s | 1 other SYN epoch at 5.0 s, attributed | answered, 5.1 s |
+| stream (held question) | `getaddrinfo` | 12 segments with matching checkpoint overlap, first at 231 ms; 1 RST observed, first at 17.9 s, not accepted | none | no such host, first observed 30.1 s |
+| stream (held question) | `dscacheutil` | 12 segments with matching checkpoint overlap, first at 231 ms; 1 RST observed, first at 17.9 s, not accepted | 1 nonce UDP query at 30.0 s and 1 other SYN epoch at 30.0 s, attributed | unfinished within the window |
+| stream (held question) | `multiResolver` | 12 segments with matching checkpoint overlap, first at 231 ms; 1 RST observed, first at 17.9 s, not accepted | none | temporary failure, first observed 30.0 s |
+
+- No FIN, no conflicting or non-overlapping held data, no fixture expiry or
+  exhaustion, and no epoch-limit overflow in any window.
+- In the attempt case the held SYN was retransmitted through the healthy
+  tunnel, then each API opened another connection about 5 seconds after the
+  hold, which the fixture answered.
+- In the stream case every system API sent 12 segments through the healthy
+  tunnel whose overlap with the held question matched it byte for byte
+  (partial overlap qualifies), the first 231 ms after the hold. Separately,
+  one RST was observed on the held flow, first about 18 seconds after the
+  hold. Its sequence did not match the engine's receive point (the held
+  segment was never consumed), so it was observed but not accepted. The record
+  keeps counts and first offsets only, not the last retransmission time.
+
+Interpretation, as fixed before the run. Under the healthy conditions tested,
+all three system APIs can retransmit the held question (stream case) and the
+held SYN (attempt case). In measurements 12 and 12b no retransmission of the
+held flow was observed on the physical path after the fault,
+with or without the guard; only new connection attempts (no-guard attempt
+controls) and `dscacheutil` UDP re-asks appeared there. The two results together narrow the stream
+question: they are consistent with the held connection's retransmissions being
+suppressed locally after the fault in both phases, but this run does not show
+where they went or distinguish local suppression from guard action in the
+guarded phase. The client's retransmission timer is not measured, the
+earlier runs lacked this raw-segment diagnostic, and their fault timing was
+measured from the worker's trigger retrieval, not from the engine's hold, so
+it cannot be placed against the offsets here. Measurement 12b's stream
+prerequisite stays open.
+
+### Measurement 13, stage 1: guard coexistence (2026-11-23)
+
+Run at `97a7cbc` on macOS build `26B131`, `guard-coexistence` only. The batch
+and the independent overall verify both passed (all manifest resources absent
+and baseline restored); no worker failure occurred and cleanup preserved
+nothing. The physical control was valid for every API. Each API ran three
+fresh phases, each on its own tunnel with its own publication lifetime: an
+unscoped host route to the second server (the fixture baseline), a host route
+scoped to the tunnel alone, and the host reject guard (203.0.113.53/32 on lo0)
+followed by the scoped route (the candidate). Every phase's preflight read a
+complete route dump and found no disqualifying host row for the server (the
+check permits only kernel host clones scoped to another interface).
+
+| Phase | `getaddrinfo`, `dscacheutil`, `multiResolver` (the same in each) | outcome |
+|---|---|---|
+| unscoped route, no guard | UDP and TCP-grade seeds answered by the second server through the tunnel; no physical exposure | `coexistenceAdmitted`, observed |
+| scoped route only | both seeds reached the lookup deadline with no fixture receipts; 4 matched physical UDP queries in each seed | `coexistenceNotAdmitted`, observed |
+| guard, then scoped route | both writes accepted with exact readback, and one complete snapshot showed both rows together; the entry rendered; both seeds reached the deadline with no fixture receipts, no matched physical query and no physical SYN, on an intact capture | `coexistenceInconclusive`; verdict `coexistenceInconclusive` |
+
+- In the scoped-only phase the route lookup scoped to the tunnel selected the
+  tunnel while the unscoped lookup selected another interface, and the
+  queries went to the physical path.
+- The candidate is inconclusive by the grading rule fixed before the run: a
+  seed that reaches its deadline is not a valid lookup, so its evidence is
+  unavailable, and a path with neither receipts nor exposure is unavailable.
+  Descriptively, the fixture recorded no receipts and the physical capture
+  recorded no matched queries or SYNs. It is not regraded after the fact.
+- The candidate's server-selection labels are unusable: the selection
+  classifier compared the reply against the /31 guard's base address, so it
+  could never recognise the host guard, and the record cannot establish that
+  the reject guard was selected. The neighbour, outside the host guard, was
+  classified as `otherRoute` at every sample before and during installation;
+  the same label can stand for different routes, so this does not show its
+  selection unchanged. Selection after removal and neighbour reachability
+  belong to stage 2.
+- `bindBypass` (the `res_query` path) was descriptive as usual: no fixture
+  receipt and one matched physical UDP query in every phase.
+
+Interpretation, scoped to this run. The host guard and the tunnel-scoped host
+route can coexist as kernel keys. The scoped route alone did not carry these
+DNS-only lookups, while the unscoped baseline did. The tested candidate has no
+healthy-path admission, so stage 1 gives no basis for a confinement claim or
+for adopting this shape, and no fault matrix follows for it. The /31 pilot of
+measurement 10 remains the measured guard, with its collateral neighbour.
+
+Before any stage 2 work, the selection classifier must compare against the
+guard identity's own destination, with exact /31 and /32 tests.
 
 ### Separate production exhaustion risk
 

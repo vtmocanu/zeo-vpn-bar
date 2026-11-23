@@ -79,6 +79,41 @@ func networkSpikeReportRouteContext(_ record: NetworkSpikeRouteContextRecord) {
     }
 }
 
+func networkSpikeReportLANContext(_ record: NetworkSpikeLANContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportServerCoverContext(_ record: NetworkSpikeServerCoverContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportGuardContext(_ record: NetworkSpikeGuardContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportFaultContext(_ record: NetworkSpikeFaultContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportHeldFlowContext(_ record: NetworkSpikeHeldFlowContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
 func networkSpikeReportCleanup(_ report: NetworkSpikeCleanupReport) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(report) {

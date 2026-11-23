@@ -78,24 +78,81 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
     }
 }
 
+/// Whether a tunnel route is unscoped, or scoped to its own tunnel interface
+/// (RTF_IFSCOPE with the tunnel's index as the scope). The two are distinct
+/// kernel keys for the same prefix.
+public enum NetworkSpikeRouteScope: String, Codable, Sendable { case unscoped, interfaceScoped }
+
 /// Closed documentation interface routes only: link gateway is this interface,
-/// no gateway/default/scoped route can be expressed by the spike manifest.
+/// no gateway or default route can be expressed by the spike manifest. Only
+/// the second server's host route may be scoped (measurement 13).
 public struct NetworkSpikeRouteIdentity: Codable, Equatable, Sendable {
     public let prefix: NetworkSpikeRoutePrefix
     public let interface: NetworkSpikeInterfaceIdentity
+    public let scope: NetworkSpikeRouteScope
     public var flags: UInt32 {
-        // RTF_UP | RTF_STATIC | RTF_PROTO1, and RTF_HOST for /32 or /128.
-        0x8801 | ((prefix.prefixLength == 32 || prefix.prefixLength == 128) ? 4 : 0)
+        // RTF_UP | RTF_STATIC | RTF_PROTO1, RTF_HOST for /32 or /128, and RTF_IFSCOPE when scoped.
+        0x8801 | ((prefix.prefixLength == 32 || prefix.prefixLength == 128) ? 4 : 0) | (scope == .interfaceScoped ? 0x100_0000 : 0)
     }
-    public init(prefix: NetworkSpikeRoutePrefix, interface: NetworkSpikeInterfaceIdentity) throws {
-        guard interface.kind == .tunnel, interface.index != 0 else { throw NetworkSpikeOwnershipError.route }
-        self.prefix = prefix; self.interface = interface
+    public init(prefix: NetworkSpikeRoutePrefix, interface: NetworkSpikeInterfaceIdentity, scope: NetworkSpikeRouteScope = .unscoped) throws {
+        guard interface.kind == .tunnel, interface.index != 0, scope == .unscoped || prefix == .secondServer else {
+            throw NetworkSpikeOwnershipError.route
+        }
+        self.prefix = prefix; self.interface = interface; self.scope = scope
     }
-    private enum CodingKeys: String, CodingKey { case prefix, interface }
+    private enum CodingKeys: String, CodingKey { case prefix, interface, scope }
+    /// An absent scope is a record from before scoping: unscoped. A present
+    /// scope, including an explicit null, must be one of the known values.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let scope = c.contains(.scope) ? try c.decode(NetworkSpikeRouteScope.self, forKey: .scope) : .unscoped
         try self.init(prefix: c.decode(NetworkSpikeRoutePrefix.self, forKey: .prefix),
-            interface: c.decode(NetworkSpikeInterfaceIdentity.self, forKey: .interface))
+            interface: c.decode(NetworkSpikeInterfaceIdentity.self, forKey: .interface), scope: scope)
+    }
+    /// An unscoped identity encodes exactly as before scoping existed.
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(prefix, forKey: .prefix); try c.encode(interface, forKey: .interface)
+        if scope != .unscoped { try c.encode(scope, forKey: .scope) }
+    }
+}
+
+public enum NetworkSpikeGuardPrefix: String, Codable, Sendable {
+    /// 203.0.113.52/31: the second server and its documentation neighbour.
+    case secondServerPair
+    /// 203.0.113.53/32: the second server only (measurement 13).
+    case secondServerHost
+    public var destination: String { self == .secondServerHost ? "203.0.113.53" : "203.0.113.52" }
+    /// The destination's four octets, as a route reply carries them.
+    public var destinationBytes: [UInt8] { self == .secondServerHost ? [203, 0, 113, 53] : [203, 0, 113, 52] }
+    public var prefixLength: UInt8 { self == .secondServerHost ? 32 : 31 }
+    /// Native target id; admitted only by the dedicated guard writer.
+    public var nativeID: Int32 { self == .secondServerHost ? 9 : 8 }
+    /// The fixture server host prefix this guard covers.
+    public var server: NetworkSpikeRoutePrefix { .secondServer }
+}
+
+/// A closed, unscoped reject route on the loopback interface. Never an
+/// interface resource: lo0 is pinned by index and never created or removed.
+public struct NetworkSpikeGuardIdentity: Codable, Equatable, Sendable {
+    public let prefix: NetworkSpikeGuardPrefix
+    public let loopbackIndex: UInt32
+    /// RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT, plus RTF_HOST for the
+    /// host guard; never GATEWAY, IFSCOPE or BLACKHOLE.
+    public var flags: UInt32 { 0x8809 | (prefix == .secondServerHost ? 4 : 0) }
+    /// What the installed route reads back as. XNU adds RTF_PRCLONING to every
+    /// IPv4 route without RTF_HOST, RTF_CLONING or RTF_MULTICAST, so the /31
+    /// gains it; the host guard's readback is frozen to exactly what it writes.
+    public var observedFlags: UInt32 { prefix == .secondServerHost ? flags : flags | 0x10000 }
+    public init(prefix: NetworkSpikeGuardPrefix, loopbackIndex: UInt32) throws {
+        guard (1...65_535).contains(loopbackIndex) else { throw NetworkSpikeOwnershipError.route }
+        self.prefix = prefix; self.loopbackIndex = loopbackIndex
+    }
+    private enum CodingKeys: String, CodingKey { case prefix, loopbackIndex }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(prefix: c.decode(NetworkSpikeGuardPrefix.self, forKey: .prefix),
+            loopbackIndex: c.decode(UInt32.self, forKey: .loopbackIndex))
     }
 }
 
@@ -109,11 +166,17 @@ public struct NetworkSpikeStoreIdentity: Codable, Equatable, Sendable {
         self.slot = slot; self.entity = entity; self.valueDigest = valueDigest
     }
     public func key(nonce: NetworkSpikeNonce) -> String {
-        Self.prefix(nonce: nonce) + String(slot) + "/" + entity.rawValue
+        Self.servicePrefix + Self.serviceID(nonce: nonce, slot: slot) + "/" + entity.rawValue
     }
     public static func prefix(nonce: NetworkSpikeNonce) -> String {
-        "State:/Network/Service/io.github.vtmocanu.zeo-vpn-bar.spike." + nonce.label + "."
+        servicePrefix + serviceID(nonce: nonce, slot: nil)
     }
+    /// The service component of the key for `slot`: what a trusted entry
+    /// names as its own service. With no slot, the prefix shared by every slot.
+    public static func serviceID(nonce: NetworkSpikeNonce, slot: UInt8?) -> String {
+        "io.github.vtmocanu.zeo-vpn-bar.spike." + nonce.label + "." + (slot.map(String.init) ?? "")
+    }
+    private static let servicePrefix = "State:/Network/Service/"
     private enum CodingKeys: String, CodingKey { case slot, entity, valueDigest }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -126,17 +189,39 @@ public enum NetworkSpikeResource: Codable, Equatable, Sendable {
     case interface(NetworkSpikeInterfaceIdentity)
     case route(NetworkSpikeRouteIdentity)
     case store(NetworkSpikeStoreIdentity)
+    case guardRoute(NetworkSpikeGuardIdentity)
 
     public func sameTarget(as other: Self) -> Bool {
         switch (self, other) {
         case (.interface(let a), .interface(let b)): a.kind == b.kind && a.unit == b.unit
-        case (.route(let a), .route(let b)): a.prefix == b.prefix && a.interface == b.interface
+        case (.route(let a), .route(let b)): a.prefix == b.prefix && a.interface == b.interface && a.scope == b.scope
         case (.store(let a), .store(let b)): a.slot == b.slot && a.entity == b.entity
+        // The kernel key is the unscoped prefix, whatever the loopback index.
+        case (.guardRoute(let a), .guardRoute(let b)): a.prefix == b.prefix
         default: false
         }
     }
+    /// Whether two resources occupy the same kernel key. Stricter than
+    /// `sameTarget` for the second server: one unscoped host row whatever the
+    /// tunnel, one scoped row per scope index, and the host guard shares the
+    /// unscoped row's key. Checked for every new grant; a stored manifest is
+    /// validated by `sameTarget` only, so a valid earlier manifest that held
+    /// two such routes on different tunnels still decodes for guarded recovery.
+    public func sameKernelKey(as other: Self) -> Bool {
+        switch (self, other) {
+        case (.route(let a), .route(let b)) where a.prefix == .secondServer && b.prefix == .secondServer:
+            switch (a.scope, b.scope) {
+            case (.unscoped, .unscoped): return true
+            case (.interfaceScoped, .interfaceScoped): return a.interface.index == b.interface.index
+            default: return false
+            }
+        case (.guardRoute(let g), .route(let r)), (.route(let r), .guardRoute(let g)):
+            return g.prefix == .secondServerHost && r.prefix == .secondServer && r.scope == .unscoped
+        default: return sameTarget(as: other)
+        }
+    }
     var cleanupOrder: Int {
-        switch self { case .store: 0; case .route: 1; case .interface: 2 }
+        switch self { case .store: 0; case .route: 1; case .interface: 2; case .guardRoute: 3 }
     }
     var appliedIdentityKnown: Bool {
         if case .interface(let value) = self { return value.index != 0 }
@@ -231,14 +316,16 @@ public struct NetworkSpikeManifest: Codable, Equatable, Sendable {
     }
 }
 
-public enum NetworkSpikeResourceState: Equatable, Sendable { case absent, matches, changed, unavailable }
+public enum NetworkSpikeResourceState: String, Codable, Equatable, Sendable { case absent, matches, changed, unavailable }
 public enum NetworkSpikeCleanupDecision: Equatable, Sendable {
     case alreadyAbsent, remove, preserveIntent, preserveChanged, preserveUnavailable, preserveTunnelDescriptor
+    /// A guard whose DNS publications were not all freshly observed absent.
+    case preserveDependency
 }
 
 public enum NetworkSpikeCleanupOutcome: String, Codable, Equatable, Sendable {
     case removed, alreadyAbsent, preservedIntent, preservedChanged, preservedUnavailable, preservedTunnelDescriptor
-    case removalFailed, persistenceFailed
+    case removalFailed, persistenceFailed, preservedDependency
 }
 
 public struct NetworkSpikeCleanupResult: Equatable, Sendable {
@@ -254,6 +341,15 @@ public enum NetworkSpikeCleanup {
         if state == .changed { return .preserveChanged }
         if case .interface(let value) = entry.resource, value.kind == .tunnel { return .preserveTunnelDescriptor }
         return .remove
+    }
+    /// A guard may be removed only when every DNS publication the manifest
+    /// ever recorded is freshly observed absent. Cleanup continues past
+    /// failed entries, so ordering alone cannot provide this.
+    public static func guardReleasable(_ manifest: NetworkSpikeManifest, observe: (NetworkSpikeResource) -> NetworkSpikeResourceState) -> Bool {
+        manifest.entries.allSatisfy { entry in
+            guard case .store = entry.resource else { return true }
+            return observe(entry.resource) == .absent
+        }
     }
     public static func orderedEntries(_ manifest: NetworkSpikeManifest) -> [NetworkSpikeManifestEntry] {
         manifest.entries.filter { entry in
@@ -273,6 +369,10 @@ public struct NetworkSpikeMutationLedger {
 
     public mutating func prepare(_ resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws -> UInt32 {
         guard manifest.baseline.ownedStoreKeyCount == 0 else { throw NetworkSpikeOwnershipError.baseline }
+        // A new grant never shares a kernel key with any entry not yet removed.
+        guard !manifest.entries.contains(where: { $0.phase != .removed && $0.phase != .superseded && $0.resource.sameKernelKey(as: resource) }) else {
+            throw NetworkSpikeOwnershipError.duplicate
+        }
         let sequence = UInt32(manifest.entries.count + 1)
         let entry = NetworkSpikeManifestEntry(sequence: sequence, resource: resource, phase: .intent)
         let next = try NetworkSpikeManifest(nonce: manifest.nonce, baseline: manifest.baseline, entries: manifest.entries + [entry])
@@ -319,6 +419,15 @@ public struct NetworkSpikeMutationLedger {
         try replace(sequence: sequence, resource: entry.resource, phase: .removed, save: save)
     }
 
+    /// A route the kernel purged with its retired tunnel: the caller has
+    /// independently verified the tunnel gone and the route absent. Only an
+    /// applied route entry with exactly this identity is settled.
+    public mutating func settlePurged(sequence: UInt32, resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard case .route = resource, let entry = manifest.entries.first(where: { $0.sequence == sequence }),
+              entry.phase == .applied, entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
+        try replace(sequence: sequence, resource: resource, phase: .removed, save: save)
+    }
+
     public mutating func prepareRemoval(sequence: UInt32, save: (NetworkSpikeManifest) throws -> Void) throws {
         guard let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .applied else {
             throw NetworkSpikeOwnershipError.transition
@@ -336,7 +445,9 @@ public struct NetworkSpikeMutationLedger {
     ) -> [NetworkSpikeCleanupResult] {
         var results: [NetworkSpikeCleanupResult] = []
         for entry in NetworkSpikeCleanup.orderedEntries(manifest) {
-            let decision = NetworkSpikeCleanup.decision(entry: entry, state: observe(entry.resource))
+            var decision = NetworkSpikeCleanup.decision(entry: entry, state: observe(entry.resource))
+            if decision == .remove, case .guardRoute = entry.resource,
+               !NetworkSpikeCleanup.guardReleasable(manifest, observe: observe) { decision = .preserveDependency }
             let outcome: NetworkSpikeCleanupOutcome
             switch decision {
             case .alreadyAbsent:
@@ -345,7 +456,12 @@ public struct NetworkSpikeMutationLedger {
             case .remove:
                 do {
                     try prepareRemoval(sequence: entry.sequence, save: save)
-                    if observe(entry.resource) == .matches, remove(entry.resource), observe(entry.resource) == .absent {
+                    // A guard's dependency is rechecked after the durable intent and
+                    // immediately before its delete. This is a sequential observation,
+                    // not an atomic check against concurrent foreign writers.
+                    if case .guardRoute = entry.resource, !NetworkSpikeCleanup.guardReleasable(manifest, observe: observe) {
+                        outcome = .preservedDependency
+                    } else if observe(entry.resource) == .matches, remove(entry.resource), observe(entry.resource) == .absent {
                         try removed(sequence: entry.sequence, state: .absent, save: save)
                         outcome = .removed
                     } else { outcome = .removalFailed }
@@ -354,6 +470,7 @@ public struct NetworkSpikeMutationLedger {
             case .preserveChanged: outcome = .preservedChanged
             case .preserveUnavailable: outcome = .preservedUnavailable
             case .preserveTunnelDescriptor: outcome = .preservedTunnelDescriptor
+            case .preserveDependency: outcome = .preservedDependency
             }
             results.append(NetworkSpikeCleanupResult(sequence: entry.sequence, outcome: outcome))
         }

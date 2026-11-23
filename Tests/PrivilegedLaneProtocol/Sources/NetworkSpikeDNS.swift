@@ -96,10 +96,42 @@ public enum NetworkSpikeDNS {
         let token = [UInt8](nonce.label.utf8)
         let lowered = b.map { (65...90).contains($0) ? $0 + 32 : $0 }
         let carries = token.count <= lowered.count && (0...(lowered.count - token.count)).contains { lowered[$0..<$0 + token.count].elementsEqual(token) }
-        return .init(reason: reason, queryType: queryType, carriesNonce: carries)
+        return .init(reason: reason, queryType: queryType, carriesNonce: carries,
+                     nameClass: isResolverDiscovery(data) ? .ddr : nil)
     }
 
-    public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion {
+    /// RFC 9462 section 4 designated-resolver discovery name.
+    public static let resolverDiscoveryLabels = ["_dns", "resolver", "arpa"]
+
+    /// True only for a complete, strictly valid IN SVCB query for exactly
+    /// `_dns.resolver.arpa.` (case-insensitive). The strict parser is the same
+    /// as `question`, except that exactly `_dns` is accepted as the first
+    /// label. Diagnostic only: such a query stays a critical fixture reject.
+    public static func isResolverDiscovery(_ data: Data) -> Bool {
+        guard let question = try? parse(data, mode: .resolverDiscovery) else { return false }
+        return question.type == 64 && question.labels == resolverDiscoveryLabels
+    }
+
+    /// RFC 6763 section 11 browse and registration domain enumeration labels.
+    public static let serviceDiscoveryPrefixes: Set<String> = ["b", "db", "r", "dr", "lb"]
+
+    /// True only for a complete, strictly valid IN PTR domain-enumeration
+    /// query (`b|db|r|dr|lb._dns-sd._udp.<domain>`, nonempty domain) that does
+    /// not carry the lookup nonce as a label. The strict parser is the same as
+    /// `question`, except that exactly `_dns-sd` and `_udp` are accepted as the
+    /// second and third labels.
+    public static func isServiceDiscovery(_ data: Data, excluding nonce: NetworkSpikeNonce) -> Bool {
+        guard let question = try? parse(data, mode: .serviceDiscovery) else { return false }
+        let labels = question.labels
+        return question.type == 12 && labels.count >= 4 && serviceDiscoveryPrefixes.contains(labels[0])
+            && labels[1] == "_dns-sd" && labels[2] == "_udp" && !labels.contains(nonce.label)
+    }
+
+    public static func question(_ data: Data) throws -> NetworkSpikeDNSQuestion { try parse(data, mode: .strict) }
+
+    private enum ParseMode { case strict, serviceDiscovery, resolverDiscovery }
+
+    private static func parse(_ data: Data, mode: ParseMode) throws -> NetworkSpikeDNSQuestion {
         let b = [UInt8](data)
         guard b.count <= maximumBytes else { throw NetworkSpikeDNSError.size }
         guard b.count >= 12 else { throw NetworkSpikeDNSError.header }
@@ -116,6 +148,13 @@ public enum NetworkSpikeDNS {
             if length == 0 { break }
             guard length <= b.count - offset else { throw NetworkSpikeDNSError.question }
             let label = Array(b[offset..<offset + length])
+            let lowered = String(decoding: label, as: UTF8.self).lowercased()
+            if mode == .serviceDiscovery && (labels.count == 1 && lowered == "_dns-sd" || labels.count == 2 && lowered == "_udp")
+                || mode == .resolverDiscovery && labels.isEmpty && lowered == "_dns" {
+                labels.append(lowered)
+                offset += length
+                continue
+            }
             guard label.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 }),
                   label.first != 45, label.last != 45 else { throw NetworkSpikeDNSError.label }
             labels.append(String(decoding: label, as: UTF8.self).lowercased())

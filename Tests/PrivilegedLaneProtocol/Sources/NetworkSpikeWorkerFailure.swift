@@ -5,6 +5,8 @@ public enum NetworkSpikeWorkerStage: String, Codable, Sendable {
     case dispatch, baseline, caseSetup, caseOperation, caseCleanup
     case tunnelSelect, tunnelOpen, tunnelConfigure, routeAdd, descriptorDuplicate, responderStart
     case detachClose, detachObserve
+    /// Measurement 13: the host guard write, and the scoped tunnel route write.
+    case coexistenceGuardWrite, coexistenceRouteWrite
 }
 
 public enum NetworkSpikeWorkerErrorID: String, Codable, Sendable {
@@ -13,6 +15,8 @@ public enum NetworkSpikeWorkerErrorID: String, Codable, Sendable {
     case channelTruncated, channelIO, channelInvalid, encoding, decoding
     case lookupClientRefused, lookupClientFailed
     case routePresentBeforeAdd, routeObservationUnavailable
+    /// Measurement 13 write evidence after a grant; the intent stays for guarded cleanup.
+    case kernelRefused, keyOccupied, mutationUncertain, unexpectedReadback
 }
 
 /// Why a fixture route add was refused, from the same route dump that decided
@@ -120,17 +124,42 @@ public struct NetworkSpikeWorkerFailure: Error, Codable, Equatable, Sendable {
     public let errorID: NetworkSpikeWorkerErrorID
     public let errnoCode: Int32?
     public let routeConflict: NetworkSpikeRouteConflict?
+    /// Measurement 13 only: the phase whose write failed, where it stopped,
+    /// and the fresh readback of its key afterwards.
+    public let coexistencePhase: NetworkSpikeCoexistencePhaseKind?
+    public let writeStage: NetworkSpikeWriteStage?
+    public let readback: NetworkSpikeResourceState?
 
     public init(stage: NetworkSpikeWorkerStage, errorID: NetworkSpikeWorkerErrorID, errnoCode: Int32? = nil,
-                routeConflict: NetworkSpikeRouteConflict? = nil) {
+                routeConflict: NetworkSpikeRouteConflict? = nil, coexistencePhase: NetworkSpikeCoexistencePhaseKind? = nil,
+                writeStage: NetworkSpikeWriteStage? = nil, readback: NetworkSpikeResourceState? = nil) {
         self.stage = stage; self.errorID = errorID
         // Darwin errno values are small positive integers. Never forward an
         // arbitrary error domain/code or a stale ambient errno.
         self.errnoCode = errnoCode.flatMap { (1...106).contains($0) ? $0 : nil }
-        self.routeConflict = routeConflict
+        self.routeConflict = routeConflict; self.coexistencePhase = coexistencePhase; self.writeStage = writeStage
+        self.readback = readback
     }
 
-    private enum CodingKeys: String, CodingKey { case stage, errorID, errnoCode, routeConflict }
+    /// A measurement 13 write that did not end accepted, as a failure that
+    /// keeps the phase and the native stage. Nil for an accepted write.
+    public static func coexistence(phase: NetworkSpikeCoexistencePhaseKind, guardWrite: Bool, write: NetworkSpikeCoexistenceWrite,
+                                   stage: NetworkSpikeWriteStage, errnoCode: Int32, readback: NetworkSpikeResourceState) -> Self? {
+        let id: NetworkSpikeWorkerErrorID
+        var code: Int32? = errnoCode
+        switch write {
+        case .accepted: return nil
+        case .refused(let value): id = .kernelRefused; code = value
+        case .foreign: id = .keyOccupied
+        case .uncertain: id = .mutationUncertain
+        case .unexpectedReadback: id = .unexpectedReadback; code = nil
+        case .failed: id = .worker
+        }
+        return .init(stage: guardWrite ? .coexistenceGuardWrite : .coexistenceRouteWrite, errorID: id, errnoCode: code,
+                     coexistencePhase: phase, writeStage: stage, readback: readback)
+    }
+
+    private enum CodingKeys: String, CodingKey { case stage, errorID, errnoCode, routeConflict, coexistencePhase, writeStage, readback }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let code = try values.decodeIfPresent(Int32.self, forKey: .errnoCode)
@@ -139,7 +168,10 @@ public struct NetworkSpikeWorkerFailure: Error, Codable, Equatable, Sendable {
         }
         self.init(stage: try values.decode(NetworkSpikeWorkerStage.self, forKey: .stage),
                   errorID: try values.decode(NetworkSpikeWorkerErrorID.self, forKey: .errorID), errnoCode: code,
-                  routeConflict: try values.decodeIfPresent(NetworkSpikeRouteConflict.self, forKey: .routeConflict))
+                  routeConflict: try values.decodeIfPresent(NetworkSpikeRouteConflict.self, forKey: .routeConflict),
+                  coexistencePhase: try values.decodeIfPresent(NetworkSpikeCoexistencePhaseKind.self, forKey: .coexistencePhase),
+                  writeStage: try values.decodeIfPresent(NetworkSpikeWriteStage.self, forKey: .writeStage),
+                  readback: try values.decodeIfPresent(NetworkSpikeResourceState.self, forKey: .readback))
     }
 }
 
@@ -148,7 +180,7 @@ public struct NetworkSpikeWorkerFailure: Error, Codable, Equatable, Sendable {
 /// unavailable observation, a Darwin errno; never interface names, units,
 /// indexes, digests, nonces or store keys.
 public struct NetworkSpikeCleanupReport: Encodable, Equatable, Sendable {
-    public enum ResourceKind: String, Encodable, Sendable { case tunnel, fakeEthernet, route, store }
+    public enum ResourceKind: String, Encodable, Sendable { case tunnel, fakeEthernet, route, store, guardRoute }
     public struct Entry: Encodable, Equatable, Sendable {
         public let sequence: UInt32
         public let resource: ResourceKind
@@ -177,6 +209,7 @@ public struct NetworkSpikeCleanupReport: Encodable, Equatable, Sendable {
                 prefix = nil
             case .route(let value): kind = .route; prefix = value.prefix
             case .store: kind = .store; prefix = nil
+            case .guardRoute: kind = .guardRoute; prefix = nil
             }
             // Same Darwin errno bound as NetworkSpikeWorkerFailure.
             let code = result.outcome == .preservedUnavailable

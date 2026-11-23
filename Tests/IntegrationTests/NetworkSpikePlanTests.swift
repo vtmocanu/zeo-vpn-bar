@@ -58,8 +58,11 @@ struct NetworkSpikePlanTests {
         #expect(full.offline == NetworkSpikePlan.offline)
         #expect(full.defaults == NetworkSpikePlan.defaults)
         #expect(full.record.inferredCases == [.overridePrimary])
-        let members = NetworkSpikeBatch.allCases.flatMap(\.cases)
+        // Primary batches partition the cases; subset selectors only repeat members of one primary batch.
+        let members = NetworkSpikeBatch.allCases.filter { !NetworkSpikeBatch.subsets.contains($0) }.flatMap(\.cases)
         #expect(members.count == Set(members).count)
+        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal])
+        #expect(Set(NetworkSpikeBatch.guardWithdrawal.cases).isSubset(of: Set(NetworkSpikeBatch.guardConfinement.cases)))
         #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
         let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
         #expect(union.online == full.online && union.offline == full.offline && union.defaults == full.defaults)
@@ -82,6 +85,14 @@ struct NetworkSpikePlanTests {
             (.resolverSelection, [.nestedDomains, .equalDomainOrder]), (.negativeCache, [.cachedNegative]),
             (.storeLifetime, [.sameSessionReplacement, .otherSessionReplacement]), (.detach, [.normalDetach]),
             (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),
+            (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+                            .scopedPublisherClosed, .scopedReplacementHandover]),
+            (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),
+            (.guardConfinement, [.guardServerWithdrawn, .guardTunnelDetached]), (.guardWithdrawal, [.guardServerWithdrawn]),
+            (.tcpWorking, [.tcpWorking]), (.guardTCP, [.guardTCPAttempt, .guardTCPStream]),
+            (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
+            (.tcpHoldHealthy, [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]),
+            (.guardCoexistence, [.guardCoexistence]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -220,10 +231,10 @@ struct NetworkSpikePlanTests {
     @Test("failure controls and cached-name dependencies remain inside each selected worker case")
     func controlsStayInCase() throws {
         let source = try laneSource("RootNetworkSpikeCase.swift")
-        #expect(source.contains("if id.measurement == .unreachableServers { _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid }"))
+        #expect(source.contains("if id.measurement == .unreachableServers || id == .tcpWorking { _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid }"))
         #expect(source.contains("if id == .serverUnreachable { let reachable = try NetworkSpikeDNSConfiguration()"))
         #expect(source.contains("try c.publication(reachable) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0"))
-        #expect(source.contains("if id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable { c.services.first?.setMode(.positive) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0 c.services.first?.setMode(modes[id] ?? .positive) }"))
+        #expect(source.contains("if (id.measurement == .unreachableServers && id != .serverPositive && id != .serverUnreachable) || id == .tcpWorking { c.services.first?.setMode(.positive) let control = try c.lookup(variant: .seed, seconds: 10) c.prerequisitesMet = c.lastLookupValid && control.outcome == .firstAnswer && control.fixtureReceiptCount > 0 c.services.first?.setMode(modes[id] ?? .positive) }"))
         let cached = try #require(source.range(of: "if id == .cachedNegative {"))
         let end = try #require(source.range(of: "} else {", range: cached.upperBound..<source.endIndex))
         let block = String(source[cached.upperBound..<end.lowerBound])
@@ -236,6 +247,94 @@ struct NetworkSpikePlanTests {
             #expect(caseID.measurement == .unreachableServers)
             #expect(NetworkSpikePlan.methods(for: caseID) == NetworkSpikePlan.APIs)
         }
+    }
+
+    @Test("confinement is online, runs every API and keeps its controls, seeds and fresh faults in one case")
+    func confinementStaysInCase() throws {
+        let cases = NetworkSpikeBatch.confinement.cases
+        let trusted = NetworkSpikeBatch.trustedConfinement.cases
+        #expect(trusted == [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6])
+        #expect(Set(cases + trusted).count == cases.count + trusted.count)
+        #expect(Set((cases + trusted).map(\.measurement)) == [.resolverConfinement])
+        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .resolverConfinement }) == Set(cases + trusted))
+        #expect(trusted.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let trustedSelection = try NetworkSpikeBatchSelection(arguments: ["--batches", "trusted-confinement", "--online-preflight-confirmed"])
+        #expect(trustedSelection.online == trusted && trustedSelection.offline.isEmpty && trustedSelection.defaults.isEmpty)
+        #expect(cases.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "confinement", "--online-preflight-confirmed"])
+        #expect(selection.online == cases && selection.offline.isEmpty && selection.defaults.isEmpty)
+        let source = try laneSource("RootNetworkSpikeCase.swift")
+        #expect(source.contains("requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) && variant != .physicalControl"))
+        #expect(source.contains("if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }"))
+        let guards = NetworkSpikeBatch.guardConfinement.cases
+        #expect(guards == [.guardServerWithdrawn, .guardTunnelDetached] && Set(guards.map(\.measurement)) == [.guardConfinement])
+        #expect(Set(NetworkSpikeCase.allCases.filter { $0.measurement == .guardConfinement }) == Set(guards))
+        #expect(guards.allSatisfy { NetworkSpikePlan.online.contains($0) && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs })
+        let guardSelection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-confinement", "--online-preflight-confirmed"])
+        #expect(guardSelection.online == guards && guardSelection.offline.isEmpty && guardSelection.defaults.isEmpty)
+        let withdrawal = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-withdrawal", "--online-preflight-confirmed"])
+        #expect(withdrawal.online == [.guardServerWithdrawn] && withdrawal.record.cases == [.guardServerWithdrawn])
+        // Both selectors together still dispatch each case once.
+        let both = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-withdrawal,guard-confinement", "--online-preflight-confirmed"])
+        #expect(both.online == guards && both.record.cases == guards && both.batches == [.guardConfinement, .guardWithdrawal])
+        // Control first, guard installed only after the path is restored, never removed by the worker.
+        let control = try #require(source.range(of: "let control = try phase(identity, scoped, seed: .unscopedSeed"))
+        let install = try #require(source.range(of: "_ = try RootNetworkSpikeGuard.add(guardIdentity, channel: channel)"))
+        let restored = try #require(source.range(of: "try fresh()", range: control.upperBound..<source.endIndex))
+        #expect(control.upperBound < restored.lowerBound && restored.upperBound < install.lowerBound)
+        // Withdrawal's between-phase reset: the control's tunnel must be gone with its
+        // route freshly absent before any new tunnel or guard; a failed reset stops the case.
+        let retire = try #require(source.range(of: "let gone = try c.detach(interface)", range: control.upperBound..<source.endIndex))
+        let reset = try #require(source.range(of: "variant: .guardReset, disposition: reset.disposition) guard reset.proceed else { throw RootNetworkSpikeFailure.worker }",
+                                              range: retire.upperBound..<source.endIndex))
+        #expect(retire.upperBound < reset.lowerBound && reset.upperBound < restored.lowerBound)
+        #expect(source.contains("let reset = NetworkSpikeInterpretation.betweenPhaseReset(state: RootNetworkSpikeRoutes.observe(route), interfaceGone: gone)"))
+        // Earlier tunnels stay counted, and the withdrawal fault removes only the route.
+        #expect(!source.contains("fixtures.remove"))
+        let fault = try #require(source.range(of: "} else { try channel.remove(sequence: routeSequence, resource: .route(route)) {"))
+        let lookup = try #require(source.range(of: "let entering = try paths(.beforeLookup, variant: variant)", range: fault.upperBound..<source.endIndex))
+        #expect(!source[fault.upperBound..<lookup.lowerBound].contains("c.detach"))
+        #expect(!source.contains("RootNetworkSpikeGuard.remove"))
+        let start = try #require(source.range(of: "private func rootNetworkSpikeConfinement("))
+        let end = try #require(source.range(of: "private func rootNetworkSpikeLAN(", range: start.upperBound..<source.endIndex))
+        let block = String(source[start.upperBound..<end.lowerBound])
+        // No repeated query nonce anywhere in the batch: a cache cannot answer a fault lookup.
+        #expect(!block.contains("query:"))
+        for required in ["c.tunnel(server: .second, routes: [])", "NetworkSpikeRouteIdentity(prefix: prefix, interface: tunnel)",
+                         "_ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5) c.captureCovered = c.lastControlValid",
+                         "NetworkSpikeDNSConfiguration(server: .second, family: family, interface: interface, productShape: true, confirmedService: trusted)",
+                         "let trusted = [NetworkSpikeCase.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6].contains(id)",
+                         "let seeded = try seed(seedVariant) let rendered = try rendering(configuration, variant: seedVariant)",
+                         "let entering = try paths(.beforeLookup, variant: variant)", "if entering.tunnelPathSurvives { observed = false }",
+                         "let leaving = try paths(.afterLookup, variant: variant) if leaving.tunnelPathSurvives { observed = false }",
+                         "pathLost: observed && entering.pathLost && leaving.pathLost",
+                         "_ = try paths(.beforePublication, variant: .scopedSeed) let entry = try publisher.add(slot: 0",
+                         "_ = try paths(.afterSeed, variant: seedVariant)",
+                         "scoped: live ? lookup(scope: interface.index) : nil",
+                         "(interface, routeSequence, route) = try fixture() fixtures.append(interface)",
+                         "return trusted || guarded ? .unscoped(excluding: fixtures) : .any",
+                         "separated = !lingering", "controlSeparated: separated)",
+                         "try store.remove(sequence: entry.0, identity: entry.1, channel: channel) try key(entry.1, variant: .unscopedSeed)",
+                         "control = try c.store().add(slot: 1, value: .dns(unscoped), channel: channel).1",
+                         "control = try store.replace(previous: entry.0, old: entry.1, value: .dns(unscoped), channel: channel).1",
+                         "NetworkSpikeDNSConfiguration(server: .second, family: family, productShape: true)",
+                         "c.prerequisitesMet = c.lastLookupValid && control.outcome == .secondAnswer && control.fixtureReceiptCount > 0",
+                         "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } try around?(.beforeLookup) let before = try read(identity, configuration, variant: variant)",
+                         "observed = result == (.routePurged, .observed)", "observed = RootNetworkSpikeRoutes.observe(route) == .absent",
+                         "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
+                         "keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after)",
+                         "publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after)",
+                         "server: address, scope: scope(configuration))",
+                         "let scopedPhase = try phase(entry.1, scoped, seed: .scopedSeed, fault: detach ? .scopedDetached : .scopedWithdrawn)",
+                         "let unscopedPhase = try phase(control, unscoped, seed: .unscopedSeed, fault: detach ? .unscopedDetached : .unscopedWithdrawn)",
+                         "let gone = try c.detach(interface)", "(interface, routeSequence, route) = try fixture()",
+                         "try key(entry.1, variant: .publisherOpen) publisher.close() let closed = ContinuousClock.now try key(entry.1, variant: .publisherClosing, since: closed) _ = try c.lookup(variant: .publisherClosing) try key(entry.1, variant: .publisherClosed, awaitRemoval: true, since: closed) _ = try c.lookup(variant: .publisherClosed)",
+                         "for identity in slots { try key(identity, variant: variant) } let count = try c.publication(scoped, variant: variant, attempts: 1)",
+                         "store.add(slot: 1, value: .dns(scoped)", "store.add(slot: 2, value: .dns(scoped)",
+                         "try c.emit(verdict.0, variant: .confinementVerdict, disposition: verdict.1)"] {
+            #expect(block.contains(required), "confinement dependency missing: \(required)")
+        }
+        #expect(source.contains("!retiredUnits.contains($0)"))
     }
 
     @Test("resolver publication requires domain and server in the same block and exact search names")
@@ -260,6 +359,10 @@ struct NetworkSpikePlanTests {
         #expect(!snapshot.contains(domain: nil, server: "198.51.100.5"))
         #expect(snapshot.searches("lab.a.test"))
         #expect(!snapshot.searches("a.test"))
+        #expect(snapshot.count(domain: "a.test", server: "198.51.100.53") == 1)
+        #expect(snapshot.count(domain: "a.test", server: "203.0.113.53") == 0)
+        let repeated = NetworkSpikeResolverSnapshot(text + "\nresolver #4\n  domain : a.test\n  nameserver[0] : 198.51.100.53\n")
+        #expect(repeated.count(domain: "a.test", server: "198.51.100.53") == 2)
     }
 
     @Test("receipt deltas isolate repeated lookup windows and refuse decreasing counters")

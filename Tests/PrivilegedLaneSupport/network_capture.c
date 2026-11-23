@@ -1,5 +1,6 @@
 #include "PrivilegedLaneSupport.h"
 #include <errno.h>
+#include <limits.h>
 #include <net/if.h>
 #include <pcap/pcap.h>
 #include <stdlib.h>
@@ -46,14 +47,17 @@ failed:
 /* 1 packet, 0 none, -1 unavailable. The caller reduces bytes in memory and
  * reports counts only. There is no packet-file or dump API in this seam. */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity,
-                            size_t *count, int *link) {
+                            size_t *count, int *link, long long *microseconds) {
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
-    if (!capture || !bytes || capacity < 1024 || !count || !link) { errno = EINVAL; return -1; }
+    if (!capture || !bytes || capacity < 1024 || !count || !link || !microseconds) { errno = EINVAL; return -1; }
     struct pcap_pkthdr *header; const unsigned char *packet;
     int result = pcap_next_ex(capture->handle, &header, &packet);
     if (result == 0) return 0;
     if (result != 1 || header->caplen > capacity) { errno = EIO; return -1; }
+    if (header->ts.tv_sec < 0 || (long long)header->ts.tv_sec > LLONG_MAX / 1000000LL - 1
+        || header->ts.tv_usec < 0 || header->ts.tv_usec >= 1000000) { errno = EIO; return -1; }
     memcpy(bytes, packet, header->caplen); *count = header->caplen; *link = pcap_datalink(capture->handle);
+    *microseconds = (long long)header->ts.tv_sec * 1000000LL + header->ts.tv_usec;
     return 1;
 }
 

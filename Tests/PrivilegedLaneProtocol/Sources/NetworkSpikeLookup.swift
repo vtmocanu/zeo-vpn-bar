@@ -21,6 +21,9 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
         case .unmatched: query.label + ".unmatched.a.test"
         }
     }
+    /// What every API is asked: absolute, so search-domain expansion cannot
+    /// produce another name. The wire question carries the same labels.
+    public var queryName: String { hostname + (name == .short ? "" : ".") }
     private enum CodingKeys: String, CodingKey { case owner, query, name, method }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

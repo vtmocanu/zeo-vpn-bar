@@ -22,6 +22,15 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case finished
     case failed(NetworkSpikeWorkerFailure)
     case routeContext(NetworkSpikeRouteContext)
+    case lanContext(NetworkSpikeLANContext)
+    case serverCoverContext(NetworkSpikeServerCoverContext)
+    case guardContext(NetworkSpikeGuardContext)
+    case faultContext(NetworkSpikeFaultContext)
+    case heldFlowContext(NetworkSpikeHeldFlowContext)
+    /// A route of a retired tunnel, for the supervisor to verify purged and settle.
+    case settlePurged(sequence: UInt32, resource: NetworkSpikeResource)
+    /// The supervisor could not verify the purge; the entry stays as it was.
+    case settlementRefused(sequence: UInt32)
 
     public func frame() throws -> LaneMessage {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(self))
@@ -45,17 +54,22 @@ public struct NetworkSpikeSupervisorProtocol {
     public private(set) var phase: NetworkSpikeSupervisorPhase = .awaitingHello
     public private(set) var ledger: NetworkSpikeMutationLedger
     public private(set) var shuttingDown = false
+    /// Root-side verification that a route's tunnel is gone and the route is
+    /// absent. Fail closed by default.
+    private let verifyPurged: (NetworkSpikeRouteIdentity) -> Bool
 
     public mutating func beginShutdown() { shuttingDown = true }
 
-    public init(manifest: NetworkSpikeManifest) { ledger = .init(manifest) }
+    public init(manifest: NetworkSpikeManifest, verifyPurged: @escaping (NetworkSpikeRouteIdentity) -> Bool = { _ in false }) {
+        ledger = .init(manifest); self.verifyPurged = verifyPurged
+    }
 
     public mutating func receive(
         _ message: NetworkSpikeWorkerMessage, save: (NetworkSpikeManifest) throws -> Void
     ) throws -> NetworkSpikeWorkerMessage? {
         if shuttingDown {
             switch message {
-            case .willMutate, .willReplace, .willConfigure, .willRemove, .pair:
+            case .willMutate, .willReplace, .willConfigure, .willRemove, .pair, .settlePurged:
                 return .finish
             default: break
             }
@@ -72,11 +86,23 @@ public struct NetworkSpikeSupervisorProtocol {
             return nil
         case (.ready, .baseline):
             return nil
-        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext): return nil
+        case (.ready, .settlePurged(let sequence, let resource)):
+            guard case .route(let route) = resource, let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }),
+                  entry.phase == .applied, entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
+            // Verified by the supervisor itself; a present, changed or unreadable
+            // route leaves the entry intact.
+            guard verifyPurged(route) else { return .settlementRefused(sequence: sequence) }
+            try ledger.settlePurged(sequence: sequence, resource: resource, save: save)
+            return .acknowledged(sequence: sequence)
+        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
+             (.ready, .faultContext), (.ready, .heldFlowContext): return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
                 throw NetworkSpikeOwnershipError.targetChanged
             }
+            // A guard is released only by supervisor cleanup after the worker
+            // is reaped, behind the DNS-absence dependency.
+            if case .guardRoute = resource { throw NetworkSpikeOwnershipError.transition }
             try ledger.prepareRemoval(sequence: sequence, save: save)
             phase = .awaitingRemoval(sequence)
             return .grant(sequence: sequence)

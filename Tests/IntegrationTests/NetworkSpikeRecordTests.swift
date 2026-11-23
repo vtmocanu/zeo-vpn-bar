@@ -13,11 +13,17 @@ struct NetworkSpikeRecordTests {
             elapsedMilliseconds: 100, capture: capture)
     }
 
-    @Test("all fixed cases map onto exactly the eight spike measurements")
+    @Test("all fixed cases map onto exactly the twelve spike measurements")
     func measurementCoverage() {
         #expect(Set(NetworkSpikeCase.allCases.map(\.measurement)) == Set(NetworkSpikeMeasurement.allCases))
         #expect(NetworkSpikeCase.helperKill.measurement == .interfaceRoutePurge)
         #expect(NetworkSpikeCase.udpTruncation.measurement == .unreachableServers)
+        #expect(NetworkSpikeMeasurement.allCases.count == 13 && NetworkSpikeMeasurement.resolverConfinement.rawValue == 9)
+        #expect(NetworkSpikeMeasurement.guardCoexistence.rawValue == 13 && NetworkSpikeCase.guardCoexistence.measurement == .guardCoexistence)
+        #expect(NetworkSpikeMeasurement.workingTCP.rawValue == 11 && NetworkSpikeCase.tcpWorking.measurement == .workingTCP)
+        #expect(NetworkSpikeMeasurement.guardTCP.rawValue == 12 && NetworkSpikeCase.guardTCPStream.measurement == .guardTCP)
+        #expect(NetworkSpikeMeasurement.guardConfinement.rawValue == 10 && NetworkSpikeCase.guardTunnelDetached.measurement == .guardConfinement)
+        #expect(NetworkSpikeCase.scopedReplacementHandover.measurement == .resolverConfinement)
     }
 
     @Test("physical TCP, pcap drops and interface changes independently invalidate an observation")
@@ -47,7 +53,7 @@ struct NetworkSpikeRecordTests {
         #expect(Set(object.keys) == Set(["schemaVersion", "caseID", "measurement", "method", "confidence",
             "disposition", "observation", "macOSBuild", "elapsedMilliseconds", "capture", "fixture", "variant", "resolverBaselineChanged"]))
         let counts = try #require(object["capture"] as? [String: Any])
-        #expect(Set(counts.keys) == Set(["matchedPhysicalUDPQueries", "controlPhysicalUDPQueries", "otherPhysicalUDPQueries", "physicalTCPSYNs", "ownedTunnelTCPSYNs",
+        #expect(Set(counts.keys) == Set(["matchedPhysicalUDPQueries", "matchedElsewherePhysicalUDPQueries", "controlPhysicalUDPQueries", "otherPhysicalUDPQueries", "physicalTCPSYNs", "ownedTunnelTCPSYNs",
             "droppedPackets", "uninspectablePackets", "interfaceSetChanged"]))
         #expect(object["method"] as? String == "bindBypass")
         #expect(object["caseID"] as? String == "serverSilent")

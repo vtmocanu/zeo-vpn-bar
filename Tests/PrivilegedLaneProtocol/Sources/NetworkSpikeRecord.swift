@@ -2,7 +2,8 @@ import Foundation
 
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
-    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver
+    case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
+    case workingTCP, guardTCP, guardCoexistence
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -11,6 +12,14 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case implicitSearch, emptySearch, dnsInterfaceScope, nestedDomains, equalDomainOrder
     case cachedNegative, sameSessionReplacement, otherSessionReplacement
     case normalDetach, helperKill, equalLANPrefix, emptyMatchDefault, unmatchedDefault, overridePrimary
+    case scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6
+    case scopedPublisherClosed, scopedReplacementHandover
+    case trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6
+    case guardServerWithdrawn, guardTunnelDetached
+    case tcpWorking
+    case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
+    case tcpHoldHealthyAttempt, tcpHoldHealthyStream
+    case guardCoexistence
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -22,8 +31,23 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .normalDetach, .helperKill: .interfaceRoutePurge
         case .equalLANPrefix: .equalLANPrefix
         case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
+        case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
+             .scopedPublisherClosed, .scopedReplacementHandover,
+             .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6: .resolverConfinement
+        case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
+        case .tcpWorking: .workingTCP
+        case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
+        case .guardCoexistence: .guardCoexistence
         }
     }
+}
+
+extension NetworkSpikeCase {
+    /// Measurement 12c: a held flow on a healthy tunnel, with no fault.
+    public var isHealthyHold: Bool { self == .tcpHoldHealthyAttempt || self == .tcpHoldHealthyStream }
+    /// A window whose hold never fired: a fault was intended only outside 12c.
+    public var untriggered: NetworkSpikeObservation { isHealthyHold ? .holdNotTriggered : .faultNotTriggered }
 }
 
 public enum NetworkSpikeMethod: String, Codable, Sendable {
@@ -40,8 +64,14 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case firstResolver, secondResolver, keyRemoved, keyPersisted
     case addressAssigned, addressRejected
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
-    case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, constraintDisqualification
+    case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged
+    case udpConfined, notConfined, confinementUndetermined, singleResolver, multipleResolvers
+    case expectedRendering, unexpectedRendering
+    case tcpAnswered, tcpUnanswered
+    case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
+    case faultNotTriggered, holdNotTriggered
+    case coexistenceAdmitted, coexistenceNotAdmitted, coexistenceBlocked, coexistenceInconclusive, coexistenceFixtureFailure
     case userSkipped
 }
 
@@ -77,6 +107,9 @@ public struct NetworkSpikeBuild: Codable, Equatable, Sendable {
 public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public static let maximumCount: UInt32 = 1_000_000
     public let matchedPhysicalUDPQueries: UInt32
+    /// The subset of matched queries not addressed to a fixture server. Nil
+    /// only for records written before the counter existed: unknown, not zero.
+    public let matchedElsewherePhysicalUDPQueries: UInt32?
     public let controlPhysicalUDPQueries: UInt32
     public let otherPhysicalUDPQueries: UInt32
     public let physicalTCPSYNs: UInt32
@@ -84,19 +117,29 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
     public let droppedPackets: UInt32
     public let uninspectablePackets: UInt32
     public let interfaceSetChanged: Bool
+    /// Physical TCP stream evidence, when the window ran the reducer. Nil
+    /// means TCP streams were not reduced (older records, or a window that
+    /// did not enable it), never zero. The SYN rule above is unchanged.
+    public let tcp: NetworkSpikeCaptureTCPCounts?
+    /// Timed physical evidence of a fault window, when the window ran the
+    /// fault reducer. Nil for every other window and for older records. Its
+    /// quality is read on its own; `invalidatesCase` does not change.
+    public let tcpFault: NetworkSpikeCaptureFaultCounts?
 
     public var invalidatesCase: Bool {
-        physicalTCPSYNs != 0 || droppedPackets != 0 || uninspectablePackets != 0 || interfaceSetChanged
+        physicalTCPSYNs != 0 || droppedPackets != 0 || uninspectablePackets != 0 || interfaceSetChanged || tcp?.invalidatesCase == true
     }
 
     public init(
-        matchedPhysicalUDPQueries: UInt32 = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
+        matchedPhysicalUDPQueries: UInt32 = 0, matchedElsewherePhysicalUDPQueries: UInt32? = 0, controlPhysicalUDPQueries: UInt32 = 0, otherPhysicalUDPQueries: UInt32 = 0, physicalTCPSYNs: UInt32 = 0,
         ownedTunnelTCPSYNs: UInt32 = 0, droppedPackets: UInt32 = 0, uninspectablePackets: UInt32 = 0,
-        interfaceSetChanged: Bool = false
+        interfaceSetChanged: Bool = false, tcp: NetworkSpikeCaptureTCPCounts? = nil, tcpFault: NetworkSpikeCaptureFaultCounts? = nil
     ) throws {
-        guard [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
+        guard (matchedElsewherePhysicalUDPQueries ?? 0) <= matchedPhysicalUDPQueries,
+              [matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets]
             .allSatisfy({ $0 <= Self.maximumCount }) else { throw NetworkSpikeValidationError.count }
         self.matchedPhysicalUDPQueries = matchedPhysicalUDPQueries
+        self.matchedElsewherePhysicalUDPQueries = matchedElsewherePhysicalUDPQueries
         self.controlPhysicalUDPQueries = controlPhysicalUDPQueries
         self.otherPhysicalUDPQueries = otherPhysicalUDPQueries
         self.physicalTCPSYNs = physicalTCPSYNs
@@ -104,23 +147,28 @@ public struct NetworkSpikeCaptureCounts: Codable, Equatable, Sendable {
         self.droppedPackets = droppedPackets
         self.uninspectablePackets = uninspectablePackets
         self.interfaceSetChanged = interfaceSetChanged
+        self.tcp = tcp
+        self.tcpFault = tcpFault
     }
 
     private enum CodingKeys: String, CodingKey {
-        case matchedPhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged
+        case matchedPhysicalUDPQueries, matchedElsewherePhysicalUDPQueries, controlPhysicalUDPQueries, otherPhysicalUDPQueries, physicalTCPSYNs, ownedTunnelTCPSYNs, droppedPackets, uninspectablePackets, interfaceSetChanged, tcp, tcpFault
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
             matchedPhysicalUDPQueries: c.decode(UInt32.self, forKey: .matchedPhysicalUDPQueries),
+            matchedElsewherePhysicalUDPQueries: c.decodeIfPresent(UInt32.self, forKey: .matchedElsewherePhysicalUDPQueries),
             controlPhysicalUDPQueries: c.decode(UInt32.self, forKey: .controlPhysicalUDPQueries),
             otherPhysicalUDPQueries: c.decode(UInt32.self, forKey: .otherPhysicalUDPQueries),
             physicalTCPSYNs: c.decode(UInt32.self, forKey: .physicalTCPSYNs),
             ownedTunnelTCPSYNs: c.decode(UInt32.self, forKey: .ownedTunnelTCPSYNs),
             droppedPackets: c.decode(UInt32.self, forKey: .droppedPackets),
             uninspectablePackets: c.decode(UInt32.self, forKey: .uninspectablePackets),
-            interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged)
+            interfaceSetChanged: c.decode(Bool.self, forKey: .interfaceSetChanged),
+            tcp: c.decodeIfPresent(NetworkSpikeCaptureTCPCounts.self, forKey: .tcp),
+            tcpFault: c.decodeIfPresent(NetworkSpikeCaptureFaultCounts.self, forKey: .tcpFault)
         )
     }
 }
@@ -203,7 +251,7 @@ public struct NetworkSpikeRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// Run-level restoration event, separate from all eight measurement cases.
+/// Run-level restoration event, separate from every measurement case.
 public struct NetworkSpikeSessionRecord: Encodable, Sendable {
     public let schemaVersion = 1
     public let scope = "session"
