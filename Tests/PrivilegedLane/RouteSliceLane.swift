@@ -1,6 +1,9 @@
 #if DEBUG
 import Darwin
 import Foundation
+import PrivilegedIPC
+import PrivilegedIPCCodec
+import PrivilegedLaneSupport
 import VPNCore
 @testable import ZeoVPNHelperCore
 
@@ -48,6 +51,12 @@ enum RouteSliceLaneGate {
         // This binary's own mode decides the entry gate.
         guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }
         try journalControls()
+        // The feth address selector is closed, and stays root-only.
+        guard zeovpn_lane_feth_address_id(4096, 1, 2) == -1, errno == EINVAL,
+              zeovpn_lane_feth_address_id(4096, 1, -1) == -1, errno == EINVAL else { throw GuardFailure.executableUnsafe }
+        if getuid() != 0 {
+            guard zeovpn_lane_feth_address_id(4096, 1, 1) == -1, errno == EPERM else { throw GuardFailure.executableUnsafe }
+        }
     }
 
     /// The written schema version is read from the bytes, not the decoded
@@ -73,10 +82,36 @@ enum RouteSliceLaneGate {
 /// pid and UID) and after teardown. Each check gets the lane files root.
 struct RootRouteSliceJourney {
     let caseName: String
-    let passReason: String
+    /// Nil when the case reports its own pass after checks beyond the journey.
+    let passReason: String?
     let splitIncludes: [String]
     let afterUp: (_ interface: String, _ root: String, _ pid: Int32, _ uid: UInt32) throws -> Void
     let afterTeardown: (_ root: String) throws -> Void
+    /// Sees each helper reply the relay forwards (the live case's hook).
+    var observeReply: (@Sendable (Data) throws -> Void)? = nil
+}
+
+/// The route outcome from the journey's own authenticated `engine.status`
+/// replies while up: the bounded network report and the interface it names.
+/// Request bytes, capabilities and lease identifiers are never kept.
+final class RouteSliceStatusRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: (interface: String, report: EngineNetworkReport)?
+    func observe(_ body: Data) throws {
+        let response = try WireEnvelopeCodec.decodeResponseFrame(body)
+        guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
+        let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
+        guard status.engineState == .up, let name = status.interfaceName, let report = status.network else { return }
+        lock.withLock { latest = (name.rawValue, report) }
+    }
+    /// The latest report for `interface`, waiting until `deadline`.
+    func report(for interface: String, until deadline: ContinuousClock.Instant) -> EngineNetworkReport? {
+        while true {
+            if let value = lock.withLock({ latest }), value.interface == interface { return value.report }
+            guard ContinuousClock.now < deadline else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
 }
 
 enum RouteSliceCaseFailure: String, Error {
@@ -225,6 +260,116 @@ func rootRouteSliceCrashRecovery() throws -> RootRouteSliceCrash {
         })
 }
 
+/// `network-lan-precedence`: an owned, paired feth LAN on 198.51.100.20/24
+/// (verified eligible, with its connected row and route selection on the
+/// recorded index) before the fixture pushes both includes. While up, the
+/// journey's own engine.status report must show exactly one skip,
+/// 198.51.100.0/24 as localNetwork, one installed route and no protection
+/// route; the kernel shows no tunnel row for the LAN prefix and the slice
+/// tunnel route for 203.0.113.0/24. After disconnect the LAN row and
+/// selection are unchanged; after feth cleanup both interfaces are absent and
+/// the original baseline (no fixture row, defaults and marked rows) holds.
+func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRouteSliceJourney) throws -> Void) throws {
+    let lan = IPPrefix(rawValue: "198.51.100.0/24")!, other = IPPrefix(rawValue: "203.0.113.0/24")!
+    let probe = IPPrefix(rawValue: "198.51.100.30/32")!
+    // Baseline 1, before the feth pair exists.
+    let original = try RootRouteSliceEvidence.routes()
+    guard RootRouteSliceEvidence.fixtureRows(original).isEmpty else { throw RouteSliceCaseFailure.baseline }
+    let protected = RootRouteSliceEvidence.protected(original)
+    let resources = try RootResources()
+    let files = try RootLaneFiles(identity: invoking)
+    func cleanup() throws {
+        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { _ in true })
+    }
+    var owned: [(unit: UInt32, index: UInt32)] = []
+    do {
+        // One mutation at a time, each new interface recorded before the next.
+        for _ in 0..<2 {
+            guard let unit = (UInt32(4096)...UInt32(4223)).first(where: { u in
+                if_nametoindex("feth\(u)") == 0 && !owned.contains(where: { $0.unit == u })
+            }) else { throw RouteSliceCaseFailure.baseline }
+            guard zeovpn_lane_feth_clone(unit, 1, 0) == 0 else { throw RouteSliceCaseFailure.unavailable }
+            let index = if_nametoindex("feth\(unit)")
+            guard index != 0 else { report("network-lan-precedence", "fail", "feth-index-unverified"); throw RouteSliceCaseFailure.unavailable }
+            try resources.recordFeth(unit: unit, index: index)
+            owned.append((unit, index))
+        }
+        let pid = zeovpn_lane_spawn_feth_peer(owned[0].unit, owned[0].index, owned[1].unit, owned[1].index)
+        guard pid > 0 else { throw RouteSliceCaseFailure.unavailable }
+        let peer = LaneChild(pid: pid)
+        try resources.record(peer, uid: nil)
+        let peerDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while try peer.poll() == nil && ContinuousClock.now < peerDeadline { Thread.sleep(forTimeInterval: 0.01) }
+        let peered = try peer.stop(grace: .seconds(2))
+        guard peered.exitStatus == 0, !peered.forced else { throw RouteSliceCaseFailure.unavailable }
+        for feth in owned { guard zeovpn_lane_feth_up(feth.unit, feth.index) == 0 else { throw RouteSliceCaseFailure.unavailable } }
+        guard zeovpn_lane_feth_address_id(owned[0].unit, owned[0].index, 1) == 0 else { throw RouteSliceCaseFailure.unavailable }
+        let lanIndex = owned[0].index
+        // Baseline 2, with the LAN up: on the named feth exactly the address and
+        // mask, eligible by the planner's own rule, its one connected row on the
+        // recorded index and the probe's selection there. The row and the
+        // selection are saved and later compared by semantic identity.
+        let lanName = "feth\(owned[0].unit)"
+        func identity(_ route: KernelRoute) -> String {
+            "\(route.prefix.rawValue) \(route.gateway) \(route.interfaceIndex) \(route.flags & ProtectionRouteMatcher.semanticFlags)"
+        }
+        func observeLAN() throws -> (row: String, selection: String) {
+            guard if_nametoindex(lanName) == lanIndex else { throw RouteSliceCaseFailure.baseline }
+            let records = (try? LocalNetworks.readRecords())?.filter { $0.name == lanName && $0.address.family == .ipv4 } ?? []
+            guard records.count == 1, let record = records.first, record.address.rawValue == "198.51.100.20",
+                  record.netmask == [255, 255, 255, 0], (try? LocalNetworks.subnets([record])) == [lan] else { throw RouteSliceCaseFailure.baseline }
+            let rows = try RootRouteSliceEvidence.routes().filter { $0.prefix == lan && $0.interfaceIndex == lanIndex }
+            guard rows.count == 1, let row = rows.first,
+                  let selected = try? POSIXRouteTable().get(probe, scope: nil), selected.interfaceIndex == lanIndex else {
+                throw RouteSliceCaseFailure.baseline
+            }
+            return (identity(row), identity(selected))
+        }
+        let settle = ContinuousClock.now.advanced(by: .seconds(5))
+        while (try? observeLAN()) == nil && ContinuousClock.now < settle { Thread.sleep(forTimeInterval: 0.05) }
+        let lanBaseline = try observeLAN()
+        func requireLAN() throws {
+            let now = try observeLAN()
+            guard now.row == lanBaseline.row, now.selection == lanBaseline.selection else { throw RouteSliceCaseFailure.foreignChanged }
+        }
+        let recorder = RouteSliceStatusRecorder()
+        try journey(.init(caseName: "network-lan-precedence", passReason: nil,
+            splitIncludes: RootRouteSliceEvidence.includes,
+            afterUp: { interface, root, pid, uid in
+                guard let report = recorder.report(for: interface, until: ContinuousClock.now.advanced(by: .seconds(30))),
+                      report.skipped == [.init(prefix: lan, reason: .localNetwork)], report.skippedOverflow == 0,
+                      report.installedRouteCount == 1, report.protectionRouteCount == 0 else { throw RouteSliceCaseFailure.routesUnexpected }
+                let index = if_nametoindex(interface)
+                let rows = try RootRouteSliceEvidence.routes()
+                guard index != 0, !rows.contains(where: { $0.prefix == lan && $0.interfaceIndex == index }),
+                      rows.filter({ $0.prefix == other }).count == 1,
+                      RootRouteSliceEvidence.tunnelRoute(other, index: index, in: rows) == .matching else { throw RouteSliceCaseFailure.routesUnexpected }
+                try requireLAN()
+                try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
+            },
+            afterTeardown: { root in
+                try requireLAN()
+                guard !(try RootRouteSliceEvidence.routes()).contains(where: { $0.prefix == other }) else { throw RouteSliceCaseFailure.routesRemained }
+                try RootRouteSliceEvidence.requireEngineFree(root)
+            },
+            observeReply: { try recorder.observe($0) }))
+        try cleanup()
+        // After feth cleanup: both interfaces gone and the original baseline back.
+        guard owned.allSatisfy({ if_nametoindex("feth\($0.unit)") == 0 }) else { throw RouteSliceCaseFailure.routesRemained }
+        let after = try RootRouteSliceEvidence.routes()
+        guard RootRouteSliceEvidence.fixtureRows(after).isEmpty, RootRouteSliceEvidence.protected(after) == protected else {
+            throw RouteSliceCaseFailure.foreignChanged
+        }
+        // Only after feth cleanup and the restored baseline.
+        report("network-lan-precedence", "pass", "lan-include-skipped-localNetwork-by-status-report-other-include-installed-lan-row-and-selection-kept-feths-removed-baseline-restored")
+    } catch {
+        let failure = error
+        do { try cleanup() }
+        catch { report("network-lan-precedence-cleanup", "fail", "owned-feth-cleanup-incomplete"); throw error }
+        throw failure
+    }
+}
+
 /// The S7 cases run here, one at a time, each through the synthetic journey
 /// with its own store and ownership ledger.
 func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) throws {
@@ -260,6 +405,12 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try run("network-crash-recovery") {
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
                 routes: rootRouteSliceCrashRecovery())
+        }
+        try run("network-lan-precedence") {
+            try rootRouteSliceLANPrecedence(invoking: invoking) { routes in
+                try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                    runner: runner, identity: identity, cancellation: cancellation, routes: routes)
+            }
         }
         try cleanup()
         report("route-slice-cases", "pass", "s7-cases-and-owned-resource-cleanup")

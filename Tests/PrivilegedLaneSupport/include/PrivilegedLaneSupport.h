@@ -85,6 +85,9 @@ int zeovpn_lane_spike_route_snapshot_report(const unsigned char *bytes, size_t c
 int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
 int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);
+/* Address id 0: 192.0.2.20/24 (as zeovpn_lane_feth_address); id 1:
+ * 198.51.100.20/24. Any other id is EINVAL. Root only. */
+int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id);
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);

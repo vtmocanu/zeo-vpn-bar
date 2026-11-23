@@ -1,6 +1,7 @@
 #if DEBUG
 import Darwin
 import Foundation
+import PrivilegedLaneSupport
 @testable import ZeoVPNHelperCore
 
 enum RootResourceFailure: String, Error {
@@ -16,6 +17,9 @@ final class RootResources: @unchecked Sendable {
     private var children: [pid_t: LaneChild] = [:]
     private var enginePIDs: Set<pid_t> = []
     private var interfaces: [any TunnelInterface] = []
+    /// Fake-ethernet interfaces this invocation created, by unit and the
+    /// index read right after creation.
+    private var feths: [(unit: UInt32, index: UInt32)] = []
     private var routes: [RootScopedRoute] = []
     private var descriptors: Set<Int32> = []
     private var journeyCleanups: [() throws -> Void] = []
@@ -89,6 +93,15 @@ final class RootResources: @unchecked Sendable {
 
     func record(_ interface: any TunnelInterface) {
         lock.withLock { precondition(!cleaned); interfaces.append(interface) }
+    }
+
+    /// Record an owned feth before any further mutation. Refused after cleanup.
+    func recordFeth(unit: UInt32, index: UInt32) throws {
+        try lock.withLock {
+            guard !cleaned, !cleaning, (4096...4223).contains(unit), index != 0,
+                  !feths.contains(where: { $0.unit == unit }) else { throw RootResourceFailure.unownedIdentity }
+            feths.append((unit, index))
+        }
     }
 
     func record(_ route: RootScopedRoute) {
@@ -170,6 +183,22 @@ final class RootResources: @unchecked Sendable {
         }
         if !opened.allSatisfy({ if_nametoindex($0.name.rawValue) == 0 }) {
             firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains
+        }
+        // Owned feths: destroy only the recorded identity; a different current
+        // identity is preserved and reported; absence is verified after delete.
+        for feth in lock.withLock({ feths }) {
+            let name = "feth\(feth.unit)"
+            let current = if_nametoindex(name)
+            if current == 0 { continue }
+            guard current == feth.index else {
+                report("cleanup", "fail", "feth-identity-changed-preserved")
+                firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains
+                continue
+            }
+            _ = zeovpn_lane_feth_clone(feth.unit, 0, feth.index)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            if if_nametoindex(name) != 0 { firstFailure = firstFailure ?? RootResourceFailure.interfaceRemains }
         }
         for route in ownedRoutes { attempt { try route.verifyRestored() } }
         lock.withLock {

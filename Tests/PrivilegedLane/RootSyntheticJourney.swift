@@ -175,7 +175,10 @@ func rootSyntheticJourney(
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
             pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode)
-        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper))
+        let observeReply: @Sendable (Data) throws -> Void
+        if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
+        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper),
+                                    observeReply: observeReply)
         relay = reader
         reader.start()
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
@@ -306,7 +309,7 @@ func rootSyntheticJourney(
         try cleanup()
         reader.invalidate()
         if killTunnel { report("runner-sigkill-detach", "pass", "supervisor-reaped-sigkill-interface-disappeared-before-cleanup") }
-        else if let routes { report(routes.caseName, "pass", routes.passReason) }
+        else if let routes { if let reason = routes.passReason { report(routes.caseName, "pass", reason) } }
         else if certificateMode == .reconnect { report("engine-certificate-reconnect", "pass", "fd5-owned-0400-second-tls-runtime-metadata-same-runner-kernel-host-mtu-cleanup") }
         else { report(certificate ? "synthetic-certificate" : "synthetic-password", "pass", "real-auth-drop-tunnel-kernel-identity-clean-disconnect") }
     } catch {
