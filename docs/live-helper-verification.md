@@ -184,9 +184,40 @@ helper journal was schema 2 with no leases or engine records before install.
 Not established by this run: protection-route install and recovery (no include
 covered the gateway or a system resolver), IPv6 routes, two concurrent profiles,
 local-network precedence, DNS, sleep, wake and roaming. The privileged-lane
-cases (`network-apply-remove`, `network-crash-recovery`, `network-lan-precedence`)
-remain pending. The route-slice helper stayed installed after the run; the
-replace and restore procedure below restores a normal helper.
+cases are recorded in the next section. The route-slice helper stayed installed
+after the run; the replace and restore procedure below restores a normal helper.
+
+## Route-slice lane cases (2026-11-23)
+
+On macOS 27.2.1 (arm64), the user ran the standalone route-slice test lane as
+root (`task privileged:route-slice:build`, then
+`Scripts/print-privileged-lane-command.sh --route-slice-cases`) at commit
+`5d0ab9c`. The lane spawns its own helper driver and does not install or
+register the helper. It uses documentation prefixes only and is IPv4 only.
+These are root lane results, recorded separately from CI.
+
+- **`network-apply-remove`: pass.** The tunnel routes were applied when the
+  tunnel came up and removed on disconnect. The journal returned to v2, and the
+  default routes and other helper-marked rows were unchanged.
+- **`network-crash-recovery`: pass.** The helper was killed with the tunnel up.
+  The fixture rows were absent before recovery (measured, not attributed to the
+  coordinator), and startup recovery cleared the engine journal to v2.
+- **`network-lan-precedence`: pass.** The local-network include was skipped
+  with the `localNetwork` reason in the status report, and the other include was
+  installed. The LAN row and its route selection were kept, the fixture
+  interfaces were removed, and the routing baseline was restored.
+- **Cleanup: pass.** The lane's own check of resources it owns passed. After
+  the run no lane or engine process and no fixture interface remained.
+
+An earlier run at `7a2c67c` passed `network-apply-remove`, then failed
+`network-crash-recovery` on its retained-file check, so `network-lan-precedence`
+did not run. The test expectation was wrong: the helper unlinks the client
+identity file once TLS connects, so with the tunnel up the file is already
+gone. `5d0ab9c` now requires the file to be absent in that case.
+
+Not established by the lane: IPv6 routes, live protection-route installation
+(the fixture gateway is on loopback), two concurrent profiles, DNS, sleep, wake
+and roaming.
 
 ## Build a frozen app
 

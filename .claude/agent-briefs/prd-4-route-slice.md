@@ -65,12 +65,12 @@ Root lane runs and installed-helper app runs use separate downtime windows. Each
 
 ## Open for review
 
-Current state (2026-11-22):
+Current state (2026-11-23):
 
 - Landed on `feature/prd-4-route-slice` (worktree `../zeo-vpn-bar-route-slice`): S1 to S6c, S5c (journal v2 once engine-free), the replace/restore procedure (`docs/live-helper-verification.md`) and S9a.
 - The S7 supervised app run is done (`route-slice-1` at `f5ec8e5`, 2026-11-20). Six pushed IPv4 includes were applied and removed on disconnect, and removed by startup recovery after the helper was killed. The journal returned to engine-free v2. See `docs/live-helper-verification.md`.
 - Not established by that run: protection-route install and recovery, IPv6 routes, two profiles, LAN precedence, DNS, sleep, wake and roaming.
-- Pending route regressions: the privileged-lane cases `network-apply-remove`, `network-crash-recovery` and `network-lan-precedence`, run from the standalone route-slice test lane with documentation prefixes. They are not implemented yet, and are recorded as regression evidence only after they run. The first pass is IPv4 only (user decision, 2026-11-23); the IPv6 route case remains pending, not dropped. Live protection-route installation is a separate gap in this pass: the fixture gateway is on loopback and system resolvers are not the lane's to control, so it stays covered by unit tests until a separate design shows an include that survives LAN exclusion reaching the protection planner.
+- S7 lane cases done (2026-11-23, `5d0ab9c`, root lane run by the user): `network-apply-remove`, `network-crash-recovery` and `network-lan-precedence` all pass, and owned-resource cleanup passes, from the standalone route-slice test lane with documentation prefixes. See `docs/live-helper-verification.md`. The first pass is IPv4 only (user decision, 2026-11-23); the IPv6 route case remains pending, not dropped. Live protection-route installation is a separate gap in this pass: the fixture gateway is on loopback and system resolvers are not the lane's to control, so it stays covered by unit tests until a separate design shows an include that survives LAN exclusion reaching the protection planner.
 - Publisher (S9b) blockers:
   - 12b;
   - a guard coexistence design (unresolved), its review and measurement 13;
