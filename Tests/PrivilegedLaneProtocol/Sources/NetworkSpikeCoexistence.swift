@@ -45,8 +45,38 @@ public enum NetworkSpikeCoexistenceWrite: Equatable, Sendable {
     case unexpectedReadback
     /// A row already in the key before the write.
     case foreign
-    /// The write could not be attempted or confirmed (grant, read, harness).
+    /// The write could not be attempted (grant, identity, harness).
     case failed
+    /// The write may or may not have happened: sent without a matching reply,
+    /// or acknowledged but not read back. The intent is kept for guarded cleanup.
+    case uncertain
+}
+
+/// Where a native guard or scoped route write stopped (the native
+/// ZEOVPN_LANE_WRITE_STAGE values).
+public enum NetworkSpikeWriteStage: Int32, Codable, Sendable {
+    case precheck = 1, send, reply, kernel, done
+}
+
+extension NetworkSpikeCoexistenceWrite {
+    /// One write's evidence from its native stage, errno and a fresh readback
+    /// of its key. Only the kernel's own refusal with the key read back absent
+    /// is a refusal; a lost acknowledgement is never one.
+    public static func classify(stage: NetworkSpikeWriteStage, errno code: Int32, readback: NetworkSpikeResourceState) -> Self {
+        switch stage {
+        case .done:
+            switch readback {
+            case .matches: return .accepted
+            case .changed: return .unexpectedReadback
+            case .absent, .unavailable: return .uncertain
+            }
+        case .precheck: return code == EEXIST ? .foreign : .failed
+        case .send, .reply: return .uncertain
+        case .kernel:
+            if code == EEXIST { return .foreign }
+            return readback == .absent ? .refused(code) : .uncertain
+        }
+    }
 }
 
 /// The evidence one phase gathered for one API.
@@ -81,7 +111,7 @@ public struct NetworkSpikeCoexistencePhase: Equatable, Sendable {
     public var outcome: NetworkSpikeCoexistenceOutcome {
         if preflightClear == false || writes.contains(.foreign) { return .blocked }
         guard preflightClear == true, captureCovered else { return .inconclusive }
-        if writes.contains(.failed) || writes.contains(.unexpectedReadback) { return .inconclusive }
+        if writes.contains(.failed) || writes.contains(.unexpectedReadback) || writes.contains(.uncertain) { return .inconclusive }
         if writes.contains(where: { if case .refused = $0 { return true }; return false }) { return .notAdmitted }
         guard writes.count == Self.expectedWrites(kind), writes.allSatisfy({ $0 == .accepted }) else { return .inconclusive }
         if kind == .scopedWithGuard {

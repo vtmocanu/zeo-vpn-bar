@@ -314,7 +314,7 @@ public struct NetworkSpikeManifest: Codable, Equatable, Sendable {
     }
 }
 
-public enum NetworkSpikeResourceState: Equatable, Sendable { case absent, matches, changed, unavailable }
+public enum NetworkSpikeResourceState: String, Codable, Equatable, Sendable { case absent, matches, changed, unavailable }
 public enum NetworkSpikeCleanupDecision: Equatable, Sendable {
     case alreadyAbsent, remove, preserveIntent, preserveChanged, preserveUnavailable, preserveTunnelDescriptor
     /// A guard whose DNS publications were not all freshly observed absent.

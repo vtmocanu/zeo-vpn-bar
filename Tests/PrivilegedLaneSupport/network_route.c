@@ -223,7 +223,11 @@ static int route_socket(void) {
     return socket(PF_ROUTE, SOCK_RAW, 0);
 }
 
-static int route_reply(int fd, const struct rt_msghdr *request, long long started) {
+/* `kernel`, when given, is set to 1 only when the result is the kernel's own
+ * rtm_errno from the matching reply (0 for success); every other result is a
+ * local wait, read or protocol failure with the mutation's fate unknown. */
+static int route_reply(int fd, const struct rt_msghdr *request, long long started, int *kernel) {
+    if (kernel) *kernel = 0;
     for (unsigned replies = 0; replies < 64; ++replies) {
         long long now = milliseconds();
         if (now < 0 || now - started >= 1000) return ETIMEDOUT;
@@ -238,6 +242,7 @@ static int route_reply(int fd, const struct rt_msghdr *request, long long starte
         struct rt_msghdr reply; memcpy(&reply, response, sizeof(reply));
         if (reply.rtm_pid != request->rtm_pid || reply.rtm_seq != request->rtm_seq) continue;
         if (reply.rtm_version != RTM_VERSION || reply.rtm_msglen != n || reply.rtm_type != request->rtm_type) return EPROTO;
+        if (kernel) *kernel = 1;
         return reply.rtm_errno;
     }
     return EOVERFLOW;
@@ -277,7 +282,7 @@ int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int 
     long long started = milliseconds();
     if (started < 0) { code = errno; goto close_fd; }
     if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
-    code = route_reply(fd, &h, started);
+    code = route_reply(fd, &h, started, NULL);
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }
@@ -564,13 +569,45 @@ int zeovpn_lane_spike_guard_state(unsigned loopback, int id) {
     free(dump); errno = code; return result;
 }
 
+/* One routing message on `fd`, then its matching reply within the existing
+ * one-second bound. The mutation is never retried. XNU can queue a reply
+ * carrying rtm_errno and also fail the sending write with the same error, so a
+ * failed write still checks for a validated matching reply: one found makes
+ * the result the kernel's own (KERNEL); otherwise the syscall errno is kept and
+ * the stage stays SEND, fate unknown. Returns 0 or an errno value. */
+int zeovpn_lane_spike_route_send_staged(int fd, const unsigned char *packet, size_t length, int *stage) {
+    struct rt_msghdr h;
+    if (!packet || length < sizeof(h) || length > 512) { if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_SEND; return EINVAL; }
+    memcpy(&h, packet, sizeof(h));
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_SEND;
+    long long started = milliseconds();
+    if (started < 0) return errno;
+    int kernel = 0;
+    if (write(fd, packet, length) != (ssize_t)length) {
+        int syscall = errno ? errno : EIO;
+        int reply = route_reply(fd, &h, started, &kernel);
+        if (kernel && reply != 0) { if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_KERNEL; return reply; }
+        return syscall;
+    }
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_REPLY;
+    int code = route_reply(fd, &h, started, &kernel);
+    if (stage) *stage = code == 0 ? ZEOVPN_LANE_WRITE_STAGE_DONE : kernel ? ZEOVPN_LANE_WRITE_STAGE_KERNEL : ZEOVPN_LANE_WRITE_STAGE_REPLY;
+    return code;
+}
+
 int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add) {
+    return zeovpn_lane_spike_guard_write_detailed(loopback, id, add, NULL);
+}
+
+int zeovpn_lane_spike_guard_write_detailed(unsigned loopback, int id, int add, int *stage) {
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_PRECHECK;
     struct target t;
     if (guard_loopback(loopback) || guard_target(id, &t)) return -1;
     if (add != 0 && add != 1) { errno = EINVAL; return -1; }
     int state = zeovpn_lane_spike_guard_state(loopback, id);
     if (state < 0) return -1;
     if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_SEND;
     unsigned char packet[512] = {0};
     struct rt_msghdr h = {0};
     h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
@@ -591,10 +628,7 @@ int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add) {
     if (fd < 0) return -1;
     int code = 0;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
-    long long started = milliseconds();
-    if (started < 0) { code = errno; goto close_fd; }
-    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
-    code = route_reply(fd, &h, started);
+    code = zeovpn_lane_spike_route_send_staged(fd, packet, offset, stage);
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }
@@ -649,6 +683,11 @@ int zeovpn_lane_spike_scoped_route_state(const char *name, unsigned index, int i
 }
 
 int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int id, int add) {
+    return zeovpn_lane_spike_scoped_route_write_detailed(name, index, id, add, NULL);
+}
+
+int zeovpn_lane_spike_scoped_route_write_detailed(const char *name, unsigned index, int id, int add, int *stage) {
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_PRECHECK;
     struct target t;
     if (id != 1) { errno = EINVAL; return -1; }
     if (root_target(name, index, id, &t)) return -1;
@@ -657,6 +696,7 @@ int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int i
     if (state < 0) return -1;
     if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
     if (add && if_nametoindex(name) != index) { errno = EACCES; return -1; }
+    if (stage) *stage = ZEOVPN_LANE_WRITE_STAGE_SEND;
     unsigned char packet[512] = {0};
     struct rt_msghdr h = {0};
     h.rtm_version = RTM_VERSION; h.rtm_type = add ? RTM_ADD : RTM_DELETE;
@@ -677,10 +717,7 @@ int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int i
     if (fd < 0) return -1;
     int code = 0;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
-    long long started = milliseconds();
-    if (started < 0) { code = errno; goto close_fd; }
-    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
-    code = route_reply(fd, &h, started);
+    code = zeovpn_lane_spike_route_send_staged(fd, packet, offset, stage);
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }

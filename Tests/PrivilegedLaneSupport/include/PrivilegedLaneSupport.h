@@ -75,6 +75,20 @@ int zeovpn_lane_spike_guard_write(unsigned loopback, int id, int add);
 int zeovpn_lane_spike_scoped_route_snapshot(const unsigned char *bytes, size_t count, unsigned index, int id);
 int zeovpn_lane_spike_scoped_route_state(const char *name, unsigned index, int id);
 int zeovpn_lane_spike_scoped_route_write(const char *name, unsigned index, int id, int add);
+/* Where a guard or scoped route write stopped, for measurement 13 evidence.
+ * PRECHECK: identity or state check, nothing sent (errno EEXIST: a row is in
+ * the key). SEND: before or while sending, fate unknown. REPLY: no matching
+ * reply, or a malformed one, fate unknown (a lost acknowledgement). KERNEL:
+ * the kernel's own refusal in its matching reply (errno is rtm_errno). DONE:
+ * the kernel acknowledged the write; readback still decides ownership. */
+enum { ZEOVPN_LANE_WRITE_STAGE_PRECHECK = 1, ZEOVPN_LANE_WRITE_STAGE_SEND = 2, ZEOVPN_LANE_WRITE_STAGE_REPLY = 3,
+       ZEOVPN_LANE_WRITE_STAGE_KERNEL = 4, ZEOVPN_LANE_WRITE_STAGE_DONE = 5 };
+int zeovpn_lane_spike_guard_write_detailed(unsigned loopback, int id, int add, int *stage);
+int zeovpn_lane_spike_scoped_route_write_detailed(const char *name, unsigned index, int id, int add, int *stage);
+/* The staged send both detailed writers use, exposed for socket-pair tests:
+ * writes one routing message on `fd` and waits for its matching reply; a failed
+ * write still accepts a validated kernel reply. Returns 0 or an errno value. */
+int zeovpn_lane_spike_route_send_staged(int fd, const unsigned char *packet, size_t length, int *stage);
 /* One validated IPv4 RTM_GET reply. valid is 1 only when the reply carried a
  * full destination and a readable gateway; error is the kernel's lookup
  * error (ESRCH: no route), with nothing else filled. */

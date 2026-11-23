@@ -20,7 +20,21 @@ enum RootNetworkSpikeGuard {
         default: return (.unavailable, code)
         }
     }
-    static func add(_ identity: NetworkSpikeGuardIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
+    /// With `phase` (measurement 13), the staged writer reports a write that
+    /// does not end accepted with its phase and native stage.
+    static func add(_ identity: NetworkSpikeGuardIdentity, channel: RootNetworkSpikeWorkerChannel,
+                    phase: NetworkSpikeCoexistencePhaseKind? = nil) throws -> UInt32 {
+        if let phase {
+            let (state, code) = observeDetailed(identity)
+            guard state == .absent else { throw networkSpikePrecheckFailure(state: state, errnoCode: code, phase: phase, guardWrite: true) }
+            return try channel.mutate(.guardRoute(identity)) {
+                var stage: Int32 = 0
+                let status = zeovpn_lane_spike_guard_write_detailed(identity.loopbackIndex, identity.prefix.nativeID, 1, &stage)
+                let code = status == 0 ? 0 : errno
+                try networkSpikeCoexistenceWrite(stage: stage, errnoCode: code, readback: observe(identity), phase: phase, guardWrite: true)
+                return .guardRoute(identity)
+            }
+        }
         guard observe(identity) == .absent else { throw RootNetworkSpikeFailure.baseline }
         return try channel.mutate(.guardRoute(identity)) {
             let status = zeovpn_lane_spike_guard_write(identity.loopbackIndex, identity.prefix.nativeID, 1)
