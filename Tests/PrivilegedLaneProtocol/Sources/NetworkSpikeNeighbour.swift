@@ -127,22 +127,13 @@ public enum NetworkSpikeEcho {
     }
 
     /// The fixture route each target must select: the owned covering /30 for
-    /// the neighbour and the owned /32 for the server. A fixture-tunnel
-    /// selection naming any other route is another route, so an unexpected
-    /// more specific row cannot stand in for the covering-route setup.
+    /// the neighbour and the owned /32 for the server.
     public static func expectedFixtureRoute(_ target: Target) -> (destination: [UInt8], prefixLength: Int32)? {
         switch target {
         case .neighbour: ([203, 0, 113, 52], 30)
         case .server: ([203, 0, 113, 53], 32)
         case .physicalControl: nil
         }
-    }
-    public static func fixtureSelection(_ selection: NetworkSpikeGuardSelection, target: Target,
-                                        destination: [UInt8], prefixLength: Int32) -> NetworkSpikeGuardSelection {
-        guard selection == .fixtureTunnel else { return selection }
-        guard let expected = expectedFixtureRoute(target), destination == expected.destination,
-              prefixLength == expected.prefixLength else { return .otherRoute }
-        return .fixtureTunnel
     }
 
     /// One captured frame. A frame shorter than its original length, an
@@ -188,6 +179,91 @@ public enum NetworkSpikeNeighbourPhaseKind: String, Codable, CaseIterable, Senda
         case .afterRemoval: .neighbourAfter
         }
     }
+}
+
+/// What one unscoped lookup returned, as flags and matches only (no address
+/// or interface identifier). `label` refines the shared guard classification:
+/// a fixture-tunnel reply counts only as the owned route for its target, or,
+/// for the neighbour, as `fixtureClone`: the kernel's cloned host route for
+/// the neighbour on the fixture tunnel beside an intact owned /30. The reply
+/// does not name a clone's parent.
+public struct NetworkSpikeSelectedRoute: Codable, Equatable, Sendable {
+    public let label: NetworkSpikeGuardSelection
+    /// Nil without a valid reply.
+    public let prefixLength: Int32?
+    public let host: Bool
+    public let cloned: Bool
+    public let scoped: Bool
+    public let fixtureInterface: Bool
+    /// A link gateway naming the fixture interface.
+    public let fixtureGateway: Bool
+    /// The failed lookup call's errno, or the kernel's error in the reply.
+    public let lookupErrno: Int32?
+    public let replyErrno: Int32?
+
+    static let hostFlag: UInt32 = 0x4, wasCloned: UInt32 = 0x20000, ifScope: UInt32 = 0x1000000
+    /// The native owned-route parser's semantic mask (net/route.h bits): UP,
+    /// STATIC, PROTO1, HOST, GATEWAY, IFSCOPE, REJECT, BLACKHOLE, DYNAMIC,
+    /// MODIFIED and LOCAL; cloning bookkeeping bits are outside it.
+    static let ownedSemantic: UInt32 = 0x1 | 0x800 | 0x8000 | 0x4 | 0x2 | 0x1000000 | 0x8 | 0x1000 | 0x10 | 0x20 | 0x200000
+    /// The owned unscoped tunnel route's flags under that mask: RTF_UP |
+    /// RTF_STATIC | RTF_PROTO1, with RTF_HOST for the server's /32.
+    static func ownedFlags(_ target: NetworkSpikeEcho.Target) -> UInt32 { target == .server ? 0x8805 : 0x8801 }
+
+    public init(label: NetworkSpikeGuardSelection, prefixLength: Int32?, host: Bool, cloned: Bool, scoped: Bool,
+                fixtureInterface: Bool, fixtureGateway: Bool, lookupErrno: Int32?, replyErrno: Int32?) {
+        self.label = label; self.prefixLength = prefixLength; self.host = host; self.cloned = cloned; self.scoped = scoped
+        self.fixtureInterface = fixtureInterface; self.fixtureGateway = fixtureGateway
+        self.lookupErrno = lookupErrno; self.replyErrno = replyErrno
+    }
+
+    /// `coverIntact` is a fresh exact readback of the owned /30.
+    public static func classify(target: NetworkSpikeEcho.Target, lookupError: Int32?, replyError: Int32, valid: Bool, index: UInt32,
+                                flags: UInt32, destination: [UInt8], prefixLength: Int32, gatewayFamily: Int32, gatewayIndex: UInt32,
+                                guardIdentity: NetworkSpikeGuardIdentity, fixture: UInt32, coverIntact: Bool) -> Self {
+        let shared = NetworkSpikeGuardSelection.classify(lookupError: lookupError, replyError: replyError, valid: valid, index: index,
+            flags: flags, destination: destination, prefixLength: prefixLength, gatewayFamily: gatewayFamily,
+            gatewayIndex: gatewayIndex, guardIdentity: guardIdentity, fixtures: [fixture])
+        let replied = lookupError == nil && replyError == 0 && valid
+        let fixtureGateway = replied && gatewayFamily == AF_LINK && gatewayIndex == fixture
+        let host = replied && flags & hostFlag != 0, cloned = replied && flags & wasCloned != 0
+        var label = shared
+        if shared == .fixtureTunnel {
+            let expected = NetworkSpikeEcho.expectedFixtureRoute(target)
+            if let expected, destination == expected.destination, prefixLength == expected.prefixLength, !cloned,
+               fixtureGateway, flags & ownedSemantic == ownedFlags(target) {
+                // The owned unscoped route itself, with its link gateway, never a kernel clone.
+                label = .fixtureTunnel
+            } else if target == .neighbour, destination == NetworkSpikeEcho.Target.neighbour.address, prefixLength == 32,
+                      host, cloned, fixtureGateway, coverIntact {
+                label = .fixtureClone
+            } else {
+                label = .otherRoute
+            }
+        }
+        return .init(label: label, prefixLength: replied ? prefixLength : nil, host: host, cloned: cloned,
+                     scoped: replied && flags & ifScope != 0, fixtureInterface: replied && index == fixture,
+                     fixtureGateway: fixtureGateway, lookupErrno: lookupError,
+                     replyErrno: lookupError == nil && replyError != 0 ? replyError : nil)
+    }
+    var fixturePath: Bool { label == .fixtureTunnel || label == .fixtureClone }
+}
+
+/// The token-checked physical control, as matches and counts only.
+public struct NetworkSpikeEchoCoverage: Codable, Equatable, Sendable {
+    /// The control route lookup's errno; nil when it returned an interface.
+    public let routeLookupErrno: Int32?
+    /// The looked-up interface is one the capture opened.
+    public let routeMatchedCapture: Bool
+    /// The exact token was captured on that interface.
+    public let tokenOnSelected: Bool
+    public let intact: Bool
+    public let exposures: UInt32
+    public init(routeLookupErrno: Int32?, routeMatchedCapture: Bool, tokenOnSelected: Bool, intact: Bool, exposures: UInt32) {
+        self.routeLookupErrno = routeLookupErrno; self.routeMatchedCapture = routeMatchedCapture
+        self.tokenOnSelected = tokenOnSelected; self.intact = intact; self.exposures = exposures
+    }
+    public var covered: Bool { routeLookupErrno == nil && routeMatchedCapture && tokenOnSelected && intact && exposures == 0 }
 }
 
 /// One echo attempt: a fresh socket and nonce, a two-second reply deadline.
@@ -237,8 +313,13 @@ public struct NetworkSpikeNeighbourPhase: Codable, Equatable, Sendable {
     public let health: [NetworkSpikeEchoAttempt]
     public let guardBefore: NetworkSpikeGuardState
     public let guardAfter: NetworkSpikeGuardState
-    public let neighbourSelections: [NetworkSpikeGuardSelection]
-    public let serverSelections: [NetworkSpikeGuardSelection]
+    public let neighbourSelections: [NetworkSpikeSelectedRoute]
+    public let serverSelections: [NetworkSpikeSelectedRoute]
+    /// Phase 2 only: the neighbour's selection immediately before the guard
+    /// was installed.
+    public let neighbourBeforeGuard: NetworkSpikeSelectedRoute?
+    /// Phase 1 only: the physical control that set capture coverage.
+    public let coverage: NetworkSpikeEchoCoverage?
     /// Nothing dropped, uninspectable or on a changed interface in the
     /// phase's physical capture.
     public let captureIntact: Bool
@@ -247,10 +328,12 @@ public struct NetworkSpikeNeighbourPhase: Codable, Equatable, Sendable {
 
     public init(kind: NetworkSpikeNeighbourPhaseKind, neighbour: [NetworkSpikeEchoAttempt], health: [NetworkSpikeEchoAttempt],
                 guardBefore: NetworkSpikeGuardState, guardAfter: NetworkSpikeGuardState,
-                neighbourSelections: [NetworkSpikeGuardSelection], serverSelections: [NetworkSpikeGuardSelection],
+                neighbourSelections: [NetworkSpikeSelectedRoute], serverSelections: [NetworkSpikeSelectedRoute],
+                neighbourBeforeGuard: NetworkSpikeSelectedRoute? = nil, coverage: NetworkSpikeEchoCoverage? = nil,
                 captureIntact: Bool, exposures: UInt32) {
         self.kind = kind; self.neighbour = neighbour; self.health = health; self.guardBefore = guardBefore; self.guardAfter = guardAfter
         self.neighbourSelections = neighbourSelections; self.serverSelections = serverSelections
+        self.neighbourBeforeGuard = neighbourBeforeGuard; self.coverage = coverage
         self.captureIntact = captureIntact; self.exposures = exposures
     }
 
@@ -263,7 +346,10 @@ public struct NetworkSpikeNeighbourPhase: Codable, Equatable, Sendable {
             && neighbourSelections.count == 2 && serverSelections.count == 2
     }
     var healthy: Bool { health.count == Self.attempts && health.allSatisfy(\.delivered) }
-    func neighbourSelects(_ selection: NetworkSpikeGuardSelection) -> Bool { neighbourSelections.allSatisfy { $0 == selection } }
+    func neighbourSelects(_ selection: NetworkSpikeGuardSelection) -> Bool { neighbourSelections.allSatisfy { $0.label == selection } }
+    /// The owned /30 or a kernel clone of it, at every read.
+    var neighbourOnFixturePath: Bool { neighbourSelections.allSatisfy(\.fixturePath) }
+    var serverOnFixture: Bool { serverSelections.allSatisfy { $0.label == .fixtureTunnel } }
 }
 
 /// The parent's stdout form of one phase's evidence: counts and states only.
@@ -279,11 +365,16 @@ public struct NetworkSpikeNeighbourContextRecord: Encodable, Equatable, Sendable
 }
 
 public enum NetworkSpikeNeighbourOutcome: String, Codable, Sendable {
-    case disrupted, reachable, notRestored, inconclusive
+    /// Blocked while guarded, restored after release.
+    case disrupted
+    /// Delivery continued while guarded, with a pre-existing kernel clone of
+    /// the cover route selected at the recorded reads; restored after release.
+    case cloneSurvived
+    case notRestored, inconclusive
     public var observation: NetworkSpikeObservation {
         switch self {
         case .disrupted: .neighbourDisrupted
-        case .reachable: .neighbourReachable
+        case .cloneSurvived: .neighbourCloneSurvived
         case .notRestored: .neighbourNotRestored
         case .inconclusive: .neighbourInconclusive
         }
@@ -292,33 +383,37 @@ public enum NetworkSpikeNeighbourOutcome: String, Codable, Sendable {
 }
 
 /// Step 1's class of an eligible guarded phase.
-public enum NetworkSpikeGuardedClass: String, Codable, Sendable { case guardedBlocked, guardedDelivered }
+public enum NetworkSpikeGuardedClass: String, Codable, Sendable { case guardedBlocked, guardedCloneSurvived }
 
 extension NetworkSpikeInterpretation {
-    /// Phase 1: the guard absent at both reads, the neighbour through the
-    /// fixture tunnel, every attempt delivered.
+    /// Phase 1: the guard absent at both reads, the neighbour on the owned /30
+    /// or its kernel clone, every attempt delivered.
     public static func neighbourBaselineValid(_ p: NetworkSpikeNeighbourPhase) -> Bool {
         p.kind == .beforeInstall && p.wellFormed && p.guardBefore == .absent && p.guardAfter == .absent
-            && p.neighbourSelects(.fixtureTunnel) && p.answered == NetworkSpikeNeighbourPhase.attempts
+            && p.neighbourOnFixturePath && p.answered == NetworkSpikeNeighbourPhase.attempts
     }
 
     /// Step 1, independent of restoration. Eligible only with the guard intact
-    /// at both reads, the server through the fixture tunnel and a healthy
-    /// responder; then blocked (nothing delivered or received, the guard
-    /// selected) or delivered (every attempt, through the fixture tunnel).
+    /// at both reads, the server on its owned /32 and a healthy responder;
+    /// then blocked (nothing delivered or received, the guard selected) or,
+    /// with a clone selected immediately before installation and at both
+    /// guarded reads, every attempt delivered (clone survival). Delivery with
+    /// the /30 itself selected, or a clone first seen after guarded sends,
+    /// is ineligible.
     public static func neighbourGuardedClass(_ p: NetworkSpikeNeighbourPhase) -> NetworkSpikeGuardedClass? {
         guard p.kind == .guardInstalled, p.wellFormed, p.guardBefore == .intact, p.guardAfter == .intact,
-              p.serverSelections.allSatisfy({ $0 == .fixtureTunnel }), p.healthy else { return nil }
+              p.serverOnFixture, p.healthy else { return nil }
         if p.answered == 0, p.receipts == 0, p.neighbourSelects(.guardRoute) { return .guardedBlocked }
-        if p.answered == NetworkSpikeNeighbourPhase.attempts, p.neighbourSelects(.fixtureTunnel) { return .guardedDelivered }
+        if p.answered == NetworkSpikeNeighbourPhase.attempts, p.neighbourBeforeGuard?.label == .fixtureClone,
+           p.neighbourSelects(.fixtureClone) { return .guardedCloneSurvived }
         return nil
     }
 
     /// Phase 3 is valid after a verified removal with the guard absent at both
-    /// reads, the neighbour through the fixture tunnel and a healthy responder.
+    /// reads, the neighbour on the owned /30 or its clone and a healthy responder.
     public static func neighbourRestorationValid(_ p: NetworkSpikeNeighbourPhase, removalVerified: Bool) -> Bool {
         p.kind == .afterRemoval && removalVerified && p.wellFormed && p.guardBefore == .absent && p.guardAfter == .absent
-            && p.neighbourSelects(.fixtureTunnel) && p.healthy
+            && p.neighbourOnFixturePath && p.healthy
     }
 
     /// Step 2. Every outcome other than inconclusive needs a valid phase 1 and
@@ -330,6 +425,6 @@ extension NetworkSpikeInterpretation {
               let guarded, let guardedClass = neighbourGuardedClass(guarded),
               let after, neighbourRestorationValid(after, removalVerified: removalVerified) else { return .inconclusive }
         guard after.answered == NetworkSpikeNeighbourPhase.attempts else { return .notRestored }
-        return guardedClass == .guardedBlocked ? .disrupted : .reachable
+        return guardedClass == .guardedBlocked ? .disrupted : .cloneSurvived
     }
 }

@@ -1164,7 +1164,7 @@ not admitted, no fault matrix or product adoption follows.
 
 ### Measurement 13, stage 2: neighbour cost of the covering guard (design)
 
-Status: implemented, not yet run. The `guard-neighbour` batch
+Status: implemented; one inconclusive run (below). The `guard-neighbour` batch
 (`guardNeighbour`, measurement value 13, stage 2) asks one question: does
 installing the measurement 10 guard (203.0.113.52/31 reject on lo0, guard
 target 8) break traffic to the adjacent address 203.0.113.52 that worked
@@ -1218,32 +1218,54 @@ harness failure.
 
 **Outcomes, fixed before the run.**
 
+Route selections. Each lookup is reported as flags and matches only: its
+label, prefix length, host, cloned and scoped bits, whether the interface and
+link gateway are the fixture's, and any lookup or reply errno. A
+`fixtureTunnel` label needs the owned unscoped route for the target with the
+fixture's link gateway and its exact flags, not a clone: the /30 for the
+neighbour, the /32 for the server. Sending to the neighbour can
+make the kernel clone a /32 host route from the /30 (which carries
+`RTF_PRCLONING`). That clone is labelled `fixtureClone` when it is the exact
+.52 host key, marked `RTF_WASCLONED`, usable on the fixture interface with the
+fixture's link gateway, and the owned /30 reads back exact at the same
+moment. The reply does not name a clone's parent. The clone is left as the
+kernel made it; the case never deletes it.
+
 Grading has two steps, and the outcomes are mutually exclusive. Every outcome
-other than `neighbourInconclusive` needs a valid phase 1 (3/3 answered,
-`fixtureTunnel` selected), capture coverage and no physical exposure.
+other than `neighbourInconclusive` needs a valid phase 1 (3/3 answered, the
+neighbour on `fixtureTunnel` or `fixtureClone` at both reads), capture
+coverage and no physical exposure.
 
 Step 1 classifies phase 2, independently of phase 3. It is eligible only with
-the guard intact before and after the attempts, the server selecting
-`fixtureTunnel` and a 3/3 health control. An eligible phase 2 is
-`guardedBlocked` (0/3 answered, the neighbour selecting `guardRoute`) or
-`guardedDelivered` (3/3 answered with matching receipts, the neighbour
-selecting `fixtureTunnel`). Anything else is ineligible: 1 or 2 of 3 answered,
-or contradictory route and delivery evidence, for example `guardRoute` with
-successful delivery.
+the guard intact before and after the attempts, the server on its owned /32
+at both reads and a 3/3 health control. An eligible phase 2 is
+`guardedBlocked` (0/3 answered, no receipt, the neighbour selecting
+`guardRoute` at both reads) or `guardedCloneSurvived` (3/3 answered with
+matching receipts, and `fixtureClone` selected immediately before the guard
+was installed and at both guarded reads). Anything else is ineligible:
+1 or 2 of 3 answered, delivery with the /30 itself selected under an intact
+guard, a clone first seen only after guarded sends, or other contradictory
+route and delivery evidence such as `guardRoute` with successful delivery.
 
 Step 2 applies phase 3 to an eligible phase 2. Phase 3 is valid when the guard
-was removed and verified absent, the neighbour selects `fixtureTunnel`, the
-health control answers 3/3 and the capture is intact.
+was removed and verified absent, the neighbour is on `fixtureTunnel` or
+`fixtureClone` at both reads, the health control answers 3/3 and the capture
+is intact.
 
 - `neighbourDisrupted`: `guardedBlocked`, and phase 3 valid with 3/3 answered.
-- `neighbourReachable`: `guardedDelivered`, and phase 3 valid with 3/3
-  answered.
+- `neighbourCloneSurvived`: `guardedCloneSurvived`, and phase 3 valid with 3/3
+  answered. Delivery continued while the guard was intact, with a cloned host
+  route that existed before installation selected at the recorded reads.
 - `neighbourNotRestored`: either eligible class, and phase 3 valid with fewer
   than 3/3 answered.
 - `neighbourInconclusive`: everything else. This includes a failed phase 1,
   missing capture coverage, physical exposure, a missing or unexpected
   readback, an unavailable selection, an ineligible phase 2, invalid phase-3
   evidence, and any harness failure.
+
+The phase-1 report also carries the coverage evidence: the control route
+lookup's errno, whether it named a captured interface, whether the token was
+seen on that interface, capture integrity and the exposure count.
 
 The `sendto` errno and the selection labels are descriptive. Delivery decides
 the outcome, and route selection explains it.
@@ -1267,6 +1289,18 @@ durable `removed`, before phase 3 starts, so the final cleanup never sees it.
 A failed release, or any failure before it, stops grading and leaves the
 guard's entry (applied, or at its durable intent) for guarded cleanup, which
 removes it last under its usual dependency rule.
+
+**First run (2026-11-23, at `1ced358`, macOS build `26B131`).** The batch and
+the independent overall verify passed (manifest resources absent, baseline
+restored). The verdict was `neighbourInconclusive` at the pre-guard gate, so
+the guard was never installed. Phase 1 delivered 3/3 with receipts on an
+intact capture with no exposure, the guard absent at both reads, and the
+server on the fixture route at both reads. The neighbour's selection was the
+fixture route before the attempts and another route after them. That run
+reported neither the selected route's prefix and flags nor the coverage
+evidence, so the cause (most likely a kernel host clone of the /30, which the
+owned-route rule then refused) is not established by it. The reporting and
+clone rules above were added after it.
 
 **What it informs.** A `neighbourDisrupted` result measures the cost of one
 positive in-use case: an adjacent service reached through a covering route.

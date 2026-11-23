@@ -15,7 +15,8 @@ struct NetworkSpikeNeighbourTests {
     private func phase(_ kind: NetworkSpikeNeighbourPhaseKind, neighbour: [NetworkSpikeEchoAttempt]? = nil,
                        health: [NetworkSpikeEchoAttempt]? = nil, guardState: NetworkSpikeGuardState? = nil,
                        guardAfter: NetworkSpikeGuardState? = nil,
-                       neighbourSelection: NetworkSpikeGuardSelection? = nil, serverSelection: NetworkSpikeGuardSelection = .fixtureTunnel,
+                       neighbourSelection: NetworkSpikeGuardSelection? = nil, neighbourAfter: NetworkSpikeGuardSelection? = nil,
+                       serverSelection: NetworkSpikeGuardSelection = .fixtureTunnel, beforeGuard: NetworkSpikeGuardSelection? = nil,
                        intact: Bool = true, exposures: UInt32 = 0) -> NetworkSpikeNeighbourPhase {
         let guarded = kind == .guardInstalled
         let state = guardState ?? (guarded ? .intact : .absent)
@@ -23,8 +24,13 @@ struct NetworkSpikeNeighbourTests {
         return .init(kind: kind, neighbour: neighbour ?? Array(repeating: guarded ? Self.rejected : Self.delivered, count: 3),
                      health: health ?? (kind == .beforeInstall ? [] : Array(repeating: Self.delivered, count: 3)),
                      guardBefore: state, guardAfter: guardAfter ?? state,
-                     neighbourSelections: [selection, selection], serverSelections: [serverSelection, serverSelection],
-                     captureIntact: intact, exposures: exposures)
+                     neighbourSelections: [Self.route(selection), Self.route(neighbourAfter ?? selection)],
+                     serverSelections: [Self.route(serverSelection), Self.route(serverSelection)],
+                     neighbourBeforeGuard: beforeGuard.map(Self.route), captureIntact: intact, exposures: exposures)
+    }
+    private static func route(_ label: NetworkSpikeGuardSelection) -> NetworkSpikeSelectedRoute {
+        .init(label: label, prefixLength: 32, host: true, cloned: label == .fixtureClone, scoped: false,
+              fixtureInterface: label == .fixtureTunnel || label == .fixtureClone, fixtureGateway: true, lookupErrno: nil, replyErrno: nil)
     }
     private func grade(before: NetworkSpikeNeighbourPhase? = nil, guarded: NetworkSpikeNeighbourPhase? = nil,
                        after: NetworkSpikeNeighbourPhase? = nil, removed: Bool = true, covered: Bool = true) -> NetworkSpikeNeighbourOutcome {
@@ -40,11 +46,37 @@ struct NetworkSpikeNeighbourTests {
                 && NetworkSpikeNeighbourOutcome.disrupted.disposition == .observed)
     }
 
-    @Test("Delivered through the fixture while guarded and restored is reachable")
-    func reachable() {
-        let guarded = phase(.guardInstalled, neighbour: Array(repeating: Self.delivered, count: 3), neighbourSelection: .fixtureTunnel)
-        #expect(NetworkSpikeInterpretation.neighbourGuardedClass(guarded) == .guardedDelivered)
-        #expect(grade(guarded: guarded) == .reachable)
+    @Test("Delivery while guarded counts only through a clone seen before installation and at both guarded reads")
+    func cloneSurvived() {
+        let all = Array(repeating: Self.delivered, count: 3)
+        let survived = phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureClone, beforeGuard: .fixtureClone)
+        #expect(NetworkSpikeInterpretation.neighbourGuardedClass(survived) == .guardedCloneSurvived)
+        #expect(grade(guarded: survived) == .cloneSurvived)
+        #expect(NetworkSpikeNeighbourOutcome.cloneSurvived.observation == .neighbourCloneSurvived
+                && NetworkSpikeNeighbourOutcome.cloneSurvived.disposition == .observed)
+        // The /30 itself selected while delivered under an intact guard, a clone
+        // first seen after guarded sends, or a clone that disappears, is ineligible.
+        for p in [phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureTunnel, beforeGuard: .fixtureTunnel),
+                  phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureTunnel, beforeGuard: .fixtureClone),
+                  phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureClone, beforeGuard: .fixtureTunnel),
+                  phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureClone),
+                  phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureTunnel, neighbourAfter: .fixtureClone, beforeGuard: .fixtureClone),
+                  phase(.guardInstalled, neighbour: all, neighbourSelection: .fixtureClone, neighbourAfter: .guardRoute, beforeGuard: .fixtureClone),
+                  phase(.guardInstalled, neighbour: [Self.delivered, Self.delivered, Self.lost], neighbourSelection: .fixtureClone, beforeGuard: .fixtureClone)] {
+            #expect(NetworkSpikeInterpretation.neighbourGuardedClass(p) == nil)
+            #expect(grade(guarded: p) == .inconclusive)
+        }
+        // Blocked does not depend on the pre-install selection.
+        #expect(grade(guarded: phase(.guardInstalled, beforeGuard: .fixtureClone)) == .disrupted)
+    }
+
+    @Test("Phases 1 and 3 accept the owned /30 or its clone at every read")
+    func clonePath() {
+        #expect(grade(before: phase(.beforeInstall, neighbourAfter: .fixtureClone)) == .disrupted)
+        #expect(grade(before: phase(.beforeInstall, neighbourSelection: .fixtureClone)) == .disrupted)
+        #expect(grade(after: phase(.afterRemoval, neighbourSelection: .fixtureClone)) == .disrupted)
+        #expect(grade(before: phase(.beforeInstall, neighbourAfter: .otherRoute)) == .inconclusive)
+        #expect(grade(after: phase(.afterRemoval, neighbourAfter: .guardRoute)) == .inconclusive)
     }
 
     @Test("A gradeable guarded phase with a valid but incomplete restoration is not restored, for either class")
@@ -52,8 +84,9 @@ struct NetworkSpikeNeighbourTests {
         let partial = phase(.afterRemoval, neighbour: [Self.delivered, Self.lost, Self.delivered])
         #expect(grade(after: partial) == .notRestored)
         #expect(grade(after: phase(.afterRemoval, neighbour: Array(repeating: Self.lost, count: 3))) == .notRestored)
-        let delivered = phase(.guardInstalled, neighbour: Array(repeating: Self.delivered, count: 3), neighbourSelection: .fixtureTunnel)
-        #expect(grade(guarded: delivered, after: partial) == .notRestored)
+        let survived = phase(.guardInstalled, neighbour: Array(repeating: Self.delivered, count: 3), neighbourSelection: .fixtureClone,
+                             beforeGuard: .fixtureClone)
+        #expect(grade(guarded: survived, after: partial) == .notRestored)
         #expect(NetworkSpikeNeighbourOutcome.notRestored.disposition == .observed)
     }
 
@@ -255,18 +288,66 @@ struct NetworkSpikeNeighbourTests {
         #expect(try state.receive(message, save: { _ in }) == nil && state.phase == .ready)
     }
 
-    @Test("A fixture-tunnel selection counts only on the owned route for its target")
-    func fixtureRoute() {
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 52], prefixLength: 30) == .fixtureTunnel)
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .server, destination: [203, 0, 113, 53], prefixLength: 32) == .fixtureTunnel)
-        // An unexpected more specific or other row on the fixture interface is another route.
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 52], prefixLength: 32) == .otherRoute)
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 0], prefixLength: 24) == .otherRoute)
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .server, destination: [203, 0, 113, 52], prefixLength: 30) == .otherRoute)
-        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .physicalControl, destination: [203, 0, 113, 56], prefixLength: 32) == .otherRoute)
-        // Other labels pass through unchanged.
-        for label in [NetworkSpikeGuardSelection.guardRoute, .otherRoute, .noRoute, .unavailable] {
-            #expect(NetworkSpikeEcho.fixtureSelection(label, target: .neighbour, destination: [0, 0, 0, 0], prefixLength: 0) == label)
+    private func selected(_ target: NetworkSpikeEcho.Target, destination: [UInt8], prefix: Int32, flags: UInt32 = 0x8801,
+                          index: UInt32 = 7, gatewayFamily: Int32 = AF_LINK, gatewayIndex: UInt32 = 7, coverIntact: Bool = true,
+                          lookupError: Int32? = nil, replyError: Int32 = 0, valid: Bool = true) throws -> NetworkSpikeSelectedRoute {
+        .classify(target: target, lookupError: lookupError, replyError: replyError, valid: valid, index: index, flags: flags,
+                  destination: destination, prefixLength: prefix, gatewayFamily: gatewayFamily, gatewayIndex: gatewayIndex,
+                  guardIdentity: try .init(prefix: .secondServerPair, loopbackIndex: 1), fixture: 7, coverIntact: coverIntact)
+    }
+
+    @Test("A fixture selection counts as the owned route for its target, or as the neighbour's kernel clone beside an intact /30")
+    func fixtureRoute() throws {
+        let clone: UInt32 = 0x8801 | 0x4 | 0x20000
+        #expect(try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30).label == .fixtureTunnel)
+        #expect(try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: 0x8805).label == .fixtureTunnel)
+        let cloned = try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: clone)
+        #expect(cloned.label == .fixtureClone && cloned.host && cloned.cloned && cloned.fixtureInterface && cloned.fixtureGateway
+                && cloned.prefixLength == 32 && !cloned.scoped)
+        // A scoped clone keeps its scope bit in the diagnostics.
+        #expect(try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: clone | 0x1000000).scoped)
+        // Not a clone: no clone bit, no host bit, another gateway, a non-link gateway, or no exact /30 readback.
+        for route in [try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: 0x8805),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: 0x8801 | 0x20000),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: clone, gatewayIndex: 9),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: clone, gatewayFamily: AF_INET),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 32, flags: clone, coverIntact: false),
+                      try selected(.neighbour, destination: [203, 0, 113, 0], prefix: 24),
+                      try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: clone | 0x1),
+                      try selected(.server, destination: [203, 0, 113, 52], prefix: 30)] {
+            #expect(route.label == .otherRoute)
+        }
+        #expect(try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: clone).label == .otherRoute)
+        // The direct route must be the owned unscoped row with the fixture link gateway.
+        for route in [try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, gatewayIndex: 9),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, gatewayFamily: AF_INET),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, flags: 0x8801 | 0x1000000),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, flags: 0x8803),
+                      try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, flags: 0x0801),
+                      try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: 0x8805, gatewayIndex: 9),
+                      try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: 0x8805 | 0x1000000),
+                      try selected(.server, destination: [203, 0, 113, 53], prefix: 32, flags: 0x8801)] {
+            #expect(route.label == .otherRoute)
+        }
+        // Cloning bookkeeping outside the parser's semantic mask is ignored.
+        #expect(try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, flags: 0x18801).label == .fixtureTunnel)
+        // Another interface, a failed lookup and a no-route reply keep their shared labels.
+        #expect(try selected(.neighbour, destination: [203, 0, 113, 52], prefix: 30, index: 4).label == .otherRoute)
+        let failed = try selected(.neighbour, destination: [0, 0, 0, 0], prefix: 0, lookupError: EBADF)
+        #expect(failed.label == .unavailable && failed.lookupErrno == EBADF && failed.prefixLength == nil && !failed.fixtureInterface)
+        let none = try selected(.neighbour, destination: [0, 0, 0, 0], prefix: 0, replyError: ESRCH, valid: false)
+        #expect(none.label == .noRoute && none.replyErrno == ESRCH && none.lookupErrno == nil)
+    }
+
+    @Test("Coverage needs the route lookup, a captured interface, the token on it, an intact window and no exposure")
+    func coverage() {
+        #expect(NetworkSpikeEchoCoverage(routeLookupErrno: nil, routeMatchedCapture: true, tokenOnSelected: true, intact: true, exposures: 0).covered)
+        for c in [NetworkSpikeEchoCoverage(routeLookupErrno: ESRCH, routeMatchedCapture: true, tokenOnSelected: true, intact: true, exposures: 0),
+                  .init(routeLookupErrno: nil, routeMatchedCapture: false, tokenOnSelected: true, intact: true, exposures: 0),
+                  .init(routeLookupErrno: nil, routeMatchedCapture: true, tokenOnSelected: false, intact: true, exposures: 0),
+                  .init(routeLookupErrno: nil, routeMatchedCapture: true, tokenOnSelected: true, intact: false, exposures: 0),
+                  .init(routeLookupErrno: nil, routeMatchedCapture: true, tokenOnSelected: true, intact: true, exposures: 1)] {
+            #expect(!c.covered)
         }
     }
 
@@ -275,6 +356,6 @@ struct NetworkSpikeNeighbourTests {
         #expect(NetworkSpikeNeighbourPhaseKind.allCases.map(\.variant) == [.neighbourBefore, .neighbourGuarded, .neighbourAfter])
         #expect(NetworkSpikeNeighbourOutcome.inconclusive.observation == .neighbourInconclusive
                 && NetworkSpikeNeighbourOutcome.inconclusive.disposition == .inconclusive)
-        #expect(NetworkSpikeNeighbourOutcome.reachable.observation == .neighbourReachable)
+        #expect(NetworkSpikeNeighbourOutcome.notRestored.observation == .neighbourNotRestored)
     }
 }

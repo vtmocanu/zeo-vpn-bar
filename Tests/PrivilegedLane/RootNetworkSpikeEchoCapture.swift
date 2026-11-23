@@ -25,9 +25,6 @@ final class RootNetworkSpikeEchoCapture {
         /// Nothing dropped, truncated, unreadable or left unread, and no
         /// interface or index change.
         var intact: Bool { uninspectable == 0 && dropped == 0 && !interfaceSetChanged && !indexChanged && drained }
-        /// Coverage: the control was seen on the interface the route lookup
-        /// selected, in an intact window with no exposure.
-        func covered(selectedIndex: UInt32) -> Bool { intact && exposures == 0 && (controlsByIndex[selectedIndex] ?? 0) > 0 }
     }
 
     private struct Handle { let name: String; let index: UInt32; let pointer: OpaquePointer }
