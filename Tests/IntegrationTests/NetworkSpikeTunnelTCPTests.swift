@@ -1043,3 +1043,207 @@ extension NetworkSpikeTunnelTCPTests {
         #expect(oldest.out.isEmpty && e.counts.heldSYNRetransmits == 1)
     }
 }
+
+// MARK: Held-flow observation (measurement 12c)
+
+extension NetworkSpikeTunnelTCPTests {
+    /// A held question after a one-byte acknowledged prefix. Returns the
+    /// client's next sequence (the held tail's start) and the server's.
+    private func heldQuestion(_ e: inout NetworkSpikeTunnelTCP, at now: UInt64 = 100) throws -> (tail: UInt32, sseq: UInt32, q: [UInt8]) {
+        let (cseq, sseq) = try open(&e)
+        e.arm(.completeQuestion, generation: 7)
+        let q = framed(query())
+        _ = try send(&e, segment(seq: cseq, ack: sseq, flags: 16, payload: [q[0]]), now: now)
+        let held = try send(&e, segment(seq: cseq &+ 1, ack: sseq, flags: 24, payload: Array(q[1...])), now: now)
+        try #require(held.events == [.heldQuestion(0)])
+        return (cseq &+ 1, sseq, q)
+    }
+
+    @Test("Held question: only post-hold segments count, and the observation names hold and generation")
+    func heldObservationStarts() throws {
+        var e = try engine()
+        let (cseq, sseq) = try open(&e)
+        _ = try send(&e, segment(seq: cseq, ack: sseq, flags: 24, payload: framed(query(id: 3))))
+        #expect(e.heldObservation == nil)
+        var f = try engine()
+        _ = try heldQuestion(&f)
+        let o = try #require(f.heldObservation)
+        #expect(o.hold == .completeQuestion && o.generation == 7 && o.valid)
+        #expect(o.checkpointRetransmit.count == 0 && o.otherHeldData.count == 0 && o.finObserved.count == 0)
+    }
+
+    @Test("A retransmission of only the held tail after an ACKed prefix counts, timed from the hold")
+    func heldTailRetransmission() throws {
+        var e = try engine()
+        let (tail, sseq, q) = try heldQuestion(&e)
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 24, payload: Array(q[1...])), now: 1_100)
+        _ = try send(&e, segment(seq: tail &- 1, ack: sseq, flags: 24, payload: q), now: 3_100)
+        let o = try #require(e.heldObservation)
+        #expect(o.checkpointRetransmit == .init(count: 2, firstOffsetMilliseconds: 1_000))
+        #expect(o.conflictingRetransmit.count == 0 && o.otherHeldData.count == 0 && o.valid)
+        // Historical counters keep their meaning.
+        #expect(e.counts.heldRetransmits == 2)
+    }
+
+    @Test("A mismatched overlapping byte is conflicting and invalidates; data outside the frame is other held data")
+    func heldConflictAndOther() throws {
+        var e = try engine()
+        let (tail, sseq, q) = try heldQuestion(&e)
+        var wrong = Array(q[1...])
+        wrong[wrong.count - 1] ^= 0xff
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 24, payload: wrong), now: 200)
+        _ = try send(&e, segment(seq: tail &- 1 &+ UInt32(q.count), ack: sseq, flags: 24, payload: [1, 2]), now: 300)
+        let o = try #require(e.heldObservation)
+        #expect(o.conflictingRetransmit == .init(count: 1, firstOffsetMilliseconds: 100))
+        #expect(o.otherHeldData == .init(count: 1, firstOffsetMilliseconds: 200))
+        #expect(o.checkpointRetransmit.count == 0 && !o.valid)
+    }
+
+    @Test("FIN is an observation only; any RST is observed and only an in-sequence one is accepted")
+    func heldFINAndRST() throws {
+        var e = try engine()
+        let (tail, sseq, _) = try heldQuestion(&e)
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 17), now: 400)
+        #expect(e.connectionCount == 1)
+        _ = try send(&e, segment(seq: tail &+ 5, flags: 4), now: 500)
+        var o = try #require(e.heldObservation)
+        #expect(o.finObserved == .init(count: 1, firstOffsetMilliseconds: 300))
+        #expect(o.rstObserved.count == 1 && o.resetAccepted.count == 0 && e.connectionCount == 1)
+        _ = try send(&e, segment(seq: tail, flags: 4), now: 600)
+        o = try #require(e.heldObservation)
+        #expect(o.rstObserved.count == 2 && o.resetAccepted == .init(count: 1, firstOffsetMilliseconds: 500))
+        // With the held connection gone, later data on its tuple is not attributed.
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 24, payload: [9]), now: 700)
+        #expect(try #require(e.heldObservation).otherHeldData.count == 0)
+    }
+
+    @Test("The engine's expiry of the held connection is observed")
+    func heldExpiry() throws {
+        var e = try engine()
+        _ = try heldQuestion(&e)
+        let step = e.tick(now: 100 + 30_000)
+        #expect(step.events == [.expired(0)])
+        #expect(try #require(e.heldObservation).fixtureExpiry == .init(count: 1, firstOffsetMilliseconds: 30_000))
+    }
+
+    @Test("Held SYN: its repeats are SYN retransmissions; a new port with the same ISN is another epoch, counted once, and attributed by a later question")
+    func heldSYNEpochs() throws {
+        var e = try engine()
+        e.arm(.firstSYN, generation: 3)
+        _ = try send(&e, segment(seq: 1, flags: 2), now: 100)
+        _ = try send(&e, segment(seq: 1, flags: 2), now: 1_100)
+        _ = try send(&e, segment(seq: 1, flags: 2, port: 50_002), now: 1_200)
+        let synAck = try send(&e, segment(seq: 1, flags: 2, port: 50_002), now: 1_300).out
+        var o = try #require(e.heldObservation)
+        #expect(o.hold == .firstSYN && o.generation == 3)
+        #expect(o.synRetransmit == .init(count: 1, firstOffsetMilliseconds: 1_000))
+        #expect(o.otherSYNEpochs == .init(count: 1, firstOffsetMilliseconds: 1_100) && o.attributedEpochs.count == 0)
+        let sseq = try #require(synAck.first).seq &+ 1
+        _ = try send(&e, segment(seq: 2, ack: sseq, flags: 16, port: 50_002), now: 1_400)
+        _ = try send(&e, segment(seq: 2, ack: sseq, flags: 24, port: 50_002, payload: framed(query())), now: 1_500)
+        o = try #require(e.heldObservation)
+        #expect(o.attributedEpochs == .init(count: 1, firstOffsetMilliseconds: 1_400) && o.valid)
+        // Held-flow data classes do not apply to a held SYN.
+        #expect(o.otherHeldData.count == 0 && o.finObserved.count == 0)
+    }
+
+    @Test("Other-epoch tracking is bounded and fails closed")
+    func heldEpochLimit() throws {
+        var limits = NetworkSpikeTCPLimits()
+        limits.connections = 64
+        var e = try engine(limits: limits)
+        e.arm(.firstSYN, generation: 1)
+        _ = try send(&e, segment(seq: 1, flags: 2), now: 0)
+        for port in 0..<UInt16(NetworkSpikeHeldFlowObservation.epochLimit) {
+            _ = try send(&e, segment(seq: 9, flags: 2, port: 40_000 + port))
+        }
+        var o = try #require(e.heldObservation)
+        #expect(o.otherSYNEpochs.count == UInt32(NetworkSpikeHeldFlowObservation.epochLimit) && o.valid)
+        _ = try send(&e, segment(seq: 9, flags: 2, port: 41_000))
+        o = try #require(e.heldObservation)
+        #expect(o.limitExceeded && !o.valid)
+    }
+
+    @Test("A new arm, a new query or a release freezes the observation; a later generation's events never reach it")
+    func heldLifecycle() throws {
+        // New arm: a later generation's hold neither replaces nor extends it.
+        var e = try engine()
+        let (tail, sseq, q) = try heldQuestion(&e)
+        e.arm(.firstSYN, generation: 8)
+        _ = try send(&e, segment(seq: 77, flags: 2, port: 50_010), now: 900)
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 24, payload: Array(q[1...])), now: 1_000)
+        var o = try #require(e.heldObservation)
+        #expect(o.generation == 7 && o.hold == .completeQuestion && o.frozen && o.valid)
+        #expect(o.otherSYNEpochs.count == 0 && o.checkpointRetransmit.count == 0)
+        // New query: a later nonce question on another epoch is not attributed.
+        var f = try engine()
+        f.arm(.firstSYN, generation: 1)
+        _ = try send(&f, segment(seq: 1, flags: 2), now: 0)
+        let synAck = try send(&f, segment(seq: 1, flags: 2, port: 50_002), now: 10).out
+        let s2 = try #require(synAck.first).seq &+ 1
+        _ = try send(&f, segment(seq: 2, ack: s2, flags: 16, port: 50_002), now: 20)
+        let later = try NetworkSpikeNonce(hex: "fedcba9876543210")
+        f.setQuery(later)
+        let question = word(0x1234) + [1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + name(later.label + ".probe.a.test") + word(1) + word(1)
+        _ = try send(&f, segment(seq: 2, ack: s2, flags: 24, port: 50_002, payload: framed(question)), now: 30)
+        _ = try send(&f, segment(seq: 1, flags: 2), now: 40)
+        o = try #require(f.heldObservation)
+        #expect(f.counts.questions == 1 && o.frozen && o.attributedEpochs.count == 0 && o.synRetransmit.count == 0)
+        #expect(o.otherSYNEpochs.count == 1)
+        // Release: the held flow's later segments and events are not collected.
+        var g = try engine()
+        let (gtail, gseq, _) = try heldQuestion(&g)
+        g.release()
+        _ = try send(&g, segment(seq: gtail, ack: gseq, flags: 4), now: 500)
+        o = try #require(g.heldObservation)
+        #expect(o.frozen && o.rstObserved.count == 0 && o.resetAccepted.count == 0 && g.connectionCount == 0)
+    }
+
+    @Test("Other epochs count only the held client's address: another client is ignored")
+    func heldOtherClient() throws {
+        var e = try engine()
+        e.arm(.firstSYN, generation: 1)
+        _ = try send(&e, segment(seq: 1, flags: 2), now: 0)
+        let other = Array(segment(seq: 5, flags: 2, port: 50_003))
+        // Rewrite the source address to another documentation address and fix both checksums.
+        var b = Array(other[4...])
+        b.replaceSubrange(12..<16, with: [192, 0, 2, 99])
+        b.replaceSubrange(10..<12, with: [0, 0])
+        b.replaceSubrange(10..<12, with: word(checksum(Array(b[0..<20]))))
+        var t = Array(b[20...])
+        t.replaceSubrange(16..<18, with: [0, 0])
+        t.replaceSubrange(16..<18, with: word(checksum([192, 0, 2, 99] + Array(b[16..<20]) + [0, 6] + word(UInt16(t.count)) + t)))
+        let rewritten = Data([0, 0, 0, 2] + Array(b[0..<20]) + t)
+        let received = e.receive(rewritten, now: 10)
+        let r = try #require(received)
+        #expect(!r.packets.isEmpty)
+        _ = try send(&e, segment(seq: 1, flags: 2, port: 50_004), now: 20)
+        _ = try send(&e, segment(seq: 1, flags: 2, port: 50_004), now: 30)
+        let o = try #require(e.heldObservation)
+        #expect(o.otherSYNEpochs == .init(count: 1, firstOffsetMilliseconds: 20) && o.synRetransmit.count == 0)
+    }
+
+    @Test("A saturated diagnostic counter makes the observation invalid")
+    func heldSaturation() throws {
+        var e = try engine()
+        _ = try heldQuestion(&e)
+        var o = try #require(e.heldObservation)
+        #expect(o.valid)
+        o.finObserved.count = NetworkSpikeCaptureCounts.maximumCount - 1
+        #expect(!o.finObserved.saturated && o.valid)
+        o.finObserved.note(5)
+        #expect(o.finObserved.saturated && !o.valid)
+        o.finObserved.note(6)
+        #expect(o.finObserved.count == NetworkSpikeCaptureCounts.maximumCount)
+    }
+
+    @Test("Frame overlap is computed modulo 2^32")
+    func heldOverlapWraps() {
+        let frame = NetworkSpikeTCPFrameCheckpoint(start: 0xffff_fffe, bytes: [1, 2, 3, 4])
+        #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 0, payload: [3, 4, 5], frame: frame) == .matching)
+        #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 0xffff_fffc, payload: [8, 8, 1], frame: frame) == .matching)
+        #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 0xffff_ffff, payload: [9], frame: frame) == .conflicting)
+        #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 2, payload: [1], frame: frame) == .none)
+        #expect(NetworkSpikeHeldFlowObservation.overlap(seq: 0xffff_fffd, payload: [1], frame: frame) == .none)
+    }
+}

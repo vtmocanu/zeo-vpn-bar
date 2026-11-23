@@ -243,6 +243,8 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     private var priorEpochs: Set<Epoch> = []
     /// Set once recent history overflowed: freshness of a SYN is unprovable.
     private var historyExhausted = false
+    /// What the client did with the first held flow after its hold fired.
+    public private(set) var heldObservation: NetworkSpikeHeldFlowObservation?
     static let recentMemory = 64, heldMemory = 16, priorMemory = 16
 
     struct Tuple: Hashable, Sendable { let address: [UInt8]; let port: UInt16 }
@@ -307,7 +309,10 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     }
 
     /// Arms a one-shot hold; the trigger anchor carries this generation.
-    public mutating func arm(_ hold: NetworkSpikeTCPHold, generation: UInt64) { self.hold = (hold, generation) }
+    public mutating func arm(_ hold: NetworkSpikeTCPHold, generation: UInt64) {
+        heldObservation?.frozen = true
+        self.hold = (hold, generation)
+    }
     /// Cancels an armed hold that has not triggered. Held flows stay held.
     public mutating func disarm() { hold = nil }
 
@@ -327,10 +332,14 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     /// A new lookup nonce. Open connections stay usable for reuse, but only
     /// questions for this nonce are answered from now on; an old nonce's
     /// question is unrelated.
-    public mutating func setQuery(_ nonce: NetworkSpikeNonce) { self.nonce = nonce }
+    public mutating func setQuery(_ nonce: NetworkSpikeNonce) {
+        heldObservation?.frozen = true
+        self.nonce = nonce
+    }
 
     /// Ends every hold: later retransmissions are processed normally.
     public mutating func release() {
+        heldObservation?.frozen = true
         hold = nil
         heldEpochs.removeAll()
         for key in connections.keys { connections[key]?.held = false }
@@ -356,6 +365,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
                 if c.state != .synReceived { step.packets.append(reset(tuple, seq: c.sndNxt)) }
                 counts.bump(\.expired)
                 step.events.append(.expired(c.ordinal))
+                noteHeld(c, \.fixtureExpiry, now: now)
                 connections[tuple] = nil
                 continue
             }
@@ -364,6 +374,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
                 if c.state != .synReceived { step.packets.append(reset(tuple, seq: c.sndNxt)) }
                 counts.bump(\.retransmitExhausted)
                 step.events.append(.reset(c.ordinal))
+                noteHeld(c, \.fixtureRetransmitExhausted, now: now)
                 connections[tuple] = nil
                 continue
             }
@@ -381,13 +392,17 @@ public struct NetworkSpikeTunnelTCP: Sendable {
 
     private mutating func handle(_ s: Segment, now: UInt64) -> NetworkSpikeTCPStep {
         guard s.flags & Flag.urg == 0 else { counts.bump(\.unsupported); return .init() }
+        heldObservation?.observe(s, liveISN: connections[s.tuple]?.irs, now: now)
         guard var c = connections[s.tuple] else { return unknown(s, now: now) }
         var step = NetworkSpikeTCPStep()
         c.lastActivity = now
 
         if c.state == .synReceived {
             if s.flags & Flag.rst != 0 {
-                if s.seq == c.rcvNxt { counts.bump(\.resetsReceived); step.events.append(.reset(c.ordinal)); connections[s.tuple] = nil }
+                if s.seq == c.rcvNxt {
+                    counts.bump(\.resetsReceived); step.events.append(.reset(c.ordinal)); connections[s.tuple] = nil
+                    noteHeld(c, \.resetAccepted, now: now)
+                }
                 return step
             }
             if s.flags & Flag.syn != 0 {
@@ -432,6 +447,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
         if s.flags & Flag.rst != 0 {
             if s.seq == c.rcvNxt {
                 counts.bump(\.resetsReceived); step.events.append(.reset(c.ordinal)); connections[s.tuple] = nil
+                noteHeld(c, \.resetAccepted, now: now)
             } else if acceptable {
                 counts.bump(\.challengeACKs); step.packets.append(pureACK(s.tuple, c)); connections[s.tuple] = c
             }
@@ -519,8 +535,9 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             // The stream passed here starts at RCV.NXT minus the buffered bytes.
             let stream = c.receive + payload
             let start = c.rcvNxt &- UInt32(c.receive.count) &+ UInt32(match.lowerBound)
-            step.trigger = anchor(s.tuple, isn: c.irs, armed,
-                                  frame: .init(start: start, bytes: Array(stream[match])))
+            let trigger = anchor(s.tuple, isn: c.irs, armed, frame: .init(start: start, bytes: Array(stream[match])))
+            step.trigger = trigger
+            observe(trigger, ordinal: c.ordinal, now: now)
             connections[s.tuple] = c
             return step
         }
@@ -528,7 +545,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
         let accepted = !payload.isEmpty || fin
         c.receive += payload
         c.rcvNxt = c.rcvNxt &+ UInt32(payload.count)
-        if !frames(s.tuple, &c, step: &step) { return step }
+        if !frames(s.tuple, &c, step: &step, now: now) { return step }
         if fin {
             c.rcvNxt = c.rcvNxt &+ 1
             c.state = .closeWait
@@ -542,7 +559,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     }
 
     /// Consumes complete frames. False when the connection was reset.
-    private mutating func frames(_ tuple: Tuple, _ c: inout Connection, step: inout NetworkSpikeTCPStep) -> Bool {
+    private mutating func frames(_ tuple: Tuple, _ c: inout Connection, step: inout NetworkSpikeTCPStep, now: UInt64) -> Bool {
         while c.receive.count >= 2 {
             let length = Int(NetworkSpikeDNS.word(c.receive, 0))
             guard length >= 12, length <= NetworkSpikeDNS.maximumBytes else {
@@ -560,6 +577,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             guard c.messages <= limits.messagesPerConnection else { return abort(tuple, c, \.messageLimit, step: &step) }
             counts.bump(\.questions)
             step.events.append(.question(c.ordinal, queryType: question.type))
+            heldObservation?.question(on: Epoch(tuple: tuple, isn: c.irs), now: now)
             guard let response = NetworkSpikeDNS.response(to: question, mode: answerMode, nonce: nonce, zone: zone, server: server) else {
                 continue
             }
@@ -616,7 +634,9 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             heldEpochs.append(epoch)
             counts.bump(\.heldSYNs)
             step.events.append(.heldSYN)
-            step.trigger = anchor(s.tuple, isn: s.seq, armed, frame: nil)
+            let trigger = anchor(s.tuple, isn: s.seq, armed, frame: nil)
+            step.trigger = trigger
+            observe(trigger, ordinal: nil, now: now)
             return step
         }
         return opened(s, epoch, stale: stale, now: now, step: step)
@@ -813,6 +833,23 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             offset += 2 + length
         }
         return nil
+    }
+
+    /// Starts the held-flow observation for the engine's first hold. A later
+    /// hold needs a new arm, which has already frozen it, and never replaces it.
+    private mutating func observe(_ trigger: NetworkSpikeTCPAnchor, ordinal: UInt32?, now: UInt64) {
+        guard heldObservation == nil else { return }
+        heldObservation = .init(anchor: trigger, ordinal: ordinal, at: now)
+    }
+
+    /// An engine event on the held question's connection, matched by ordinal
+    /// and initial sequence within this engine.
+    private mutating func noteHeld(_ c: Connection, _ path: WritableKeyPath<NetworkSpikeHeldFlowObservation, NetworkSpikeHeldFlowObservation.Seen>,
+                                   now: UInt64) {
+        guard var o = heldObservation, !o.frozen, o.ordinal == c.ordinal, o.isn == c.irs else { return }
+        let at = o.offset(now)
+        o[keyPath: path].note(at)
+        heldObservation = o
     }
 
     private func anchor(_ tuple: Tuple, isn: UInt32, _ armed: (kind: NetworkSpikeTCPHold, generation: UInt64),
