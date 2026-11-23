@@ -1199,6 +1199,25 @@ extension NetworkSpikeTunnelTCPTests {
         #expect(o.frozen && o.rstObserved.count == 0 && o.resetAccepted.count == 0 && g.connectionCount == 0)
     }
 
+    @Test("Completing at the window boundary freezes collection, so a reset sent while the client is stopped never enters it")
+    func heldBoundary() throws {
+        var e = try engine()
+        let (tail, sseq, q) = try heldQuestion(&e)
+        _ = try send(&e, segment(seq: tail, ack: sseq, flags: 24, payload: Array(q[1...])), now: 1_100)
+        e.completeObservation()
+        _ = try send(&e, segment(seq: tail, flags: 4), now: 1_200)
+        e.release()
+        let o = try #require(e.heldObservation)
+        #expect(o.ending == .windowBoundary && o.checkpointRetransmit.count == 1)
+        #expect(o.rstObserved.count == 0 && o.resetAccepted.count == 0 && e.connectionCount == 0)
+        // A lifecycle freeze first is recorded as such, and completion does not overwrite it.
+        var f = try engine()
+        _ = try heldQuestion(&f)
+        f.setQuery(try NetworkSpikeNonce(hex: "fedcba9876543210"))
+        f.completeObservation()
+        #expect(try #require(f.heldObservation).ending == .lifecycle)
+    }
+
     @Test("Other epochs count only the held client's address: another client is ignored")
     func heldOtherClient() throws {
         var e = try engine()

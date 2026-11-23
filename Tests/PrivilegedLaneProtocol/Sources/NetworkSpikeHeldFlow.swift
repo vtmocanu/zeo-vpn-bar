@@ -11,9 +11,10 @@ import Foundation
 /// Offsets are engine milliseconds from the hold event; they are not aligned
 /// with any other clock.
 ///
-/// Collection ends, and the observation is frozen as it stands, at the first
-/// context change: a new query, a new arm, or a release. One engine yields at
-/// most one observation.
+/// Collection ends, and the observation is frozen as it stands, either at the
+/// window boundary (`completeObservation`, before the client is stopped) or
+/// early, at the first context change: a new query, a new arm, or a release.
+/// One engine yields at most one observation.
 public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
     /// One observed class: how often, and when first, after the hold.
     public struct Seen: Equatable, Sendable {
@@ -65,8 +66,11 @@ public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
     public internal(set) var attributedEpochs = Seen()
     /// More than `epochLimit` other epochs: their accounting is incomplete.
     public internal(set) var limitExceeded = false
-    /// Collection has ended (new query, new arm or release).
-    public internal(set) var frozen = false
+    /// Why collection ended: at the window boundary, or early through a
+    /// lifecycle change. Only a boundary ending covers the whole window.
+    public enum Ending: Equatable, Sendable { case windowBoundary, lifecycle }
+    public internal(set) var ending: Ending?
+    public var frozen: Bool { ending != nil }
 
     var classes: [Seen] {
         [checkpointRetransmit, otherHeldData, conflictingRetransmit, synRetransmit, finObserved, rstObserved,
@@ -80,6 +84,8 @@ public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
     }
 
     // Identity and state, in memory only; never part of a record.
+    /// The trigger that started it: engine, tuple, ISN, generation, hold, checkpoint.
+    let anchor: NetworkSpikeTCPAnchor
     let tuple: NetworkSpikeTunnelTCP.Tuple
     let isn: UInt32
     let frame: NetworkSpikeTCPFrameCheckpoint?
@@ -90,10 +96,13 @@ public struct NetworkSpikeHeldFlowObservation: Equatable, Sendable {
     var attributed: Set<NetworkSpikeTunnelTCP.Epoch> = []
 
     init(anchor: NetworkSpikeTCPAnchor, ordinal: UInt32?, at now: UInt64) {
-        hold = anchor.hold; generation = anchor.generation
+        self.anchor = anchor; hold = anchor.hold; generation = anchor.generation
         tuple = .init(address: anchor.client, port: anchor.clientPort)
         isn = anchor.clientISN; frame = anchor.frame; self.ordinal = ordinal; heldAt = now
     }
+
+    /// Whether this observation was started by exactly this trigger.
+    public func belongs(to trigger: NetworkSpikeTCPAnchor) -> Bool { anchor == trigger }
 
     func offset(_ now: UInt64) -> UInt64 { now >= heldAt ? now - heldAt : 0 }
 

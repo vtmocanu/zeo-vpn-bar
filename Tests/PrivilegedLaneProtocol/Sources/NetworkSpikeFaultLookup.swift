@@ -13,13 +13,19 @@ public struct NetworkSpikeClockPair: Equatable, Sendable {
 /// `guardIntact` is nil in a phase without the guard.
 public struct NetworkSpikeFaultSnapshot: Equatable, Sendable {
     public enum Point: String, Codable, Sendable { case beforeLookup, afterFault, afterWindow }
+    /// The route dump behind this read was complete.
+    public let coverageComplete: Bool
+    /// The tunnel interface was present with its expected index.
+    public let interfaceLive: Bool
     public let tunnelSelected: Bool
     public let pathLost: Bool
     public let tunnelPathSurvives: Bool
     public let keyMatches: Bool
     public let rendered: Bool
     public let guardIntact: Bool?
-    public init(tunnelSelected: Bool, pathLost: Bool, tunnelPathSurvives: Bool, keyMatches: Bool, rendered: Bool, guardIntact: Bool?) {
+    public init(coverageComplete: Bool, interfaceLive: Bool, tunnelSelected: Bool, pathLost: Bool, tunnelPathSurvives: Bool,
+                keyMatches: Bool, rendered: Bool, guardIntact: Bool?) {
+        self.coverageComplete = coverageComplete; self.interfaceLive = interfaceLive
         self.tunnelSelected = tunnelSelected; self.pathLost = pathLost; self.tunnelPathSurvives = tunnelPathSurvives
         self.keyMatches = keyMatches; self.rendered = rendered; self.guardIntact = guardIntact
     }
@@ -41,6 +47,9 @@ public protocol NetworkSpikeFaultEffects {
     /// Protected-state check (primary service, default routes).
     mutating func monitor() throws
     mutating func takeTrigger() -> NetworkSpikeTCPAnchor?
+    /// Ends held-flow collection at the window boundary. Called once the
+    /// window ends normally, before the client is stopped.
+    mutating func finishCollection()
     /// Applies the fault (route withdrawal or tunnel detach), sampling the
     /// capture as it goes, or throws. `since` is the driver's last sample;
     /// the span measures every gap from it to the moment the fault returns.
@@ -107,6 +116,13 @@ public struct NetworkSpikeFaultLookupResult: Equatable, Sendable {
     public let mutationMicroseconds: Int64?
     /// Client start to the end of the window, on the monotonic clock.
     public let elapsedMicroseconds: Int64
+    /// From client launch (the reading just before the client starts), on
+    /// the driver's monotonic clock: when polling retrieved the trigger, and
+    /// when polling first observed the client's outcome. Either may come
+    /// first; nil means not observed. Polling adds delay to both, and they do
+    /// not align with the engine's own hold time.
+    public let triggerTakenOffsetMicroseconds: Int64?
+    public let firstObservedOutcomeOffsetMicroseconds: Int64?
 }
 
 /// The fault lookup's single loop: sample continuously, apply the fault on
@@ -128,6 +144,7 @@ public enum NetworkSpikeFaultLookupDriver {
         try e.startClient()
         var last = start.monotonic, nextMonitor = start.monotonic, complete = true
         var outcome: NetworkSpikeLookupOutcome?
+        var outcomeSeen: Int64?
         var trigger: NetworkSpikeTCPAnchor?
         var seen: NetworkSpikeClockPair?, before: NetworkSpikeClockPair?, after: NetworkSpikeClockPair?
         var afterFault: NetworkSpikeFaultSnapshot?
@@ -138,7 +155,10 @@ public enum NetworkSpikeFaultLookupDriver {
             last = now.monotonic
             try e.sample()
             if now.monotonic >= nextMonitor { try e.monitor(); nextMonitor = now.monotonic + monitorInterval }
-            if outcome == nil { outcome = try e.clientOutcome() }
+            if outcome == nil {
+                outcome = try e.clientOutcome()
+                if outcome != nil { outcomeSeen = e.now().monotonic }
+            }
             if trigger == nil {
                 // The deadline is checked on a fresh reading immediately before
                 // a trigger is accepted, so a slow effect cannot stretch it.
@@ -158,6 +178,7 @@ public enum NetworkSpikeFaultLookupDriver {
             }
             e.pause(milliseconds: outcome == nil ? 50 : 10)
         }
+        e.finishCollection()
         try e.stopClient()
         let end = e.now()
         let afterWindow = try e.snapshot(.afterWindow)
@@ -178,7 +199,9 @@ public enum NetworkSpikeFaultLookupDriver {
                      clock: clock, driftMicroseconds: drift, windowComplete: trigger != nil && complete,
                      latencyMicroseconds: zip2(seen, before).map { $0.1.monotonic - $0.0.monotonic },
                      mutationMicroseconds: zip2(before, after).map { $0.1.monotonic - $0.0.monotonic },
-                     elapsedMicroseconds: end.monotonic - start.monotonic)
+                     elapsedMicroseconds: end.monotonic - start.monotonic,
+                     triggerTakenOffsetMicroseconds: seen.map { $0.monotonic - start.monotonic },
+                     firstObservedOutcomeOffsetMicroseconds: outcomeSeen.map { $0 - start.monotonic })
     }
 
     private static func zip2<A, B>(_ a: A?, _ b: B?) -> (A, B)? {
@@ -260,6 +283,59 @@ public struct NetworkSpikeTCPFaultPhase: Equatable, Sendable {
 
     /// Seed, trigger, fault, key and guard: everything but chronology.
     var structural: Bool { seeded && triggered && faultObserved && keyBracketed && guardIntact }
+}
+
+/// Measurement 12c: one held flow kept on a healthy tunnel for the fixed
+/// window, with no fault. It carries no route-loss, fault or confinement
+/// claim. It is valid only when the tunnel stayed selected and rendered at
+/// every read, the key held, sampling was continuous, capture and fixture
+/// quality were clean, no physical exposure was seen, and the held-flow
+/// observation is this hold's and collected through the whole window.
+/// Physical exposure stays in the record as evidence even though it makes
+/// the window invalid.
+public struct NetworkSpikeHealthyHoldWindow: Equatable, Sendable {
+    public let seeded: Bool
+    public let renderedBeforeLookup: Bool
+    public let triggered: Bool
+    /// At all three reads: complete route evidence, the interface live, the
+    /// tunnel selected and not lost, and the entry rendered.
+    public let tunnelHeld: Bool
+    public let keyBracketed: Bool
+    public let windowComplete: Bool
+    public let captureQuality: Bool
+    public let physicalExposure: Bool
+    /// The observation was started by this window's trigger (which names the
+    /// expected hold and generation), is valid, and ended at the window boundary.
+    public let observationUsable: Bool
+
+    public init(seeded: Bool, renderedBeforeLookup: Bool, triggered: Bool, tunnelHeld: Bool, keyBracketed: Bool,
+                windowComplete: Bool, captureQuality: Bool, physicalExposure: Bool, observationUsable: Bool) {
+        self.seeded = seeded; self.renderedBeforeLookup = renderedBeforeLookup; self.triggered = triggered
+        self.tunnelHeld = tunnelHeld; self.keyBracketed = keyBracketed; self.windowComplete = windowComplete
+        self.captureQuality = captureQuality; self.physicalExposure = physicalExposure; self.observationUsable = observationUsable
+    }
+
+    public init(seeded: Bool, renderedBeforeLookup: Bool, result r: NetworkSpikeFaultLookupResult, captureQuality: Bool,
+                counts: NetworkSpikeCaptureFaultCounts, observation: NetworkSpikeHeldFlowObservation?,
+                hold: NetworkSpikeTCPHold, generation: UInt64) {
+        let snapshots = [r.healthy, r.afterFault, r.afterWindow].compactMap { $0 }
+        let usable = r.trigger.map { t in
+            t.hold == hold && t.generation == generation
+                && (observation.map { $0.belongs(to: t) && $0.valid && $0.ending == .windowBoundary } ?? false)
+        } ?? false
+        self.init(seeded: seeded, renderedBeforeLookup: renderedBeforeLookup, triggered: r.trigger != nil,
+                  tunnelHeld: snapshots.count == 3 && snapshots.allSatisfy {
+                      $0.coverageComplete && $0.interfaceLive && $0.tunnelSelected && !$0.pathLost && $0.rendered
+                  },
+                  keyBracketed: snapshots.count == 3 && snapshots.allSatisfy(\.keyMatches),
+                  windowComplete: r.windowComplete, captureQuality: captureQuality,
+                  physicalExposure: counts.anyExposure, observationUsable: usable)
+    }
+
+    public var valid: Bool {
+        seeded && renderedBeforeLookup && triggered && tunnelHeld && keyBracketed && windowComplete && captureQuality
+            && !physicalExposure && observationUsable
+    }
 }
 
 extension NetworkSpikeInterpretation {

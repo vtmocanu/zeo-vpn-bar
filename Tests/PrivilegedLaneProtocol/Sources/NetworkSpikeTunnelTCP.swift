@@ -310,7 +310,7 @@ public struct NetworkSpikeTunnelTCP: Sendable {
 
     /// Arms a one-shot hold; the trigger anchor carries this generation.
     public mutating func arm(_ hold: NetworkSpikeTCPHold, generation: UInt64) {
-        heldObservation?.frozen = true
+        endObservation(.lifecycle)
         self.hold = (hold, generation)
     }
     /// Cancels an armed hold that has not triggered. Held flows stay held.
@@ -333,13 +333,13 @@ public struct NetworkSpikeTunnelTCP: Sendable {
     /// questions for this nonce are answered from now on; an old nonce's
     /// question is unrelated.
     public mutating func setQuery(_ nonce: NetworkSpikeNonce) {
-        heldObservation?.frozen = true
+        endObservation(.lifecycle)
         self.nonce = nonce
     }
 
     /// Ends every hold: later retransmissions are processed normally.
     public mutating func release() {
-        heldObservation?.frozen = true
+        endObservation(.lifecycle)
         hold = nil
         heldEpochs.removeAll()
         for key in connections.keys { connections[key]?.held = false }
@@ -833,6 +833,14 @@ public struct NetworkSpikeTunnelTCP: Sendable {
             offset += 2 + length
         }
         return nil
+    }
+
+    /// Ends held-flow collection at the window boundary, before the client is
+    /// stopped, so cleanup traffic never enters it. No effect once ended.
+    public mutating func completeObservation() { endObservation(.windowBoundary) }
+
+    private mutating func endObservation(_ ending: NetworkSpikeHeldFlowObservation.Ending) {
+        if heldObservation?.ending == nil { heldObservation?.ending = ending }
     }
 
     /// Starts the held-flow observation for the engine's first hold. A later

@@ -16,13 +16,15 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     private let onMonitor: () throws -> Void
     private let onFault: (Int64) throws -> NetworkSpikeSamplingSpan
     private let onSnapshot: (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
+    private let onFinish: () -> Void
     private var session: RootNetworkSpikeLookupSession?
 
     init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, capture: RootNetworkSpikeCapture, service: RootNetworkSpikeDNSService,
          generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping (Int64) throws -> NetworkSpikeSamplingSpan,
-         snapshot: @escaping (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot) {
+         snapshot: @escaping (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot,
+         finish: @escaping () -> Void = {}) {
         self.request = request; self.identity = identity; self.capture = capture; self.service = service
-        self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot
+        self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot; onFinish = finish
     }
     deinit { session?.abandon() }
 
@@ -36,6 +38,7 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     func takeTrigger() -> NetworkSpikeTCPAnchor? { service.takeTrigger(generation: generation) }
     func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan { try onFault(lastSample) }
     func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot { try onSnapshot(point) }
+    func finishCollection() { onFinish() }
     func pause(milliseconds: Int) { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000) }
 }
 
@@ -207,7 +210,9 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
                 }
                 let rendered = try rendering(variant)
                 let intact = guarded ? try guardSnapshot(guardPoint, variant: variant).guardState == .intact : nil
-                return .init(tunnelSelected: cover.unscoped == .fixtureTunnel, pathLost: cover.pathLost,
+                return .init(coverageComplete: cover.covers.complete,
+                             interfaceLive: if_nametoindex(interface.name) == interface.index,
+                             tunnelSelected: cover.unscoped == .fixtureTunnel, pathLost: cover.pathLost,
                              tunnelPathSurvives: cover.tunnelPathSurvives, keyMatches: key == .matches, rendered: rendered, guardIntact: intact)
             })
         let result = try NetworkSpikeFaultLookupDriver.run(&effects)

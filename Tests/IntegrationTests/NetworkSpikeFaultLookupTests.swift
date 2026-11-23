@@ -31,7 +31,8 @@ struct NetworkSpikeFaultLookupTests {
         var faultLead: Int64 = 0
         var faultTail: Int64 = 0
         var afterFaultSnapshotCost: Int64 = 0
-        var started = false, stops = 0, abandons = 0, takes = 0, faults = 0
+        var started = false, stops = 0, abandons = 0, takes = 0, faults = 0, finishes = 0
+        var finishedAtStops: Int?
         var samples: [Int64] = []
         var points: [NetworkSpikeFaultSnapshot.Point] = []
 
@@ -49,6 +50,7 @@ struct NetworkSpikeFaultLookupTests {
             if stopThrows { throw Failure() }
         }
         mutating func abandonClient() { abandons += 1 }
+        mutating func finishCollection() { finishedAtStops = stops; finishes += 1 }
         mutating func sample() throws {
             samples.append(monotonic)
             if let slow = slowSampleAt, monotonic >= slow { monotonic += 2_000_000 }
@@ -80,7 +82,7 @@ struct NetworkSpikeFaultLookupTests {
             points.append(point)
             if point == .afterFault { monotonic += afterFaultSnapshotCost }
             let afterFault = point != .beforeLookup
-            return .init(tunnelSelected: !afterFault, pathLost: afterFault && !(point == .afterFault && survivesAfterFault),
+            return .init(coverageComplete: true, interfaceLive: !afterFault, tunnelSelected: !afterFault, pathLost: afterFault && !(point == .afterFault && survivesAfterFault),
                          tunnelPathSurvives: !afterFault || (point == .afterFault && survivesAfterFault),
                          keyMatches: true, rendered: true, guardIntact: true)
         }
@@ -404,5 +406,141 @@ struct NetworkSpikeFaultLookupTests {
         #expect([NetworkSpikeCase.guardTCPAttempt, .guardTCPStream].allSatisfy {
             NetworkSpikePlan.online.contains($0) && $0.measurement == .guardTCP && NetworkSpikePlan.methods(for: $0) == NetworkSpikePlan.APIs
         })
+    }
+}
+
+// MARK: Measurement 12c: driver offsets and healthy-window validity
+
+extension NetworkSpikeFaultLookupTests {
+    @Test("Offsets from client launch: an outcome observed before the trigger stays representable; unfinished and untriggered are nil")
+    func launchOffsets() throws {
+        var early = Fake(triggerAt: 100_000, clientDoneAt: 0)
+        let e = try run(&early)
+        let outcome = try #require(e.firstObservedOutcomeOffsetMicroseconds)
+        let trigger = try #require(e.triggerTakenOffsetMicroseconds)
+        #expect(outcome == 0 && trigger >= 100_000 && trigger < 200_000 && outcome < trigger)
+        var late = Fake(triggerAt: 0, clientDoneAt: 5_000_000)
+        let l = try run(&late)
+        let lateOutcome = try #require(l.firstObservedOutcomeOffsetMicroseconds)
+        #expect(l.triggerTakenOffsetMicroseconds == 0 && lateOutcome >= 5_000_000 && lateOutcome < 5_100_000)
+        var unfinished = Fake(triggerAt: 0, clientDoneAt: nil)
+        #expect(try run(&unfinished).firstObservedOutcomeOffsetMicroseconds == nil)
+        var untriggered = Fake(clientDoneAt: nil)
+        #expect(try run(&untriggered).triggerTakenOffsetMicroseconds == nil)
+    }
+
+    private var healthyAnchor: NetworkSpikeTCPAnchor {
+        .init(client: [192, 0, 2, 10], clientPort: 50_000, server: NetworkSpikeDNSServer.second.ipv4, serverPort: 53,
+              clientISN: 1, engine: 7, generation: 2, hold: .completeQuestion,
+              frame: .init(start: 2, bytes: [0, 12] + Array(repeating: 0, count: 12)))
+    }
+
+    private func healthyResult(lostAt point: NetworkSpikeFaultSnapshot.Point? = nil, renderedAll: Bool = true,
+                               keyAll: Bool = true, complete: Bool = true, triggered: Bool = true,
+                               incompleteAt: NetworkSpikeFaultSnapshot.Point? = nil,
+                               interfaceGoneAt: NetworkSpikeFaultSnapshot.Point? = nil) -> NetworkSpikeFaultLookupResult {
+        func snap(_ p: NetworkSpikeFaultSnapshot.Point) -> NetworkSpikeFaultSnapshot {
+            // Unavailable coverage: no fixture row, and pathLost false because coverage is incomplete.
+            .init(coverageComplete: p != incompleteAt, interfaceLive: p != interfaceGoneAt,
+                  tunnelSelected: p != point, pathLost: p == point, tunnelPathSurvives: p != point,
+                  keyMatches: keyAll || p != .afterWindow, rendered: renderedAll || p != .afterFault, guardIntact: nil)
+        }
+        return .init(healthy: snap(.beforeLookup), afterFault: triggered ? snap(.afterFault) : nil, afterWindow: snap(.afterWindow),
+                     trigger: triggered ? healthyAnchor : nil, outcome: nil, clock: nil, driftMicroseconds: 0, windowComplete: complete,
+                     latencyMicroseconds: 0, mutationMicroseconds: 0, elapsedMicroseconds: 30_000_000,
+                     triggerTakenOffsetMicroseconds: 10_000, firstObservedOutcomeOffsetMicroseconds: nil)
+    }
+
+    /// An observation started by `anchor` (default: the window's trigger), ended at the boundary.
+    private func observation(_ anchor: NetworkSpikeTCPAnchor? = nil, ending: NetworkSpikeHeldFlowObservation.Ending? = .windowBoundary,
+                             edit: (inout NetworkSpikeHeldFlowObservation) -> Void = { _ in }) -> NetworkSpikeHeldFlowObservation {
+        var o = NetworkSpikeHeldFlowObservation(anchor: anchor ?? healthyAnchor, ordinal: 0, at: 0)
+        o.ending = ending
+        edit(&o)
+        return o
+    }
+
+    private func window(_ r: NetworkSpikeFaultLookupResult, seeded: Bool = true, rendered: Bool = true, quality: Bool = true,
+                        counts c: NetworkSpikeCaptureFaultCounts = .init(), hold: NetworkSpikeTCPHold = .completeQuestion,
+                        generation: UInt64 = 2, observation o: NetworkSpikeHeldFlowObservation?) -> NetworkSpikeHealthyHoldWindow {
+        .init(seeded: seeded, renderedBeforeLookup: rendered, result: r, captureQuality: quality, counts: c, observation: o,
+              hold: hold, generation: generation)
+    }
+
+    private func anchor(_ edit: (NetworkSpikeTCPAnchor) -> NetworkSpikeTCPAnchor) -> NetworkSpikeTCPAnchor { edit(healthyAnchor) }
+
+    @Test("A healthy hold window is valid only with every clause; each one alone makes it invalid")
+    func healthyValidity() {
+        let good = observation()
+        #expect(window(healthyResult(), observation: good).valid)
+        #expect(!window(healthyResult(), seeded: false, observation: good).valid)
+        #expect(!window(healthyResult(), rendered: false, observation: good).valid)
+        #expect(!window(healthyResult(triggered: false), observation: good).valid)
+        for point in [NetworkSpikeFaultSnapshot.Point.beforeLookup, .afterFault, .afterWindow] {
+            #expect(!window(healthyResult(lostAt: point), observation: good).tunnelHeld)
+        }
+        #expect(!window(healthyResult(renderedAll: false), observation: good).valid)
+        #expect(!window(healthyResult(keyAll: false), observation: good).keyBracketed)
+        #expect(!window(healthyResult(complete: false), observation: good).valid)
+        #expect(!window(healthyResult(), quality: false, observation: good).valid)
+    }
+
+    @Test("Healthy path evidence is affirmative: unavailable coverage or an absent interface at any read is not a healthy tunnel")
+    func healthyPathEvidence() {
+        let good = observation()
+        for point in [NetworkSpikeFaultSnapshot.Point.beforeLookup, .afterFault, .afterWindow] {
+            let unavailable = window(healthyResult(incompleteAt: point), observation: good)
+            #expect(!unavailable.tunnelHeld && !unavailable.valid)
+            let absent = window(healthyResult(interfaceGoneAt: point), observation: good)
+            #expect(!absent.tunnelHeld && !absent.valid)
+        }
+    }
+
+    @Test("The observation must be the trigger's own: another engine, epoch, tuple, checkpoint, hold or generation is refused")
+    func healthyObservation() {
+        let r = healthyResult()
+        #expect(!window(r, observation: nil).observationUsable)
+        let foreign: [NetworkSpikeTCPAnchor] = [
+            anchor { .init(client: $0.client, clientPort: $0.clientPort, server: $0.server, serverPort: 53, clientISN: $0.clientISN,
+                           engine: 8, generation: $0.generation, hold: $0.hold, frame: $0.frame) },
+            anchor { .init(client: $0.client, clientPort: $0.clientPort, server: $0.server, serverPort: 53, clientISN: 2,
+                           engine: $0.engine, generation: $0.generation, hold: $0.hold, frame: $0.frame) },
+            anchor { .init(client: $0.client, clientPort: 50_001, server: $0.server, serverPort: 53, clientISN: $0.clientISN,
+                           engine: $0.engine, generation: $0.generation, hold: $0.hold, frame: $0.frame) },
+            anchor { .init(client: $0.client, clientPort: $0.clientPort, server: $0.server, serverPort: 53, clientISN: $0.clientISN,
+                           engine: $0.engine, generation: $0.generation, hold: $0.hold, frame: .init(start: 3, bytes: $0.frame!.bytes)) },
+        ]
+        for a in foreign { #expect(!window(r, observation: observation(a)).observationUsable) }
+        // The trigger itself must name the expected hold and generation.
+        #expect(!window(r, generation: 3, observation: observation()).observationUsable)
+        #expect(!window(r, hold: .firstSYN, observation: observation()).observationUsable)
+        #expect(!window(r, observation: observation { $0.limitExceeded = true }).observationUsable)
+        #expect(!window(r, observation: observation { $0.conflictingRetransmit.note(5) }).observationUsable)
+        #expect(window(r, observation: observation { $0.checkpointRetransmit.note(1_000) }).valid)
+    }
+
+    @Test("Only collection ended at the window boundary counts; an early lifecycle freeze or an unended one does not")
+    func healthyEnding() {
+        let r = healthyResult()
+        #expect(window(r, observation: observation(ending: .windowBoundary)).observationUsable)
+        #expect(!window(r, observation: observation(ending: .lifecycle)).observationUsable)
+        #expect(!window(r, observation: observation(ending: nil)).observationUsable)
+    }
+
+    @Test("The driver ends collection at the window boundary before stopping the client, once")
+    func finishBeforeStop() throws {
+        var fake = Fake(triggerAt: 100_000, clientDoneAt: nil)
+        _ = try run(&fake)
+        #expect(fake.finishes == 1 && fake.finishedAtStops == 0 && fake.stops == 1)
+        var untriggered = Fake(clientDoneAt: nil)
+        _ = try run(&untriggered)
+        #expect(untriggered.finishes == 1 && untriggered.finishedAtStops == 0)
+    }
+
+    @Test("Physical exposure makes a healthy window invalid but stays in the window as evidence")
+    func healthyExposure() {
+        let leaked = counts { $0.post.serverSYNs = 1; $0.post.newAttemptSegments = 1 }
+        let w = window(healthyResult(), counts: leaked, observation: observation())
+        #expect(w.physicalExposure && !w.valid && w.observationUsable && w.tunnelHeld)
     }
 }
