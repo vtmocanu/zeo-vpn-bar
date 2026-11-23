@@ -273,6 +273,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
+| guard-coexistence | guardCoexistence | 4 min 20 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1092,6 +1093,74 @@ RST observations, other SYN epochs and UDP, is descriptive. The client's
 retransmission timer is not measured. The result does not close the 12b
 stream prerequisite either way.
 
+### Measurement 13, stage 1: guard coexistence and healthy-path admission
+
+The measurement 10 guard is a /31 that also covers the documentation
+neighbour, and an unscoped /32 host guard would share the tunnel's own /32
+route key. The `guard-coexistence` batch (`guardCoexistence`, measurement
+value 13) tests one candidate shape: a host reject for the second server
+(203.0.113.53/32 on lo0, guard target 9) beside a host route to the same
+server scoped to the fixture tunnel (`RTF_IFSCOPE`, with the tunnel's index as
+the scope). The two are distinct kernel keys.
+
+Each API runs three fresh, bounded phases, each on its own tunnel with fresh
+nonces and its own publication lifetime:
+
+1. an unscoped tunnel route, no guard: the fixture baseline;
+2. the scoped route, no guard;
+3. the host guard, then the scoped route: the candidate.
+
+Each phase checks, from one complete route dump, that no host row for the
+server exists in any scope, usable or not; the one explicit exception is a
+kernel host clone scoped to another interface.
+It then writes its rows, protection before publication, with exact readback
+frozen to the written flags. The candidate publishes only after one complete
+snapshot shows exactly the host guard in the unscoped key, exactly the scoped
+route in the tunnel's key and no foreign host row in another scope; otherwise it records the mismatch or the
+unavailable read without publishing. Each phase publishes the plain DNS-only
+entry only after its rows are verified; its seeds are graded only once the
+entry is seen rendered in the resolver configuration (otherwise the phase is
+inconclusive). It runs one UDP seed and one TCP-grade seed,
+and removes the key, verified absent, before its tunnel is retired or the
+next phase starts. The first two phases remove their own route before
+detaching, and a phase advances only once its interface is confirmed gone;
+the candidate's guard and route stay for supervisor cleanup, which
+releases the guard only after every DNS key is observed absent. Server and
+neighbour route selection against the host guard is recorded before install,
+once both rows exist and after the seeds, so stage 1 compares the neighbour
+only before and during installation; selection after removal and neighbour
+reachability are left for stage 2. Capture integrity (nothing dropped or
+uninspectable, no interface change, a clean TCP reduction) is judged apart
+from the traffic seen: with an intact capture, any physical exposure in
+either seed (a matched UDP query, a physical SYN or TCP stream evidence) fails
+the path. There is one attempt per phase and no retry.
+
+Each phase records one outcome under its own variant:
+
+- `coexistenceAdmitted`: every expected write accepted with exact readback,
+  both rows read back together for the candidate, and the UDP seed, TCP seed
+  and tunnel-only packet path all passed;
+- `coexistenceNotAdmitted`: a confirmed kernel refusal (read back absent), the
+  two rows not coexisting, a measured physical path, or a completed failed
+  seed, under the tested conditions only;
+- `coexistenceBlocked`: a foreign row in a key the phase needs, never replaced
+  or adopted;
+- `coexistenceInconclusive`: missing or incomplete evidence, an uncertain or
+  unexpected write, or any harness failure.
+
+The candidate's verdict (`coexistenceVerdict`) counts only beside an admitted
+baseline for the same API; otherwise it is `coexistenceFixtureFailure`, while
+a blocked or inconclusive candidate keeps that result. A write that does not
+end accepted after its grant stops the case with a worker failure naming the
+phase, the native write stage, the errno and a fresh readback, and leaves its
+intent for guarded cleanup. `bindBypass` is descriptive and gets no verdict.
+
+Admission establishes only that the rows coexist and that the healthy DNS-only
+path stays on the tunnel. It establishes neither guard selection after a
+failure nor confinement; stage 2 (neighbour reachability and ownership
+regressions) and stage 3 (the fault matrix) are separate. If the candidate is
+not admitted, no fault matrix or product adoption follows.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -1113,7 +1182,7 @@ stream prerequisite either way.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

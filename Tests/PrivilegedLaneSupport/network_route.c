@@ -722,6 +722,59 @@ close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }
 
+/* Measurement 13: one complete dump read for preflight and for coexistence.
+ * Every row is validated first (an unreadable row makes the read
+ * unavailable). Every exact host row for 203.0.113.53 is counted by scope,
+ * whatever its flags or usability: unscoped, scoped to `index`, scoped
+ * elsewhere, and kernel host clones scoped elsewhere (a distinct cache key). The
+ * guard (id 9) and scoped route states come from the same dump. */
+int zeovpn_lane_spike_coexistence_snapshot(const unsigned char *dump, size_t count, unsigned index, unsigned loopback,
+                                           struct zeovpn_lane_spike_coexistence_report *report) {
+    memset(report, 0, sizeof(*report));
+    struct target t;
+    if (target_for(1, &t) || !index || index > USHRT_MAX || !loopback || loopback > USHRT_MAX
+        || (!dump && count) || count > route_dump_limit) { report->error = EINVAL; errno = EINVAL; return -1; }
+    size_t offset = 0;
+    unsigned rows = 0;
+    while (offset < count) {
+        struct rt_msghdr h;
+        if (++rows > 32768 || count - offset < sizeof(h)) { report->error = EOVERFLOW; errno = EOVERFLOW; return -1; }
+        memcpy(&h, dump + offset, sizeof(h));
+        if (h.rtm_version != RTM_VERSION || h.rtm_msglen < sizeof(h) || h.rtm_msglen > count - offset) {
+            report->error = EPROTO; errno = EPROTO; return -1;
+        }
+        const struct sockaddr *sa[RTAX_MAX];
+        if (addresses(dump + offset, h.rtm_msglen, &h, sa) || interpretable_ipv4_row(&h, sa)) {
+            report->error = EPROTO; errno = EPROTO; return -1;
+        }
+        offset += h.rtm_msglen;
+        if (!same_prefix(&h, sa, &t)) continue;
+        unsigned *counter;
+        if (!(h.rtm_flags & RTF_IFSCOPE)) counter = &report->unscoped_host;
+        else if (h.rtm_index == index) counter = &report->tunnel_scoped_host;
+        else if (h.rtm_flags & RTF_WASCLONED) counter = &report->clones_elsewhere;
+        else counter = &report->other_scoped_host;
+        if (*counter < UINT_MAX) (*counter)++;
+    }
+    report->guard_state = zeovpn_lane_spike_guard_snapshot(dump, count, loopback, 9);
+    report->route_state = zeovpn_lane_spike_scoped_route_snapshot(dump, count, index, 1);
+    if (report->guard_state < 0 || report->route_state < 0) { report->error = errno ? errno : EPROTO; errno = report->error; return -1; }
+    report->complete = 1;
+    errno = 0;
+    return 0;
+}
+
+int zeovpn_lane_spike_coexistence_inspect(const char *name, unsigned index, unsigned loopback,
+                                          struct zeovpn_lane_spike_coexistence_report *report) {
+    memset(report, 0, sizeof(*report));
+    struct target t;
+    if (root_target(name, index, 1, &t) || guard_loopback(loopback)) { report->error = errno; return -1; }
+    unsigned char *dump; size_t count;
+    if (route_dump(AF_INET, system_route_sysctl, &dump, &count)) { report->error = errno; return -1; }
+    int result = zeovpn_lane_spike_coexistence_snapshot(dump, count, index, loopback, report), code = errno;
+    free(dump); errno = code; return result;
+}
+
 /* Pure: one RTM_GET reply to a selection. 0 with *out filled, -1 with errno
  * (EPROTO malformed). A reply's own rtm_errno is reported in out->error. */
 int zeovpn_lane_spike_selection_parse(const unsigned char *reply, size_t count, struct zeovpn_lane_spike_selection *out) {

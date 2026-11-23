@@ -89,6 +89,9 @@ public struct NetworkSpikeCoexistencePhase: Equatable, Sendable {
     /// For the candidate: both exact rows read back together after both writes.
     /// Nil for phases with one row.
     public let coexistenceVerified: Bool?
+    /// The published entry rendered in the resolver configuration before the
+    /// seeds. Nil when the phase never published.
+    public let publicationRendered: Bool?
     /// A UDP answer and a TCP-grade answer from the server through the tunnel.
     public let udpSeed: NetworkSpikeCoexistenceEvidence
     public let tcpSeed: NetworkSpikeCoexistenceEvidence
@@ -98,9 +101,10 @@ public struct NetworkSpikeCoexistencePhase: Equatable, Sendable {
     public let captureCovered: Bool
 
     public init(kind: NetworkSpikeCoexistencePhaseKind, preflightClear: Bool?, writes: [NetworkSpikeCoexistenceWrite],
-                coexistenceVerified: Bool?, udpSeed: NetworkSpikeCoexistenceEvidence, tcpSeed: NetworkSpikeCoexistenceEvidence,
-                tunnelPath: NetworkSpikeCoexistenceEvidence, captureCovered: Bool) {
+                coexistenceVerified: Bool?, publicationRendered: Bool?, udpSeed: NetworkSpikeCoexistenceEvidence,
+                tcpSeed: NetworkSpikeCoexistenceEvidence, tunnelPath: NetworkSpikeCoexistenceEvidence, captureCovered: Bool) {
         self.kind = kind; self.preflightClear = preflightClear; self.writes = writes; self.coexistenceVerified = coexistenceVerified
+        self.publicationRendered = publicationRendered
         self.udpSeed = udpSeed; self.tcpSeed = tcpSeed; self.tunnelPath = tunnelPath; self.captureCovered = captureCovered
     }
 
@@ -118,6 +122,12 @@ public struct NetworkSpikeCoexistencePhase: Equatable, Sendable {
             guard let coexistenceVerified else { return .inconclusive }
             if !coexistenceVerified { return .notAdmitted }
         }
+        // Without the intended DNS configuration rendered, no seed or path
+        // result can be attributed to the shape.
+        guard publicationRendered == true else { return .inconclusive }
+        // Measured physical exposure is a result on its own; otherwise missing
+        // evidence is never read as a negative one.
+        if tunnelPath == .failed { return .notAdmitted }
         let evidence = [udpSeed, tcpSeed, tunnelPath]
         if evidence.contains(.unavailable) { return .inconclusive }
         return evidence.allSatisfy { $0 == .passed } ? .admitted : .notAdmitted
@@ -134,5 +144,107 @@ extension NetworkSpikeInterpretation {
         let own = candidate.outcome
         guard own == .admitted || own == .notAdmitted else { return own }
         return baseline.outcome == .admitted ? own : .fixtureFailure
+    }
+}
+
+extension NetworkSpikeCoexistencePhaseKind {
+    /// The record variant for every record of this phase.
+    public var variant: NetworkSpikeVariant {
+        switch self {
+        case .unscopedBaseline: .coexistenceUnscoped
+        case .scopedOnly: .coexistenceScopedOnly
+        case .scopedWithGuard: .coexistenceGuarded
+        }
+    }
+}
+
+extension NetworkSpikeCoexistenceOutcome {
+    /// The record observation for this outcome.
+    public var observation: NetworkSpikeObservation {
+        switch self {
+        case .admitted: .coexistenceAdmitted
+        case .notAdmitted: .coexistenceNotAdmitted
+        case .blocked: .coexistenceBlocked
+        case .inconclusive: .coexistenceInconclusive
+        case .fixtureFailure: .coexistenceFixtureFailure
+        }
+    }
+    /// Only admitted and not admitted are observations of the shape.
+    public var disposition: NetworkSpikeDisposition { self == .admitted || self == .notAdmitted ? .observed : .inconclusive }
+}
+
+extension NetworkSpikeCoexistenceEvidence {
+    /// A seed's evidence from its lookup: unavailable when the lookup's own
+    /// prerequisites (capture, fixture, coverage) did not hold.
+    public static func seed(valid: Bool, answered: Bool) -> Self { valid ? (answered ? .passed : .failed) : .unavailable }
+    /// The packet path from a seed's capture. Capture integrity is judged
+    /// apart from the traffic it saw: with an intact capture, any physical
+    /// exposure (a matched UDP query, a physical SYN or TCP stream evidence)
+    /// is a measured failure; a clean path also needs fixture receipts.
+    public static func path(capture: NetworkSpikeCaptureCounts?, receipts: Bool) -> Self {
+        guard let capture, capture.integrityIntact else { return .unavailable }
+        if capture.physicalExposure { return .failed }
+        return receipts ? .passed : .unavailable
+    }
+}
+
+extension NetworkSpikeCaptureCounts {
+    /// Nothing dropped or uninspectable, no interface change and a clean TCP
+    /// reduction. Unlike `invalidatesCase`, observed physical traffic does not
+    /// count against integrity.
+    public var integrityIntact: Bool {
+        droppedPackets == 0 && uninspectablePackets == 0 && !interfaceSetChanged && tcp?.invalidatesCase != true
+    }
+    /// Physical evidence of the lookup: a matched UDP query, a physical SYN, or
+    /// any server, other, control or matched TCP stream evidence.
+    public var physicalExposure: Bool {
+        matchedPhysicalUDPQueries > 0 || physicalTCPSYNs > 0
+            || (tcp.map { [$0.serverTCPSYNs, $0.otherTCPSYNs, $0.serverTCPDataSegments, $0.otherTCPDataSegments,
+                           $0.controlTCPSegments, $0.matchedPhysicalTCPQueries].contains { $0 > 0 } } ?? false)
+    }
+}
+
+/// Every exact host row for the second server in one complete route dump, by
+/// scope and whatever its flags, with the host guard's and the scoped route's
+/// states from the same dump.
+public struct NetworkSpikeHostKeys: Equatable, Sendable {
+    public let complete: Bool
+    public let unscoped: UInt32
+    public let tunnelScoped: UInt32
+    public let otherScoped: UInt32
+    public let clonesElsewhere: UInt32
+    public let guardState: NetworkSpikeResourceState
+    public let routeState: NetworkSpikeResourceState
+
+    public init(complete: Bool, unscoped: UInt32, tunnelScoped: UInt32, otherScoped: UInt32, clonesElsewhere: UInt32,
+                guardState: Int32, routeState: Int32) {
+        func state(_ value: Int32) -> NetworkSpikeResourceState {
+            switch value { case 0: .absent; case 1: .matches; case 2: .changed; default: .unavailable }
+        }
+        self.complete = complete; self.unscoped = unscoped; self.tunnelScoped = tunnelScoped; self.otherScoped = otherScoped
+        self.clonesElsewhere = clonesElsewhere; self.guardState = state(guardState); self.routeState = state(routeState)
+    }
+
+    /// Before any write: no host row for the server in any scope, usable or
+    /// not. A foreign row scoped elsewhere is another kernel key but can still
+    /// change the path under test. The one explicit exception is a kernel host
+    /// clone scoped to another interface, a cache the spike never creates or
+    /// removes. Nil when the dump was not complete.
+    public var preflightClear: Bool? { complete ? unscoped == 0 && tunnelScoped == 0 && otherScoped == 0 : nil }
+    /// After the candidate's writes, in one snapshot: exactly the host guard in
+    /// the unscoped key, exactly the scoped route in the tunnel's key, and no
+    /// foreign host row in another scope (clones excepted, as at preflight).
+    /// Nil when the dump was not complete or a state could not be read.
+    public var coexistence: Bool? {
+        guard complete, guardState != .unavailable, routeState != .unavailable else { return nil }
+        return unscoped == 1 && tunnelScoped == 1 && otherScoped == 0 && guardState == .matches && routeState == .matches
+    }
+}
+
+extension NetworkSpikeCoexistencePhase {
+    /// A phase publishes its DNS entry only after its rows are verified: the
+    /// candidate only after verified coexistence in one complete snapshot.
+    public static func mayPublish(_ kind: NetworkSpikeCoexistencePhaseKind, coexistence: Bool?) -> Bool {
+        kind != .scopedWithGuard || coexistence == true
     }
 }

@@ -8,11 +8,13 @@ import Testing
 struct NetworkSpikeCoexistenceTests {
     private func phase(_ kind: NetworkSpikeCoexistencePhaseKind = .scopedWithGuard, preflight: Bool? = true,
                        writes: [NetworkSpikeCoexistenceWrite]? = nil, coexistence: Bool? = nil, noCoexistenceRead: Bool = false,
+                       rendered: Bool? = true,
                        udp: NetworkSpikeCoexistenceEvidence = .passed, tcp: NetworkSpikeCoexistenceEvidence = .passed,
                        path: NetworkSpikeCoexistenceEvidence = .passed, covered: Bool = true) -> NetworkSpikeCoexistencePhase {
         let n = NetworkSpikeCoexistencePhase.expectedWrites(kind)
         return .init(kind: kind, preflightClear: preflight, writes: writes ?? Array(repeating: .accepted, count: n),
                      coexistenceVerified: noCoexistenceRead ? nil : coexistence ?? (kind == .scopedWithGuard ? true : nil),
+                     publicationRendered: rendered,
                      udpSeed: udp, tcpSeed: tcp, tunnelPath: path, captureCovered: covered)
     }
 
@@ -252,5 +254,102 @@ struct NetworkSpikeCoexistenceTests {
         // Bounds: no packet, or one shorter than its header, is refused before sending.
         var empty: Int32 = 0
         #expect(zeovpn_lane_spike_route_send_staged(-1, nil, 0, &empty) == EINVAL && empty == Int32(ZEOVPN_LANE_WRITE_STAGE_SEND))
+    }
+
+    // MARK: Case, batch and record mapping
+
+    @Test("guard-coexistence is an online batch of its one case with every API, under measurement 13")
+    func plan() {
+        #expect(NetworkSpikeBatch.guardCoexistence.rawValue == "guard-coexistence" && NetworkSpikeBatch.guardCoexistence.cases == [.guardCoexistence])
+        #expect(NetworkSpikePlan.online.contains(.guardCoexistence) && NetworkSpikePlan.methods(for: .guardCoexistence) == NetworkSpikePlan.APIs)
+        #expect(NetworkSpikeCase.guardCoexistence.measurement == .guardCoexistence && !NetworkSpikeCase.guardCoexistence.isHealthyHold)
+    }
+
+    @Test("Each phase records under its own variant; only admitted and not admitted are observed dispositions")
+    func recordMapping() throws {
+        #expect(NetworkSpikeCoexistencePhaseKind.allCases.map(\.variant) == [.coexistenceUnscoped, .coexistenceScopedOnly, .coexistenceGuarded])
+        let outcomes: [(NetworkSpikeCoexistenceOutcome, NetworkSpikeObservation, NetworkSpikeDisposition)] = [
+            (.admitted, .coexistenceAdmitted, .observed), (.notAdmitted, .coexistenceNotAdmitted, .observed),
+            (.blocked, .coexistenceBlocked, .inconclusive), (.inconclusive, .coexistenceInconclusive, .inconclusive),
+            (.fixtureFailure, .coexistenceFixtureFailure, .inconclusive)]
+        for (outcome, observation, disposition) in outcomes {
+            #expect(outcome.observation == observation && outcome.disposition == disposition)
+        }
+        // A phase record round trips through the record codec under measurement 13.
+        let record = try NetworkSpikeRecord(caseID: .guardCoexistence, method: .getaddrinfo, confidence: .measured, disposition: .observed,
+            observation: .coexistenceAdmitted, macOSBuild: try NetworkSpikeBuild("26B131"), elapsedMilliseconds: 0, capture: .init(),
+            variant: .coexistenceGuarded)
+        #expect(try JSONDecoder().decode(NetworkSpikeRecord.self, from: JSONEncoder().encode(record)) == record)
+    }
+
+    @Test("Seed and path evidence: integrity is judged apart from traffic; a clean capture with a physical SYN fails the path")
+    func evidenceFromLookup() throws {
+        typealias E = NetworkSpikeCoexistenceEvidence
+        #expect(E.seed(valid: true, answered: true) == .passed && E.seed(valid: true, answered: false) == .failed)
+        #expect(E.seed(valid: false, answered: true) == .unavailable && E.seed(valid: false, answered: false) == .unavailable)
+        let clean = try NetworkSpikeCaptureCounts()
+        #expect(E.path(capture: clean, receipts: true) == .passed && E.path(capture: clean, receipts: false) == .unavailable)
+        #expect(E.path(capture: nil, receipts: true) == .unavailable)
+        // A physical SYN invalidates a legacy case, but with an intact capture it is measured exposure.
+        let syn = try NetworkSpikeCaptureCounts(physicalTCPSYNs: 1)
+        #expect(syn.invalidatesCase && syn.integrityIntact && syn.physicalExposure)
+        #expect(E.path(capture: syn, receipts: true) == .failed && E.path(capture: syn, receipts: false) == .failed)
+        #expect(E.path(capture: try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 1), receipts: true) == .failed)
+        // Integrity failures make the path unavailable whatever traffic was seen.
+        for broken in [try NetworkSpikeCaptureCounts(physicalTCPSYNs: 1, droppedPackets: 1),
+                       try NetworkSpikeCaptureCounts(uninspectablePackets: 1), try NetworkSpikeCaptureCounts(interfaceSetChanged: true)] {
+            #expect(!broken.integrityIntact && E.path(capture: broken, receipts: true) == .unavailable)
+        }
+        // Through grading: measured exposure is not admitted even when the seeds' own evidence is unavailable.
+        let path = E.path(capture: syn, receipts: true)
+        #expect(phase(udp: .unavailable, tcp: .unavailable, path: path).outcome == .notAdmitted)
+        #expect(phase(udp: .unavailable, path: .unavailable).outcome == .inconclusive)
+    }
+
+    @Test("Seeds count only once the entry rendered: a zero publication count is inconclusive, even beside a physical query")
+    func publicationRequired() {
+        for kind in NetworkSpikeCoexistencePhaseKind.allCases {
+            #expect(phase(kind, rendered: false).outcome == .inconclusive)
+            #expect(phase(kind, rendered: false, udp: .failed, path: .failed).outcome == .inconclusive)
+            #expect(phase(kind, rendered: nil).outcome == .inconclusive)
+            #expect(phase(kind, rendered: true).outcome == .admitted)
+        }
+        // A refusal or a coexistence mismatch is decided before publication.
+        #expect(phase(writes: [.accepted, .refused(EINVAL)], rendered: nil).outcome == .notAdmitted)
+        #expect(phase(coexistence: false, rendered: nil).outcome == .notAdmitted)
+    }
+
+    @Test("The candidate publishes only after verified coexistence; a mismatch or an unavailable read never reaches publication")
+    func publishGate() {
+        #expect(NetworkSpikeCoexistencePhase.mayPublish(.scopedWithGuard, coexistence: true))
+        #expect(!NetworkSpikeCoexistencePhase.mayPublish(.scopedWithGuard, coexistence: false))
+        #expect(!NetworkSpikeCoexistencePhase.mayPublish(.scopedWithGuard, coexistence: nil))
+        #expect(NetworkSpikeCoexistencePhase.mayPublish(.unscopedBaseline, coexistence: nil))
+        #expect(NetworkSpikeCoexistencePhase.mayPublish(.scopedOnly, coexistence: nil))
+        // Unpublished candidates grade from their write evidence alone.
+        #expect(phase(coexistence: false, udp: .unavailable, tcp: .unavailable, path: .unavailable).outcome == .notAdmitted)
+        #expect(phase(noCoexistenceRead: true, udp: .unavailable, tcp: .unavailable, path: .unavailable).outcome == .inconclusive)
+    }
+
+    @Test("Host keys: preflight needs a complete read with both keys empty; coexistence needs exactly both rows in one read")
+    func hostKeys() {
+        func keys(_ complete: Bool = true, unscoped: UInt32 = 0, tunnel: UInt32 = 0, other: UInt32 = 0, guardState: Int32 = 0,
+                  routeState: Int32 = 0) -> NetworkSpikeHostKeys {
+            .init(complete: complete, unscoped: unscoped, tunnelScoped: tunnel, otherScoped: other, clonesElsewhere: 0,
+                  guardState: guardState, routeState: routeState)
+        }
+        #expect(keys().preflightClear == true && keys(false).preflightClear == nil)
+        #expect(keys(unscoped: 1, guardState: 2).preflightClear == false && keys(tunnel: 1, routeState: 2).preflightClear == false)
+        // A foreign host row scoped to another interface blocks too; only a kernel clone elsewhere is excepted.
+        #expect(keys(other: 1).preflightClear == false)
+        let clone = NetworkSpikeHostKeys(complete: true, unscoped: 0, tunnelScoped: 0, otherScoped: 0, clonesElsewhere: 3,
+                                         guardState: 0, routeState: 0)
+        #expect(clone.preflightClear == true)
+        #expect(keys(unscoped: 1, tunnel: 1, other: 1, guardState: 1, routeState: 1).coexistence == false)
+        #expect(keys(unscoped: 1, tunnel: 1, guardState: 1, routeState: 1).coexistence == true)
+        #expect(keys(unscoped: 2, tunnel: 1, guardState: 2, routeState: 1).coexistence == false)
+        #expect(keys(unscoped: 1, tunnel: 0, guardState: 1, routeState: 0).coexistence == false)
+        #expect(keys(false, unscoped: 1, tunnel: 1, guardState: 1, routeState: 1).coexistence == nil)
+        #expect(keys(unscoped: 1, tunnel: 1, guardState: -1, routeState: 1).coexistence == nil)
     }
 }

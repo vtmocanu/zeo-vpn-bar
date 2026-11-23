@@ -104,10 +104,10 @@ final class RootNetworkSpikeSupervisor {
                 guard request.caseID == .equalLANPrefix else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportLANContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .serverCoverContext(let context) = message {
-                guard [.resolverConfinement, .guardConfinement, .guardTCP].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard [.resolverConfinement, .guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportServerCoverContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .guardContext(let context) = message {
-                guard [.guardConfinement, .guardTCP].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard [.guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportGuardContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .faultContext(let context) = message {
                 guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }

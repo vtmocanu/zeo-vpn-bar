@@ -435,6 +435,51 @@ struct NetworkSpikeRouteParserTests {
         #expect(zeovpn_lane_spike_guard_write(1, 9, 1) == -1 && errno == EPERM)
     }
 
+    private func coexistence(_ data: Data, index: UInt32 = 7, loopback: UInt32 = 1) -> (Int32, zeovpn_lane_spike_coexistence_report) {
+        var report = zeovpn_lane_spike_coexistence_report()
+        let result = data.withUnsafeBytes {
+            zeovpn_lane_spike_coexistence_snapshot($0.bindMemory(to: UInt8.self).baseAddress, data.count, index, loopback, &report)
+        }
+        return (result, report)
+    }
+
+    @Test("one dump counts every exact host row by scope, usable or not, beside the guard and scoped route states")
+    func coexistenceSnapshot() {
+        let server: [UInt8] = [203, 0, 113, 53]
+        let guardRow = cover(server, bits: 32, flags: hostGuard, index: 1)
+        let routeRow = cover(server, bits: 32, flags: scopedRoute, index: 7)
+        var (result, report) = coexistence(Data())
+        #expect(result == 0 && report.complete == 1 && report.unscoped_host == 0 && report.tunnel_scoped_host == 0)
+        (result, report) = coexistence(guardRow + routeRow)
+        #expect(result == 0 && report.unscoped_host == 1 && report.tunnel_scoped_host == 1 && report.guard_state == 1 && report.route_state == 1)
+        // An unusable foreign host row (reject, blackhole or down) still occupies the key.
+        for flags in [Int32(RTF_UP | RTF_REJECT), Int32(RTF_UP | RTF_BLACKHOLE), Int32(RTF_STATIC)] {
+            (result, report) = coexistence(cover(server, bits: 32, flags: flags, index: 4))
+            #expect(result == 0 && report.unscoped_host == 1 && report.guard_state == 2)
+            (result, report) = coexistence(cover(server, bits: 32, flags: flags | Int32(RTF_IFSCOPE), index: 7))
+            #expect(result == 0 && report.tunnel_scoped_host == 1 && report.route_state == 2)
+        }
+        // Other scopes: a foreign scoped row elsewhere and a kernel clone elsewhere are counted apart.
+        (result, report) = coexistence(cover(server, bits: 32, flags: scopedRoute, index: 4)
+            + cover(server, bits: 32, flags: Int32(RTF_UP | RTF_HOST | RTF_IFSCOPE | RTF_WASCLONED), index: 5))
+        #expect(result == 0 && report.other_scoped_host == 1 && report.clones_elsewhere == 1 && report.unscoped_host == 0)
+        // Covers that are not the host are not host keys.
+        (result, report) = coexistence(cover([203, 0, 113, 52], bits: 31, flags: observedGuard, index: 1) + cover([203, 0, 113, 0], bits: 24, index: 7))
+        #expect(result == 0 && report.unscoped_host == 0 && report.tunnel_scoped_host == 0)
+        // Any unreadable row makes the whole read incomplete.
+        for malformed in [headerOnly(), shortDestination(), noGateway()] {
+            for dump in [malformed, guardRow + malformed, malformed + routeRow] {
+                (result, report) = coexistence(dump)
+                #expect(result == -1 && report.complete == 0 && report.error == EPROTO)
+            }
+        }
+        (result, report) = coexistence(guardRow, index: 0)
+        #expect(result == -1 && report.complete == 0 && report.error == EINVAL)
+        guard getuid() != 0 else { return }
+        var live = zeovpn_lane_spike_coexistence_report()
+        #expect(zeovpn_lane_spike_coexistence_inspect("utun256", 7, 1, &live) == -1 && live.complete == 0 && errno == EPERM)
+    }
+
     private func selection(_ data: Data) -> (Int32, zeovpn_lane_spike_selection) {
         var out = zeovpn_lane_spike_selection()
         let result = data.withUnsafeBytes { zeovpn_lane_spike_selection_parse($0.bindMemory(to: UInt8.self).baseAddress, data.count, &out) }

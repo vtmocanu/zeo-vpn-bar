@@ -89,6 +89,18 @@ int zeovpn_lane_spike_scoped_route_write_detailed(const char *name, unsigned ind
  * writes one routing message on `fd` and waits for its matching reply; a failed
  * write still accepts a validated kernel reply. Returns 0 or an errno value. */
 int zeovpn_lane_spike_route_send_staged(int fd, const unsigned char *packet, size_t length, int *stage);
+/* Measurement 13: one complete dump read. complete is 1 only when every row
+ * parsed; then the counts cover every exact host row for 203.0.113.53 by
+ * scope, whatever its flags, and guard_state (id 9) and route_state (the
+ * scoped route for `index`) are the snapshot states from the same dump. */
+struct zeovpn_lane_spike_coexistence_report {
+    int complete, error, guard_state, route_state;
+    unsigned unscoped_host, tunnel_scoped_host, other_scoped_host, clones_elsewhere;
+};
+int zeovpn_lane_spike_coexistence_snapshot(const unsigned char *bytes, size_t count, unsigned index, unsigned loopback,
+                                           struct zeovpn_lane_spike_coexistence_report *report);
+int zeovpn_lane_spike_coexistence_inspect(const char *name, unsigned index, unsigned loopback,
+                                          struct zeovpn_lane_spike_coexistence_report *report);
 /* One validated IPv4 RTM_GET reply. valid is 1 only when the reply carried a
  * full destination and a readable gateway; error is the kernel's lookup
  * error (ESRCH: no route), with nothing else filled. */

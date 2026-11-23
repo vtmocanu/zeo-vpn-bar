@@ -3,7 +3,7 @@ import Foundation
 public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
     case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
-    case workingTCP, guardTCP
+    case workingTCP, guardTCP, guardCoexistence
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -19,6 +19,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case tcpWorking
     case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
     case tcpHoldHealthyAttempt, tcpHoldHealthyStream
+    case guardCoexistence
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -37,6 +38,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
              .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
+        case .guardCoexistence: .guardCoexistence
         }
     }
 }
@@ -69,6 +71,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case tcpAnswered, tcpUnanswered
     case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
     case faultNotTriggered, holdNotTriggered
+    case coexistenceAdmitted, coexistenceNotAdmitted, coexistenceBlocked, coexistenceInconclusive, coexistenceFixtureFailure
     case userSkipped
 }
 

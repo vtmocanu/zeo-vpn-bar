@@ -11,6 +11,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case guardBeforeInstall, guardedSeed, guardedWithdrawn, guardedDetached, guardReset
     case tcpSeedControl, tcpFaultControl, tcpSeedGuarded, tcpFaultGuarded
     case tcpSeedHealthy, tcpHoldHealthy
+    case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -50,7 +51,7 @@ public enum NetworkSpikePlan {
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardCoexistence]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -68,6 +69,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardTCP = "guard-tcp"
     case guardTCPDetach = "guard-tcp-detach"
     case tcpHoldHealthy = "tcp-hold-healthy"
+    case guardCoexistence = "guard-coexistence"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -100,6 +102,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCP: [.guardTCPAttempt, .guardTCPStream]
         case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
         case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
+        case .guardCoexistence: [.guardCoexistence]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

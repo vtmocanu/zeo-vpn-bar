@@ -206,7 +206,7 @@ final class RootNetworkSpikeCaseContext {
         let before = try services.map { try $0.snapshot() }
         let capture = try RootNetworkSpikeCapture(nonce: query,
             matchDomains: domains ?? [channel.nonce.label + ".a.test"], excluding: Set(tunnels.map { $0.1.name }),
-            reduceTCP: request.caseID == .tcpWorking || request.caseID.measurement == .guardTCP)
+            reduceTCP: request.caseID == .tcpWorking || [.guardTCP, .guardCoexistence].contains(request.caseID.measurement))
         defer { capture.close() }
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
@@ -233,7 +233,7 @@ final class RootNetworkSpikeCaseContext {
         let observation = NetworkSpikeInterpretation.observation(outcome: outcome, receipts: fixture.udpQueries, tunnelSYNs: tunnelSYNs)
         let disposition = NetworkSpikeInterpretation.disposition(outcome: outcome, receipts: fixture.udpQueries,
             matched: counts.matchedPhysicalUDPQueries, prerequisites: prerequisitesMet,
-            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP, .guardTCP].contains(request.caseID.measurement) && variant != .physicalControl)
+            captureCovered: captureCovered, requiresCoverage: [.unreachableServers, .resolverConfinement, .guardConfinement, .workingTCP, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) && variant != .physicalControl)
         let record = try NetworkSpikeRecord(caseID: request.caseID, method: request.method, confidence: .measured,
             disposition: disposition, observation: observation, macOSBuild: build, elapsedMilliseconds: elapsed,
             capture: counts, fixture: fixture, lookup: evidence, variant: variant)
@@ -317,6 +317,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
     if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
+    if id.measurement == .guardCoexistence { try rootNetworkSpikeCoexistence(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
         .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative, .tcpWorking: .truncated]
     let interface = try c.tunnel(mode: modes[id] ?? .positive, silentSecond: id == .serverUnreachable,
