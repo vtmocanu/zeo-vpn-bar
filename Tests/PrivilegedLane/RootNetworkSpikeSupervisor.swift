@@ -38,7 +38,9 @@ final class RootNetworkSpikeSupervisor {
             guard pid > 0 else { throw RootNetworkSpikeFailure.worker }
             let child = LaneChild(pid: pid)
             Darwin.close(pair[1]); pair[1] = -1
-            var state = NetworkSpikeSupervisorProtocol(manifest: manifest)
+            var state = NetworkSpikeSupervisorProtocol(manifest: manifest, verifyPurged: { route in
+                RootNetworkSpikeFeth.observe(route.interface) == .absent && RootNetworkSpikeRoutes.observe(route) == .absent
+            })
             do {
                 try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
                 let reply = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(15))))

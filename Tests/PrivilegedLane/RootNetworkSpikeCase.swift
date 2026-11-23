@@ -96,6 +96,10 @@ final class RootNetworkSpikeCaseContext {
     var lastCapture: NetworkSpikeCaptureCounts?
     /// A detached unit keeps its applied manifest entry, so it is never reused in the case.
     var retiredUnits: Set<Int> = []
+    /// Detached tunnels whose purged routes are not yet settled in the ledger.
+    /// Settled at the next between-phase boundary (the next tunnel), outside
+    /// any measured detach interval.
+    var unsettled: [NetworkSpikeInterfaceIdentity] = []
     init(_ request: NetworkSpikeCaseRequest, channel: RootNetworkSpikeWorkerChannel) throws {
         self.request = request; self.channel = channel; build = try RootNetworkSpikeRead.build()
         guard InvokingIdentity.accountMatches(uid: request.uid, gid: request.gid) else { throw GuardFailure.invokingIdentity }
@@ -116,6 +120,9 @@ final class RootNetworkSpikeCaseContext {
     func tunnel(server: NetworkSpikeDNSServer = .first, mode: NetworkSpikeDNSMode = .positive,
                 routes: [NetworkSpikeRoutePrefix]? = nil, silentSecond: Bool = false,
                 tcpAnswer: NetworkSpikeDNSMode? = nil, priorAnchors: [NetworkSpikeTCPAnchor] = []) throws -> NetworkSpikeInterfaceIdentity {
+        // Purged routes of retired tunnels are settled before any new route or guard.
+        for retired in unsettled { try channel.settlePurged(interface: retired) }
+        unsettled.removeAll()
         let intent = try networkSpikeTunnelIntent { if_nametoindex("utun\($0)") == 0 && !retiredUnits.contains($0) }
         let unit = Int(intent.unit)
         var opened: (any TunnelInterface)?
@@ -157,6 +164,7 @@ final class RootNetworkSpikeCaseContext {
         try networkSpikeWorkerStage(.detachClose) { try services[index].stop(tick: tick) }
         services.remove(at: index); tunnels.remove(at: index).2.close()
         retiredUnits.insert(Int(identity.unit))
+        unsettled.append(identity)
         // Absence until a five-second monotonic deadline, sampling between polls.
         return try networkSpikeAwaitCompletion(until: rootNetworkSpikeClock().monotonic + 5_000_000, now: { rootNetworkSpikeClock().monotonic },
             wait: { remaining in

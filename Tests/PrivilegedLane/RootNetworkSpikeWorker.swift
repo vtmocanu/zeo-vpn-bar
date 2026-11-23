@@ -11,6 +11,8 @@ import PrivilegedLaneSupport
 final class RootNetworkSpikeWorkerChannel {
     let nonce: NetworkSpikeNonce
     private var sequence: UInt32 = 0
+    /// Applied routes not yet removed or settled, by manifest sequence.
+    private var liveRoutes: [UInt32: NetworkSpikeRouteIdentity] = [:]
     init() throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         guard getgid() == 0, getegid() == 0, CommandLine.arguments.count == 2,
@@ -49,7 +51,21 @@ final class RootNetworkSpikeWorkerChannel {
             throw RootNetworkSpikeFailure.protocolViolation
         }
         sequence = next
+        if case .route(let route) = applied { liveRoutes[next] = route }
         return next
+    }
+
+    /// Settles every live route of a retired tunnel: the supervisor verifies
+    /// the tunnel gone and each route absent before recording it removed. Any
+    /// refusal stops the case with the entry intact.
+    func settlePurged(interface: NetworkSpikeInterfaceIdentity) throws {
+        for (sequence, route) in liveRoutes.sorted(by: { $0.key < $1.key }) where route.interface == interface {
+            try NetworkSpikeWorkerMessage.settlePurged(sequence: sequence, resource: .route(route)).frame().write(to: 3)
+            guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else {
+                throw RootNetworkSpikeFailure.protocolViolation
+            }
+            liveRoutes[sequence] = nil
+        }
     }
 
     /// Diagnostics only; needs no grant and changes no ledger state.
@@ -100,6 +116,7 @@ final class RootNetworkSpikeWorkerChannel {
         try operation()
         try NetworkSpikeWorkerMessage.removed(sequence: sequence, resource: resource).frame().write(to: 3)
         guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: sequence) else { throw RootNetworkSpikeFailure.protocolViolation }
+        liveRoutes[sequence] = nil
     }
 
     static func read(deadline: ContinuousClock.Instant) throws -> NetworkSpikeWorkerMessage {

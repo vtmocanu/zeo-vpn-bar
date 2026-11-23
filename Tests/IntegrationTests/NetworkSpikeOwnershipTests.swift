@@ -567,4 +567,215 @@ struct NetworkSpikeOwnershipTests {
         #expect(try json(NetworkSpikeDNSConfiguration().dictionary(nonce: nonce)) == #"{"SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)
         #expect(try json(NetworkSpikeDNSConfiguration(interface: interface).dictionary(nonce: nonce)) == #"{"InterfaceName":"utun800","SearchOrder":20000,"ServerAddresses":["198.51.100.53"],"SupplementalMatchDomains":["n0123456789abcdef.a.test"],"SupplementalMatchOrders":[20000]}"#)
     }
+
+    // MARK: Measurement 13: scoped tunnel route and host guard identities
+
+    private var tunnel: NetworkSpikeInterfaceIdentity { get throws { try .init(kind: .tunnel, unit: 256, index: 7) } }
+
+    @Test("route scope: absent decodes as unscoped, unscoped encodes as before, scoped round trips, invalid values are refused")
+    func routeScopeCodec() throws {
+        let legacy = #"{"prefix":"secondServer","interface":{"kind":"tunnel","unit":256,"index":7}}"#
+        let decoded = try JSONDecoder().decode(NetworkSpikeRouteIdentity.self, from: Data(legacy.utf8))
+        #expect(decoded.scope == .unscoped && decoded.flags == 0x8805)
+        let unscoped = try NetworkSpikeRouteIdentity(prefix: .secondServer, interface: tunnel)
+        let text = try #require(String(data: JSONEncoder().encode(unscoped), encoding: .utf8))
+        #expect(!text.contains("scope") && unscoped == decoded)
+        let scoped = try NetworkSpikeRouteIdentity(prefix: .secondServer, interface: tunnel, scope: .interfaceScoped)
+        #expect(scoped.flags == 0x100_8805)
+        #expect(try JSONDecoder().decode(NetworkSpikeRouteIdentity.self, from: JSONEncoder().encode(scoped)) == scoped)
+        for bad in [#""scope":"global""#, #""scope":1"#, #""scope":null"#, #""scope":"""#] {
+            let json = #"{"prefix":"secondServer","interface":{"kind":"tunnel","unit":256,"index":7},"# + bad + "}"
+            // An explicit null is not a known scope value either.
+            #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeRouteIdentity.self, from: Data(json.utf8)) }
+        }
+        // Only the second server's host route may be scoped.
+        for prefix in [NetworkSpikeRoutePrefix.firstServer, .firstNetwork, .secondNetwork, .ipv6Server, .ipv6SecondServer] {
+            #expect(throws: NetworkSpikeOwnershipError.route) { try NetworkSpikeRouteIdentity(prefix: prefix, interface: tunnel, scope: .interfaceScoped) }
+        }
+        let scopedFirst = #"{"prefix":"firstServer","interface":{"kind":"tunnel","unit":256,"index":7},"scope":"interfaceScoped"}"#
+        #expect(throws: NetworkSpikeOwnershipError.route) { try JSONDecoder().decode(NetworkSpikeRouteIdentity.self, from: Data(scopedFirst.utf8)) }
+    }
+
+    @Test("scoped and unscoped routes are distinct targets; the host guard shares the unscoped host route's kernel key")
+    func scopedTargets() throws {
+        let unscoped = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel))
+        let scoped = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel, scope: .interfaceScoped))
+        let host = NetworkSpikeResource.guardRoute(try .init(prefix: .secondServerHost, loopbackIndex: 1))
+        let pair = try guardRoute()
+        #expect(!unscoped.sameKernelKey(as: scoped) && !scoped.sameKernelKey(as: host) && !pair.sameKernelKey(as: host))
+        #expect(host.sameKernelKey(as: unscoped) && unscoped.sameKernelKey(as: host))
+        // The candidate's two rows can be owned together; the conflicting key cannot.
+        var ledger = try applied(host)
+        let sequence = try ledger.prepare(scoped, save: { _ in })
+        try ledger.applied(sequence: sequence, resource: scoped, save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try ledger.prepare(unscoped, save: { _ in }) }
+        var reverse = try applied(unscoped)
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try reverse.prepare(host, save: { _ in }) }
+        // An applied resource cannot change scope between intent and acknowledgement.
+        var changing = NetworkSpikeMutationLedger(try manifest())
+        let next = try changing.prepare(scoped, save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) { try changing.applied(sequence: next, resource: unscoped, save: { _ in }) }
+    }
+
+    @Test("the host guard is a closed identity: id 9, /32, readback frozen to its written flags")
+    func hostGuardIdentity() throws {
+        let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerHost, loopbackIndex: 1)
+        #expect(identity.flags == 0x880D && identity.observedFlags == 0x880D && identity.prefix.nativeID == 9)
+        #expect(identity.prefix.prefixLength == 32 && identity.prefix.destination == "203.0.113.53" && identity.prefix.server == .secondServer)
+        let resource = NetworkSpikeResource.guardRoute(identity)
+        #expect(try JSONDecoder().decode(NetworkSpikeResource.self, from: JSONEncoder().encode(resource)) == resource)
+        // The /31 pilot is unchanged.
+        let pilot = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
+        #expect(pilot.flags == 0x8809 && pilot.observedFlags == 0x18809 && pilot.prefix.nativeID == 8)
+    }
+
+    @Test("the host guard keeps the publication dependency: removed last, only after every DNS key is absent")
+    func hostGuardDependency() throws {
+        let host = NetworkSpikeResource.guardRoute(try .init(prefix: .secondServerHost, loopbackIndex: 1))
+        let scoped = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel, scope: .interfaceScoped))
+        func ledger() throws -> NetworkSpikeMutationLedger {
+            var l = NetworkSpikeMutationLedger(try manifest())
+            for resource in [host, scoped, try store()] {
+                let sequence = try l.prepare(resource, save: { _ in })
+                try l.applied(sequence: sequence, resource: resource, save: { _ in })
+            }
+            return l
+        }
+        func key(_ r: NetworkSpikeResource) -> String {
+            switch r { case .store: "store"; case .route: "route"; case .guardRoute: "guard"; case .interface: "interface" }
+        }
+        var l = try ledger()
+        var live: Set<String> = ["store", "route", "guard"], removed: [String] = []
+        let results = l.cleanup(observe: { live.contains(key($0)) ? .matches : .absent },
+                                remove: { live.remove(key($0)); removed.append(key($0)); return true }, save: { _ in })
+        #expect(results.map(\.outcome) == [.removed, .removed, .removed] && removed == ["store", "route", "guard"])
+        var stuck = try ledger()
+        var guardRemoved = false
+        let kept = stuck.cleanup(observe: { key($0) == "store" ? .matches : .matches },
+                                 remove: { if key($0) == "guard" { guardRemoved = true }; return key($0) != "store" }, save: { _ in })
+        #expect(!guardRemoved && kept.last?.outcome == .preservedDependency)
+    }
+
+    // MARK: Kernel keys and purged-route settlement
+
+    private func tunnelB() throws -> NetworkSpikeInterfaceIdentity { try .init(kind: .tunnel, unit: 257, index: 8) }
+
+    @Test("second-server routes compare by kernel key: one unscoped row across tunnels, one scoped row per scope index")
+    func kernelKeys() throws {
+        let a = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel))
+        let b = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnelB()))
+        let scopedA = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel, scope: .interfaceScoped))
+        let scopedB = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnelB(), scope: .interfaceScoped))
+        #expect(a.sameKernelKey(as: b) && !scopedA.sameKernelKey(as: scopedB) && !a.sameKernelKey(as: scopedA) && !a.sameTarget(as: b))
+        var ledger = try applied(a)
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try ledger.prepare(b, save: { _ in }) }
+        var scoped = try applied(scopedA)
+        _ = try scoped.prepare(scopedB, save: { _ in })
+        // Other prefixes keep full identity, as before.
+        let first = NetworkSpikeResource.route(try .init(prefix: .firstServer, interface: tunnel))
+        let firstB = NetworkSpikeResource.route(try .init(prefix: .firstServer, interface: tunnelB()))
+        #expect(!first.sameKernelKey(as: firstB))
+        // Exact identity still decides an acknowledgement: the same key on another tunnel is a changed target.
+        var exact = NetworkSpikeMutationLedger(try manifest())
+        let next = try exact.prepare(a, save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.targetChanged) { try exact.applied(sequence: next, resource: b, save: { _ in }) }
+    }
+
+    private func ready(_ resources: [NetworkSpikeResource], verify: @escaping (NetworkSpikeRouteIdentity) -> Bool) throws -> NetworkSpikeSupervisorProtocol {
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        for resource in resources {
+            let sequence = try ledger.prepare(resource, save: { _ in })
+            try ledger.applied(sequence: sequence, resource: resource, save: { _ in })
+        }
+        var state = NetworkSpikeSupervisorProtocol(manifest: ledger.manifest, verifyPurged: verify)
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        return state
+    }
+
+    @Test("a purged route is settled only after the supervisor verifies it, and only then may the next route or host guard enter")
+    func settlement() throws {
+        let a = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel))
+        let b = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnelB()))
+        let host = NetworkSpikeResource.guardRoute(try .init(prefix: .secondServerHost, loopbackIndex: 1))
+        // Before settlement: the next tunnel's route and the host guard are refused.
+        var before = try ready([a], verify: { _ in true })
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try before.receive(.willMutate(sequence: 2, resource: b), save: { _ in }) }
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try before.receive(.willMutate(sequence: 2, resource: host), save: { _ in }) }
+        // Verification failure: refused, entry intact, still blocked.
+        var refused = try ready([a], verify: { _ in false })
+        #expect(try refused.receive(.settlePurged(sequence: 1, resource: a), save: { _ in Issue.record("no save") }) == .settlementRefused(sequence: 1))
+        #expect(refused.ledger.manifest.entries[0].phase == .applied && refused.phase == .ready)
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try refused.receive(.willMutate(sequence: 2, resource: b), save: { _ in }) }
+        // Persistence failure: the entry stays applied and the next route stays refused.
+        struct SaveFailed: Error {}
+        var unsaved = try ready([a], verify: { _ in true })
+        #expect(throws: SaveFailed.self) { _ = try unsaved.receive(.settlePurged(sequence: 1, resource: a), save: { _ in throw SaveFailed() }) }
+        #expect(unsaved.ledger.manifest.entries[0].phase == .applied)
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try unsaved.receive(.willMutate(sequence: 2, resource: b), save: { _ in }) }
+        // Verified and persisted: acknowledged, removed, and the next route and the host guard may enter.
+        var settled = try ready([a], verify: { $0.interface.index == 7 })
+        #expect(try settled.receive(.settlePurged(sequence: 1, resource: a), save: { _ in }) == .acknowledged(sequence: 1))
+        #expect(settled.ledger.manifest.entries[0].phase == .removed)
+        #expect(try settled.receive(.willMutate(sequence: 2, resource: host), save: { _ in }) == .grant(sequence: 2))
+        var next = try ready([a], verify: { _ in true })
+        _ = try next.receive(.settlePurged(sequence: 1, resource: a), save: { _ in })
+        #expect(try next.receive(.willMutate(sequence: 2, resource: b), save: { _ in }) == .grant(sequence: 2))
+    }
+
+    @Test("settlement accepts only an applied route with exactly the ledger's identity, and stops during shutdown")
+    func settlementRefusals() throws {
+        let a = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel))
+        let b = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnelB()))
+        var state = try ready([a, try store()], verify: { _ in true })
+        for (sequence, resource) in [(UInt32(1), b), (2, try store()), (3, a), (2, a)] {
+            #expect(throws: NetworkSpikeOwnershipError.transition) { _ = try state.receive(.settlePurged(sequence: sequence, resource: resource), save: { _ in }) }
+        }
+        var intent = NetworkSpikeMutationLedger(try manifest())
+        _ = try intent.prepare(a, save: { _ in })
+        var pending = NetworkSpikeSupervisorProtocol(manifest: intent.manifest, verifyPurged: { _ in true })
+        _ = try pending.receive(.hello(nonce), save: { _ in })
+        #expect(throws: NetworkSpikeOwnershipError.transition) { _ = try pending.receive(.settlePurged(sequence: 1, resource: a), save: { _ in }) }
+        var stopping = try ready([a], verify: { _ in true })
+        stopping.beginShutdown()
+        #expect(try stopping.receive(.settlePurged(sequence: 1, resource: a), save: { _ in }) == .finish)
+        // The default verifier fails closed.
+        var ledger = NetworkSpikeMutationLedger(try manifest())
+        let s = try ledger.prepare(a, save: { _ in }); try ledger.applied(sequence: s, resource: a, save: { _ in })
+        var closed = NetworkSpikeSupervisorProtocol(manifest: ledger.manifest)
+        _ = try closed.receive(.hello(nonce), save: { _ in })
+        #expect(try closed.receive(.settlePurged(sequence: 1, resource: a), save: { _ in }) == .settlementRefused(sequence: 1))
+    }
+
+    @Test("a valid earlier manifest with two unscoped second-server routes on different tunnels still decodes and cleans up by observation")
+    func legacyTwoTunnelRecovery() throws {
+        let a = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnel))
+        let b = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: tunnelB()))
+        // What an earlier worker could leave: both entries applied (the first purged with its tunnel, never settled).
+        // Built from stored JSON, as recovery reads it: two single-route manifests merged into one.
+        func object(_ resource: NetworkSpikeResource) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: applied(resource).manifest.encoded()) as? [String: Any])
+        }
+        var merged = try object(a)
+        var second = try #require((try object(b)["entries"] as? [[String: Any]])?.first)
+        second["sequence"] = 2
+        merged["entries"] = (try #require(merged["entries"] as? [[String: Any]])) + [second]
+        let decoded = try NetworkSpikeManifest.decode(JSONSerialization.data(withJSONObject: merged))
+        #expect(decoded.entries.map(\.resource) == [a, b] && decoded.entries.allSatisfy { $0.phase == .applied })
+        #expect(try NetworkSpikeManifest.decode(decoded.encoded()) == decoded)
+        // New grants still refuse the shared kernel key.
+        var ledger = NetworkSpikeMutationLedger(decoded)
+        let c = NetworkSpikeResource.route(try .init(prefix: .secondServer, interface: try .init(kind: .tunnel, unit: 258, index: 9)))
+        #expect(throws: NetworkSpikeOwnershipError.duplicate) { _ = try ledger.prepare(c, save: { _ in }) }
+        // Cleanup observes each entry freshly; only the exact identity it observed is deleted, and progress persists.
+        var removed: [NetworkSpikeResource] = [], saves = 0
+        let results = ledger.cleanup(observe: { $0 == b && !removed.contains(b) ? .matches : .absent },
+                                     remove: { removed.append($0); return true }, save: { _ in saves += 1 })
+        #expect(removed == [b] && saves >= 3)
+        #expect(Set(results.map(\.outcome)) == [.removed, .alreadyAbsent])
+        #expect(ledger.manifest.entries.allSatisfy { $0.phase == .removed })
+        // An entry is never treated as removed without a fresh observation.
+        var unread = NetworkSpikeMutationLedger(decoded)
+        let kept = unread.cleanup(observe: { _ in .unavailable }, remove: { _ in Issue.record("no delete"); return false }, save: { _ in })
+        #expect(kept.allSatisfy { $0.outcome == .preservedUnavailable } && unread.manifest.entries.allSatisfy { $0.phase == .applied })
+    }
 }

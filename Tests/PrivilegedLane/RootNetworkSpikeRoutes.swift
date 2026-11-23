@@ -10,7 +10,9 @@ enum RootNetworkSpikeRoutes {
     }
     /// The errno accompanies `.unavailable` and is read before any other call.
     static func observeDetailed(_ identity: NetworkSpikeRouteIdentity) -> (NetworkSpikeResourceState, Int32) {
-        let state = zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
+        let state = identity.scope == .interfaceScoped
+            ? zeovpn_lane_spike_scoped_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
+            : zeovpn_lane_spike_route_state(identity.interface.name, identity.interface.index, identity.prefix.nativeID)
         let code = errno
         switch state {
         case 0: return (.absent, 0); case 1: return (.matches, 0); case 2: return (.changed, 0)
@@ -18,6 +20,7 @@ enum RootNetworkSpikeRoutes {
         }
     }
     static func add(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
+        if identity.scope == .interfaceScoped { return try addScoped(identity, channel: channel) }
         let (state, conflict, ignored) = inspect(identity)
         guard state == .absent else {
             // The refusal is unchanged; only its diagnostic is richer.
@@ -45,11 +48,33 @@ enum RootNetworkSpikeRoutes {
                                                  interfaceKind: networkSpikeInterfaceKind), report.ignored)
     }
 
+    /// The scoped host route (measurement 13): the same intent, grant, write
+    /// and exact readback as an unscoped route, through the scoped writer. A
+    /// row already in its key refuses the add; it is never replaced or adopted.
+    private static func addScoped(_ identity: NetworkSpikeRouteIdentity, channel: RootNetworkSpikeWorkerChannel) throws -> UInt32 {
+        let (state, code) = observeDetailed(identity)
+        guard state == .absent else {
+            throw state == .unavailable ? RootNetworkSpikeScopedRouteRefusal.unavailable(code) : .present
+        }
+        return try channel.mutate(.route(identity)) {
+            let status = zeovpn_lane_spike_scoped_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 1)
+            let code = errno
+            guard status == 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+            guard observe(identity) == .matches else { throw RootNetworkSpikeFailure.worker }
+            return .route(identity)
+        }
+    }
+
     static func remove(_ identity: NetworkSpikeRouteIdentity) -> Bool {
         guard observe(identity) == .matches else { return false }
+        if identity.scope == .interfaceScoped {
+            return zeovpn_lane_spike_scoped_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 0) == 0
+        }
         return zeovpn_lane_spike_route_write(identity.interface.name, identity.interface.index, identity.prefix.nativeID, 0) == 0
     }
 }
+/// A scoped route add refused before any mutation: a row in its key, or an unreadable table.
+enum RootNetworkSpikeScopedRouteRefusal: Error, Equatable { case present, unavailable(Int32) }
 struct RootNetworkSpikeRouteRefusal: Error { let conflict: NetworkSpikeRouteConflict }
 
 /// The kind of interface that currently holds `index`, from its name prefix only.
