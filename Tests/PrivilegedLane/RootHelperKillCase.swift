@@ -192,6 +192,13 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         let certificatePath = files.storePath + "/leases/" + value.l + "/client.p12"
         var retained = stat()
         func requireRetainedFile() throws {
+            // With the tunnel up the helper has already unlinked the identity
+            // at TLS connect (EngineSupervisor .tlsConnected), so the S7 crash
+            // case requires it absent; the pre-up kill case requires it kept.
+            if routes != nil {
+                guard lstat(certificatePath, &retained) != 0, errno == ENOENT else { throw HelperKillFailure.retainedFile }
+                return
+            }
             guard lstat(certificatePath, &retained) == 0, retained.st_mode & S_IFMT == S_IFREG,
                   retained.st_mode & 0o7777 == 0o400, retained.st_uid == value.u, retained.st_gid == value.u else { throw HelperKillFailure.retainedFile }
         }
@@ -215,7 +222,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         guard crashed.leases.first(where: { $0.leaseID.rawValue == value.l })?.engine?.process == value.identity else { throw HelperKillFailure.retainedFile }
         try requireRetainedFile()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
-        report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery")
+        if routes == nil { report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery") }
         let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil)
         recoveryRuntime = runtime
         try RootPreflight.check()

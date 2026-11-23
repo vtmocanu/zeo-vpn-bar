@@ -237,7 +237,9 @@ struct RootRouteSliceCrash {
 /// the separate lease removal: no row for either prefix, engine-free v2
 /// written on disk, no quarantine, and default routes and other marked rows
 /// unchanged. Route presence is descriptive; no removal is attributed to the
-/// coordinator. Live protection-route removal is outside this case.
+/// coordinator. Live protection-route removal is outside this case. The
+/// client identity file is required absent throughout: the helper unlinks it
+/// at TLS connect, before the tunnel is up.
 func rootRouteSliceCrashRecovery() throws -> RootRouteSliceCrash {
     let before = try RootRouteSliceEvidence.routes()
     guard RootRouteSliceEvidence.fixtureRows(before).isEmpty else { throw RouteSliceCaseFailure.baseline }
