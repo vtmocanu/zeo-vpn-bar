@@ -317,6 +317,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
     if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
+    // Stage 2 shares measurement value 13; dispatch it before stage 1.
+    if id == .guardNeighbour { try rootNetworkSpikeNeighbour(c); return }
     if id.measurement == .guardCoexistence { try rootNetworkSpikeCoexistence(c); return }
     let modes: [NetworkSpikeCase: NetworkSpikeDNSMode] = [.serverSilent: .silent, .serverFailure: .serverFailure,
         .serverNegative: .negative, .udpTruncation: .truncated, .cachedNegative: .negative, .tcpWorking: .truncated]

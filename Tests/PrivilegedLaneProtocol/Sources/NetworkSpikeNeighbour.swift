@@ -126,6 +126,25 @@ public enum NetworkSpikeEcho {
         case uninspectable
     }
 
+    /// The fixture route each target must select: the owned covering /30 for
+    /// the neighbour and the owned /32 for the server. A fixture-tunnel
+    /// selection naming any other route is another route, so an unexpected
+    /// more specific row cannot stand in for the covering-route setup.
+    public static func expectedFixtureRoute(_ target: Target) -> (destination: [UInt8], prefixLength: Int32)? {
+        switch target {
+        case .neighbour: ([203, 0, 113, 52], 30)
+        case .server: ([203, 0, 113, 53], 32)
+        case .physicalControl: nil
+        }
+    }
+    public static func fixtureSelection(_ selection: NetworkSpikeGuardSelection, target: Target,
+                                        destination: [UInt8], prefixLength: Int32) -> NetworkSpikeGuardSelection {
+        guard selection == .fixtureTunnel else { return selection }
+        guard let expected = expectedFixtureRoute(target), destination == expected.destination,
+              prefixLength == expected.prefixLength else { return .otherRoute }
+        return .fixtureTunnel
+    }
+
     /// One captured frame. A frame shorter than its original length, an
     /// unreadable link or IPv4 header, or an IPv4 total length outside the
     /// captured bytes is uninspectable; link padding after the datagram is
@@ -245,6 +264,18 @@ public struct NetworkSpikeNeighbourPhase: Codable, Equatable, Sendable {
     }
     var healthy: Bool { health.count == Self.attempts && health.allSatisfy(\.delivered) }
     func neighbourSelects(_ selection: NetworkSpikeGuardSelection) -> Bool { neighbourSelections.allSatisfy { $0 == selection } }
+}
+
+/// The parent's stdout form of one phase's evidence: counts and states only.
+public struct NetworkSpikeNeighbourContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "neighbourContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let phase: NetworkSpikeNeighbourPhase
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, phase: NetworkSpikeNeighbourPhase) {
+        self.caseID = caseID; self.method = method; self.phase = phase
+    }
 }
 
 public enum NetworkSpikeNeighbourOutcome: String, Codable, Sendable {

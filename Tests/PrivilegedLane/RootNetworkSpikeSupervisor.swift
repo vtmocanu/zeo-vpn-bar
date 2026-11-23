@@ -85,6 +85,8 @@ final class RootNetworkSpikeSupervisor {
 
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
         guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
+        // Measurement 13 stage 2 only: a live guard release, and no DNS publication for the whole case.
+        if request.caseID == .guardNeighbour { state.authorizeGuardRelease() }
         try NetworkSpikeWorkerMessage.runCase(request).frame().write(to: descriptor)
         var nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
         while true {
@@ -119,6 +121,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .faultContext(let context) = message {
                 guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .neighbourContext(let phase) = message {
+                guard request.caseID == .guardNeighbour else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportNeighbourContext(.init(caseID: request.caseID, method: request.method, phase: phase))
             } else if case .heldFlowContext(let context) = message {
                 guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))

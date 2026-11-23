@@ -100,6 +100,13 @@ func networkSpikeReportGuardContext(_ record: NetworkSpikeGuardContextRecord) {
     }
 }
 
+func networkSpikeReportNeighbourContext(_ record: NetworkSpikeNeighbourContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
 func networkSpikeReportFaultContext(_ record: NetworkSpikeFaultContextRecord) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(record) {

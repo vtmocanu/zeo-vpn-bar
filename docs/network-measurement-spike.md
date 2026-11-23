@@ -274,6 +274,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
 | guard-coexistence | guardCoexistence | 4 min 20 s |
+| guard-neighbour | guardNeighbour | 30 s of echo deadlines |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1163,7 +1164,7 @@ not admitted, no fault matrix or product adoption follows.
 
 ### Measurement 13, stage 2: neighbour cost of the covering guard (design)
 
-Status: design, not implemented or run. The `guard-neighbour` batch
+Status: implemented, not yet run. The `guard-neighbour` batch
 (`guardNeighbour`, measurement value 13, stage 2) asks one question: does
 installing the measurement 10 guard (203.0.113.52/31 reject on lo0, guard
 target 8) break traffic to the adjacent address 203.0.113.52 that worked
@@ -1206,7 +1207,14 @@ recorded around each phase with the existing labels.
    answered with receipts.
 
 The probe and the health control use one fixed UDP port, set in code and
-reviewed with the implementation.
+reviewed with the implementation. A `fixtureTunnel` selection counts only when
+it names the owned route for its target, the /30 for the neighbour and the /32
+for the server; any other row on the tunnel is another route. Each attempt
+sends with `sendto` on a fresh, unconnected socket, so a route failure is
+reported at the send. Without capture coverage (an intact control window with
+no exposure) and a valid phase 1, the guard is never installed and the result
+is `neighbourInconclusive`. A responder failure at any phase boundary is a
+harness failure.
 
 **Outcomes, fixed before the run.**
 
@@ -1291,7 +1299,7 @@ with its own host route, and a neighbour on the physical path.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`, `guard-neighbour`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

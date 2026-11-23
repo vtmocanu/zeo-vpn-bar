@@ -81,6 +81,10 @@ final class RootNetworkSpikeWorkerChannel {
     }
 
     /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ phase: NetworkSpikeNeighbourPhase) throws {
+        try NetworkSpikeWorkerMessage.neighbourContext(phase).frame().write(to: 3)
+    }
+    /// Diagnostics only; needs no grant and changes no ledger state.
     func note(_ context: NetworkSpikeRouteContext) throws {
         try NetworkSpikeWorkerMessage.routeContext(context).frame().write(to: 3)
     }

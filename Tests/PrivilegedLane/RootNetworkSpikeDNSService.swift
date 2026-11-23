@@ -20,6 +20,12 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     private var failed = false
     private var tcp: NetworkSpikeTunnelTCP?
     private var arming = NetworkSpikeFaultArming()
+    /// Measurement 13 stage 2: a fixed-port nonce echo for the neighbour and
+    /// the server, answered only for the armed nonce. Off for every other case.
+    private var echoEnabled = false
+    private var echoArmed: NetworkSpikeNonce?
+    private var echoReceipts: [(NetworkSpikeEcho.Target, NetworkSpikeNonce)] = []
+    private var echoStale: UInt32 = 0
     private let started = ContinuousClock.now
 
     init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS, additionalFixtures: [NetworkSpikeTunnelDNS] = [],
@@ -40,6 +46,15 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
         let thread = Thread { [self] in serve() }
         thread.start()
     }
+
+    func enableEcho() { lock.withLock { echoEnabled = true } }
+    /// One attempt's nonce; nil disarms. Receipts are kept per nonce.
+    func armEcho(_ nonce: NetworkSpikeNonce?) { lock.withLock { echoArmed = nonce } }
+    func echoReceived(_ target: NetworkSpikeEcho.Target, nonce: NetworkSpikeNonce) -> Bool {
+        lock.withLock { echoReceipts.contains { $0.0 == target && $0.1 == nonce } }
+    }
+    /// Echo datagrams that did not carry the armed nonce.
+    var staleEchoes: UInt32 { lock.withLock { echoStale } }
 
     func setMode(_ mode: NetworkSpikeDNSMode) {
         lock.withLock {
@@ -124,6 +139,18 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             let tag: NetworkSpikeFaultArming.ReplyTag?
             do {
                 (replies, tag) = try lock.withLock {
+                    if echoEnabled {
+                        switch NetworkSpikeEcho.respond(packet, armed: echoArmed) {
+                        case .echoed(let target, let reply):
+                            guard let armed = echoArmed, echoReceipts.count < 64 else { throw RootNetworkSpikeFailure.worker }
+                            echoReceipts.append((target, armed))
+                            return ([reply], nil)
+                        case .stale:
+                            if echoStale < UInt32.max { echoStale += 1 }
+                            return ([], nil)
+                        case .notEcho: break
+                        }
+                    }
                     if let step = tcp?.receive(packet, now: milliseconds()) ?? nil, let engine = tcp {
                         counts.setTCP(engine.counts)
                         if let trigger = step.trigger { arming.offer(trigger) }

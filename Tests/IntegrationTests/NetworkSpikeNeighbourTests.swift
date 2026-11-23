@@ -231,6 +231,45 @@ struct NetworkSpikeNeighbourTests {
         #expect(NetworkSpikeEcho.captureFilter == "dst net 203.0.113.48/28")
     }
 
+    @Test("The stage shares measurement 13, runs once through its own method and batch, and reports phases as counts and states")
+    func wiring() throws {
+        #expect(NetworkSpikeCase.guardNeighbour.measurement == .guardCoexistence && NetworkSpikeMeasurement.guardCoexistence.rawValue == 13)
+        #expect(NetworkSpikeCase.guardCoexistence.measurement == .guardCoexistence)
+        #expect(NetworkSpikePlan.methods(for: .guardNeighbour) == [.udpEcho])
+        #expect(NetworkSpikeBatch.guardNeighbour.rawValue == "guard-neighbour" && NetworkSpikeBatch.guardNeighbour.cases == [.guardNeighbour])
+        #expect(NetworkSpikePlan.online.contains(.guardNeighbour))
+        #expect(throws: (any Error).self) { try NetworkSpikeCaseRequest(caseID: .guardNeighbour, method: .getaddrinfo, uid: 501, gid: 20) }
+        _ = try NetworkSpikeCaseRequest(caseID: .guardNeighbour, method: .udpEcho, uid: 501, gid: 20)
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-neighbour", "--online-preflight-confirmed"])
+        #expect(selection.online == [.guardNeighbour] && selection.offline.isEmpty && selection.defaults.isEmpty)
+        // The phase context frame round trips and its report carries no address.
+        let message = NetworkSpikeWorkerMessage.neighbourContext(phase(.guardInstalled))
+        #expect(try NetworkSpikeWorkerMessage.decode(LaneMessage.decode(message.frame().encoded())) == message)
+        let record = NetworkSpikeNeighbourContextRecord(caseID: .guardNeighbour, method: .udpEcho, phase: phase(.guardInstalled))
+        let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        #expect(json.contains("\"scope\":\"neighbourContext\"") && !json.contains("203.0.113") && !json.contains("192.0.2"))
+        var state = NetworkSpikeSupervisorProtocol(manifest: try .init(nonce: nonce, baseline: .init(markedRoutes: .init(String(repeating: "a", count: 64)),
+            defaultRoutes: .init(String(repeating: "b", count: 64)), primaryIdentity: .init(String(repeating: "c", count: 64)),
+            physicalInterfaces: .init(String(repeating: "d", count: 64)), ownedStoreKeyCount: 0)))
+        _ = try state.receive(.hello(nonce), save: { _ in })
+        #expect(try state.receive(message, save: { _ in }) == nil && state.phase == .ready)
+    }
+
+    @Test("A fixture-tunnel selection counts only on the owned route for its target")
+    func fixtureRoute() {
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 52], prefixLength: 30) == .fixtureTunnel)
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .server, destination: [203, 0, 113, 53], prefixLength: 32) == .fixtureTunnel)
+        // An unexpected more specific or other row on the fixture interface is another route.
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 52], prefixLength: 32) == .otherRoute)
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .neighbour, destination: [203, 0, 113, 0], prefixLength: 24) == .otherRoute)
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .server, destination: [203, 0, 113, 52], prefixLength: 30) == .otherRoute)
+        #expect(NetworkSpikeEcho.fixtureSelection(.fixtureTunnel, target: .physicalControl, destination: [203, 0, 113, 56], prefixLength: 32) == .otherRoute)
+        // Other labels pass through unchanged.
+        for label in [NetworkSpikeGuardSelection.guardRoute, .otherRoute, .noRoute, .unavailable] {
+            #expect(NetworkSpikeEcho.fixtureSelection(label, target: .neighbour, destination: [0, 0, 0, 0], prefixLength: 0) == label)
+        }
+    }
+
     @Test("Each phase records under its own variant")
     func variants() {
         #expect(NetworkSpikeNeighbourPhaseKind.allCases.map(\.variant) == [.neighbourBefore, .neighbourGuarded, .neighbourAfter])
