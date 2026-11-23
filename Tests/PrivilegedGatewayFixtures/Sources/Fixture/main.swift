@@ -16,16 +16,38 @@ func emit(_ status: String, _ reason: String) {
     print("{\"caseID\":\"desktop-gateway\",\"reason\":\"\(reason)\",\"status\":\"\(status)\"}")
 }
 
+/// The split includes the S7 route cases may ask the fixture to push: closed
+/// IPv4 documentation prefixes only (PRD #4; IPv6 route coverage is pending).
+enum FixtureSplitInclude: String, Decodable, CaseIterable {
+    case secondDocumentation = "198.51.100.0/24"
+    case thirdDocumentation = "203.0.113.0/24"
+    /// The CSTP header value, with a dotted netmask as gateways send it.
+    var header: String {
+        switch self {
+        case .secondDocumentation: "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n"
+        case .thirdDocumentation: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"
+        }
+    }
+}
+
 struct GatewaySetup: Decodable {
     let directory: String
     let clientCertificate: Bool
     var certificateMode: SyntheticCertificateMode? = nil
+    /// Absent for every existing case: no split include is pushed.
+    var splitIncludes: [FixtureSplitInclude]? = nil
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode"]) else { throw FixtureFailure.configuration }
+              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes"]) else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
               setup.certificateMode == nil || setup.clientCertificate else { throw FixtureFailure.configuration }
+        if let includes = setup.splitIncludes {
+            // At least one, each at most once, and never combined with a certificate fault mode.
+            guard !includes.isEmpty, Set(includes).count == includes.count, setup.certificateMode == nil else {
+                throw FixtureFailure.configuration
+            }
+        }
         var info = stat()
         guard lstat(setup.directory, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw FixtureFailure.configuration }
@@ -105,7 +127,7 @@ func serve(_ setup: GatewaySetup) throws {
     X-CSTP-Keepalive: 60\r
     X-CSTP-DPD: 60\r
 
-    """
+    """ + (setup.splitIncludes ?? []).map(\.header).joined()
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     if setup.certificateMode == .reconnect {
@@ -140,6 +162,30 @@ func selfTest() async throws {
         configuration["clientCertificate"] = false
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch FixtureFailure.configuration {}
+    }
+    // Split includes: only the closed documentation prefixes, once each, without a fault mode.
+    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"]] {
+        var configuration = base
+        configuration["splitIncludes"] = includes
+        let setup = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))
+        guard setup.splitIncludes?.map(\.rawValue) == includes else { throw FixtureFailure.protocolViolation }
+    }
+    for refused: [String: Any] in [["splitIncludes": []], ["splitIncludes": ["198.51.100.0/24", "198.51.100.0/24"]],
+                                   ["splitIncludes": ["198.51.100.0/24"], "certificateMode": "reconnect"]] {
+        var configuration = base
+        configuration.merge(refused) { $1 }
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch FixtureFailure.configuration {}
+    }
+    for refused in [["203.0.113.0/25"], ["192.0.2.0/24"], ["2001:db8::/64"], ["198.51.100.0/255.255.255.0"]] {
+        var configuration = base
+        configuration["splitIncludes"] = refused
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch is DecodingError {}
+    }
+    guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"] else {
+        throw FixtureFailure.protocolViolation
     }
     var unknown = base
     unknown["certificateMode"] = "unknown"
