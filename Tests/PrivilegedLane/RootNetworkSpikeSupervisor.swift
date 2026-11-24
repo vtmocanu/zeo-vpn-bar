@@ -127,6 +127,12 @@ final class RootNetworkSpikeSupervisor {
             } else if case .heldFlowContext(let context) = message {
                 guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .retryContext(let context) = message {
+                guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportRetryContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .tcpControlContext(let control) = message {
+                guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportTCPControl(.init(caseID: request.caseID, method: request.method, control: control))
             } else if message == .caseFinished { return }
         }
     }

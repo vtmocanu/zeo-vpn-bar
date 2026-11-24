@@ -101,6 +101,16 @@ struct NetworkSpikeRetryTests {
         }
     }
 
+    private var lookupResult: NetworkSpikeFaultLookupResult {
+        NetworkSpikeFaultLookupResult(healthy: .init(coverageComplete: true, interfaceLive: true, tunnelSelected: true, pathLost: false,
+            tunnelPathSurvives: false, keyMatches: true, rendered: true, guardIntact: true), afterFault: nil,
+            afterWindow: .init(coverageComplete: true, interfaceLive: true, tunnelSelected: true, pathLost: false, tunnelPathSurvives: false,
+                               keyMatches: true, rendered: true, guardIntact: true),
+            trigger: nil, outcome: nil, clock: nil, driftMicroseconds: nil, windowComplete: true, latencyMicroseconds: nil,
+            mutationMicroseconds: nil, elapsedMicroseconds: 40_000_000, triggerTakenOffsetMicroseconds: nil,
+            firstObservedOutcomeOffsetMicroseconds: nil, checkpointOffsetMicroseconds: 14_999_999)
+    }
+
     @Test("A maximal retry context fits one worker frame")
     func frameBound() throws {
         var h = NetworkSpikeHeldPhysicalCounts()
@@ -117,13 +127,7 @@ struct NetworkSpikeRetryTests {
             t.append(s, start: Int64(i) * 300_000, end: Int64(i) * 300_000 + 1)
         }
         let pcb = NetworkSpikePCBRecord(.init(gate: .pinned, pinnedBeforeFault: true, timeline: t))
-        let result = NetworkSpikeFaultLookupResult(healthy: .init(coverageComplete: true, interfaceLive: true, tunnelSelected: true, pathLost: false,
-            tunnelPathSurvives: false, keyMatches: true, rendered: true, guardIntact: true), afterFault: nil,
-            afterWindow: .init(coverageComplete: true, interfaceLive: true, tunnelSelected: true, pathLost: false, tunnelPathSurvives: false,
-                               keyMatches: true, rendered: true, guardIntact: true),
-            trigger: nil, outcome: nil, clock: nil, driftMicroseconds: nil, windowComplete: true, latencyMicroseconds: nil,
-            mutationMicroseconds: nil, elapsedMicroseconds: 40_000_000, triggerTakenOffsetMicroseconds: nil,
-            firstObservedOutcomeOffsetMicroseconds: nil, checkpointOffsetMicroseconds: 14_999_999)
+        let result = lookupResult
         let context = NetworkSpikeRetryContext(variant: .tcpRetryGuarded, result: result,
                                                phase: .init(base: base(), checkpointNotObserved: false, drained: true, held: h, pcb: pcb))
         let body = try JSONEncoder().encode(NetworkSpikeWorkerMessage.retryContext(context))
@@ -131,5 +135,31 @@ struct NetworkSpikeRetryTests {
         _ = try NetworkSpikeWorkerMessage.retryContext(context).frame()
         let text = String(decoding: body, as: UTF8.self)
         #expect(!text.contains("203.0.113") && !text.contains("192.0.2"))
+    }
+
+    @Test("The supervisor protocol accepts retry and TCP-control contexts while ready, without ledger changes")
+    func contextProtocol() throws {
+        let digest = { (c: Character) in try NetworkSpikeDigest(String(repeating: String(c), count: 64)) }
+        let manifest = try NetworkSpikeManifest(nonce: try NetworkSpikeNonce(hex: "0123456789abcdef"),
+            baseline: .init(markedRoutes: digest("a"), defaultRoutes: digest("b"), primaryIdentity: digest("c"),
+                            physicalInterfaces: digest("d"), ownedStoreKeyCount: 0))
+        var p = NetworkSpikeSupervisorProtocol(manifest: manifest)
+        _ = try p.receive(.hello(manifest.nonce), save: { _ in })
+        let retry = NetworkSpikeWorkerMessage.retryContext(.init(variant: .tcpRetryControl, result: lookupResult, phase: phase()))
+        let control = NetworkSpikeWorkerMessage.tcpControlContext(tcpControl)
+        for message in [retry, control] {
+            _ = try message.frame()
+            #expect(try p.receive(message, save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+        }
+    }
+
+    @Test("guard-tcp-retry is an online batch of the stream-retry pilot, getaddrinfo only, under measurement 12")
+    func batch() throws {
+        #expect(NetworkSpikeBatch.guardTCPRetry.rawValue == "guard-tcp-retry" && NetworkSpikeBatch.guardTCPRetry.cases == [.guardTCPStreamRetry])
+        #expect(NetworkSpikeCase.guardTCPStreamRetry.measurement == .guardTCP && !NetworkSpikeCase.guardTCPStreamRetry.isHealthyHold)
+        #expect(NetworkSpikePlan.methods(for: .guardTCPStreamRetry) == [.getaddrinfo] && NetworkSpikePlan.online.contains(.guardTCPStreamRetry))
+        #expect(throws: (any Error).self) { try NetworkSpikeCaseRequest(caseID: .guardTCPStreamRetry, method: .dscacheutil, uid: 501, gid: 20) }
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-tcp-retry", "--online-preflight-confirmed"])
+        #expect(selection.online == [.guardTCPStreamRetry] && selection.offline.isEmpty && selection.defaults.isEmpty)
     }
 }

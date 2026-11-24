@@ -273,6 +273,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
+| guard-tcp-retry | guardTCPStreamRetry (`getaddrinfo` only) | 2 min 28 s |
 | guard-coexistence | guardCoexistence | 4 min 20 s |
 | guard-neighbour | guardNeighbour | 30 s of echo deadlines |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
@@ -1094,9 +1095,10 @@ RST observations, other SYN epochs and UDP, is descriptive. The client's
 retransmission timer is not measured. The result does not close the 12b
 stream prerequisite either way.
 
-### Measurement 12d: held-stream retransmission after a fault (design)
+### Measurement 12d: held-stream retransmission after a fault
 
-Status: design only. No case or batch is active yet. The stream half of the
+Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
+measurement value 12, `getaddrinfo` only); not yet run. The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1156,8 +1158,15 @@ pilot gives a reason for it.
 **Capture controls.** The five-second UDP physical control stays. A new TCP
 physical control checks the TCP matcher on the real capture. The lane opens
 a non-blocking connection to the physical control address over the physical
-path. The capture must report the SYN and at least one SYN retry with the
-exact tuple and initial sequence. A physical path cannot answer data at a
+path, to port 53. The unscoped route lookup for that address must select a
+captured interface. On that interface's capture handle (its index recorded
+when the handle opened), the first plain SYN on the socket's local tuple
+fixes the control epoch from packets alone. A later SYN there with the same
+sequence, at least 500 ms after the previous one, is a retry, and at least
+one is required. Copies on another interface or closer together never count.
+Another sequence or any other segment on the tuple invalidates the control.
+The lane's own PCB, when the build-gated reader works, only corroborates the
+sequence, and a disagreement invalidates it. A physical path cannot answer data at a
 documentation address, so payload-overlap matching is covered by offline
 tests over captured-frame fixtures, including partial overlap, sequence
 wrap and conflicting bytes. Those fixtures run through the same frame parser
@@ -1220,6 +1229,37 @@ after it rises.
   continuous sampling, clean capture and fixture quality, and passing
   capture controls. Anything else is undetermined. The `bindBypass` path,
   if it is run, is descriptive.
+- A window's capture is complete only if every handle reached an empty read
+  in its final bounded drain and no captured interface changed index.
+
+**Records.** The case emits, besides the measurement 12 records:
+- a `tcpControlContext` with the TCP physical control's counts and validity,
+  and a `tcpPhysicalControlValid` or `tcpPhysicalControlInvalid` record;
+- one `retryContext` per phase (`tcpRetryControl`, `tcpRetryGuarded`) with
+  the checkpoint offset, `checkpointNotObserved`, the drain result, the
+  held-flow physical classes per fault phase, and a compact PCB record;
+- the verdict (variant `retryVerdict`).
+
+The compact PCB record keeps the gate, `pinnedBeforeFault` and, per phase
+(pre-fault, transition, post-fault), the sample outcome counts, the first and
+last matched `t_rxtshift`, the last matched `t_state`, the count of CLOSED
+samples and the first gone sample. The full timeline stays in memory, so a
+phase record fits one worker frame. A read that started before the fault
+request and ended after it is transition evidence.
+
+The verdict names are fixed:
+- `retryGuardedExposure`: a held-frame retransmission on physical egress
+  after the guarded fault.
+- `retryControlExposedGuardedQuiet`: no-guard exposure, no guarded
+  retransmission observed.
+- `retryControlExposedGuardedTimerAdvanced`: the same, and the pinned PCB's
+  backoff rose after the fault with no close observed in valid samples
+  (guarded timer advanced).
+- `retryNotObserved`: no physical held-frame retransmission observed in
+  either phase.
+- `retryInconclusive`: anything else.
+
+None of them is a suppression claim.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
@@ -1486,7 +1526,7 @@ with its own host route, and a neighbour on the physical path.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`, `guard-neighbour`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-tcp-retry`, `guard-coexistence`, `guard-neighbour`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

@@ -117,7 +117,8 @@ public struct NetworkSpikeSupervisorProtocol {
             try ledger.settlePurged(sequence: sequence, resource: resource, save: save)
             return .acknowledged(sequence: sequence)
         case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
-             (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext): return nil
+             (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext),
+             (.ready, .retryContext), (.ready, .tcpControlContext): return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
                 throw NetworkSpikeOwnershipError.targetChanged

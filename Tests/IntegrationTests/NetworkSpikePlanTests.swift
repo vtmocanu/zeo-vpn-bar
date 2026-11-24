@@ -92,6 +92,7 @@ struct NetworkSpikePlanTests {
             (.tcpWorking, [.tcpWorking]), (.guardTCP, [.guardTCPAttempt, .guardTCPStream]),
             (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
             (.tcpHoldHealthy, [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]),
+            (.guardTCPRetry, [.guardTCPStreamRetry]),
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),

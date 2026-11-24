@@ -19,6 +19,9 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case tcpWorking
     case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
     case tcpHoldHealthyAttempt, tcpHoldHealthyStream
+    /// Measurement 12d pilot: the held question's retransmissions after a
+    /// route withdrawal, with the fault gated on the first checkpoint retransmission.
+    case guardTCPStreamRetry
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
@@ -39,7 +42,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         }
     }

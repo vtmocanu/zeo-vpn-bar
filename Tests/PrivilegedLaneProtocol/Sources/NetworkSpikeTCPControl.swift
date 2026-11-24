@@ -93,3 +93,16 @@ public struct NetworkSpikeTCPControl: Codable, Equatable, Sendable {
             && counts.otherOnTuple == 0 && counts.unknown == 0 && pcbAgrees != false
     }
 }
+
+/// The parent's stdout form of the TCP physical control.
+public struct NetworkSpikeTCPControlRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "tcpControlContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let control: NetworkSpikeTCPControl
+    public let valid: Bool
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, control: NetworkSpikeTCPControl) {
+        self.caseID = caseID; self.method = method; self.control = control; valid = control.valid
+    }
+}
