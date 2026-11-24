@@ -215,11 +215,19 @@ did not run. The test expectation was wrong: the helper unlinks the client
 identity file once TLS connects, so with the tunnel up the file is already
 gone. `5d0ab9c` now requires the file to be absent in that case.
 
-Not established by the lane: IPv6 routes, live protection-route installation
+Not established by that 2026-11-23 IPv4 run: IPv6 routes, live protection-route installation
 (the fixture gateway is on loopback), two concurrent profiles, DNS, sleep, wake
 and roaming.
 
-**Added, not yet run: `network-apply-remove-ipv6`.** The fixture pushes only
+**IPv6 apply and remove (2026-11-24, at `c97375f`, macOS 27.2.1 build
+`26B131`, arm64).** The user ran the route-slice lane as root through a
+reviewed wrapper; the lane exited 0. All four cases passed:
+`network-apply-remove`, `network-apply-remove-ipv6`, `network-crash-recovery`
+(fixture rows absent before recovery, measured) and `network-lan-precedence`,
+and the owned-resource cleanup check passed. IPv6 routes are now established
+for apply on up and removal on disconnect; IPv6 crash recovery is not.
+
+`network-apply-remove-ipv6`: the fixture pushes only
 the IPv6 documentation include `2001:db8:1::/64`, with the IPv6 tunnel
 assignment `2001:db8::10/64`. Once up, the owned utun must carry `192.0.2.10`
 and `2001:db8::10` as host addresses (the kernel's IPv6 link-local address is
