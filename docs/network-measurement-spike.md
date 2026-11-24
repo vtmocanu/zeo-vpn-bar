@@ -1098,7 +1098,8 @@ stream prerequisite either way.
 ### Measurement 12d: held-stream retransmission after a fault
 
 Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
-measurement value 12, `getaddrinfo` only); not yet run. The stream half of the
+measurement value 12, `getaddrinfo` only); piloted once, `retryInconclusive`
+(see "Pilot run" below). The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1260,6 +1261,43 @@ The verdict names are fixed:
 - `retryInconclusive`: anything else.
 
 None of them is a suppression claim.
+
+**Pilot run (2026-11-24, at `af87b99`, macOS build `26B131`).** The batch, the
+case cleanup verify and the independent overall verify passed. The verdict is
+`retryInconclusive`, solely because the TCP physical control was invalid.
+
+- TCP physical control: the unscoped route lookup succeeded and selected a
+  captured interface, and the capture stayed intact. The lane's PCB read
+  found the control socket's PCB, so the socket reached TCP setup. The
+  control matcher saw no SYN for the control tuple on any captured handle:
+  no epoch, no retry and no copy on another interface. The UDP physical
+  control in the same case saw its query. Where the SYN went is not
+  established. A network content filter acting on the newly staged lane
+  binary, a socket-specific policy or an output path outside the capture set
+  are all still possible.
+- Both fault phases (control without a guard, then guarded): the checkpoint
+  was observed (277 ms and 318 ms after trigger receipt), the PCB was pinned
+  before the fault request, and the final drain was empty. The pinned PCB's
+  `t_rxtshift` was 0 before the fault, 1 in the transition and rose from 3 to
+  12 in post-fault samples. The last matched sample in each phase was
+  ESTABLISHED, and no CLOSED sample was recorded. It was first sampled absent
+  about 18.2 s after trigger receipt. Every held-flow physical class was zero in
+  every phase.
+
+Interpretation, scoped to this run: in both phases the held flow's
+retransmission timer advanced after the fault and the PCB later disappeared,
+with no held-frame traffic matched on the physical capture. Packet output,
+the reason the PCB disappeared and any guard effect are undetermined. Without a valid TCP control, the quiet control phase cannot
+be read as `retryNotObserved`.
+
+Next: one diagnostic rerun. The TCP control record will carry the window's
+generic capture counters, separate "PCB found" from "ISS agreed", and add the
+control PCB's `t_state` and the socket's final error. If a filter denial is
+confirmed, a narrowly scoped allow rule covers the control while other
+filters stay in place. If the rerun validates the control and both fault
+phases stay quiet, the result is `retryNotObserved` for this IPv4
+`getaddrinfo` withdrawal pilot, and M12d is parked with the established-stream
+prerequisite still open.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 

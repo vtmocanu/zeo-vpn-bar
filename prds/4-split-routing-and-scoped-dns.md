@@ -2081,6 +2081,24 @@ cannot be assessed. TCP, IPv6, a neighbour with its own host route and a
 neighbour on the physical path are not measured. The established-stream
 prerequisite is still open.
 
+### Measurement 12d: held-stream retransmission pilot (2026-11-24)
+
+Run at `af87b99` on macOS build `26B131`, `guard-tcp-retry` only. The design,
+records and pilot details are in `docs/network-measurement-spike.md`
+("Measurement 12d"). The batch, the case cleanup verify and the independent
+overall verify passed. The verdict is `retryInconclusive` because the TCP
+physical control was invalid: the control socket's PCB existed, but no SYN for
+its tuple was matched on any captured physical handle. The cause is not
+established.
+
+In both fault phases the checkpoint was observed, the PCB was pinned before
+the fault, its retransmission shift rose from 0 to 12 and it was first sampled
+absent about 18.2 s after trigger receipt. No held-flow traffic was matched on
+the physical capture in either phase. Packet output, the reason the PCB
+disappeared and any guard effect are undetermined. One diagnostic rerun
+follows, with richer TCP control evidence. The established-stream
+prerequisite is still open.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`
