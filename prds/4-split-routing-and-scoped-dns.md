@@ -2103,8 +2103,13 @@ SYNs in the control window, while the control socket's PCB was CLOSED at both
 reads with a zero `SO_ERROR`. Whether it emitted a SYN, and whether a filter
 intervened, are undetermined. The fault phases repeated the pilot. Next is a
 filter event plus a scoped allow-rule rerun, or a resolver-driven TCP
-calibration control; otherwise M12d is parked. The established-stream
-prerequisite is still open.
+calibration control; otherwise M12d is parked.
+
+M12d is parked. The operator saw no firewall prompt, so no filter event is
+confirmed. Resuming requires a dedicated resolver-driven TCP calibration
+window (flow attribution, epoch, retry separation, capture interface), kept
+separate from the held-stream verdict. The established-stream prerequisite is
+still open.
 
 ### Separate production exhaustion risk
 

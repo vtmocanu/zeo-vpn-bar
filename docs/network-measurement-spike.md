@@ -1099,7 +1099,9 @@ stream prerequisite either way.
 
 Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
 measurement value 12, `getaddrinfo` only); piloted and rerun once, both
-`retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). The stream half of the
+`retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). Parked:
+no filter event was observed, and resuming requires a resolver-driven TCP
+calibration control first (see "Parked" below). The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1338,6 +1340,20 @@ one attributable resolver flow to the owned test destination with an opening
 SYN and a time-separated retry of the same tuple and initial sequence on the
 route-selected capture handle. The incidental SYNs above do not meet that
 standard. If neither is available, M12d is parked.
+
+**Parked (2026-11-24).** The operator saw no firewall prompt during either
+run, so no filter event is confirmed and no allow-rule rerun is planned. The
+retained measurement 12 no-guard controls (`guardTCPAttempt` and
+`guardTCPAttemptDetached`) counted 15 to 20 post-fault resolver SYNs to the
+fixture server on the physical capture, which makes the first-SYN path a
+promising calibration candidate. Their aggregate counters keep no tuple,
+initial sequence or retry timing, so they cannot validate either M12d run
+retroactively. M12d resumes with a dedicated resolver-driven calibration
+window that verifies flow attribution, the epoch, retry separation and the
+capture interface, kept separate from the held-stream verdict. A confirmed
+filter event with an operator-approved, narrowly scoped allow rule would
+instead justify one rerun of the existing control. The established-stream
+prerequisite stays open.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
