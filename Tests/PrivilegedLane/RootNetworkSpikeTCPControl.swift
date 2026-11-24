@@ -10,7 +10,9 @@ import PrivilegedLaneSupport
 /// capture on that interface must show its opening SYN and at least one
 /// separated retry with the same sequence, from packets alone. The lane's
 /// own PCB, when the build-gated reader works, only corroborates the
-/// sequence. Nothing answers there.
+/// sequence. Nothing answers there. The PCB lookups right after connect and
+/// after the final drain, the final `SO_ERROR` and the window's generic
+/// capture counts are descriptive diagnostics.
 func networkSpikeTCPPhysicalControl(nonce: NetworkSpikeNonce, excluding owned: Set<String>) throws -> NetworkSpikeTCPControl {
     let capture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], excluding: owned)
     defer { capture.close() }
@@ -18,19 +20,25 @@ func networkSpikeTCPPhysicalControl(nonce: NetworkSpikeNonce, excluding owned: S
     let lookup = zeovpn_lane_echo_control_route_get(&index) == 0 ? nil : errno
     let matched = lookup == nil && capture.interfaceIndices.contains(index)
     var pcbISS: UInt32?
-    func result() throws -> NetworkSpikeTCPControl {
+    var earlyPCB = NetworkSpikeTCPControlPCBLookup.notAttempted
+    var finalPCB = NetworkSpikeTCPControlPCBLookup.notAttempted
+    var socketError = NetworkSpikeTCPControlSocketError.notAttempted
+    /// `after` runs once the capture is sealed, so final diagnostics stay
+    /// outside the graded window.
+    func result(after: () -> Void = {}) throws -> NetworkSpikeTCPControl {
         // `counts` drains the capture first, so the matcher and drain state are read after it.
         let counts = try capture.counts()
+        after()
         let control = capture.tcpControl
         let intact = counts.droppedPackets == 0 && counts.uninspectablePackets == 0 && !counts.interfaceSetChanged
             && !capture.indexChanged && capture.finalDrained
+        // Agreement needs both sequences; a missing epoch already fails validity.
         let agrees: Bool? = switch (pcbISS, control?.epochISN) {
             case (.some(let p), .some(let e)): p == e
-            case (.some, .none): false
             default: nil
         }
         return .init(routeLookupErrno: lookup, routeMatchedCapture: matched, counts: control?.counts ?? .init(), pcbAgrees: agrees,
-                     intact: intact)
+                     intact: intact, earlyPCB: earlyPCB, finalPCB: finalPCB, socketError: socketError, capture: counts)
     }
     guard matched else { return try result() }
     let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
@@ -66,15 +74,19 @@ func networkSpikeTCPPhysicalControl(nonce: NetworkSpikeNonce, excluding owned: S
     // BPF buffered the opening SYN; the matcher reads it on the first sample.
     capture.tcpControl = NetworkSpikeTCPControlMatcher(source: localAddress, sourcePort: localPort, destination: target, selectedIndex: index)
     // Optional corroboration from the lane's own PCB (exactly one, owned by the lane).
-    if case .success(let snapshot) = NetworkSpikePCBSnapshot.read() {
-        let own = snapshot.pcbs.filter {
-            $0.localAddress == localAddress && $0.localPort == localPort && $0.foreignAddress == target && $0.foreignPort == 53
-                && $0.uid == geteuid()
-        }
-        if own.count == 1 { pcbISS = own.first?.iss }
+    func pcb() -> (lookup: NetworkSpikeTCPControlPCBLookup, iss: UInt32?) {
+        NetworkSpikeTCPControlPCBLookup.classify(NetworkSpikePCBSnapshot.read(), local: localAddress, localPort: localPort,
+                                                 foreign: target, foreignPort: 53, uid: geteuid())
     }
+    (earlyPCB, pcbISS) = pcb()
     // The first retry follows after about one second; sample for three.
     for _ in 0..<30 { Thread.sleep(forTimeInterval: 0.1); try capture.sample() }
-    return try result()
+    // After the final drain, while the socket is still open.
+    return try result {
+        var pending: Int32 = 0
+        var pendingLength = socklen_t(MemoryLayout<Int32>.size)
+        socketError = getsockopt(fd, SOL_SOCKET, SO_ERROR, &pending, &pendingLength) == 0 ? .value(pending) : .readFailed(errno: errno)
+        finalPCB = pcb().lookup
+    }
 }
 #endif

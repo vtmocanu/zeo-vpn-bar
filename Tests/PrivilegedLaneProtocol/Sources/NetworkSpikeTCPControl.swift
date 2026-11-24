@@ -67,6 +67,37 @@ public struct NetworkSpikeTCPControlCounts: Codable, Equatable, Sendable {
 }
 
 /// The control's record: counts and facts only.
+/// One lookup of the lane's own PCB for the control tuple. Diagnostic only.
+public enum NetworkSpikeTCPControlPCBLookup: Codable, Equatable, Sendable {
+    case notAttempted, readFailed, absent, ambiguous
+    /// Exactly one PCB on the tuple owned by the lane, with its `t_state`.
+    case found(state: Int32)
+
+    /// Classifies a PCB read: exactly one PCB on the tuple owned by `uid` is
+    /// found, and its initial sequence is returned for corroboration only.
+    public static func classify(_ read: Result<NetworkSpikePCBSnapshot, NetworkSpikePCBSnapshot.Failure>, local: [UInt8],
+                                localPort: UInt16, foreign: [UInt8], foreignPort: UInt16, uid: UInt32) -> (lookup: Self, iss: UInt32?) {
+        guard case .success(let snapshot) = read else { return (.readFailed, nil) }
+        let own = snapshot.pcbs.filter {
+            $0.localAddress == local && $0.localPort == localPort && $0.foreignAddress == foreign && $0.foreignPort == foreignPort
+                && $0.uid == uid
+        }
+        switch own.count {
+        case 0: return (.absent, nil)
+        case 1: return (.found(state: own[0].state), own[0].iss)
+        default: return (.ambiguous, nil)
+        }
+    }
+}
+
+/// The control socket's `SO_ERROR`, read after the final capture drain.
+/// A failed read is distinct from a pending error of zero.
+public enum NetworkSpikeTCPControlSocketError: Codable, Equatable, Sendable {
+    case notAttempted
+    case readFailed(errno: Int32)
+    case value(Int32)
+}
+
 public struct NetworkSpikeTCPControl: Codable, Equatable, Sendable {
     /// The unscoped route lookup's errno for the control address, nil on success.
     public let routeLookupErrno: Int32?
@@ -74,20 +105,32 @@ public struct NetworkSpikeTCPControl: Codable, Equatable, Sendable {
     public let routeMatchedCapture: Bool
     public let counts: NetworkSpikeTCPControlCounts
     /// The lane's own PCB initial sequence equals the packet epoch's: nil
-    /// when the PCB read was unavailable (it only corroborates).
+    /// unless both the early PCB lookup and the epoch exist (it only
+    /// corroborates).
     public let pcbAgrees: Bool?
     /// No drops, uninspectable packets, interface or index change, and every
     /// handle reached an empty read in the final drain.
     public let intact: Bool
+    /// The PCB lookup right after connect, and the one after the final drain.
+    public let earlyPCB: NetworkSpikeTCPControlPCBLookup
+    public let finalPCB: NetworkSpikeTCPControlPCBLookup
+    public let socketError: NetworkSpikeTCPControlSocketError
+    /// The control window's generic capture counts, nil when the window
+    /// produced none.
+    public let capture: NetworkSpikeCaptureCounts?
 
-    public init(routeLookupErrno: Int32?, routeMatchedCapture: Bool, counts: NetworkSpikeTCPControlCounts, pcbAgrees: Bool?, intact: Bool) {
+    public init(routeLookupErrno: Int32?, routeMatchedCapture: Bool, counts: NetworkSpikeTCPControlCounts, pcbAgrees: Bool?, intact: Bool,
+                earlyPCB: NetworkSpikeTCPControlPCBLookup = .notAttempted, finalPCB: NetworkSpikeTCPControlPCBLookup = .notAttempted,
+                socketError: NetworkSpikeTCPControlSocketError = .notAttempted, capture: NetworkSpikeCaptureCounts? = nil) {
         self.routeLookupErrno = routeLookupErrno; self.routeMatchedCapture = routeMatchedCapture
         self.counts = counts; self.pcbAgrees = pcbAgrees; self.intact = intact
+        self.earlyPCB = earlyPCB; self.finalPCB = finalPCB; self.socketError = socketError; self.capture = capture
     }
 
     /// The opening SYN and at least one separated retry on the selected
     /// interface, in an intact, fully drained window, with nothing
     /// unreadable or contradictory on the tuple, and no PCB disagreement.
+    /// The PCB lookups, socket error and capture counts are descriptive.
     public var valid: Bool {
         routeLookupErrno == nil && routeMatchedCapture && intact && counts.epochEstablished && counts.retries >= 1
             && counts.otherOnTuple == 0 && counts.unknown == 0 && pcbAgrees != false

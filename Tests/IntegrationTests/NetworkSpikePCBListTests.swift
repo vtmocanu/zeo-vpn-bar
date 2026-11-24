@@ -266,4 +266,19 @@ struct NetworkSpikePCBListTests {
         var twin = Spec(); twin.generation = 78
         #expect(t.pin(.success(try .init(parsing: buffer([Spec(), twin])))) == .skipped && t.gate == .flowNotFound)
     }
+
+    @Test("The TCP control's PCB lookup finds exactly one lane-owned PCB on the tuple, else reports absent, ambiguous or a failed read")
+    func controlLookup() throws {
+        func classify(_ specs: [Spec]) throws -> (lookup: NetworkSpikeTCPControlPCBLookup, iss: UInt32?) {
+            NetworkSpikeTCPControlPCBLookup.classify(.success(try NetworkSpikePCBSnapshot(parsing: buffer(specs))), local: client,
+                                                     localPort: 50_000, foreign: server, foreignPort: 53, uid: 65)
+        }
+        let found = try classify([Spec(state: 2, iss: 9), Spec(uid: 66), Spec(localPort: 50_001)])
+        #expect(found.lookup == .found(state: 2) && found.iss == 9)
+        #expect(try classify([Spec(uid: 66), Spec(foreignPort: 443)]) == (.absent, nil))
+        #expect(try classify([Spec(), Spec(generation: 78)]) == (.ambiguous, nil))
+        let failed = NetworkSpikeTCPControlPCBLookup.classify(.failure(.read(EPERM)), local: client, localPort: 50_000, foreign: server,
+                                                              foreignPort: 53, uid: 65)
+        #expect(failed == (.readFailed, nil))
+    }
 }

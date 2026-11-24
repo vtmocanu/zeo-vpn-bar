@@ -1235,7 +1235,15 @@ after it rises.
 
 **Records.** The case emits, besides the measurement 12 records:
 - a `tcpControlContext` with the TCP physical control's counts and validity,
-  and a `tcpPhysicalControlValid` or `tcpPhysicalControlInvalid` record;
+  and a `tcpPhysicalControlValid` or `tcpPhysicalControlInvalid` record. The
+  context also carries descriptive diagnostics that never change validity:
+  the control window's generic capture counts, the lane-PCB lookup right
+  after connect (`earlyPCB`) and after the final drain (`finalPCB`), each
+  `found` with its `t_state`, `absent`, `ambiguous`, `readFailed` or
+  `notAttempted`, and the socket's `SO_ERROR` after the final drain
+  (`value`, including zero, `readFailed` with its errno, or `notAttempted`).
+  `pcbAgrees` is set only when both the early PCB's initial sequence and the
+  packet epoch exist;
 - one `retryContext` per phase (`tcpRetryControl`, `tcpRetryGuarded`) with
   the checkpoint offset, `checkpointNotObserved`, the drain result, the
   held-flow physical classes per fault phase, and a compact PCB record;

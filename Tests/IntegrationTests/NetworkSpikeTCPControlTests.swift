@@ -64,4 +64,29 @@ struct NetworkSpikeTCPControlTests {
                                             intact: intact).valid)
         }
     }
+
+    @Test("The PCB lookups, socket error and capture counts are descriptive, round-trip through a worker frame and are recorded")
+    func diagnostics() throws {
+        var good = NetworkSpikeTCPControlCounts(); good.epochEstablished = true; good.retries = 1
+        let capture = try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: 0, controlPhysicalUDPQueries: 0, otherPhysicalUDPQueries: 2,
+                                                    physicalTCPSYNs: 3, droppedPackets: 0)
+        let errors: [NetworkSpikeTCPControlSocketError] = [.notAttempted, .readFailed(errno: EBADF), .value(0), .value(EHOSTUNREACH)]
+        for (early, final) in [(NetworkSpikeTCPControlPCBLookup.found(state: 2), NetworkSpikeTCPControlPCBLookup.absent),
+                               (.readFailed, .ambiguous), (.notAttempted, .found(state: 4))] {
+            for error in errors {
+                let control = NetworkSpikeTCPControl(routeLookupErrno: nil, routeMatchedCapture: true, counts: good, pcbAgrees: nil,
+                    intact: true, earlyPCB: early, finalPCB: final, socketError: error, capture: capture)
+                #expect(control.valid)
+                _ = try NetworkSpikeWorkerMessage.tcpControlContext(control).frame()
+                let decoded = try JSONDecoder().decode(NetworkSpikeTCPControl.self, from: JSONEncoder().encode(control))
+                #expect(decoded == control)
+            }
+        }
+        let control = NetworkSpikeTCPControl(routeLookupErrno: nil, routeMatchedCapture: true, counts: .init(), pcbAgrees: nil, intact: true,
+            earlyPCB: .found(state: 2), finalPCB: .absent, socketError: .value(0), capture: capture)
+        let text = String(decoding: try JSONEncoder().encode(NetworkSpikeTCPControlRecord(caseID: .guardTCPStreamRetry, method: .getaddrinfo,
+                                                                                          control: control)), as: UTF8.self)
+        #expect(text.contains("\"earlyPCB\"") && text.contains("\"finalPCB\"") && text.contains("\"socketError\"")
+                && text.contains("\"physicalTCPSYNs\":3") && text.contains("\"valid\":false"))
+    }
 }
