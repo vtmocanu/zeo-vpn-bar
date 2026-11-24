@@ -1162,9 +1162,10 @@ failure nor confinement; stage 2 (neighbour reachability and ownership
 regressions) and stage 3 (the fault matrix) are separate. If the candidate is
 not admitted, no fault matrix or product adoption follows.
 
-### Measurement 13, stage 2: neighbour cost of the covering guard (design)
+### Measurement 13, stage 2: neighbour cost of the covering guard
 
-Status: implemented; one inconclusive run (below). The `guard-neighbour` batch
+Status: implemented and run twice (below): the first run was inconclusive,
+the second `neighbourDisrupted`. The `guard-neighbour` batch
 (`guardNeighbour`, measurement value 13, stage 2) asks one question: does
 installing the measurement 10 guard (203.0.113.52/31 reject on lo0, guard
 target 8) break traffic to the adjacent address 203.0.113.52 that worked
@@ -1301,6 +1302,31 @@ reported neither the selected route's prefix and flags nor the coverage
 evidence, so the cause (most likely a kernel host clone of the /30, which the
 owned-route rule then refused) is not established by it. The reporting and
 clone rules above were added after it.
+
+**Second run (2026-11-24, at `7e261c9`, macOS build `26B131`).** The batch,
+the case cleanup verify and the independent overall verify passed. The
+verdict was `neighbourDisrupted` (observed, measured). Every phase had an
+intact capture, no exposure, no dropped or uninspectable packet and an
+unchanged interface set, and the server stayed on its owned /32 at every
+read.
+
+| Phase | guard at both reads | neighbour | neighbour selection (before, after) | health control |
+|---|---|---|---|---|
+| 1, before installation | absent | 3/3 answered with receipts | /30 `fixtureTunnel`, then /32 `fixtureClone` | not run |
+| 2, guard installed | intact | 0/3, no receipt; each attempt's receive failed with `ENETUNREACH` | `guardRoute` (/31) at both; `fixtureClone` just before installation | 3/3 answered |
+| 3, after removal | absent | 3/3 answered with receipts | /30 `fixtureTunnel`, then /32 `fixtureClone` | 3/3 answered |
+
+- Phase-1 coverage held: the control route lookup succeeded on a captured
+  interface, the token was seen there, and the window had no exposure.
+- After the phase-1 sends, a cloned .52 host route was selected. It carried
+  the interface-scope flag and the fixture's link gateway, which supports the
+  first run's clone hypothesis. The reply does not name its parent. It was
+  selected immediately before the guard was added, and the /31 guard was
+  selected at both guarded reads. The record does not show whether the kernel
+  removed the clone or only stopped selecting it.
+- The guard release went through the supervisor and was durable before
+  phase 3. A cloned .52 host route was selected again after the phase-3
+  sends. The snapshots do not show whether it is the same row.
 
 **What it informs.** A `neighbourDisrupted` result measures the cost of one
 positive in-use case: an adjacent service reached through a covering route.
