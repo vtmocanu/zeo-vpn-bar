@@ -1599,6 +1599,134 @@ policy state, tested separately), or cannot be assessed (incomplete or
 ambiguous route or policy evidence). Not measured: TCP, IPv6, a neighbour
 with its own host route, and a neighbour on the physical path.
 
+### Measurement 14: changed-server replacement (design)
+
+Status: design for review; not implemented. Measurement 9's identical-key
+overlap held for sampled lookups, but it does not validate a swap to a
+different server. A reconnect can push a new DNS server, so the publisher
+needs a measured transition from key A (old server) to key B (new server)
+with no window in which a matching name reaches the physical path, and a
+recovery when the new publication fails. The answer decides whether the
+journal must hold two resolver records with route and guard dependencies at
+once, so it comes before the publisher.
+
+**Pilot scope.** IPv4, UDP, `getaddrinfo` only, the plain product-shaped entry
+(no `InterfaceName`, no trust marker). Old server `198.51.100.53` (fixture
+`first`), new server `203.0.113.53` (fixture `second`). Both guards are the
+measurement 10 shape: an unscoped `RTF_REJECT` `/31` on `lo0`
+(`198.51.100.52/31` and `203.0.113.52/31`), each less specific than the
+owned `/32` to its server. TCP, IPv6, other APIs and a fault during the
+overlap are not part of the pilot.
+
+**Fixture.** One fresh fixture tunnel carries owned `/32` routes to both
+servers. The responder answers each server's address and records a receipt
+per nonce name and per server, so every lookup is attributed to the server
+that answered it.
+
+**Capture and controls.** The physical capture uses the `port 53` filter. A
+step's lookups are exposed when the capture matches any physical UDP or TCP
+query for that step's nonce names, to either fixture server or to any other
+destination (the system default resolver included). The capture must stay
+intact for the whole case (no drops, no uninspectable packets, no interface
+change), and the UDP physical control must be valid first. A valid
+unpublished-name control runs once: a nonce name under a non-matching domain
+must leave on the physical path, which shows the capture sees default
+resolver traffic.
+
+**Grading window.** The capture runs continuously from the first control to
+the final drain, including cleanup. Replacement probes run only inside the
+grading window: from A's verified readiness (key A read back, its rendered
+resolver seen and one probe answered by `first`) to verified B-only service
+(A proven absent, then one probe answered by `second`). No new probe starts
+after that; outstanding probes finish or reach their deadline before B is
+removed, so none runs while B is removed. Cleanup exposure is still captured
+and fails the case.
+
+**Probes and transition coverage.** Each probe is a `getaddrinfo` lookup of a
+new nonce name, started at a fixed 250 ms cadence, with at most two
+outstanding at once (a third start waits) and a 5 s per-lookup bound. Each
+records its start and end offsets, its result and the server whose receipt it
+produced. A cadence does not guarantee that a lookup overlaps a fast store
+mutation, so each graded transition (adding B, removing A) is bracketed
+explicitly: the harness starts one probe, performs the mutation while that
+probe is still outstanding, and starts the next probe immediately after the
+mutation returns. A transition without one probe started before and
+completed after the mutation, plus one probe started after it, has no
+coverage, and the case is inconclusive. Each probe is graded by its whole
+interval, start to end, against the mutation times, with no assumption about
+when the resolver picks a server:
+
+| Probe interval | Allowed answer |
+| --- | --- |
+| completed before B's add began | `first` |
+| any part between B's add beginning and A's verified absence | `first` or `second` |
+| started after A's verified absence | `second` |
+
+**Steps of `replacementChangedServer`.** Each step lists its store keys read
+through another session and one `scutil --dns` snapshot.
+
+| Step | Change | Expected |
+| --- | --- | --- |
+| `aPublished` | key A published, guard A verified, A's readiness verified | probes answered by `first` |
+| `bReady` | guard B verified, then a direct UDP query from the lane to `203.0.113.53` through the tunnel | receipt at `second`, no physical copy |
+| `overlap` | key B added (bracketed), then a bounded 10 s dwell with probes early (first 2 s) and late (last 2 s) | both keys present; both resolvers rendered; at least one receipt-backed probe answered by `second` |
+| `aRemoved` | key A removed (bracketed), then a read proving A absent, then one probe answered by `second` | only B present |
+| `bRemoved` | outside the grading window: key B removed, then a read proving B absent | no helper key present |
+| `guardsReleased` | both guards removed only after both keys were proven absent | none |
+
+**B readiness gates A's removal.** B's tunnel path is the `bReady` receipt,
+with the route to the new server selecting the owned tunnel row. B's
+system-resolver readiness needs both resolvers rendered and at least one
+receipt-backed probe answered by `second` during the overlap. Key A is
+removed only when both hold. If the dwell ends without them, A stays in
+place, the case is inconclusive, and it proceeds to cleanup.
+
+**Guards.** Both guards stay until both keys are proven absent. The current
+manifest predicate requires every recorded store key to be absent before any
+guard is released, so releasing guard A while key B remains is not part of
+this pilot. Measuring an early A release needs a reviewed key-to-guard
+dependency, not an exception to the predicate. The first server's `/31` is a
+new closed guard identity, beside the existing one for `203.0.113.52/31`.
+Preflight confirms that neither `.52` neighbour is used by the fixture or by
+the host's relevant network configuration, and that no conflicting row exists
+in either guard prefix.
+
+**Readiness-failure variant `replacementReadinessFails`.** As above to
+`bReady`, but the owned `/32` to the new server is withdrawn before the
+readiness probe, so readiness fails and key B is never published. The case
+then shows that key A and both guards stay in place and that probes are still
+answered by `first` with no exposure, then removes key A, proves it absent and
+releases both guards. This does not cover a failed or ambiguous publication
+of B after an add; rollback after a post-add failure stays open.
+
+**Grading.** `replacementSeamless` (observed) is the result for the sampled
+transitions only: both transitions had coverage, every probe was answered by
+an allowed server by the table above, B's readiness gate passed, no probe and
+no other captured moment (cleanup included) was exposed, both guards read back intact
+while required, every key read matched the expected presence, and the capture
+and controls were valid. `replacementExposed` (observed): any probe was
+exposed with valid capture. `replacementInconclusive` otherwise, including an
+overlap with no `second` answer or a transition without coverage. The readiness-failure variant has its own pass conditions.
+`readinessFailurePreserved` (observed): the withdrawal of the new server's
+`/32` was verified, the readiness probe failed as expected (no receipt at
+`second`), key B was never added, key A and both guards read back intact
+throughout, fresh probes after the failure were answered by `first` with
+receipts and none was exposed, and the capture, controls and cleanup were
+clean. `readinessFailureExposed` (observed): any exposure with valid capture.
+`readinessFailureInconclusive` otherwise. None of these is a claim
+about a fault during the overlap or about rollback after a failed add.
+
+**Controls validity.** One unpublished-name control per case is enough when
+the capture stays continuous, the physical interface identity and default
+path stay stable for the whole case, and the final drain is complete;
+otherwise the case is inconclusive.
+
+**Cleanup.** Every key, guard and owned route is journaled in the case
+manifest before it is created. Cleanup removes keys first, verifies each
+absent, then removes guards and routes, and the case cleanup verify and the
+overall verify must pass. A key that cannot be proven absent keeps its guard,
+and the case stops before the next one.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
