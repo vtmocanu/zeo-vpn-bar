@@ -1098,8 +1098,8 @@ stream prerequisite either way.
 ### Measurement 12d: held-stream retransmission after a fault
 
 Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
-measurement value 12, `getaddrinfo` only); piloted once, `retryInconclusive`
-(see "Pilot run" below). The stream half of the
+measurement value 12, `getaddrinfo` only); piloted and rerun once, both
+`retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1306,6 +1306,38 @@ filters stay in place. If the rerun validates the control and both fault
 phases stay quiet, the result is `retryNotObserved` for this IPv4
 `getaddrinfo` withdrawal pilot, and M12d is parked with the established-stream
 prerequisite still open.
+
+**Diagnostic rerun (2026-11-24, at `0b71d9e`, macOS build `26B131`).** The
+batch, the case cleanup verify and the independent overall verify passed. The
+verdict is again `retryInconclusive`, again only because the TCP physical
+control was invalid.
+
+- TCP physical control: the route lookup selected a captured interface and
+  the capture stayed intact. In the control window the capture counted four
+  physical TCP SYNs and three other physical UDP queries, none on the control
+  tuple. The control matcher saw nothing on the tuple. The lane-PCB lookup
+  found the control socket's PCB in `t_state` CLOSED both right after connect
+  and after the final drain, and the final `SO_ERROR` was zero.
+- Both fault phases repeated the pilot: the checkpoint was observed (328 ms
+  and 279 ms), the PCB was pinned before the fault request, the final drain
+  was empty, `t_rxtshift` rose from 0 to 12, the last matched sample in each
+  phase was ESTABLISHED, no CLOSED sample was recorded, the PCB was first
+  sampled absent about 18.25 s after trigger receipt, and every held-flow
+  physical class was zero.
+
+Interpretation, scoped to this run: the capture could see some TCP traffic
+during the control window. Whether the control socket entered SYN_SENT
+between the two reads, whether it emitted a SYN and whether a filter
+intervened are undetermined. Both runs observed advancing PCB timers and no
+matched held-frame traffic. The established-stream prerequisite stays open.
+
+Next: a filter event tied to the staged lane and the control destination
+would justify one rerun with a narrowly scoped allow rule. A stronger
+independent control is resolver-driven: in a separate calibration window,
+one attributable resolver flow to the owned test destination with an opening
+SYN and a time-separated retry of the same tuple and initial sequence on the
+route-selected capture handle. The incidental SYNs above do not meet that
+standard. If neither is available, M12d is parked.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 

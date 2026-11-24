@@ -2095,8 +2095,15 @@ In both fault phases the checkpoint was observed, the PCB was pinned before
 the fault, its retransmission shift rose from 0 to 12 and it was first sampled
 absent about 18.2 s after trigger receipt. No held-flow traffic was matched on
 the physical capture in either phase. Packet output, the reason the PCB
-disappeared and any guard effect are undetermined. One diagnostic rerun
-follows, with richer TCP control evidence. The established-stream
+disappeared and any guard effect are undetermined.
+
+A diagnostic rerun at `0b71d9e` (same day) was again `retryInconclusive` from
+the TCP control, with cleanup verified. The capture counted four other TCP
+SYNs in the control window, while the control socket's PCB was CLOSED at both
+reads with a zero `SO_ERROR`. Whether it emitted a SYN, and whether a filter
+intervened, are undetermined. The fault phases repeated the pilot. Next is a
+filter event plus a scoped allow-rule rerun, or a resolver-driven TCP
+calibration control; otherwise M12d is parked. The established-stream
 prerequisite is still open.
 
 ### Separate production exhaustion risk
