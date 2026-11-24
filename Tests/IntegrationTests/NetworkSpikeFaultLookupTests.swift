@@ -45,7 +45,8 @@ struct NetworkSpikeFaultLookupTests {
             monotonic += checkpointStall
             return true
         }
-        mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor) { pcbEvents.append("begin") }
+        var pcbReceipt: Int64?
+        mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor, receipt: Int64) { pcbEvents.append("begin"); pcbReceipt = receipt }
         mutating func pcbMark(_ point: NetworkSpikePCBPoint) { pcbEvents.append(point.rawValue + "@\(faults)") }
         mutating func pcbEnd() { pcbEvents.append("end") }
 
@@ -625,6 +626,9 @@ extension NetworkSpikeFaultLookupTests {
         let offset = try #require(r.checkpointOffsetMicroseconds)
         #expect(offset >= 300_000 && offset < 400_000)
         #expect(e.pcbEvents == ["begin", "checkpoint@0", "faultRequest@0", "faultComplete@1", "end"])
+        // The sampler's origin is the driver's own trigger-receipt reading.
+        let receipt = try #require(e.pcbReceipt)
+        #expect(receipt >= 1_000_000 && receipt < 1_100_000)
     }
 
     @Test("Checkpoint gate: no checkpoint within the wait applies no fault, is checkpointNotObserved and still stops the client")
@@ -662,12 +666,17 @@ extension NetworkSpikeFaultLookupTests {
     func pcbTimeline() throws {
         var t = NetworkSpikePCBTimeline()
         let state = NetworkSpikePCBSample.State(state: 4, retransmitShift: 1, inFlight: 40, nextBehindMaximum: 0)
-        t.append(.matched(state), at: 300_500, point: .checkpoint)
-        t.append(.absent, at: 2_000_000)
-        t.append(.failed(.framing), at: 2_500_000)
-        #expect(t.entries.map(\.outcome) == [.matched, .absent, .failed] && t.entries[0].offsetMilliseconds == 300)
+        t.append(.matched(state), start: 300_500, end: 310_000, point: .checkpoint)
+        t.marked(.faultRequest, at: 320_000)
+        t.append(.absent, start: 315_000, end: 400_000)
+        t.marked(.faultComplete, at: 420_000)
+        t.append(.failed(.framing), start: 2_500_000, end: 2_510_000)
+        #expect(t.entries.map(\.outcome) == [.matched, .absent, .failed])
+        #expect(t.entries[0].startMilliseconds == 300 && t.entries[0].endMilliseconds == 310)
         #expect(t.entries[0].point == .checkpoint && t.entries[0].state == state && t.entries[1].state == nil)
-        for i in 0..<200 { t.append(.skipped, at: Int64(i)) }
+        // Ended before the request: pre; straddling it: transition; started after completion: post.
+        #expect(t.entries.map(t.phase) == [.preFault, .transition, .postFault])
+        for i in 0..<200 { t.append(.skipped, start: Int64(i), end: Int64(i)) }
         #expect(t.entries.count == NetworkSpikePCBTimeline.maximumSamples && t.limitExceeded)
         let s = NetworkSpikePCBSummary(gate: .pinned, pinnedBeforeFault: true, timeline: t)
         #expect(s.unavailable)

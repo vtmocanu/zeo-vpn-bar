@@ -18,6 +18,10 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     private let onSnapshot: (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
     private let onFinish: () -> Void
     private var session: RootNetworkSpikeLookupSession?
+    /// Measurement 12d: the taken trigger, and the PCB sampler started for it.
+    private var trigger: NetworkSpikeTCPAnchor?
+    private(set) var pcbSampler: NetworkSpikePCBSampler?
+    private(set) var pcbSummary: NetworkSpikePCBSummary?
 
     init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, capture: RootNetworkSpikeCapture, service: RootNetworkSpikeDNSService,
          generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping (Int64) throws -> NetworkSpikeSamplingSpan,
@@ -26,7 +30,7 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
         self.request = request; self.identity = identity; self.capture = capture; self.service = service
         self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot; onFinish = finish
     }
-    deinit { session?.abandon() }
+    deinit { session?.abandon(); _ = pcbSampler?.finish() }
 
     func now() -> NetworkSpikeClockPair { rootNetworkSpikeClock() }
     func startClient() throws { session = try RootNetworkSpikeLookupSession(request: request, identity: identity) }
@@ -35,7 +39,25 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     func abandonClient() { session?.abandon() }
     func sample() throws { try capture.sample() }
     func monitor() throws { try onMonitor() }
-    func takeTrigger() -> NetworkSpikeTCPAnchor? { service.takeTrigger(generation: generation) }
+    func takeTrigger() -> NetworkSpikeTCPAnchor? {
+        let taken = service.takeTrigger(generation: generation)
+        if let taken { trigger = taken }
+        return taken
+    }
+    /// The engine's observation of the taken trigger's own flow has a
+    /// checkpoint retransmission, and is still usable evidence.
+    func checkpointObserved() -> Bool {
+        guard let trigger, let o = service.heldObservation(), o.belongs(to: trigger) else { return false }
+        return o.valid && o.checkpointRetransmit.count > 0
+    }
+    func pcbBegin(_ anchor: NetworkSpikeTCPAnchor, receipt: Int64) {
+        let sampler = NetworkSpikePCBSampler(anchor: anchor, ownUID: geteuid(), origin: receipt,
+                                             now: { rootNetworkSpikeClock().monotonic })
+        pcbSampler = sampler
+        sampler.start()
+    }
+    func pcbMark(_ point: NetworkSpikePCBPoint) { pcbSampler?.mark(point) }
+    func pcbEnd() { if pcbSummary == nil { pcbSummary = pcbSampler?.finish() } }
     func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan { try onFault(lastSample) }
     func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot { try onSnapshot(point) }
     func finishCollection() { onFinish() }

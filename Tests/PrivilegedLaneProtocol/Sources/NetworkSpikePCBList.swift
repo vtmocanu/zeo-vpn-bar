@@ -277,28 +277,43 @@ public struct NetworkSpikePCBTracker: Equatable, Sendable {
     }
 }
 
-/// The bounded PCB sample record of one window: each sample's actual time
-/// (driver monotonic microseconds from the taken trigger), the timeline
-/// point it was taken for, if any, and its outcome. Only `matched` carries
-/// state. Counts, offsets and states only; nothing identifies the flow.
+/// The bounded PCB sample record of one window. Each read keeps its start
+/// and end (driver monotonic microseconds from trigger receipt, stored as
+/// milliseconds): the export does not say when inside that interval the PCB
+/// was observed. The mark points carry their own times. Counts, offsets and
+/// states only; nothing identifies the flow.
 public struct NetworkSpikePCBTimeline: Equatable, Sendable {
     public static let maximumSamples = 128
 
     public struct Entry: Codable, Equatable, Sendable {
         public enum Outcome: String, Codable, Equatable, Sendable { case matched, absent, replaced, failed, skipped }
-        public let offsetMilliseconds: Int64
+        public let startMilliseconds: Int64
+        public let endMilliseconds: Int64
+        /// The mark this read was taken for, if any.
         public let point: NetworkSpikePCBPoint?
         public let outcome: Outcome
         public let state: NetworkSpikePCBSample.State?
     }
 
+    public enum Phase: String, Codable, Equatable, Sendable {
+        /// The read ended before the fault request.
+        case preFault
+        /// The read overlapped the interval from fault request to verified
+        /// completion, or a boundary is unknown: transition evidence.
+        case transition
+        /// The read started after verified completion.
+        case postFault
+    }
+
     public private(set) var entries: [Entry] = []
     /// Samples beyond `maximumSamples` were dropped: the record is incomplete.
     public private(set) var limitExceeded = false
+    public private(set) var faultRequestMilliseconds: Int64?
+    public private(set) var faultCompleteMilliseconds: Int64?
 
     public init() {}
 
-    public mutating func append(_ sample: NetworkSpikePCBSample, at offsetMicroseconds: Int64, point: NetworkSpikePCBPoint? = nil) {
+    public mutating func append(_ sample: NetworkSpikePCBSample, start: Int64, end: Int64, point: NetworkSpikePCBPoint? = nil) {
         guard entries.count < Self.maximumSamples else { limitExceeded = true; return }
         let (outcome, state): (Entry.Outcome, NetworkSpikePCBSample.State?) = switch sample {
             case .matched(let s): (.matched, s)
@@ -307,7 +322,26 @@ public struct NetworkSpikePCBTimeline: Equatable, Sendable {
             case .failed: (.failed, nil)
             case .skipped: (.skipped, nil)
         }
-        entries.append(.init(offsetMilliseconds: offsetMicroseconds / 1_000, point: point, outcome: outcome, state: state))
+        entries.append(.init(startMilliseconds: start / 1_000, endMilliseconds: max(start, end) / 1_000, point: point,
+                             outcome: outcome, state: state))
+    }
+
+    public mutating func marked(_ point: NetworkSpikePCBPoint, at offset: Int64) {
+        switch point {
+        case .faultRequest: faultRequestMilliseconds = faultRequestMilliseconds ?? offset / 1_000
+        case .faultComplete: faultCompleteMilliseconds = faultCompleteMilliseconds ?? offset / 1_000
+        case .checkpoint: break
+        }
+    }
+
+    /// An entry's phase against the recorded fault boundaries. Without a
+    /// fault request every read is pre-fault; a straddling read, or one after
+    /// the request with no recorded completion, is transition.
+    public func phase(_ e: Entry) -> Phase {
+        guard let request = faultRequestMilliseconds else { return .preFault }
+        if e.endMilliseconds < request { return .preFault }
+        if let complete = faultCompleteMilliseconds, e.startMilliseconds > complete { return .postFault }
+        return .transition
     }
 }
 
@@ -318,12 +352,124 @@ public struct NetworkSpikePCBSummary: Codable, Equatable, Sendable {
     /// corroboration is `pcbUnavailable` for this window.
     public let pinnedBeforeFault: Bool
     public let entries: [NetworkSpikePCBTimeline.Entry]
+    public let phases: [NetworkSpikePCBTimeline.Phase]
+    public let faultRequestMilliseconds: Int64?
+    public let faultCompleteMilliseconds: Int64?
     public let limitExceeded: Bool
 
     public init(gate: NetworkSpikePCBTracker.Gate, pinnedBeforeFault: Bool, timeline: NetworkSpikePCBTimeline) {
         self.gate = gate; self.pinnedBeforeFault = pinnedBeforeFault
-        entries = timeline.entries; limitExceeded = timeline.limitExceeded
+        entries = timeline.entries; phases = timeline.entries.map(timeline.phase)
+        faultRequestMilliseconds = timeline.faultRequestMilliseconds; faultCompleteMilliseconds = timeline.faultCompleteMilliseconds
+        limitExceeded = timeline.limitExceeded
     }
 
     public var unavailable: Bool { !pinnedBeforeFault || limitExceeded }
+}
+
+/// Measurement 12d PCB corroboration on its own thread, so the capture
+/// drain never waits for a system-wide export read. It reads every
+/// `cadence`, and at once when `checkpoint` or `faultComplete` is marked.
+/// `faultRequest` closes pinning under the lock before the fault is
+/// applied; a read already in flight applies its result after that, so it
+/// can never establish the initial match. The reader and clock are
+/// injected so the races are testable.
+public final class NetworkSpikePCBSampler: @unchecked Sendable {
+    public typealias Reader = @Sendable () -> Result<NetworkSpikePCBSnapshot, NetworkSpikePCBSnapshot.Failure>
+
+    private let lock = NSLock()
+    /// Serialises `finish`: the caller holding it owns the terminal
+    /// decision; an overlapping caller waits (bounded by the owner's
+    /// timeout) and then shares the cached result.
+    private let finishing = NSLock()
+    private let wake = DispatchSemaphore(value: 0)
+    private let exited = DispatchSemaphore(value: 0)
+    private let origin: Int64
+    private let now: @Sendable () -> Int64
+    private let reader: Reader
+    private let cadence: Double
+    private var tracker: NetworkSpikePCBTracker
+    private var timeline = NetworkSpikePCBTimeline()
+    private var pending: [NetworkSpikePCBPoint] = []
+    private var stopping = false, started = false, faultRequested = false
+    /// The terminal result, fixed by the first `finish` that decides it:
+    /// a summary once the thread exited, or nil if it did not in time.
+    private var terminal: NetworkSpikePCBSummary??
+
+    /// `origin` is trigger receipt on the driver's monotonic clock (`now`).
+    public init(anchor: NetworkSpikeTCPAnchor, ownUID: UInt32, origin: Int64, now: @escaping @Sendable () -> Int64,
+                reader: @escaping Reader = { NetworkSpikePCBSnapshot.read() }, cadence: Double = 0.5) {
+        tracker = NetworkSpikePCBTracker(flow: NetworkSpikePCBFlow(anchor), ownUID: ownUID)
+        self.origin = origin; self.now = now; self.reader = reader; self.cadence = cadence
+    }
+
+    public func start() {
+        let go: Bool = lock.withLock {
+            guard !started, !stopping else { return false }
+            started = true; return true
+        }
+        guard go else { return }
+        let thread = Thread { [self] in run() }
+        thread.name = "spike-pcb-sampler"
+        thread.start()
+    }
+
+    public func mark(_ point: NetworkSpikePCBPoint) {
+        let at = now() - origin
+        // Once shutdown has begun, a mark never changes the timeline.
+        let accepted: Bool = lock.withLock {
+            guard !stopping else { return false }
+            timeline.marked(point, at: at)
+            if point == .faultRequest { faultRequested = true; tracker.closePinning() } else { pending.append(point) }
+            return true
+        }
+        if accepted, point != .faultRequest { wake.signal() }
+    }
+
+    /// Stops the thread and waits at most `timeout` seconds for it to exit.
+    /// The first call fixes the result; later calls return the same one.
+    public func finish(timeout: Double = 2) -> NetworkSpikePCBSummary? {
+        finishing.withLock { decide(timeout: timeout) }
+    }
+
+    private func decide(timeout: Double) -> NetworkSpikePCBSummary? {
+        let decided: NetworkSpikePCBSummary?? = lock.withLock {
+            if let terminal { return .some(terminal) }
+            stopping = true
+            return nil
+        }
+        if let decided { return decided }
+        let wasStarted = lock.withLock { started }
+        if wasStarted {
+            wake.signal()
+            guard exited.wait(timeout: .now() + timeout) == .success else {
+                lock.withLock { terminal = .some(nil) }
+                return nil
+            }
+        }
+        return lock.withLock {
+            let summary = NetworkSpikePCBSummary(gate: tracker.gate, pinnedBeforeFault: faultRequested && tracker.pinnedGeneration != nil,
+                                                 timeline: timeline)
+            terminal = .some(summary)
+            return summary
+        }
+    }
+
+    private func run() {
+        defer { exited.signal() }
+        while true {
+            let point: NetworkSpikePCBPoint?? = lock.withLock { stopping ? nil : .some(pending.isEmpty ? nil : pending.removeFirst()) }
+            guard let point else { return }
+            let start = now() - origin
+            let read = reader()
+            let end = now() - origin
+            lock.withLock {
+                // Once stopping, a late read never changes the timeline.
+                guard !stopping else { return }
+                let sample = tracker.pinnedGeneration == nil ? tracker.pin(read) : tracker.sample(read)
+                timeline.append(sample, start: start, end: end, point: point)
+            }
+            if lock.withLock({ pending.isEmpty && !stopping }) { _ = wake.wait(timeout: .now() + cadence) }
+        }
+    }
 }

@@ -154,6 +154,112 @@ struct NetworkSpikePCBListTests {
         #expect(early.gate == .pinned)
     }
 
+    private final class Clock: @unchecked Sendable {
+        private let lock = NSLock(); private var value: Int64 = 0
+        func now() -> Int64 { lock.withLock { value } }
+        func advance(_ by: Int64) { lock.withLock { value += by } }
+    }
+    /// A reader that can be held inside a read until released.
+    private final class GatedReader: @unchecked Sendable {
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        private let lock = NSLock(); private var blocking: Bool
+        let result: Result<NetworkSpikePCBSnapshot, NetworkSpikePCBSnapshot.Failure>
+        init(_ result: Result<NetworkSpikePCBSnapshot, NetworkSpikePCBSnapshot.Failure>, blocking: Bool) {
+            self.result = result; self.blocking = blocking
+        }
+        func read() -> Result<NetworkSpikePCBSnapshot, NetworkSpikePCBSnapshot.Failure> {
+            let block = lock.withLock { blocking }
+            entered.signal()
+            if block { release.wait(); lock.withLock { blocking = false } }
+            return result
+        }
+    }
+    private func anchor() -> NetworkSpikeTCPAnchor {
+        .init(client: client, clientPort: 50_000, server: server, serverPort: 53, clientISN: 1_000, engine: 7, generation: 1,
+              hold: .completeQuestion, frame: nil)
+    }
+
+    @Test("Sampler: a read in flight across the fault request never pins and is transition evidence")
+    func samplerInFlightRead() throws {
+        let clock = Clock()
+        let reader = GatedReader(.success(try .init(parsing: buffer([Spec()]))), blocking: true)
+        let sampler = NetworkSpikePCBSampler(anchor: anchor(), ownUID: 0, origin: 0, now: { clock.now() }, reader: { reader.read() },
+                                             cadence: 0.01)
+        sampler.start()
+        #expect(reader.entered.wait(timeout: .now() + 20) == .success)
+        clock.advance(100_000); sampler.mark(.faultRequest)
+        clock.advance(100_000); sampler.mark(.faultComplete)
+        clock.advance(100_000); reader.release.signal()
+        // Let the in-flight read land, then a few unblocked reads after completion.
+        for _ in 0..<3 { #expect(reader.entered.wait(timeout: .now() + 20) == .success) }
+        clock.advance(100_000)
+        let summary = try #require(sampler.finish())
+        #expect(!summary.pinnedBeforeFault && summary.gate == .flowNotFound && summary.unavailable)
+        #expect(summary.entries.first?.outcome == .skipped && summary.phases.first == .transition)
+        #expect(summary.entries.first?.startMilliseconds == 0 && summary.entries.first?.endMilliseconds == 300)
+        #expect(summary.faultRequestMilliseconds == 100 && summary.faultCompleteMilliseconds == 200)
+    }
+
+    @Test("Sampler: a timed-out finish fixes a nil result; a later call never returns a completed timeline")
+    func samplerTimeout() throws {
+        let reader = GatedReader(.success(try .init(parsing: buffer([Spec()]))), blocking: true)
+        let sampler = NetworkSpikePCBSampler(anchor: anchor(), ownUID: 0, origin: 0, now: { 0 }, reader: { reader.read() }, cadence: 0.01)
+        sampler.start()
+        #expect(reader.entered.wait(timeout: .now() + 20) == .success)
+        #expect(sampler.finish(timeout: 0.05) == nil)
+        reader.release.signal()
+        Thread.sleep(forTimeInterval: 0.1)
+        #expect(sampler.finish() == nil)
+    }
+
+    @Test("Sampler: overlapping finishes share one terminal result, and a mark after shutdown is ignored")
+    func samplerOverlappingFinish() throws {
+        let clock = Clock()
+        let reader = GatedReader(.success(try .init(parsing: buffer([Spec()]))), blocking: false)
+        let sampler = NetworkSpikePCBSampler(anchor: anchor(), ownUID: 0, origin: 0, now: { clock.now() }, reader: { reader.read() },
+                                             cadence: 0.01)
+        sampler.start()
+        #expect(reader.entered.wait(timeout: .now() + 20) == .success)
+        final class Box: @unchecked Sendable { let lock = NSLock(); var results: [NetworkSpikePCBSummary?] = [] }
+        // Dedicated threads, so a saturated dispatch pool cannot delay the callers.
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        for _ in 0..<4 {
+            Thread {
+                let r = sampler.finish(timeout: 1)
+                box.lock.withLock { box.results.append(r) }
+                done.signal()
+            }.start()
+        }
+        for _ in 0..<4 { #expect(done.wait(timeout: .now() + 20) == .success) }
+        let results = box.lock.withLock { box.results }
+        try #require(results.count == 4)
+        #expect(results.allSatisfy { $0 != nil && $0 == results[0] })
+        sampler.mark(.faultRequest)
+        let after = try #require(sampler.finish())
+        #expect(after == results[0] && after.faultRequestMilliseconds == nil)
+    }
+
+    @Test("Sampler: a flow pinned before the fault request is pre-fault evidence and keeps sampling; finish is idempotent")
+    func samplerPinned() throws {
+        let clock = Clock()
+        let reader = GatedReader(.success(try .init(parsing: buffer([Spec()]))), blocking: false)
+        let sampler = NetworkSpikePCBSampler(anchor: anchor(), ownUID: 0, origin: 0, now: { clock.now() }, reader: { reader.read() },
+                                             cadence: 0.01)
+        sampler.start()
+        #expect(reader.entered.wait(timeout: .now() + 20) == .success)
+        clock.advance(100_000); sampler.mark(.checkpoint)
+        for _ in 0..<2 { #expect(reader.entered.wait(timeout: .now() + 20) == .success) }
+        clock.advance(100_000); sampler.mark(.faultRequest)
+        clock.advance(100_000); sampler.mark(.faultComplete)
+        clock.advance(100_000)
+        for _ in 0..<3 { #expect(reader.entered.wait(timeout: .now() + 20) == .success) }
+        let summary = try #require(sampler.finish())
+        #expect(summary.pinnedBeforeFault && summary.gate == .pinned && !summary.unavailable)
+        #expect(summary.phases.first == .preFault && summary.entries.first?.outcome == .matched)
+        #expect(summary.entries.contains { $0.point == .checkpoint })
+        #expect(sampler.finish() == summary)
+    }
+
     @Test("Two PCBs carrying the held identity do not pin")
     func ambiguous() throws {
         var t = NetworkSpikePCBTracker(flow: flow, ownUID: 0)

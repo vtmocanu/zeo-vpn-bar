@@ -89,6 +89,9 @@ final class RootNetworkSpikeCapture {
             uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces, tcp: streams, tcpFault: faultCounts)
     }
 
+    /// Measurement 12d: the current held flow's physical classes, once `counts` sealed a fault window.
+    var heldPhysical: NetworkSpikeHeldPhysicalCounts? { fault?.sealedHeld }
+
     func close() {
         for handle in handles { zeovpn_lane_capture_close(handle) }
         handles.removeAll()

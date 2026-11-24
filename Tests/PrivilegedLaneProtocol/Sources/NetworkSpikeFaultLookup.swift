@@ -62,7 +62,8 @@ public protocol NetworkSpikeFaultEffects {
     mutating func checkpointObserved() -> Bool
     /// Measurement 12d PCB corroboration, on its own thread: start for the
     /// taken trigger's flow, add a sample at a timeline point, stop.
-    mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor)
+    /// `receipt` is trigger receipt on the driver's monotonic clock.
+    mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor, receipt: Int64)
     mutating func pcbMark(_ point: NetworkSpikePCBPoint)
     mutating func pcbEnd()
 }
@@ -75,7 +76,7 @@ public enum NetworkSpikePCBPoint: String, Codable, Equatable, Sendable { case ch
 
 extension NetworkSpikeFaultEffects {
     public mutating func checkpointObserved() -> Bool { false }
-    public mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor) {}
+    public mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor, receipt: Int64) {}
     public mutating func pcbMark(_ point: NetworkSpikePCBPoint) {}
     public mutating func pcbEnd() {}
 }
@@ -211,7 +212,7 @@ public enum NetworkSpikeFaultLookupDriver {
                 if e.now().monotonic - start.monotonic >= triggerWait { break }
                 if let t = e.takeTrigger() {
                     trigger = t; seen = e.now()
-                    if checkpointGate { e.pcbBegin(t); continue }
+                    if let receipt = seen, checkpointGate { e.pcbBegin(t, receipt: receipt.monotonic); continue }
                     try fault(&e)
                     continue
                 }
