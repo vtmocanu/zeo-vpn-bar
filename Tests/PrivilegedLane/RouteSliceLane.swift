@@ -223,20 +223,44 @@ func rootRouteSliceApplyRemove() throws -> RootRouteSliceJourney {
 /// no row for the prefix or the IPv4 fixture prefixes remains, the utun is gone, the journal is engine-free v2
 /// without quarantine, and defaults and marked rows of both families are
 /// unchanged. Host IPv6 connectivity is not required. DNS is untouched.
-func rootRouteSliceApplyRemoveIPv6() throws -> RootRouteSliceJourney {
-    let prefix = IPPrefix(rawValue: "2001:db8:1::/64")!
-    func both() throws -> [KernelRoute] {
+/// Both-family evidence for the IPv6 S7 cases.
+enum RootRouteSliceIPv6Evidence {
+    static let prefix = IPPrefix(rawValue: "2001:db8:1::/64")!
+    static let hostAddresses = [IPAddressLiteral(rawValue: "192.0.2.10")!, IPAddressLiteral(rawValue: "2001:db8::10")!]
+    static func both() throws -> [KernelRoute] {
         do { return try POSIXRouteTable().routes(of: .ipv4) + POSIXRouteTable().routes(of: .ipv6) }
         catch { throw RouteSliceCaseFailure.unavailable }
     }
-    func protected(_ routes: [KernelRoute]) -> [String] {
+    /// Defaults and marked rows of both families outside every fixture prefix.
+    static func protected(_ routes: [KernelRoute]) -> [String] {
         routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && $0.prefix != prefix && !RootRouteSliceEvidence.prefixes.contains($0.prefix)) }
             .map { "\($0.prefix.rawValue) \($0.gateway) \($0.interfaceIndex) \($0.flags)" }.sorted()
     }
-    let before = try both()
-    guard !before.contains(where: { $0.prefix == prefix }), RootRouteSliceEvidence.fixtureRows(before).isEmpty else {
-        throw RouteSliceCaseFailure.baseline
+    /// No IPv6 fixture row and no IPv4 fixture row.
+    static func requireBaseline(_ routes: [KernelRoute]) throws {
+        guard !routes.contains(where: { $0.prefix == prefix }), RootRouteSliceEvidence.fixtureRows(routes).isEmpty else {
+            throw RouteSliceCaseFailure.baseline
+        }
     }
+    /// Exactly one IPv6 row for the prefix, the slice's tunnel route on the
+    /// live utun by the production matcher, and no IPv4 fixture row.
+    static func requireTunnelRoute(_ interface: String) throws {
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw RouteSliceCaseFailure.routesMissing }
+        let snapshot = try both()
+        guard RootRouteSliceEvidence.fixtureRows(snapshot).isEmpty else { throw RouteSliceCaseFailure.routesUnexpected }
+        let rows = snapshot.filter { $0.prefix == prefix }
+        guard rows.count == 1 else { throw RouteSliceCaseFailure.routesMissing }
+        guard RootRouteSliceEvidence.tunnelRoute(prefix, index: index, in: rows) == .matching else { throw RouteSliceCaseFailure.routesUnexpected }
+    }
+}
+
+func rootRouteSliceApplyRemoveIPv6() throws -> RootRouteSliceJourney {
+    let prefix = RootRouteSliceIPv6Evidence.prefix
+    func both() throws -> [KernelRoute] { try RootRouteSliceIPv6Evidence.both() }
+    func protected(_ routes: [KernelRoute]) -> [String] { RootRouteSliceIPv6Evidence.protected(routes) }
+    let before = try both()
+    try RootRouteSliceIPv6Evidence.requireBaseline(before)
     let baseline = protected(before)
     let recorder = RouteSliceStatusRecorder()
     var tunnel: String?
@@ -259,15 +283,7 @@ func rootRouteSliceApplyRemoveIPv6() throws -> RootRouteSliceJourney {
                 report("network-apply-remove-ipv6", "fail", "status-report-unexpected-counts")
                 throw RouteSliceCaseFailure.routesUnexpected
             }
-            let index = if_nametoindex(interface)
-            guard index != 0 else { throw RouteSliceCaseFailure.routesMissing }
-            let snapshot = try both()
-            guard RootRouteSliceEvidence.fixtureRows(snapshot).isEmpty else { throw RouteSliceCaseFailure.routesUnexpected }
-            let rows = snapshot.filter { $0.prefix == prefix }
-            guard rows.count == 1 else { throw RouteSliceCaseFailure.routesMissing }
-            guard RootRouteSliceEvidence.tunnelRoute(prefix, index: index, in: rows) == .matching else {
-                throw RouteSliceCaseFailure.routesUnexpected
-            }
+            try RootRouteSliceIPv6Evidence.requireTunnelRoute(interface)
             try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
         },
         afterTeardown: { root in
@@ -280,7 +296,7 @@ func rootRouteSliceApplyRemoveIPv6() throws -> RootRouteSliceJourney {
             guard protected(after) == baseline else { throw RouteSliceCaseFailure.foreignChanged }
         },
         observeReply: { try recorder.observe($0) },
-        hostAddresses: [IPAddressLiteral(rawValue: "192.0.2.10")!, IPAddressLiteral(rawValue: "2001:db8::10")!])
+        hostAddresses: RootRouteSliceIPv6Evidence.hostAddresses)
 }
 
 /// What the S7 crash case adds to the helper-kill case: the includes, the
@@ -297,8 +313,9 @@ struct RootRouteSliceCrash {
     /// present before recovery and absent afterwards do not show that the
     /// coordinator deleted them, so no removal is credited to it either way.
     func passReason(_ presentBeforeRecovery: Bool) -> String {
-        presentBeforeRecovery ? "startup-recovery-cleared-engine-journal-v2-routes-present-before-recovery-absent-afterward"
+        let reason = presentBeforeRecovery ? "startup-recovery-cleared-engine-journal-v2-routes-present-before-recovery-absent-afterward"
             : "startup-recovery-cleared-engine-journal-v2-routes-absent-before-recovery"
+        return caseName.hasSuffix("-ipv6") ? "ipv6-" + reason : reason
     }
 }
 
@@ -333,6 +350,42 @@ func rootRouteSliceCrashRecovery() throws -> RootRouteSliceCrash {
             guard RootRouteSliceEvidence.fixtureRows(after).isEmpty else { throw RouteSliceCaseFailure.routesRemained }
             try RootRouteSliceEvidence.requireEngineFree(root)
             guard RootRouteSliceEvidence.protected(after) == protected else { throw RouteSliceCaseFailure.foreignChanged }
+        })
+}
+
+/// `network-crash-recovery-ipv6`: as `network-crash-recovery`, with only the
+/// IPv6 include 2001:db8:1::/64 and the IPv6 tunnel assignment. Before
+/// SIGKILL the utun carries both host addresses (only the kernel's IPv6
+/// link-local address tolerated beside them), exactly one IPv6 row for the
+/// prefix is the slice's tunnel route on it, no IPv4 fixture row exists, and
+/// the v3 journal names the live runner. After the driver is reaped, whether
+/// the IPv6 row survived the utun teardown is recorded, never attributed.
+/// Right after startup recovery: no row for the prefix or the IPv4 fixture
+/// prefixes, engine-free v2, no quarantine, and defaults and marked rows of
+/// both families unchanged.
+func rootRouteSliceCrashRecoveryIPv6() throws -> RootRouteSliceCrash {
+    let prefix = RootRouteSliceIPv6Evidence.prefix
+    let before = try RootRouteSliceIPv6Evidence.both()
+    try RootRouteSliceIPv6Evidence.requireBaseline(before)
+    let protected = RootRouteSliceIPv6Evidence.protected(before)
+    return .init(caseName: "network-crash-recovery-ipv6", splitIncludes: [prefix.rawValue],
+        beforeKill: { interface, root, pid, uid in
+            try KernelInterfaceSnapshot.read(interface).requireHostAddresses(RootRouteSliceIPv6Evidence.hostAddresses, mtu: 1400)
+            try RootRouteSliceIPv6Evidence.requireTunnelRoute(interface)
+            try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
+        },
+        presentBeforeRecovery: {
+            let present = try RootRouteSliceIPv6Evidence.both().contains { $0.prefix == prefix }
+            report("route-presence-before-recovery-ipv6", "measured", present ? "ipv6-row-present" : "ipv6-row-absent")
+            return present
+        },
+        afterRecovery: { root in
+            let after = try RootRouteSliceIPv6Evidence.both()
+            guard !after.contains(where: { $0.prefix == prefix }), RootRouteSliceEvidence.fixtureRows(after).isEmpty else {
+                throw RouteSliceCaseFailure.routesRemained
+            }
+            try RootRouteSliceEvidence.requireEngineFree(root)
+            guard RootRouteSliceIPv6Evidence.protected(after) == protected else { throw RouteSliceCaseFailure.foreignChanged }
         })
 }
 
@@ -485,6 +538,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try run("network-crash-recovery") {
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
                 routes: rootRouteSliceCrashRecovery())
+        }
+        try run("network-crash-recovery-ipv6") {
+            try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
+                routes: rootRouteSliceCrashRecoveryIPv6())
         }
         try run("network-lan-precedence") {
             try rootRouteSliceLANPrecedence(invoking: invoking) { routes in

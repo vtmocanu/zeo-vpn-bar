@@ -239,6 +239,15 @@ engine-free v2, and default routes and other helper-marked rows of both
 families are unchanged. Host IPv6 connectivity is not required. IPv6 crash
 recovery stays pending.
 
+**Added, not yet run: `network-crash-recovery-ipv6`.** As
+`network-crash-recovery`, with only the IPv6 include. Before the helper is
+killed the utun must carry both host addresses, exactly one IPv6 tunnel row
+for the prefix and no IPv4 fixture row, with the live v3 journal. After the
+driver is reaped the case records whether the IPv6 row survived the utun
+teardown, without attributing its removal. Right after startup recovery no
+fixture row of either family remains, the journal is engine-free v2, and
+defaults and marked rows of both families are unchanged.
+
 Live protection-route installation stays parked. The production planner
 reuses an existing host route to the gateway, so a gateway on a loopback alias
 would only exercise that reuse. A real install needs the fixture served from a
