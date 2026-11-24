@@ -12,6 +12,12 @@ final class RootNetworkSpikeCapture {
     private let excluded: Set<String>
     private let interfaces: Set<String>
     private var handles: [OpaquePointer] = []
+    /// Each handle's interface name and index, recorded when it opened.
+    private var handleInterfaces: [(name: String, index: UInt32)] = []
+    /// Measurement 12d: whether the final drain in `counts` reached an empty
+    /// read on every handle (frames left unread make the window incomplete).
+    private(set) var finalDrained = false
+    static let drainLimit = 256
     private var initialDrops: UInt64 = 0
     private var matched: UInt32 = 0, elsewhere: UInt32 = 0, controls: UInt32 = 0, other: UInt32 = 0, syns: UInt32 = 0, uninspectable: UInt32 = 0
     /// Physical TCP stream reduction, for windows that enable it.
@@ -19,6 +25,12 @@ final class RootNetworkSpikeCapture {
     /// Timed fault evidence for the configured server, for fault windows.
     private var fault: NetworkSpikeTCPFaultReducer?
     private var finished = false
+    /// Measurement 12d's TCP physical control matcher, when set.
+    var tcpControl: NetworkSpikeTCPControlMatcher?
+    /// Indices of the captured physical interfaces, as recorded when each handle opened.
+    var interfaceIndices: Set<UInt32> { Set(handleInterfaces.map(\.index)) }
+    /// A captured interface's name now resolves to another index, or none.
+    var indexChanged: Bool { handleInterfaces.contains { if_nametoindex($0.name) != $0.index } }
 
     init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = [], reduceTCP: Bool = false,
          faultServer: NetworkSpikeDNSServer? = nil) throws {
@@ -31,27 +43,35 @@ final class RootNetworkSpikeCapture {
             for interface in interfaces.sorted() {
                 guard let handle = zeovpn_lane_capture_open(interface) else { throw RootNetworkSpikeFailure.worker }
                 handles.append(handle)
+                handleInterfaces.append((interface, if_nametoindex(interface)))
             }
             initialDrops = try drops()
         } catch { close(); throw error }
     }
     deinit { close() }
 
-    func sample() throws {
+    /// Reads at most `drainLimit` frames per handle; true only when every
+    /// handle reached an empty read.
+    @discardableResult
+    func sample() throws -> Bool {
         var buffer = [UInt8](repeating: 0, count: 1024)
-        for handle in handles {
-            for _ in 0..<256 {
+        var drained = true
+        for (position, handle) in handles.enumerated() {
+            let index = handleInterfaces[position].index
+            var empty = false
+            for _ in 0..<Self.drainLimit {
                 var count = 0
                 var link: Int32 = 0
                 var stamp: Int64 = 0
                 let result = zeovpn_lane_capture_next(handle, &buffer, buffer.count, &count, &link, &stamp)
-                if result == 0 { break }
+                if result == 0 { empty = true; break }
                 guard result == 1, count >= 0, count <= buffer.count, let link = NetworkSpikeCaptureLink(rawValue: link) else {
                     throw RootNetworkSpikeFailure.worker
                 }
                 let frame = Data(buffer.prefix(count))
                 let segment = NetworkSpikeCapturedPacket.tcp(frame, link: link)
                 try tcp?.ingest(segment)
+                tcpControl?.ingest(segment, index: index, at: stamp)
                 try fault?.ingest(segment, at: stamp)
                 let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonce: nonce, matchDomains: matchDomains)
                 try fault?.ingestUDP(classified, at: stamp)
@@ -65,7 +85,9 @@ final class RootNetworkSpikeCapture {
                 case .unrelated: break
                 }
             }
+            if !empty { drained = false }
         }
+        return drained
     }
 
     /// Terminal: drains, seals the reducers and reports once. A fault window
@@ -76,7 +98,7 @@ final class RootNetworkSpikeCapture {
         throws -> NetworkSpikeCaptureCounts {
         guard !finished, (fault == nil) == (input == nil) else { throw RootNetworkSpikeFailure.worker }
         finished = true
-        try sample()
+        finalDrained = try sample()
         let streams = try tcp?.finish()
         let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock) }
         let dropped = try drops()
