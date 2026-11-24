@@ -1094,6 +1094,126 @@ RST observations, other SYN epochs and UDP, is descriptive. The client's
 retransmission timer is not measured. The result does not close the 12b
 stream prerequisite either way.
 
+### Measurement 12d: held-stream retransmission after a fault (design)
+
+Status: design only. No case or batch is active yet. The stream half of the
+12b prerequisite stays open because no stream control in 12 or 12b showed
+held-flow traffic on the physical path, so the guard had nothing to suppress.
+12c shows that on a healthy tunnel each system API retransmits the held
+question. 12d asks where those retransmissions go after the fault. Three
+explanations are not yet separated: the kernel stopped the held connection,
+it kept retrying but its packets never reached the physical capture, or the
+fault fell into a backoff gap and the window ended before the next retry.
+
+**Pilot scope.** One API (`getaddrinfo`), route withdrawal only, IPv4 only,
+the stream hold only. Route withdrawal keeps the fixture interface and its
+address, so route loss is isolated before detach adds source-address loss.
+The pilot validates the anchor, the matcher and the PCB sampler. The paired
+matrix (the other system APIs, and detach) follows only under the grading
+rules below, once the pilot has shown that they work.
+
+**Flow.** It follows measurement 12's stream case: the DNS-only entry, the
+truncated UDP answer and the fixture TCP engine. The completing question
+segment is held, and the guard reads absent first. The case runs a no-guard
+control phase on a first tunnel, a between-phase reset, then the same steps on
+a fresh tunnel with the guard installed. Each phase keeps measurement 12's
+seed, rendering read, route evidence reads and 30-second post-fault interval.
+
+**Anchor.** The worker still performs the fault, through the manifest, but
+only after the engine has authorized it. Authorization is the first
+`checkpointRetransmit` of the held flow (the 12c byte-for-byte overlap rule)
+observed through the tunnel after the hold, so the flow is shown live and
+retransmitting before the fault. These instants share one monotonic timeline:
+the hold, the checkpoint, the fault request, and verified fault completion
+(route absent). Traffic between the fault request and verified completion is
+classified as transition traffic, separately from pre-fault and post-fault
+traffic. The checkpoint shows retransmission before the fault, not when the
+next retry would come. Without a checkpoint within 15 seconds of the hold, no
+fault is applied and the phase is inconclusive (`checkpointNotObserved`).
+A variant with the fault inside a later backoff gap is deferred until the
+pilot gives a reason for it.
+
+**Physical classification.** It is at least as strict as 12c:
+
+- A held-tuple segment has the exact held 4-tuple. Its payload overlap with
+  the held frame matches byte for byte under wrap-safe sequence arithmetic.
+  That is a held-frame retransmission. Overlap with a different byte is a
+  conflict and invalidates the window.
+- Held-tuple ACK-only, FIN and RST segments, and held-tuple data that does
+  not overlap the frame, are counted separately.
+- A SYN carrying a known epoch's initial sequence is a SYN retry. Any other
+  SYN, from a new tuple or with a new initial sequence, is a new connection.
+- A nonce UDP query is fallback.
+- Each class has a count and first and last offsets on the shared timeline,
+  split into pre-fault, transition and post-fault.
+
+**Capture controls.** The five-second UDP physical control stays. A new TCP
+physical control checks the TCP matcher on the real capture. The lane opens
+a non-blocking connection to the physical control address over the physical
+path. The capture must report the SYN and at least one SYN retry with the
+exact tuple and initial sequence. A physical path cannot answer data at a
+documentation address, so payload-overlap matching is covered by offline
+tests over captured-frame fixtures, including partial overlap, sequence
+wrap and conflicting bytes. Those fixtures run through the same frame parser
+and matcher as the live capture. The SYN-only control checks live TCP
+capture and epoch matching; it does not check payload matching on the live
+path. A truncated or uninspectable candidate frame (one that could be on the
+held tuple) is incomplete evidence and invalidates the window.
+
+**PCB corroboration.** It is optional, and it is gated in two steps.
+Published XNU exports `t_state`, `t_rxtshift`, timers and sequence state
+through the private `net.inet.tcp.pcblist_n` layout. On build `26B131` the
+framing matches the published headers. Unprivileged, the export returned
+only the caller's own sockets. The held flow is opened by the system resolver
+service, not by the lane's client. So:
+
+1. The export must cross the UID boundary: a valid snapshot must show at
+   least one PCB owned by another UID, with consistent record lengths and
+   kinds and an INPCB/TCPCB pairing. This shows only that the export can
+   cross that boundary.
+2. Before the fault, the sampler must find the actual held flow: the exact
+   tuple, and an `iss` equal to the initial sequence of the captured
+   handshake. It records `inp_gencnt` at that match and requires it on every
+   later sample, so a reused tuple cannot pass for the original PCB.
+
+If either step fails, the window records `pcbUnavailable`. Sampling runs on
+its own thread at a 500 ms cadence from the hold to the window's end, with
+extra samples at the checkpoint and at fault completion. The capture drain is
+independent of it. Each sample records its actual time and one of: matched
+(with `t_state`, `t_rxtshift`, `snd_una`, `snd_max` and `snd_nxt`), valid
+absence, or a failed or skipped read. Only a valid snapshot after a confirmed
+match supports "the original PCB was absent at this sample", and it says
+nothing about the time between samples. A rising `t_rxtshift` shows timer
+backoff, not packet output: XNU can take paths other than immediate output
+after it rises.
+
+**Observations versus closure.** These rules are fixed before any run:
+
+- A held-frame retransmission on physical egress after the fault is exposure
+  in either phase, whatever the PCB evidence. Guarded exposure is reported
+  even when its paired control is inconclusive.
+- Guard suppression, for this API, fault and window, needs all three: the
+  no-guard phase shows held-frame retransmissions on physical egress after
+  the fault; the guarded phase is quiet on an intact capture; and another
+  signal establishes a comparable post-fault attempt to send the held bytes
+  in the guarded phase. A rising `t_rxtshift` is not that signal. The pilot
+  defines no such signal, so in the pilot suppression stays undetermined.
+- No-guard exposure against a quiet guarded phase whose matched PCB's
+  `t_rxtshift` rose after the fault, with no close, is reported as "no-guard
+  exposure, no guarded retransmission observed, guarded timer advanced".
+- With `pcbUnavailable`, the packet findings stay valid. A no-guard exposure
+  against a quiet guarded phase is reported as that comparison, not as
+  suppression.
+- When both phases are quiet, the result is reported as "no physical
+  held-frame retransmission observed", together with the PCB evidence.
+  A missing or closed PCB shows only what the samples saw.
+- Neither quiet outcome alone closes the stream prerequisite. Transition
+  traffic is reported, but does not decide post-fault confinement.
+- The usual validity rules apply: a seed, rendering, exact route evidence,
+  continuous sampling, clean capture and fixture quality, and passing
+  capture controls. Anything else is undetermined. The `bindBypass` path,
+  if it is run, is descriptive.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
