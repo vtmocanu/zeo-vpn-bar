@@ -40,6 +40,9 @@ final class ResolverStoreDouble: @unchecked Sendable {
         private var closed = false
         /// The next call fails with this, once; the session stays usable.
         var failNext: ResolverStoreError?
+        /// The next add takes effect and then reports this error, once: the
+        /// caller cannot tell from the error whether the add happened.
+        var failAfterAdd: ResolverStoreError?
 
         init(store: ResolverStoreDouble, generation: Int) {
             self.store = store
@@ -60,6 +63,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
                 if store.values[key] != nil { return .exists }
                 store.values[key] = .entry(entry)
                 store.owners[key] = ObjectIdentifier(self)
+                if let failure = failAfterAdd { failAfterAdd = nil; return failure }
                 return nil
             }
             if let result { throw result }
