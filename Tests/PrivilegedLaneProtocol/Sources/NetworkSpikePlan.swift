@@ -13,6 +13,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case tcpSeedHealthy, tcpHoldHealthy
     case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
     case neighbourBefore, neighbourGuarded, neighbourAfter, neighbourVerdict
+    case tcpPhysicalControl, tcpRetryControl, tcpRetryGuarded, retryVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase

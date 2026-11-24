@@ -27,6 +27,9 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case guardContext(NetworkSpikeGuardContext)
     case faultContext(NetworkSpikeFaultContext)
     case heldFlowContext(NetworkSpikeHeldFlowContext)
+    /// Measurement 12d: one phase's retry evidence, and the TCP physical control. Diagnostics only.
+    case retryContext(NetworkSpikeRetryContext)
+    case tcpControlContext(NetworkSpikeTCPControl)
     /// Measurement 13 stage 2: one phase's evidence. Diagnostics only.
     case neighbourContext(NetworkSpikeNeighbourPhase)
     /// A route of a retired tunnel, for the supervisor to verify purged and settle.
