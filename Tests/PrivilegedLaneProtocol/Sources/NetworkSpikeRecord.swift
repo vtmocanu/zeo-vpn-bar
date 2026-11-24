@@ -80,6 +80,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case neighbourDisrupted, neighbourCloneSurvived, neighbourNotRestored, neighbourInconclusive
     case retryGuardedExposure, retryControlExposedGuardedQuiet, retryControlExposedGuardedTimerAdvanced, retryNotObserved, retryInconclusive
     case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
+    case replacementSeamless, replacementExposed, replacementInconclusive
+    case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
     case userSkipped
 }
 
