@@ -27,7 +27,7 @@ import Foundation
 ///   and only an absent key is pruned. Recovery never deletes.
 /// - Helper-prefixed keys with no record are reported, never deleted.
 struct ResolverRecord: Equatable, Sendable {
-    enum Phase: String, Equatable, Sendable { case intent, published, removing }
+    enum Phase: String, Codable, Equatable, Sendable { case intent, published, removing }
     let key: ResolverKey
     let digest: String
     let phase: Phase
