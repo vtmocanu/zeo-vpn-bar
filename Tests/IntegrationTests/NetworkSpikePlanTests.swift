@@ -93,6 +93,7 @@ struct NetworkSpikePlanTests {
             (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
             (.tcpHoldHealthy, [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]),
             (.guardCoexistence, [.guardCoexistence]),
+            (.guardNeighbour, [.guardNeighbour]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)

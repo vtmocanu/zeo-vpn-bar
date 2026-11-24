@@ -5,6 +5,9 @@ import Foundation
 /// or a reply on another route is never read as guard selection.
 public enum NetworkSpikeGuardSelection: String, Codable, Sendable {
     case guardRoute, fixtureTunnel, otherRoute, noRoute, unavailable
+    /// Measurement 13 stage 2 only, never from `classify`: the kernel's cloned
+    /// host route for the neighbour on the fixture tunnel.
+    case fixtureClone
 
     /// Raw darwin route flag bits (net/route.h).
     static let up: UInt32 = 0x1, gateway: UInt32 = 0x2, host: UInt32 = 0x4, reject: UInt32 = 0x8, dynamic: UInt32 = 0x10

@@ -12,7 +12,13 @@
 
 struct zeovpn_lane_capture { pcap_t *handle; };
 
-struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name) {
+struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name) { return zeovpn_lane_capture_open_filtered(name, 0); }
+
+/* Closed filters: 0 is DNS ("port 53"), 1 is the measurement 13 stage 2 echo
+ * network ("dst net 203.0.113.48/28"). Any other id is EINVAL. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id) {
+    if (filter_id != 0 && filter_id != 1) { errno = EINVAL; return 0; }
+    const char *expression = filter_id ? "dst net 203.0.113.48/28" : "port 53";
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return 0; }
     if (!name || !*name || strnlen(name, IFNAMSIZ) >= IFNAMSIZ) { errno = EINVAL; return 0; }
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -33,7 +39,7 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name) {
     int link = pcap_datalink(handle);
     if (link != DLT_EN10MB && link != DLT_RAW && link != DLT_NULL && link != DLT_LOOP) goto failed;
     struct bpf_program filter;
-    if (pcap_compile(handle, &filter, "port 53", 1, PCAP_NETMASK_UNKNOWN)) goto failed;
+    if (pcap_compile(handle, &filter, expression, 1, PCAP_NETMASK_UNKNOWN)) goto failed;
     int filtered = pcap_setfilter(handle, &filter);
     pcap_freecode(&filter);
     if (filtered) goto failed;
@@ -48,15 +54,21 @@ failed:
  * reports counts only. There is no packet-file or dump API in this seam. */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity,
                             size_t *count, int *link, long long *microseconds) {
+    size_t original = 0;
+    return zeovpn_lane_capture_next_original(capture, bytes, capacity, count, &original, link, microseconds);
+}
+
+int zeovpn_lane_capture_next_original(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity,
+                                     size_t *count, size_t *original, int *link, long long *microseconds) {
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
-    if (!capture || !bytes || capacity < 1024 || !count || !link || !microseconds) { errno = EINVAL; return -1; }
+    if (!capture || !bytes || capacity < 1024 || !count || !original || !link || !microseconds) { errno = EINVAL; return -1; }
     struct pcap_pkthdr *header; const unsigned char *packet;
     int result = pcap_next_ex(capture->handle, &header, &packet);
     if (result == 0) return 0;
     if (result != 1 || header->caplen > capacity) { errno = EIO; return -1; }
     if (header->ts.tv_sec < 0 || (long long)header->ts.tv_sec > LLONG_MAX / 1000000LL - 1
         || header->ts.tv_usec < 0 || header->ts.tv_usec >= 1000000) { errno = EIO; return -1; }
-    memcpy(bytes, packet, header->caplen); *count = header->caplen; *link = pcap_datalink(capture->handle);
+    memcpy(bytes, packet, header->caplen); *count = header->caplen; *original = header->len; *link = pcap_datalink(capture->handle);
     *microseconds = (long long)header->ts.tv_sec * 1000000LL + header->ts.tv_usec;
     return 1;
 }

@@ -12,6 +12,7 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case tcpSeedControl, tcpFaultControl, tcpSeedGuarded, tcpFaultGuarded
     case tcpSeedHealthy, tcpHoldHealthy
     case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
+    case neighbourBefore, neighbourGuarded, neighbourAfter, neighbourVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -39,6 +40,7 @@ public enum NetworkSpikePlan {
         case .helperKill: [.helperKill]
         case .equalLANPrefix: [.fakeLAN]
         case .overridePrimary: [.sourceInspection]
+        case .guardNeighbour: [.udpEcho]
         default: APIs
         }
     }
@@ -51,7 +53,7 @@ public enum NetworkSpikePlan {
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardCoexistence]
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardCoexistence, .guardNeighbour]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -70,6 +72,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardTCPDetach = "guard-tcp-detach"
     case tcpHoldHealthy = "tcp-hold-healthy"
     case guardCoexistence = "guard-coexistence"
+    case guardNeighbour = "guard-neighbour"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -103,6 +106,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
         case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
         case .guardCoexistence: [.guardCoexistence]
+        case .guardNeighbour: [.guardNeighbour]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

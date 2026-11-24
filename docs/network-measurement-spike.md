@@ -274,6 +274,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
 | guard-coexistence | guardCoexistence | 4 min 20 s |
+| guard-neighbour | guardNeighbour | 30 s of echo deadlines |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1161,6 +1162,182 @@ failure nor confinement; stage 2 (neighbour reachability and ownership
 regressions) and stage 3 (the fault matrix) are separate. If the candidate is
 not admitted, no fault matrix or product adoption follows.
 
+### Measurement 13, stage 2: neighbour cost of the covering guard
+
+Status: implemented and run twice (below): the first run was inconclusive,
+the second `neighbourDisrupted`. The `guard-neighbour` batch
+(`guardNeighbour`, measurement value 13, stage 2) asks one question: does
+installing the measurement 10 guard (203.0.113.52/31 reject on lo0, guard
+target 8) break traffic to the adjacent address 203.0.113.52 that worked
+immediately before? It is IPv4 and UDP only. It publishes no DNS key, so the
+guard's DNS-absent removal precondition holds throughout.
+
+**Fixture.** One fresh fixture tunnel carries two owned routes: a covering
+route 203.0.113.52/30 (less specific than the guard, the only route that
+reaches the neighbour) and the server's existing /32 to 203.0.113.53. The
+responder answers a fixed-port UDP nonce echo for both addresses through the
+tunnel and records a receipt per nonce. The neighbour is never a local
+address, never gets its own route, and the probe socket is never scoped to the
+tunnel, since each would change the path under test.
+
+**Capture.** The physical capture uses its own closed filter for this case,
+`dst net 203.0.113.48/28`, instead of `port 53`. Before the phases, a route
+lookup for 203.0.113.56 (outside the covering route) must select the physical
+interface the capture is open on; then one control datagram carrying a fresh
+token is sent there, and the capture must see that exact datagram. Only that
+token qualifies coverage; another packet to the same address does not. Without
+it no phase is observed to be free of exposure. A captured packet to the
+neighbour or server on the physical path is exposure.
+
+**Phases.** Each phase makes three attempts, each with a fresh socket and nonce
+and a two-second reply deadline. Each attempt records the client outcome
+(`answered`, the `sendto` or receive errno, or `timedOut`) and the fixture
+receipt. Unscoped route selection for the neighbour and the server is
+recorded around each phase with the existing labels.
+
+1. `beforeInstall`: the guard is confirmed absent, the neighbour selects
+   `fixtureTunnel`, and 3/3 attempts are answered with receipts.
+2. `guardInstalled`: the guard is added through the case manifest (below) with
+   exact readback. The guard state is read before and after the attempts,
+   with both selections and a health control (3 nonce echoes to
+   203.0.113.53, whose /32 should still win). Grading below decides what
+   these must show.
+3. `afterRemoval`: the guard is removed through its manifest and verified
+   absent. With the fixture still live, the neighbour selects
+   `fixtureTunnel`, the health control is answered 3/3, and 3/3 attempts are
+   answered with receipts.
+
+The probe and the health control use one fixed UDP port, set in code and
+reviewed with the implementation. A `fixtureTunnel` selection counts only when
+it names the owned route for its target, the /30 for the neighbour and the /32
+for the server; any other row on the tunnel is another route. Each attempt
+sends with `sendto` on a fresh, unconnected socket, so a route failure is
+reported at the send. Without capture coverage (an intact control window with
+no exposure) and a valid phase 1, the guard is never installed and the result
+is `neighbourInconclusive`. A responder failure at any phase boundary is a
+harness failure.
+
+**Outcomes, fixed before the run.**
+
+Route selections. Each lookup is reported as flags and matches only: its
+label, prefix length, host, cloned and scoped bits, whether the interface and
+link gateway are the fixture's, and any lookup or reply errno. A
+`fixtureTunnel` label needs the owned unscoped route for the target with the
+fixture's link gateway and its exact flags, not a clone: the /30 for the
+neighbour, the /32 for the server. Sending to the neighbour can
+make the kernel clone a /32 host route from the /30 (which carries
+`RTF_PRCLONING`). That clone is labelled `fixtureClone` when it is the exact
+.52 host key, marked `RTF_WASCLONED`, usable on the fixture interface with the
+fixture's link gateway, and the owned /30 reads back exact at the same
+moment. The reply does not name a clone's parent. The clone is left as the
+kernel made it; the case never deletes it.
+
+Grading has two steps, and the outcomes are mutually exclusive. Every outcome
+other than `neighbourInconclusive` needs a valid phase 1 (3/3 answered, the
+neighbour on `fixtureTunnel` or `fixtureClone` at both reads), capture
+coverage and no physical exposure.
+
+Step 1 classifies phase 2, independently of phase 3. It is eligible only with
+the guard intact before and after the attempts, the server on its owned /32
+at both reads and a 3/3 health control. An eligible phase 2 is
+`guardedBlocked` (0/3 answered, no receipt, the neighbour selecting
+`guardRoute` at both reads) or `guardedCloneSurvived` (3/3 answered with
+matching receipts, and `fixtureClone` selected immediately before the guard
+was installed and at both guarded reads). Anything else is ineligible:
+1 or 2 of 3 answered, delivery with the /30 itself selected under an intact
+guard, a clone first seen only after guarded sends, or other contradictory
+route and delivery evidence such as `guardRoute` with successful delivery.
+
+Step 2 applies phase 3 to an eligible phase 2. Phase 3 is valid when the guard
+was removed and verified absent, the neighbour is on `fixtureTunnel` or
+`fixtureClone` at both reads, the health control answers 3/3 and the capture
+is intact.
+
+- `neighbourDisrupted`: `guardedBlocked`, and phase 3 valid with 3/3 answered.
+- `neighbourCloneSurvived`: `guardedCloneSurvived`, and phase 3 valid with 3/3
+  answered. Delivery continued while the guard was intact, with a cloned host
+  route that existed before installation selected at the recorded reads.
+- `neighbourNotRestored`: either eligible class, and phase 3 valid with fewer
+  than 3/3 answered.
+- `neighbourInconclusive`: everything else. This includes a failed phase 1,
+  missing capture coverage, physical exposure, a missing or unexpected
+  readback, an unavailable selection, an ineligible phase 2, invalid phase-3
+  evidence, and any harness failure.
+
+The phase-1 report also carries the coverage evidence: the control route
+lookup's errno, whether it named a captured interface, whether the token was
+seen on that interface, capture integrity and the exposure count.
+
+The `sendto` errno and the selection labels are descriptive. Delivery decides
+the outcome, and route selection explains it.
+
+**Ownership.** The case keeps one manifest, as every case does: the probe
+fixture (tunnel, both routes, responder) and the guard are entries in it. The
+guard is added only through its dedicated writer. The worker still cannot
+remove it. Instead it asks the supervisor to release it (`releaseGuard`), and
+the supervisor, outside the worker, applies the cleanup rules to that one
+entry while the fixture stays live. The entry must be the exact applied /31
+guard. The DNS dependency must hold before a durable removal intent and again
+immediately before the delete. The guard must read back exact before the
+delete and absent after it. Only a durable `removed` is acknowledged. Any
+other result (a refusal, a failed delete or absence check, or a failed save
+before the intent or after the delete) stops grading and leaves the entry for
+guarded cleanup. The supervisor admits a release only for this case, and for
+the whole case it refuses every DNS publication. Order: release the guard,
+run phase 3 with the fixture live, then clean up the fixture and verify the
+original host baseline. A successful release proves the guard absent, with a
+durable `removed`, before phase 3 starts, so the final cleanup never sees it.
+A failed release, or any failure before it, stops grading and leaves the
+guard's entry (applied, or at its durable intent) for guarded cleanup, which
+removes it last under its usual dependency rule.
+
+**First run (2026-11-23, at `1ced358`, macOS build `26B131`).** The batch and
+the independent overall verify passed (manifest resources absent, baseline
+restored). The verdict was `neighbourInconclusive` at the pre-guard gate, so
+the guard was never installed. Phase 1 delivered 3/3 with receipts on an
+intact capture with no exposure, the guard absent at both reads, and the
+server on the fixture route at both reads. The neighbour's selection was the
+fixture route before the attempts and another route after them. That run
+reported neither the selected route's prefix and flags nor the coverage
+evidence, so the cause (most likely a kernel host clone of the /30, which the
+owned-route rule then refused) is not established by it. The reporting and
+clone rules above were added after it.
+
+**Second run (2026-11-24, at `7e261c9`, macOS build `26B131`).** The batch,
+the case cleanup verify and the independent overall verify passed. The
+verdict was `neighbourDisrupted` (observed, measured). Every phase had an
+intact capture, no exposure, no dropped or uninspectable packet and an
+unchanged interface set, and the server stayed on its owned /32 at every
+read.
+
+| Phase | guard at both reads | neighbour | neighbour selection (before, after) | health control |
+|---|---|---|---|---|
+| 1, before installation | absent | 3/3 answered with receipts | /30 `fixtureTunnel`, then /32 `fixtureClone` | not run |
+| 2, guard installed | intact | 0/3, no receipt; each attempt's receive failed with `ENETUNREACH` | `guardRoute` (/31) at both; `fixtureClone` just before installation | 3/3 answered |
+| 3, after removal | absent | 3/3 answered with receipts | /30 `fixtureTunnel`, then /32 `fixtureClone` | 3/3 answered |
+
+- Phase-1 coverage held: the control route lookup succeeded on a captured
+  interface, the token was seen there, and the window had no exposure.
+- After the phase-1 sends, a cloned .52 host route was selected. It carried
+  the interface-scope flag and the fixture's link gateway, which supports the
+  first run's clone hypothesis. The reply does not name its parent. It was
+  selected immediately before the guard was added, and the /31 guard was
+  selected at both guarded reads. The record does not show whether the kernel
+  removed the clone or only stopped selecting it.
+- The guard release went through the supervisor and was durable before
+  phase 3. A cloned .52 host route was selected again after the phase-3
+  sends. The snapshots do not show whether it is the same row.
+
+**What it informs.** A `neighbourDisrupted` result measures the cost of one
+positive in-use case: an adjacent service reached through a covering route.
+It cannot certify an arbitrary neighbour as safe to cover; silence never
+shows an address unused. The product rule stays: skip a resolver whose
+neighbour is in use (a positive exchange, or known configured use such as a
+gateway, resolver or owned endpoint), protected (from owned protection or
+policy state, tested separately), or cannot be assessed (incomplete or
+ambiguous route or policy evidence). Not measured: TCP, IPv6, a neighbour
+with its own host route, and a neighbour on the physical path.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -1182,7 +1359,7 @@ not admitted, no fault matrix or product adoption follows.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`) add up to their
+   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`, `guard-neighbour`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

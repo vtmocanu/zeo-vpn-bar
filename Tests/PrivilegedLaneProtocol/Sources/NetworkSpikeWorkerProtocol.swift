@@ -27,10 +27,18 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case guardContext(NetworkSpikeGuardContext)
     case faultContext(NetworkSpikeFaultContext)
     case heldFlowContext(NetworkSpikeHeldFlowContext)
+    /// Measurement 13 stage 2: one phase's evidence. Diagnostics only.
+    case neighbourContext(NetworkSpikeNeighbourPhase)
     /// A route of a retired tunnel, for the supervisor to verify purged and settle.
     case settlePurged(sequence: UInt32, resource: NetworkSpikeResource)
     /// The supervisor could not verify the purge; the entry stays as it was.
     case settlementRefused(sequence: UInt32)
+    /// Measurement 13 stage 2: ask the supervisor to release the /31 guard
+    /// itself, while the worker is alive. Answered by `acknowledged` only
+    /// after verified absence and a durable `removed`.
+    case releaseGuard(sequence: UInt32, resource: NetworkSpikeResource)
+    /// The release did not complete; the case must stop for guarded cleanup.
+    case releaseRefused(sequence: UInt32, result: NetworkSpikeGuardRelease)
 
     public func frame() throws -> LaneMessage {
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(self))
@@ -57,11 +65,22 @@ public struct NetworkSpikeSupervisorProtocol {
     /// Root-side verification that a route's tunnel is gone and the route is
     /// absent. Fail closed by default.
     private let verifyPurged: (NetworkSpikeRouteIdentity) -> Bool
+    /// Root-side guard observation and deletion for a live release. Without
+    /// them every release is refused.
+    private let releaseObserve: ((NetworkSpikeResource) -> NetworkSpikeResourceState)?
+    private let releaseRemove: ((NetworkSpikeResource) -> Bool)?
+    /// Set by the supervisor for the guard-neighbour case only. It admits a
+    /// live guard release and refuses every DNS publication for the whole case.
+    public private(set) var guardReleaseAuthorized = false
 
     public mutating func beginShutdown() { shuttingDown = true }
+    public mutating func authorizeGuardRelease() { guardReleaseAuthorized = true }
 
-    public init(manifest: NetworkSpikeManifest, verifyPurged: @escaping (NetworkSpikeRouteIdentity) -> Bool = { _ in false }) {
+    public init(manifest: NetworkSpikeManifest, verifyPurged: @escaping (NetworkSpikeRouteIdentity) -> Bool = { _ in false },
+                releaseObserve: ((NetworkSpikeResource) -> NetworkSpikeResourceState)? = nil,
+                releaseRemove: ((NetworkSpikeResource) -> Bool)? = nil) {
         ledger = .init(manifest); self.verifyPurged = verifyPurged
+        self.releaseObserve = releaseObserve; self.releaseRemove = releaseRemove
     }
 
     public mutating func receive(
@@ -69,7 +88,7 @@ public struct NetworkSpikeSupervisorProtocol {
     ) throws -> NetworkSpikeWorkerMessage? {
         if shuttingDown {
             switch message {
-            case .willMutate, .willReplace, .willConfigure, .willRemove, .pair, .settlePurged:
+            case .willMutate, .willReplace, .willConfigure, .willRemove, .pair, .settlePurged, .releaseGuard:
                 return .finish
             default: break
             }
@@ -95,7 +114,7 @@ public struct NetworkSpikeSupervisorProtocol {
             try ledger.settlePurged(sequence: sequence, resource: resource, save: save)
             return .acknowledged(sequence: sequence)
         case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
-             (.ready, .faultContext), (.ready, .heldFlowContext): return nil
+             (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext): return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {
                 throw NetworkSpikeOwnershipError.targetChanged
@@ -113,13 +132,20 @@ public struct NetworkSpikeSupervisorProtocol {
             try ledger.removed(sequence: sequence, state: .absent, save: save)
             phase = .ready
             return .acknowledged(sequence: sequence)
+        case (.ready, .releaseGuard(let sequence, let resource)):
+            guard guardReleaseAuthorized else { throw NetworkSpikeOwnershipError.transition }
+            guard let releaseObserve, let releaseRemove else { return .releaseRefused(sequence: sequence, result: .refusedState) }
+            let result = try ledger.releaseGuard(sequence: sequence, resource: resource, observe: releaseObserve, remove: releaseRemove, save: save)
+            return result == .released ? .acknowledged(sequence: sequence) : .releaseRefused(sequence: sequence, result: result)
         case (.ready, .willMutate(let sequence, let resource)):
             guard sequence == UInt32(ledger.manifest.entries.count + 1) else { throw NetworkSpikeOwnershipError.sequence }
+            if guardReleaseAuthorized, case .store = resource { throw NetworkSpikeOwnershipError.transition }
             _ = try ledger.prepare(resource, save: save)
             phase = .awaitingApplied(sequence)
             return .grant(sequence: sequence)
         case (.ready, .willReplace(let sequence, let previous, let resource)):
             guard sequence == UInt32(ledger.manifest.entries.count + 1) else { throw NetworkSpikeOwnershipError.sequence }
+            if guardReleaseAuthorized, case .store = resource { throw NetworkSpikeOwnershipError.transition }
             _ = try ledger.prepareReplacement(previous: previous, resource: resource, save: save)
             phase = .awaitingApplied(sequence)
             return .grant(sequence: sequence)

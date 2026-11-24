@@ -49,6 +49,8 @@ public struct NetworkSpikeInterfaceIdentity: Codable, Equatable, Sendable {
 
 public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
     case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network, ipv6SecondServer
+    /// 203.0.113.52/30: the only route to the /31 guard's neighbour (measurement 13 stage 2).
+    case neighbourCover
     public var destination: String {
         switch self {
         case .firstServer: "198.51.100.53"
@@ -59,6 +61,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6Server: "2001:db8::53"
         case .ipv6Network: "2001:db8::"
         case .ipv6SecondServer: "2001:db8::54"
+        case .neighbourCover: "203.0.113.52"
         }
     }
     public var prefixLength: UInt8 {
@@ -67,6 +70,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .firstNetwork, .secondNetwork, .lanNetwork: 24
         case .ipv6Server, .ipv6SecondServer: 128
         case .ipv6Network: 64
+        case .neighbourCover: 30
         }
     }
     public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network || self == .ipv6SecondServer }
@@ -74,6 +78,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         switch self {
         case .firstServer: 0; case .secondServer: 1; case .firstNetwork: 2; case .secondNetwork: 3
         case .lanNetwork: 4; case .ipv6Server: 5; case .ipv6Network: 6; case .ipv6SecondServer: 7
+        case .neighbourCover: 10
         }
     }
 }
@@ -328,6 +333,22 @@ public enum NetworkSpikeCleanupOutcome: String, Codable, Equatable, Sendable {
     case removalFailed, persistenceFailed, preservedDependency
 }
 
+/// The result of the supervisor's live guard release. Only `released` lets
+/// the worker continue; every other result stops the case for cleanup.
+public enum NetworkSpikeGuardRelease: String, Codable, Equatable, Sendable {
+    case released
+    /// A DNS publication the manifest recorded was not observed absent. No intent written.
+    case refusedDependency
+    /// The guard did not read back exact before the intent. No intent written.
+    case refusedState
+    /// The dependency or the exact readback failed after the durable intent; nothing deleted.
+    case preservedIntent
+    /// The delete failed or the guard did not read back absent after it.
+    case removalFailed
+    /// A durable save failed, before the intent or after the delete.
+    case persistenceFailed
+}
+
 public struct NetworkSpikeCleanupResult: Equatable, Sendable {
     public let sequence: UInt32
     public let outcome: NetworkSpikeCleanupOutcome
@@ -433,6 +454,31 @@ public struct NetworkSpikeMutationLedger {
             throw NetworkSpikeOwnershipError.transition
         }
         try replace(sequence: sequence, resource: entry.resource, phase: .removalIntent, save: save)
+    }
+
+    /// Measurement 13 stage 2: the supervisor's own release of the /31 guard
+    /// while the worker is alive, under the cleanup rules. The entry must be
+    /// the exact applied pair guard. The DNS dependency must hold before the
+    /// durable removal intent and again immediately before the delete, the
+    /// guard must read back exact before the delete and absent after it, and
+    /// only a durable `removed` releases it. Every other result leaves the
+    /// entry (applied, or at its durable intent) for guarded cleanup.
+    public mutating func releaseGuard(
+        sequence: UInt32, resource: NetworkSpikeResource,
+        observe: (NetworkSpikeResource) -> NetworkSpikeResourceState,
+        remove: (NetworkSpikeResource) -> Bool,
+        save: (NetworkSpikeManifest) throws -> Void
+    ) throws -> NetworkSpikeGuardRelease {
+        guard case .guardRoute(let identity) = resource, identity.prefix == .secondServerPair,
+              let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .applied,
+              entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
+        guard NetworkSpikeCleanup.guardReleasable(manifest, observe: observe) else { return .refusedDependency }
+        guard observe(resource) == .matches else { return .refusedState }
+        do { try prepareRemoval(sequence: sequence, save: save) } catch { return .persistenceFailed }
+        guard NetworkSpikeCleanup.guardReleasable(manifest, observe: observe), observe(resource) == .matches else { return .preservedIntent }
+        guard remove(resource), observe(resource) == .absent else { return .removalFailed }
+        do { try removed(sequence: sequence, state: .absent, save: save) } catch { return .persistenceFailed }
+        return .released
     }
 
     /// Call only after the worker is reaped. Observation failure is never

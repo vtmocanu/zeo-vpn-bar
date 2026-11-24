@@ -30,6 +30,10 @@ final class RootNetworkSpikeSupervisor {
         try file.save(manifest)
         let executable = try LaneFiles.openExecutable(source, invokingUID: 0)
         Darwin.close(executable)
+        // A live guard release is admitted only once the run authorizes it for
+        // its case; the supervisor, never the worker, observes and deletes.
+        // Created before the worker is spawned, so a failure here leaves no child.
+        let release = try RootNetworkSpikeCleanupAdapter(nonce: nonce)
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw RootNetworkSpikeFailure.worker }
         do {
@@ -40,6 +44,9 @@ final class RootNetworkSpikeSupervisor {
             Darwin.close(pair[1]); pair[1] = -1
             var state = NetworkSpikeSupervisorProtocol(manifest: manifest, verifyPurged: { route in
                 RootNetworkSpikeFeth.observe(route.interface) == .absent && RootNetworkSpikeRoutes.observe(route) == .absent
+            }, releaseObserve: release.observe, releaseRemove: { resource in
+                guard case .guardRoute = resource else { return false }
+                return release.remove(resource)
             })
             do {
                 try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
@@ -78,6 +85,8 @@ final class RootNetworkSpikeSupervisor {
 
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
         guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
+        // Measurement 13 stage 2 only: a live guard release, and no DNS publication for the whole case.
+        if request.caseID == .guardNeighbour { state.authorizeGuardRelease() }
         try NetworkSpikeWorkerMessage.runCase(request).frame().write(to: descriptor)
         var nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
         while true {
@@ -112,6 +121,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .faultContext(let context) = message {
                 guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .neighbourContext(let phase) = message {
+                guard request.caseID == .guardNeighbour else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportNeighbourContext(.init(caseID: request.caseID, method: request.method, phase: phase))
             } else if case .heldFlowContext(let context) = message {
                 guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))

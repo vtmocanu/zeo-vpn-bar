@@ -20,6 +20,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
     case tcpHoldHealthyAttempt, tcpHoldHealthyStream
     case guardCoexistence
+    /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
+    case guardNeighbour
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -38,7 +40,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
              .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
-        case .guardCoexistence: .guardCoexistence
+        case .guardCoexistence, .guardNeighbour: .guardCoexistence
         }
     }
 }
@@ -52,7 +54,7 @@ extension NetworkSpikeCase {
 
 public enum NetworkSpikeMethod: String, Codable, Sendable {
     case getaddrinfo, dscacheutil, multiResolver, bindBypass
-    case dynamicStore, resolverConfiguration, routingSocket, helperKill, fakeLAN, sourceInspection
+    case dynamicStore, resolverConfiguration, routingSocket, helperKill, fakeLAN, sourceInspection, udpEcho
 }
 
 public enum NetworkSpikeConfidence: String, Codable, Sendable { case measured, inferred }
@@ -72,6 +74,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case tcpConfined, tcpNotConfined, tcpPreFaultExposure, tcpTransitionExposure, tcpExposureUntimed, tcpConfinementUndetermined
     case faultNotTriggered, holdNotTriggered
     case coexistenceAdmitted, coexistenceNotAdmitted, coexistenceBlocked, coexistenceInconclusive, coexistenceFixtureFailure
+    case neighbourDisrupted, neighbourCloneSurvived, neighbourNotRestored, neighbourInconclusive
     case userSkipped
 }
 

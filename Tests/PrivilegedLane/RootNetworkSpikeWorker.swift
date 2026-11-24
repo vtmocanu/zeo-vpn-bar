@@ -68,6 +68,22 @@ final class RootNetworkSpikeWorkerChannel {
         }
     }
 
+    /// Measurement 13 stage 2: the supervisor releases the /31 guard itself.
+    /// Only `released` lets the case continue; the caller stops on any other
+    /// result and leaves the entry for guarded cleanup.
+    func releaseGuard(sequence: UInt32, identity: NetworkSpikeGuardIdentity) throws -> NetworkSpikeGuardRelease {
+        try NetworkSpikeWorkerMessage.releaseGuard(sequence: sequence, resource: .guardRoute(identity)).frame().write(to: 3)
+        switch try Self.permission(deadline: .now.advanced(by: .seconds(15))) {
+        case .acknowledged(let acknowledged) where acknowledged == sequence: return .released
+        case .releaseRefused(let refused, let result) where refused == sequence && result != .released: return result
+        default: throw RootNetworkSpikeFailure.protocolViolation
+        }
+    }
+
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ phase: NetworkSpikeNeighbourPhase) throws {
+        try NetworkSpikeWorkerMessage.neighbourContext(phase).frame().write(to: 3)
+    }
     /// Diagnostics only; needs no grant and changes no ledger state.
     func note(_ context: NetworkSpikeRouteContext) throws {
         try NetworkSpikeWorkerMessage.routeContext(context).frame().write(to: 3)
