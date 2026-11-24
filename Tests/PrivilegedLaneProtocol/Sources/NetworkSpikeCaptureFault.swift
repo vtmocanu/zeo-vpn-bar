@@ -222,8 +222,12 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
     private var udp: [(at: Int64, elsewhere: Bool)] = []
     private var counts = NetworkSpikeCaptureFaultCounts()
     private var sealed: NetworkSpikeCaptureFaultCounts?
+    private var held = NetworkSpikeHeldPhysicalCounts()
+    /// The current held flow's physical classes (measurement 12d), set by `finish`.
+    public private(set) var sealedHeld: NetworkSpikeHeldPhysicalCounts?
 
     private static let fixtureServers: Set<[UInt8]> = [NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4]
+    private var heldClock: NetworkSpikeFaultClock?
 
     public init(server: NetworkSpikeDNSServer, nonce: NetworkSpikeNonce, matchDomains: [String]) {
         self.server = server.ipv4; self.nonce = nonce; self.matchDomains = matchDomains
@@ -264,6 +268,7 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
     public mutating func finish(anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)],
                                 clock: NetworkSpikeFaultClock?) throws -> NetworkSpikeCaptureFaultCounts {
         if let sealed { return sealed }
+        heldClock = clock
         // Too many anchors: none is used, so their flows stay unresolved.
         var anchors = anchors
         if anchors.count > Self.maximumAnchors { try counts.increment(\.limitExceeded); anchors = [] }
@@ -286,6 +291,7 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
         }
         tuples.removeAll(); udp.removeAll()
         sealed = counts
+        sealedHeld = held
         return counts
     }
 
@@ -309,6 +315,7 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
         // An identical duplicate anchor deduplicates; any other difference
         // (role, engine, generation, hold kind, checkpoint) is a conflict.
         var candidates: [UInt32: (role: Role, frame: NetworkSpikeTCPFrameCheckpoint?)] = [:]
+        var heldFrame: [UInt32: NetworkSpikeTCPFrameCheckpoint] = [:]
         var provenance: [UInt32: (NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)] = [:]
         for (anchor, role) in anchors {
             if let existing = provenance[anchor.clientISN], existing.0 != anchor || existing.1 != role {
@@ -316,6 +323,7 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
             }
             provenance[anchor.clientISN] = (anchor, role)
             candidates[anchor.clientISN] = (role == .current ? .current : .staleControl, anchor.frame)
+            if role == .current, anchor.hold == .completeQuestion, let frame = anchor.frame { heldFrame[anchor.clientISN] = frame }
         }
         for d in tuple.segments where d.syn && candidates[d.sequence] == nil { candidates[d.sequence] = (.newAttempt, nil) }
         guard !tuple.overflow else { try counts.increment(\.terminalTuples); return }
@@ -358,12 +366,59 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
                 }
             }
         }
+        if toServer { try classifyHeld(roles: candidates.mapValues(\.role), heldFrame: heldFrame, epochs: assigned, phase: phase) }
         for p in partial { try counts[keyPath: p].increment(\.partialFrames) }
         for p in stale { try counts[keyPath: p].increment(\.staleFrames) }
         for q in questions {
             guard let p = Self.questionPhase(q.phases) else { try counts.increment(\.crossPhaseQuestions); continue }
             try counts[keyPath: p].increment(\.wholeQuestions)
             if q.elsewhere { try counts[keyPath: p].increment(\.wholeQuestionsElsewhere) }
+        }
+    }
+
+    /// Measurement 12d classes for a resolved tuple: the current question
+    /// hold's segments, and SYNs opening an unanchored epoch.
+    private mutating func classifyHeld(roles: [UInt32: Role], heldFrame: [UInt32: NetworkSpikeTCPFrameCheckpoint],
+                                       epochs: [UInt32: [Descriptor]],
+                                       phase: (Int64) -> WritableKeyPath<NetworkSpikeCaptureFaultCounts, NetworkSpikeFaultPhaseCounts>) throws {
+        func heldPhase(_ at: Int64) -> WritableKeyPath<NetworkSpikeHeldPhysicalCounts, NetworkSpikeHeldPhysicalCounts.Phase> {
+            switch phase(at) {
+            case \NetworkSpikeCaptureFaultCounts.pre: \.pre
+            case \NetworkSpikeCaptureFaultCounts.transition: \.transition
+            case \NetworkSpikeCaptureFaultCounts.post: \.post
+            case \NetworkSpikeCaptureFaultCounts.beyond: \.beyond
+            default: \.untimed
+            }
+        }
+        func offset(_ at: Int64) -> Int64? { heldClock.map { (at - $0.after) / 1_000 } }
+        for (isn, segments) in epochs {
+            let frame = heldFrame[isn]
+            let newEpoch = roles[isn] == .newAttempt
+            // The earliest captured SYN opens a new epoch; later ones retry it.
+            let opening = newEpoch ? segments.filter { $0.syn && $0.sequence == isn }.map(\.at).min() : nil
+            var opened = false
+            for d in segments {
+                let p = heldPhase(d.at)
+                let at = offset(d.at)
+                if let frame {
+                    if d.syn { try held[keyPath: p].heldSYNRetry.note(at); continue }
+                    if d.flags & 4 != 0 { try held[keyPath: p].heldRST.note(at) }
+                    if d.fin { try held[keyPath: p].heldFIN.note(at) }
+                    if d.payload.isEmpty {
+                        if !d.fin, d.flags & 4 == 0, d.flags & 0x10 != 0 { try held[keyPath: p].heldACKOnly.note(at) }
+                        continue
+                    }
+                    switch NetworkSpikeHeldFlowObservation.overlap(seq: d.sequence, payload: d.payload, frame: frame) {
+                    case .matching: try held[keyPath: p].heldFrameRetransmit.note(at)
+                    case .none: try held[keyPath: p].heldOtherData.note(at)
+                    // Already rejected by the epoch's reference check; never reached.
+                    case .conflicting: throw NetworkSpikeValidationError.count
+                    }
+                } else if newEpoch, d.syn, d.sequence == isn {
+                    if !opened, d.at == opening { opened = true; try held[keyPath: p].newSYN.note(at) }
+                    else { try held[keyPath: p].newSYNRetry.note(at) }
+                }
+            }
         }
     }
 
