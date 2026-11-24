@@ -35,6 +35,19 @@ struct NetworkSpikeFaultLookupTests {
         var finishedAtStops: Int?
         var samples: [Int64] = []
         var points: [NetworkSpikeFaultSnapshot.Point] = []
+        /// Measurement 12d: from this time on the engine reports a checkpoint retransmission.
+        var checkpointAt: Int64?
+        /// A checkpoint poll that reports true takes this long.
+        var checkpointStall: Int64 = 0
+        var pcbEvents: [String] = []
+        mutating func checkpointObserved() -> Bool {
+            guard let checkpointAt, monotonic >= checkpointAt else { return false }
+            monotonic += checkpointStall
+            return true
+        }
+        mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor) { pcbEvents.append("begin") }
+        mutating func pcbMark(_ point: NetworkSpikePCBPoint) { pcbEvents.append(point.rawValue + "@\(faults)") }
+        mutating func pcbEnd() { pcbEvents.append("end") }
 
         func now() -> NetworkSpikeClockPair {
             let shift = wallStepAt.map { monotonic >= $0 ? wallShift : 0 } ?? 0
@@ -602,5 +615,63 @@ extension NetworkSpikeFaultLookupTests {
         let r = healthyResult()
         let context = NetworkSpikeHeldFlowContext(variant: .tcpHoldHealthy, window: window(r, observation: nil), result: r, observation: nil)
         #expect(try p.receive(.heldFlowContext(context), save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+    }
+
+    @Test("Checkpoint gate: the fault waits for the engine's checkpoint, is marked before and after, and starts the window")
+    func checkpointGated() throws {
+        var e = Fake(); e.triggerAt = 1_000_000; e.checkpointAt = 1_300_000
+        let r = try NetworkSpikeFaultLookupDriver.run(&e, checkpointGate: true)
+        #expect(e.faults == 1 && r.trigger != nil && r.clock != nil && r.windowComplete && !r.checkpointNotObserved)
+        let offset = try #require(r.checkpointOffsetMicroseconds)
+        #expect(offset >= 300_000 && offset < 400_000)
+        #expect(e.pcbEvents == ["begin", "checkpoint@0", "faultRequest@0", "faultComplete@1", "end"])
+    }
+
+    @Test("Checkpoint gate: no checkpoint within the wait applies no fault, is checkpointNotObserved and still stops the client")
+    func checkpointMissing() throws {
+        var e = Fake(); e.triggerAt = 1_000_000
+        let r = try NetworkSpikeFaultLookupDriver.run(&e, checkpointGate: true)
+        #expect(e.faults == 0 && r.checkpointNotObserved && r.clock == nil && !r.windowComplete && r.afterFault == nil)
+        #expect(r.checkpointOffsetMicroseconds == nil && e.stops == 1 && e.pcbEvents == ["begin", "end"])
+        #expect(r.elapsedMicroseconds >= 16_000_000 && r.elapsedMicroseconds < 17_000_000)
+    }
+
+    @Test("Checkpoint gate: a checkpoint arriving after the wait is never acted on")
+    func checkpointLate() throws {
+        var e = Fake(); e.triggerAt = 1_000_000; e.checkpointAt = 16_500_000
+        let r = try NetworkSpikeFaultLookupDriver.run(&e, checkpointGate: true)
+        #expect(e.faults == 0 && r.checkpointNotObserved)
+    }
+
+    @Test("Checkpoint gate: a poll that reports the checkpoint but returns after the cutoff is not accepted")
+    func checkpointPollCrossesDeadline() throws {
+        var e = Fake(); e.triggerAt = 1_000_000; e.checkpointAt = 15_900_000; e.checkpointStall = 500_000
+        let r = try NetworkSpikeFaultLookupDriver.run(&e, checkpointGate: true)
+        #expect(e.faults == 0 && r.checkpointNotObserved && r.checkpointOffsetMicroseconds == nil)
+        #expect(!e.pcbEvents.contains { $0.hasPrefix("checkpoint") })
+    }
+
+    @Test("Without the gate the checkpoint is ignored and the PCB hooks are never called")
+    func ungatedIgnoresCheckpoint() throws {
+        var e = Fake(); e.triggerAt = 1_000_000; e.checkpointAt = 0
+        let r = try NetworkSpikeFaultLookupDriver.run(&e)
+        #expect(e.faults == 1 && r.checkpointOffsetMicroseconds == nil && !r.checkpointNotObserved && e.pcbEvents.isEmpty)
+    }
+
+    @Test("The PCB timeline keeps actual offsets, points and outcomes, bounded; its summary is unavailable unless pinned before the fault")
+    func pcbTimeline() throws {
+        var t = NetworkSpikePCBTimeline()
+        let state = NetworkSpikePCBSample.State(state: 4, retransmitShift: 1, inFlight: 40, nextBehindMaximum: 0)
+        t.append(.matched(state), at: 300_500, point: .checkpoint)
+        t.append(.absent, at: 2_000_000)
+        t.append(.failed(.framing), at: 2_500_000)
+        #expect(t.entries.map(\.outcome) == [.matched, .absent, .failed] && t.entries[0].offsetMilliseconds == 300)
+        #expect(t.entries[0].point == .checkpoint && t.entries[0].state == state && t.entries[1].state == nil)
+        for i in 0..<200 { t.append(.skipped, at: Int64(i)) }
+        #expect(t.entries.count == NetworkSpikePCBTimeline.maximumSamples && t.limitExceeded)
+        let s = NetworkSpikePCBSummary(gate: .pinned, pinnedBeforeFault: true, timeline: t)
+        #expect(s.unavailable)
+        let data = try JSONEncoder().encode(NetworkSpikePCBSummary(gate: .flowNotFound, pinnedBeforeFault: false, timeline: .init()))
+        #expect(try JSONDecoder().decode(NetworkSpikePCBSummary.self, from: data).unavailable)
     }
 }

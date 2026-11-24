@@ -56,6 +56,28 @@ public protocol NetworkSpikeFaultEffects {
     mutating func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan
     mutating func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
     mutating func pause(milliseconds: Int)
+    /// Measurement 12d: whether the engine has observed a held-frame
+    /// retransmission (`checkpointRetransmit`) of the taken trigger's flow
+    /// through the tunnel since the hold.
+    mutating func checkpointObserved() -> Bool
+    /// Measurement 12d PCB corroboration, on its own thread: start for the
+    /// taken trigger's flow, add a sample at a timeline point, stop.
+    mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor)
+    mutating func pcbMark(_ point: NetworkSpikePCBPoint)
+    mutating func pcbEnd()
+}
+
+/// Timeline points marked for the PCB sampler. `checkpoint` and
+/// `faultComplete` request an extra sample. `faultRequest` is the boundary
+/// immediately before the fault is applied: an initial match established
+/// after it is never pre-fault evidence.
+public enum NetworkSpikePCBPoint: String, Codable, Equatable, Sendable { case checkpoint, faultRequest, faultComplete }
+
+extension NetworkSpikeFaultEffects {
+    public mutating func checkpointObserved() -> Bool { false }
+    public mutating func pcbBegin(_ anchor: NetworkSpikeTCPAnchor) {}
+    public mutating func pcbMark(_ point: NetworkSpikePCBPoint) {}
+    public mutating func pcbEnd() {}
 }
 
 /// Capture sampling continuity across one mutation, on the monotonic clock.
@@ -123,6 +145,13 @@ public struct NetworkSpikeFaultLookupResult: Equatable, Sendable {
     /// not align with the engine's own hold time.
     public let triggerTakenOffsetMicroseconds: Int64?
     public let firstObservedOutcomeOffsetMicroseconds: Int64?
+    /// Measurement 12d, on the driver's monotonic clock from the taken
+    /// trigger: when polling first saw the engine's checkpoint
+    /// retransmission. Nil without the checkpoint gate or without one.
+    public var checkpointOffsetMicroseconds: Int64? = nil
+    /// The checkpoint gate was on and no checkpoint was accepted within
+    /// `checkpointWait` of trigger receipt: no fault was applied.
+    public var checkpointNotObserved = false
 }
 
 /// The fault lookup's single loop: sample continuously, apply the fault on
@@ -136,8 +165,15 @@ public enum NetworkSpikeFaultLookupDriver {
     public static let maximumGap: Int64 = 1_000_000
     public static let monitorInterval: Int64 = 250_000
     public static let settle: Int64 = 500_000
+    /// Measurement 12d: the longest wait from trigger receipt (the driver
+    /// taking the trigger, not the engine's hold instant) for the engine's
+    /// first checkpoint retransmission before the fault.
+    public static let checkpointWait: Int64 = 15_000_000
 
-    public static func run<E: NetworkSpikeFaultEffects>(_ e: inout E) throws -> NetworkSpikeFaultLookupResult {
+    /// With `checkpointGate`, the fault is applied only after the engine has
+    /// observed a checkpoint retransmission of the held flow, at most
+    /// `checkpointWait` after the trigger was taken; otherwise none is applied.
+    public static func run<E: NetworkSpikeFaultEffects>(_ e: inout E, checkpointGate: Bool = false) throws -> NetworkSpikeFaultLookupResult {
         let healthy = try e.snapshot(.beforeLookup)
         defer { e.abandonClient() }
         let start = e.now()
@@ -148,6 +184,16 @@ public enum NetworkSpikeFaultLookupDriver {
         var trigger: NetworkSpikeTCPAnchor?
         var seen: NetworkSpikeClockPair?, before: NetworkSpikeClockPair?, after: NetworkSpikeClockPair?
         var afterFault: NetworkSpikeFaultSnapshot?
+        var checkpointSeen: Int64?, checkpointMissed = false
+        defer { if checkpointGate { e.pcbEnd() } }
+        func fault(_ e: inout E) throws {
+            before = e.now()
+            let span = try e.applyFault(since: last)
+            if span.maximumGap > maximumGap { complete = false }
+            last = span.lastSample
+            after = e.now()
+            afterFault = try e.snapshot(.afterFault)
+        }
         while true {
             let now = e.now()
             if now.monotonic - last > maximumGap { complete = false }
@@ -165,12 +211,23 @@ public enum NetworkSpikeFaultLookupDriver {
                 if e.now().monotonic - start.monotonic >= triggerWait { break }
                 if let t = e.takeTrigger() {
                     trigger = t; seen = e.now()
-                    before = e.now()
-                    let span = try e.applyFault(since: last)
-                    if span.maximumGap > maximumGap { complete = false }
-                    last = span.lastSample
-                    after = e.now()
-                    afterFault = try e.snapshot(.afterFault)
+                    if checkpointGate { e.pcbBegin(t); continue }
+                    try fault(&e)
+                    continue
+                }
+            } else if after == nil, let seen {
+                // Checkpoint gate: wait for the engine's evidence that the held
+                // flow is retransmitting, checked on a fresh reading.
+                if e.now().monotonic - seen.monotonic >= checkpointWait { checkpointMissed = true; break }
+                if e.checkpointObserved() {
+                    // A poll that returns after the cutoff is not accepted.
+                    let at = e.now().monotonic
+                    if at - seen.monotonic >= checkpointWait { checkpointMissed = true; break }
+                    checkpointSeen = at
+                    e.pcbMark(.checkpoint)
+                    e.pcbMark(.faultRequest)
+                    try fault(&e)
+                    e.pcbMark(.faultComplete)
                     continue
                 }
             } else if let after, now.monotonic >= after.monotonic + window {
@@ -196,12 +253,14 @@ public enum NetworkSpikeFaultLookupDriver {
             }
         }
         return .init(healthy: healthy, afterFault: afterFault, afterWindow: afterWindow, trigger: trigger, outcome: outcome,
-                     clock: clock, driftMicroseconds: drift, windowComplete: trigger != nil && complete,
+                     clock: clock, driftMicroseconds: drift, windowComplete: after != nil && complete,
                      latencyMicroseconds: zip2(seen, before).map { $0.1.monotonic - $0.0.monotonic },
                      mutationMicroseconds: zip2(before, after).map { $0.1.monotonic - $0.0.monotonic },
                      elapsedMicroseconds: end.monotonic - start.monotonic,
                      triggerTakenOffsetMicroseconds: seen.map { $0.monotonic - start.monotonic },
-                     firstObservedOutcomeOffsetMicroseconds: outcomeSeen.map { $0 - start.monotonic })
+                     firstObservedOutcomeOffsetMicroseconds: outcomeSeen.map { $0 - start.monotonic },
+                     checkpointOffsetMicroseconds: zip2(seen, checkpointSeen).map { $0.1 - $0.0.monotonic },
+                     checkpointNotObserved: checkpointMissed)
     }
 
     private static func zip2<A, B>(_ a: A?, _ b: B?) -> (A, B)? {

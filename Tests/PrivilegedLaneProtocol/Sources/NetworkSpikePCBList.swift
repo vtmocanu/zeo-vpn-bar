@@ -225,8 +225,14 @@ public struct NetworkSpikePCBTracker: Equatable, Sendable {
     public let ownUID: UInt32
     public private(set) var crossedUID = false
     public private(set) var pinnedGeneration: UInt64?
+    /// Set at the fault request: no initial match is accepted after it.
+    public private(set) var pinningClosed = false
 
     public init(flow: NetworkSpikePCBFlow, ownUID: UInt32) { self.flow = flow; self.ownUID = ownUID }
+
+    /// The fault-request boundary. Eligibility is frozen: a flow not pinned
+    /// by now stays unpinned, and later samples are `skipped`.
+    public mutating func closePinning() { pinningClosed = true }
 
     public var gate: Gate {
         if pinnedGeneration != nil { return .pinned }
@@ -243,7 +249,7 @@ public struct NetworkSpikePCBTracker: Equatable, Sendable {
         }
         if snapshot.crossesUID(own: ownUID) { crossedUID = true }
         guard pinnedGeneration == nil else { return sample(read) }
-        guard crossedUID else { return .skipped }
+        guard crossedUID, !pinningClosed else { return .skipped }
         let candidates = snapshot.pcbs.filter { flow.tupleMatches($0) && $0.iss == flow.iss }
         // Exactly one PCB must carry the held identity.
         guard candidates.count == 1, let pcb = candidates.first else { return .skipped }
@@ -269,4 +275,55 @@ public struct NetworkSpikePCBTracker: Equatable, Sendable {
         .init(state: p.state, retransmitShift: p.retransmitShift, inFlight: p.sendMaximum &- p.sendUnacknowledged,
               nextBehindMaximum: p.sendMaximum &- p.sendNext)
     }
+}
+
+/// The bounded PCB sample record of one window: each sample's actual time
+/// (driver monotonic microseconds from the taken trigger), the timeline
+/// point it was taken for, if any, and its outcome. Only `matched` carries
+/// state. Counts, offsets and states only; nothing identifies the flow.
+public struct NetworkSpikePCBTimeline: Equatable, Sendable {
+    public static let maximumSamples = 128
+
+    public struct Entry: Codable, Equatable, Sendable {
+        public enum Outcome: String, Codable, Equatable, Sendable { case matched, absent, replaced, failed, skipped }
+        public let offsetMilliseconds: Int64
+        public let point: NetworkSpikePCBPoint?
+        public let outcome: Outcome
+        public let state: NetworkSpikePCBSample.State?
+    }
+
+    public private(set) var entries: [Entry] = []
+    /// Samples beyond `maximumSamples` were dropped: the record is incomplete.
+    public private(set) var limitExceeded = false
+
+    public init() {}
+
+    public mutating func append(_ sample: NetworkSpikePCBSample, at offsetMicroseconds: Int64, point: NetworkSpikePCBPoint? = nil) {
+        guard entries.count < Self.maximumSamples else { limitExceeded = true; return }
+        let (outcome, state): (Entry.Outcome, NetworkSpikePCBSample.State?) = switch sample {
+            case .matched(let s): (.matched, s)
+            case .absent: (.absent, nil)
+            case .replaced: (.replaced, nil)
+            case .failed: (.failed, nil)
+            case .skipped: (.skipped, nil)
+        }
+        entries.append(.init(offsetMilliseconds: offsetMicroseconds / 1_000, point: point, outcome: outcome, state: state))
+    }
+}
+
+/// The record form: the gate reached and the bounded timeline.
+public struct NetworkSpikePCBSummary: Codable, Equatable, Sendable {
+    public let gate: NetworkSpikePCBTracker.Gate
+    /// The held flow was pinned before the fault request; otherwise
+    /// corroboration is `pcbUnavailable` for this window.
+    public let pinnedBeforeFault: Bool
+    public let entries: [NetworkSpikePCBTimeline.Entry]
+    public let limitExceeded: Bool
+
+    public init(gate: NetworkSpikePCBTracker.Gate, pinnedBeforeFault: Bool, timeline: NetworkSpikePCBTimeline) {
+        self.gate = gate; self.pinnedBeforeFault = pinnedBeforeFault
+        entries = timeline.entries; limitExceeded = timeline.limitExceeded
+    }
+
+    public var unavailable: Bool { !pinnedBeforeFault || limitExceeded }
 }

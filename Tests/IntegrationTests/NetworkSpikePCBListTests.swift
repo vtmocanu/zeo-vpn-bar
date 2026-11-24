@@ -108,7 +108,12 @@ struct NetworkSpikePCBListTests {
     @Test("An unchecked build reads as unverified layout, never parsed")
     func unverifiedBuild() {
         let checked = NetworkSpikePCBSnapshot.runningBuild().map(NetworkSpikePCBSnapshot.verifiedBuilds.contains) ?? false
-        if !checked, case .failure(let f) = NetworkSpikePCBSnapshot.read() { #expect(f == .unverifiedLayout) }
+        let read = NetworkSpikePCBSnapshot.read()
+        if checked {
+            if case .failure(let f) = read { #expect(f != .unverifiedLayout) }
+        } else {
+            #expect(read == .failure(.unverifiedLayout))
+        }
         #expect(NetworkSpikePCBSnapshot.runningBuild()?.isEmpty == false)
     }
 
@@ -135,6 +140,18 @@ struct NetworkSpikePCBListTests {
         #expect(t.sample(.success(try .init(parsing: buffer([other])))) == .absent)
         #expect(t.sample(.failure(.framing)) == .failed(.framing) && !NetworkSpikePCBSample.failed(.framing).valid)
         #expect(NetworkSpikePCBSample.absent.valid && !NetworkSpikePCBSample.skipped.valid)
+    }
+
+    @Test("After the fault-request boundary no initial match is accepted; an earlier pin keeps sampling")
+    func pinningBoundary() throws {
+        var late = NetworkSpikePCBTracker(flow: flow, ownUID: 0)
+        late.closePinning()
+        #expect(late.pin(.success(try .init(parsing: buffer([Spec()])))) == .skipped && late.gate == .flowNotFound)
+        var early = NetworkSpikePCBTracker(flow: flow, ownUID: 0)
+        _ = early.pin(.success(try .init(parsing: buffer([Spec()]))))
+        early.closePinning()
+        guard case .matched = early.pin(.success(try .init(parsing: buffer([Spec()])))) else { Issue.record("lost pin"); return }
+        #expect(early.gate == .pinned)
     }
 
     @Test("Two PCBs carrying the held identity do not pin")

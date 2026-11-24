@@ -1123,13 +1123,19 @@ seed, rendering read, route evidence reads and 30-second post-fault interval.
 only after the engine has authorized it. Authorization is the first
 `checkpointRetransmit` of the held flow (the 12c byte-for-byte overlap rule)
 observed through the tunnel after the hold, so the flow is shown live and
-retransmitting before the fault. These instants share one monotonic timeline:
-the hold, the checkpoint, the fault request, and verified fault completion
-(route absent). Traffic between the fault request and verified completion is
+retransmitting before the fault. Trigger receipt, the checkpoint as polled,
+the fault request and verified fault completion (route absent) share the
+driver's monotonic clock. Engine offsets from the hold stay on the engine's
+clock. Packet offsets come from capture timestamps, placed against the fault
+request and completion with the existing fault band. Traffic between the
+fault request and verified completion is
 classified as transition traffic, separately from pre-fault and post-fault
 traffic. The checkpoint shows retransmission before the fault, not when the
-next retry would come. Without a checkpoint within 15 seconds of the hold, no
-fault is applied and the phase is inconclusive (`checkpointNotObserved`).
+next retry would come. Without a checkpoint accepted within 15 seconds of
+trigger receipt (the worker taking the trigger, which follows the engine's
+hold after a polling delay; a poll returning after the cutoff is not
+accepted), no fault is applied and the phase is inconclusive
+(`checkpointNotObserved`).
 A variant with the fault inside a later backoff gap is deferred until the
 pilot gives a reason for it.
 
@@ -1171,9 +1177,10 @@ service, not by the lane's client. So:
    least one PCB owned by another UID, with consistent record lengths and
    kinds and an INPCB/TCPCB pairing. This shows only that the export can
    cross that boundary.
-2. Before the fault, the sampler must find the actual held flow: the exact
-   tuple, and an `iss` equal to the initial sequence of the captured
-   handshake. It records `inp_gencnt` at that match and requires it on every
+2. Before the fault request, the sampler must find the actual held flow:
+   the exact tuple, and an `iss` equal to the initial sequence of the
+   captured handshake. No initial match is accepted after that boundary;
+   a sample already running then keeps its actual time. It records `inp_gencnt` at that match and requires it on every
    later sample, so a reused tuple cannot pass for the original PCB.
 
 If either step fails, the window records `pcbUnavailable`. Sampling runs on
