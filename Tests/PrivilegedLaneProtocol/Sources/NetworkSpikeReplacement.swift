@@ -173,3 +173,45 @@ extension NetworkSpikeInterpretation {
         return (.readinessFailurePreserved, .observed)
     }
 }
+
+/// Measurement 14 preflight, per guard pair: no row for the /31 prefix in any scope, the
+/// documentation neighbour has no host route, and the neighbour is not used
+/// by the fixture or the host's relevant network configuration (resolvers,
+/// default gateways, interface addresses). Unknown evidence is a failure.
+public struct NetworkSpikeReplacementPreflight: Codable, Equatable, Sendable {
+    public enum Failure: String, Codable, Equatable, Sendable {
+        case evidenceUnavailable, guardPrefixOccupied, neighbourRouted, neighbourConfigured
+    }
+
+    public struct Pair: Codable, Equatable, Sendable {
+        public let prefix: NetworkSpikeGuardPrefix
+        /// Rows for the pair's /31 prefix in any scope, as the native guard
+        /// snapshot counts them (a scoped row for the prefix is a conflict
+        /// there too); nil when unreadable.
+        public let pairRows: Int?
+        /// Host rows for the neighbour address, any scope; nil when unreadable.
+        public let neighbourHostRows: Int?
+        /// The neighbour appears among the host's resolvers, default gateways
+        /// or interface addresses, or the fixture's addresses; nil when unknown.
+        public let neighbourConfigured: Bool?
+        public init(prefix: NetworkSpikeGuardPrefix, pairRows: Int?, neighbourHostRows: Int?, neighbourConfigured: Bool?) {
+            self.prefix = prefix; self.pairRows = pairRows; self.neighbourHostRows = neighbourHostRows
+            self.neighbourConfigured = neighbourConfigured
+        }
+    }
+
+    /// The first failure across both pairs, or nil when both are clear. Both
+    /// pairs must be present, each once, and only the two /31 pair guards.
+    public static func evaluate(_ pairs: [Pair]) -> Failure? {
+        guard pairs.count == 2, Set(pairs.map(\.prefix)) == [.firstServerPair, .secondServerPair] else { return .evidenceUnavailable }
+        for pair in pairs {
+            guard let rows = pair.pairRows, let hosts = pair.neighbourHostRows, let configured = pair.neighbourConfigured else {
+                return .evidenceUnavailable
+            }
+            if rows != 0 { return .guardPrefixOccupied }
+            if hosts != 0 { return .neighbourRouted }
+            if configured { return .neighbourConfigured }
+        }
+        return nil
+    }
+}

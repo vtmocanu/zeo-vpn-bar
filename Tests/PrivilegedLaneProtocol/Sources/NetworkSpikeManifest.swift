@@ -127,14 +127,36 @@ public enum NetworkSpikeGuardPrefix: String, Codable, Sendable {
     case secondServerPair
     /// 203.0.113.53/32: the second server only (measurement 13).
     case secondServerHost
-    public var destination: String { self == .secondServerHost ? "203.0.113.53" : "203.0.113.52" }
+    /// 198.51.100.52/31: the first server and its documentation neighbour (measurement 14).
+    case firstServerPair
+    public var destination: String {
+        switch self {
+        case .secondServerPair: "203.0.113.52"
+        case .secondServerHost: "203.0.113.53"
+        case .firstServerPair: "198.51.100.52"
+        }
+    }
     /// The destination's four octets, as a route reply carries them.
-    public var destinationBytes: [UInt8] { self == .secondServerHost ? [203, 0, 113, 53] : [203, 0, 113, 52] }
+    public var destinationBytes: [UInt8] {
+        switch self {
+        case .secondServerPair: [203, 0, 113, 52]
+        case .secondServerHost: [203, 0, 113, 53]
+        case .firstServerPair: [198, 51, 100, 52]
+        }
+    }
     public var prefixLength: UInt8 { self == .secondServerHost ? 32 : 31 }
     /// Native target id; admitted only by the dedicated guard writer.
-    public var nativeID: Int32 { self == .secondServerHost ? 9 : 8 }
+    public var nativeID: Int32 {
+        switch self {
+        case .secondServerPair: 8
+        case .secondServerHost: 9
+        case .firstServerPair: 11
+        }
+    }
     /// The fixture server host prefix this guard covers.
-    public var server: NetworkSpikeRoutePrefix { .secondServer }
+    public var server: NetworkSpikeRoutePrefix { self == .firstServerPair ? .firstServer : .secondServer }
+    /// A covering /31 pair guard.
+    public var isPair: Bool { self != .secondServerHost }
 }
 
 /// A closed, unscoped reject route on the loopback interface. Never an
@@ -469,6 +491,8 @@ public struct NetworkSpikeMutationLedger {
         remove: (NetworkSpikeResource) -> Bool,
         save: (NetworkSpikeManifest) throws -> Void
     ) throws -> NetworkSpikeGuardRelease {
+        // Live release stays the measurement 13 neighbour case's authority only;
+        // every other guard, the first server's pair included, leaves through cleanup.
         guard case .guardRoute(let identity) = resource, identity.prefix == .secondServerPair,
               let entry = manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .applied,
               entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }

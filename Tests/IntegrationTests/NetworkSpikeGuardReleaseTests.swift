@@ -49,6 +49,33 @@ struct NetworkSpikeGuardReleaseTests {
         }
     }
 
+    @Test("Live release refuses the first server's pair guard; cleanup removes it only after every store key is absent")
+    func firstPairOnlyThroughCleanup() throws {
+        let first = try NetworkSpikeResource.guardRoute(.init(prefix: .firstServerPair, loopbackIndex: 1))
+        var l = try ledger([try store(), first])
+        let kernel = Kernel()
+        kernel.storeState = .absent
+        #expect(throws: NetworkSpikeOwnershipError.transition) {
+            try l.releaseGuard(sequence: 2, resource: first, observe: kernel.observe, remove: kernel.remove, save: { _ in })
+        }
+        #expect(kernel.deletes == 0 && phase(l, 2) == .applied)
+        // A present store key preserves it in cleanup; once absent, cleanup removes it.
+        var held = try ledger([try store(), first])
+        let present = held.cleanup(observe: { if case .store = $0 { return .matches }; return .matches },
+                                   remove: { _ in true }, save: { _ in })
+        #expect(present.last?.outcome == .preservedDependency && phase(held, 2) == .applied)
+        var gone = try ledger([try store(), first])
+        var live: Set<Int> = [1, 2]
+        let results = gone.cleanup(observe: { resource in
+            if case .store = resource { return live.contains(1) ? .matches : .absent }
+            return live.contains(2) ? .matches : .absent
+        }, remove: { resource in
+            if case .store = resource { live.remove(1) } else { live.remove(2) }
+            return true
+        }, save: { _ in })
+        #expect(results.map(\.outcome) == [.removed, .removed] && phase(gone, 2) == .removed)
+    }
+
     @Test("Release writes a durable intent, deletes after an exact readback, verifies absence and saves removed")
     func released() throws {
         var l = try ledger([try route(), try pair()])

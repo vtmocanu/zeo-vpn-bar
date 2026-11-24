@@ -547,12 +547,14 @@ static int interpretable_ipv4_row(const struct rt_msghdr *h, const struct sockad
     return 0;
 }
 
+/* Closed guard ids: 8 is 203.0.113.52/31, 9 is 203.0.113.53/32 and 11 is
+ * 198.51.100.52/31 (the first server's pair, measurement 14). */
 static int guard_target(int id, struct target *t) {
-    if (id != 8 && id != 9) { errno = EINVAL; return -1; }
+    if (id != 8 && id != 9 && id != 11) { errno = EINVAL; return -1; }
     memset(t, 0, sizeof(*t));
     t->family = AF_INET; t->width = 4; t->offset = (int)offsetof(struct sockaddr_in, sin_addr); t->bits = id == 9 ? 32 : 31;
-    const unsigned char address[] = {203, 0, 113, id == 9 ? 53 : 52};
-    memcpy(t->address, address, 4);
+    const unsigned char second[] = {203, 0, 113, id == 9 ? 53 : 52}, first[] = {198, 51, 100, 52};
+    memcpy(t->address, id == 11 ? first : second, 4);
     t->mask[0] = t->mask[1] = t->mask[2] = 0xff; t->mask[3] = id == 9 ? 0xff : 0xfe;
     return 0;
 }

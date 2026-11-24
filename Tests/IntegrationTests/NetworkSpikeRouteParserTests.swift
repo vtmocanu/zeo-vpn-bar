@@ -269,6 +269,21 @@ struct NetworkSpikeRouteParserTests {
     /// The kernel adds RTF_PRCLONING to the installed /31 (XNU in_addroute).
     private let observedGuard = Int32(RTF_UP | RTF_STATIC | RTF_PROTO1 | RTF_REJECT | RTF_PRCLONING)
 
+    @Test("guard id 11 owns only the exact 198.51.100.52/31 lo0 reject row; the second pair's row is another key")
+    func firstPairGuard() {
+        let first: [UInt8] = [198, 51, 100, 52]
+        let exact = cover(first, bits: 31, flags: observedGuard, index: 1)
+        #expect(guardState(Data(), id: 11) == 0 && guardState(exact, id: 11) == 1)
+        #expect(guardState(cover([203, 0, 113, 52], bits: 31, flags: observedGuard, index: 1), id: 11) == 0)
+        #expect(guardState(exact, id: 8) == 0)
+        #expect(guardState(cover([198, 51, 100, 53], bits: 32, flags: guardFlags, index: 1), id: 11) == 0)
+        #expect(guardState(cover(first, bits: 31, flags: guardFlags, index: 1), id: 11) == 2)
+        #expect(guardState(exact + exact, id: 11) == 2)
+        // A scoped row for the same /31 prefix is a conflict, as preflight counts it.
+        #expect(guardState(cover(first, bits: 31, flags: observedGuard | Int32(RTF_IFSCOPE), index: 1), id: 11) == 2)
+        #expect(guardState(exact, id: 10) == -1 && guardState(exact, id: 12) == -1)
+    }
+
     @Test("the guard parser owns only one exact unscoped lo0 reject row for the /31 and refuses foreign or duplicate rows")
     func guardOwnership() {
         let pair: [UInt8] = [203, 0, 113, 52]

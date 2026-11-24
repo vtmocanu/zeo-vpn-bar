@@ -163,3 +163,42 @@ struct NetworkSpikeReplacementTests {
         #expect(try JSONDecoder().decode(NetworkSpikeReadinessFailureFacts.self, from: JSONEncoder().encode(r)) == r)
     }
 }
+
+struct NetworkSpikeReplacementGuardTests {
+    @Test("the first server's /31 is a closed pair guard with its own native id, kernel key and server")
+    func firstServerPair() throws {
+        let first = try NetworkSpikeGuardIdentity(prefix: .firstServerPair, loopbackIndex: 1)
+        let second = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)
+        #expect(first.prefix.destination == "198.51.100.52" && first.prefix.destinationBytes == [198, 51, 100, 52])
+        #expect(first.prefix.prefixLength == 31 && first.prefix.nativeID == 11 && first.prefix.server == .firstServer)
+        #expect(first.flags == second.flags && first.observedFlags == second.observedFlags && first.prefix.isPair)
+        #expect(!NetworkSpikeGuardPrefix.secondServerHost.isPair)
+        #expect(!NetworkSpikeResource.guardRoute(first).sameTarget(as: .guardRoute(second)))
+        #expect(!NetworkSpikeResource.guardRoute(first).sameKernelKey(as: .guardRoute(second)))
+        let decoded = try JSONDecoder().decode(NetworkSpikeGuardIdentity.self,
+                                               from: Data(#"{"prefix":"firstServerPair","loopbackIndex":1}"#.utf8))
+        #expect(decoded == first)
+    }
+
+    private func pair(_ prefix: NetworkSpikeGuardPrefix, rows: Int? = 0, hosts: Int? = 0, configured: Bool? = false)
+        -> NetworkSpikeReplacementPreflight.Pair {
+        .init(prefix: prefix, pairRows: rows, neighbourHostRows: hosts, neighbourConfigured: configured)
+    }
+
+    @Test("preflight needs both pairs clear; occupied keys, routed or configured neighbours and unknown evidence fail")
+    func preflight() {
+        #expect(NetworkSpikeReplacementPreflight.evaluate([pair(.firstServerPair), pair(.secondServerPair)]) == nil)
+        let cases: [([NetworkSpikeReplacementPreflight.Pair], NetworkSpikeReplacementPreflight.Failure)] = [
+            ([pair(.firstServerPair)], .evidenceUnavailable),
+            ([pair(.firstServerPair), pair(.firstServerPair)], .evidenceUnavailable),
+            ([pair(.firstServerPair), pair(.secondServerHost)], .evidenceUnavailable),
+            ([pair(.firstServerPair, rows: nil), pair(.secondServerPair)], .evidenceUnavailable),
+            ([pair(.firstServerPair), pair(.secondServerPair, hosts: nil)], .evidenceUnavailable),
+            ([pair(.firstServerPair, configured: nil), pair(.secondServerPair)], .evidenceUnavailable),
+            ([pair(.firstServerPair, rows: 1), pair(.secondServerPair)], .guardPrefixOccupied),
+            ([pair(.firstServerPair), pair(.secondServerPair, hosts: 1)], .neighbourRouted),
+            ([pair(.firstServerPair, configured: true), pair(.secondServerPair)], .neighbourConfigured),
+        ]
+        for (pairs, failure) in cases { #expect(NetworkSpikeReplacementPreflight.evaluate(pairs) == failure) }
+    }
+}
