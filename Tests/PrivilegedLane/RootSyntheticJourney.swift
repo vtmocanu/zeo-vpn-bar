@@ -247,7 +247,7 @@ func rootSyntheticJourney(
             throw journeyFailure("tunnel-interface", reader)
         }
         try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses(
-            [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
+            routes?.hostAddresses ?? [IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         try routes?.afterUp(interfaceNames[0], files.path, launch.pid, launch.uid)
         if certificate {
             guard let file = launch.identityFile, file.uid == launch.uid, file.gid == launch.uid,

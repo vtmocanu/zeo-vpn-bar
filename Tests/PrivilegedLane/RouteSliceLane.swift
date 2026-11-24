@@ -89,6 +89,8 @@ struct RootRouteSliceJourney {
     let afterTeardown: (_ root: String) throws -> Void
     /// Sees each helper reply the relay forwards (the live case's hook).
     var observeReply: (@Sendable (Data) throws -> Void)? = nil
+    /// The host addresses the owned utun must carry once up.
+    var hostAddresses = [IPAddressLiteral(rawValue: "192.0.2.10")!]
 }
 
 /// The route outcome from the journey's own authenticated `engine.status`
@@ -207,6 +209,78 @@ func rootRouteSliceApplyRemove() throws -> RootRouteSliceJourney {
             try RootRouteSliceEvidence.requireEngineFree(root)
             guard RootRouteSliceEvidence.protected(after) == protected else { throw RouteSliceCaseFailure.foreignChanged }
         })
+}
+
+/// `network-apply-remove-ipv6`: the fixture pushes only 2001:db8:1::/64,
+/// with the IPv6 tunnel assignment 2001:db8::10/64. Once up, the utun
+/// carries 192.0.2.10/32 and 2001:db8::10/128, the journey's own
+/// engine.status report shows one installed route, no protection route and
+/// no skips (so not familyUnavailable), and a fresh IPv6 dump shows exactly
+/// one row for the prefix, the slice's tunnel route on the owned utun by the
+/// production matcher, and no row for either IPv4 fixture prefix; the live
+/// journal is v3. A missing report, a skip of the IPv6 include (with its
+/// reason) and unexpected counts are reported separately. After disconnect
+/// no row for the prefix or the IPv4 fixture prefixes remains, the utun is gone, the journal is engine-free v2
+/// without quarantine, and defaults and marked rows of both families are
+/// unchanged. Host IPv6 connectivity is not required. DNS is untouched.
+func rootRouteSliceApplyRemoveIPv6() throws -> RootRouteSliceJourney {
+    let prefix = IPPrefix(rawValue: "2001:db8:1::/64")!
+    func both() throws -> [KernelRoute] {
+        do { return try POSIXRouteTable().routes(of: .ipv4) + POSIXRouteTable().routes(of: .ipv6) }
+        catch { throw RouteSliceCaseFailure.unavailable }
+    }
+    func protected(_ routes: [KernelRoute]) -> [String] {
+        routes.filter { $0.prefix.length == 0 || ($0.hasProtocolMarker && $0.prefix != prefix && !RootRouteSliceEvidence.prefixes.contains($0.prefix)) }
+            .map { "\($0.prefix.rawValue) \($0.gateway) \($0.interfaceIndex) \($0.flags)" }.sorted()
+    }
+    let before = try both()
+    guard !before.contains(where: { $0.prefix == prefix }), RootRouteSliceEvidence.fixtureRows(before).isEmpty else {
+        throw RouteSliceCaseFailure.baseline
+    }
+    let baseline = protected(before)
+    let recorder = RouteSliceStatusRecorder()
+    var tunnel: String?
+    return .init(caseName: "network-apply-remove-ipv6",
+        passReason: "ipv6-tunnel-route-applied-on-up-removed-on-disconnect-journal-v2-defaults-and-marked-rows-unchanged-both-families",
+        splitIncludes: [prefix.rawValue],
+        afterUp: { interface, root, pid, uid in
+            tunnel = interface
+            // Each status failure is reported with a bounded reason before the case fails.
+            guard let status = recorder.report(for: interface, until: ContinuousClock.now.advanced(by: .seconds(30))) else {
+                report("network-apply-remove-ipv6", "fail", "status-report-missing")
+                throw RouteSliceCaseFailure.routesUnexpected
+            }
+            if let skip = status.skipped.first(where: { $0.prefix == prefix }) {
+                report("network-apply-remove-ipv6", "fail", "ipv6-include-skipped-\(skip.reason.rawValue)")
+                throw RouteSliceCaseFailure.routesUnexpected
+            }
+            guard status.skipped.isEmpty, status.skippedOverflow == 0,
+                  status.installedRouteCount == 1, status.protectionRouteCount == 0 else {
+                report("network-apply-remove-ipv6", "fail", "status-report-unexpected-counts")
+                throw RouteSliceCaseFailure.routesUnexpected
+            }
+            let index = if_nametoindex(interface)
+            guard index != 0 else { throw RouteSliceCaseFailure.routesMissing }
+            let snapshot = try both()
+            guard RootRouteSliceEvidence.fixtureRows(snapshot).isEmpty else { throw RouteSliceCaseFailure.routesUnexpected }
+            let rows = snapshot.filter { $0.prefix == prefix }
+            guard rows.count == 1 else { throw RouteSliceCaseFailure.routesMissing }
+            guard RootRouteSliceEvidence.tunnelRoute(prefix, index: index, in: rows) == .matching else {
+                throw RouteSliceCaseFailure.routesUnexpected
+            }
+            try RootRouteSliceEvidence.requireLiveEngine(root, interface: interface, pid: pid, uid: uid)
+        },
+        afterTeardown: { root in
+            let after = try both()
+            guard !after.contains(where: { $0.prefix == prefix }), RootRouteSliceEvidence.fixtureRows(after).isEmpty,
+                  let tunnel, if_nametoindex(tunnel) == 0 else {
+                throw RouteSliceCaseFailure.routesRemained
+            }
+            try RootRouteSliceEvidence.requireEngineFree(root)
+            guard protected(after) == baseline else { throw RouteSliceCaseFailure.foreignChanged }
+        },
+        observeReply: { try recorder.observe($0) },
+        hostAddresses: [IPAddressLiteral(rawValue: "192.0.2.10")!, IPAddressLiteral(rawValue: "2001:db8::10")!])
 }
 
 /// What the S7 crash case adds to the helper-kill case: the includes, the
@@ -403,6 +477,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try run("network-apply-remove") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceApplyRemove())
+        }
+        try run("network-apply-remove-ipv6") {
+            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceApplyRemoveIPv6())
         }
         try run("network-crash-recovery") {
             try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,

@@ -219,6 +219,25 @@ Not established by the lane: IPv6 routes, live protection-route installation
 (the fixture gateway is on loopback), two concurrent profiles, DNS, sleep, wake
 and roaming.
 
+**Added, not yet run: `network-apply-remove-ipv6`.** The fixture pushes only
+the IPv6 documentation include `2001:db8:1::/64`, with the IPv6 tunnel
+assignment `2001:db8::10/64`. Once up, the owned utun must carry `192.0.2.10`
+and `2001:db8::10` as host addresses (the kernel's IPv6 link-local address is
+tolerated, nothing else), the journey's own status report must show one
+installed route, no protection route and no skips, and a fresh IPv6 dump must
+show exactly one row for the prefix, the slice's tunnel route on the owned
+utun. After disconnect the row and the utun are gone, the journal is
+engine-free v2, and default routes and other helper-marked rows of both
+families are unchanged. Host IPv6 connectivity is not required. IPv6 crash
+recovery stays pending.
+
+Live protection-route installation stays parked. The production planner
+reuses an existing host route to the gateway, so a gateway on a loopback alias
+would only exercise that reuse. A real install needs the fixture served from a
+non-local address, for example on a controlled VM or second host reached
+through a fixture-owned covering route on a separate transit subnet, with an
+include that contains the endpoint and stays outside that subnet.
+
 ## Build a frozen app
 
 Run signing on the host outside an agent sandbox, with the pinned Task binary

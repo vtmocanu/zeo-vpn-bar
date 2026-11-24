@@ -16,17 +16,25 @@ func emit(_ status: String, _ reason: String) {
     print("{\"caseID\":\"desktop-gateway\",\"reason\":\"\(reason)\",\"status\":\"\(status)\"}")
 }
 
-/// The split includes the S7 route cases may ask the fixture to push: closed
-/// IPv4 documentation prefixes only (PRD #4; IPv6 route coverage is pending).
+/// The split includes the S7 route cases may ask the fixture to push: a
+/// closed set of documentation prefixes, two IPv4 and one IPv6 (PRD #4).
 enum FixtureSplitInclude: String, Decodable, CaseIterable {
     case secondDocumentation = "198.51.100.0/24"
     case thirdDocumentation = "203.0.113.0/24"
-    /// The CSTP header value, with a dotted netmask as gateways send it.
+    case ipv6Documentation = "2001:db8:1::/64"
+    /// The CSTP header value: a dotted netmask for IPv4 as gateways send it,
+    /// a prefix length for IPv6.
     var header: String {
         switch self {
         case .secondDocumentation: "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n"
         case .thirdDocumentation: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"
+        case .ipv6Documentation: "X-CSTP-Split-Include: 2001:db8:1::/64\r\n"
         }
+    }
+    /// The IPv6 tunnel assignment, sent only when an IPv6 include is pushed.
+    static let ipv6AddressHeader = "X-CSTP-Address-IP6: 2001:db8::10/64\r\n"
+    static func headers(_ includes: [FixtureSplitInclude]) -> String {
+        (includes.contains(.ipv6Documentation) ? ipv6AddressHeader : "") + includes.map(\.header).joined()
     }
 }
 
@@ -127,7 +135,7 @@ func serve(_ setup: GatewaySetup) throws {
     X-CSTP-Keepalive: 60\r
     X-CSTP-DPD: 60\r
 
-    """ + (setup.splitIncludes ?? []).map(\.header).joined()
+    """ + FixtureSplitInclude.headers(setup.splitIncludes ?? [])
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     if setup.certificateMode == .reconnect {
@@ -164,7 +172,7 @@ func selfTest() async throws {
         catch FixtureFailure.configuration {}
     }
     // Split includes: only the closed documentation prefixes, once each, without a fault mode.
-    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"]] {
+    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8:1::/64"]] {
         var configuration = base
         configuration["splitIncludes"] = includes
         let setup = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))
@@ -177,14 +185,19 @@ func selfTest() async throws {
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch FixtureFailure.configuration {}
     }
-    for refused in [["203.0.113.0/25"], ["192.0.2.0/24"], ["2001:db8::/64"], ["198.51.100.0/255.255.255.0"]] {
+    for refused in [["203.0.113.0/25"], ["192.0.2.0/24"], ["2001:db8::/64"], ["2001:db8:1::/48"], ["198.51.100.0/255.255.255.0"]] {
         var configuration = base
         configuration["splitIncludes"] = refused
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch is DecodingError {}
     }
     guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
-                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"] else {
+                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 2001:db8:1::/64\r\n"],
+          FixtureSplitInclude.headers([.secondDocumentation, .thirdDocumentation])
+            == "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\nX-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
+          FixtureSplitInclude.headers([.ipv6Documentation])
+            == "X-CSTP-Address-IP6: 2001:db8::10/64\r\nX-CSTP-Split-Include: 2001:db8:1::/64\r\n" else {
         throw FixtureFailure.protocolViolation
     }
     var unknown = base
