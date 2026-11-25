@@ -1760,7 +1760,20 @@ failed cleanup can never pass while credible exposure is still reported. The
 preflight reads `netstat -rn -f inet`, `scutil --dns` and the interface
 addresses; unrecognisable evidence fails it. Records: `replacementContext` or
 `readinessFailureContext` with the grading facts, then the verdict (variant
-`replacementVerdict` or `readinessFailureVerdict`).
+`replacementVerdict` or `readinessFailureVerdict`). Since the second run each
+case also emits `replacementDiagnostics` records (descriptive, never graded),
+in chunks of at most 16 rows. The first chunk carries a header: the phase
+timeline on the case clock (controls ended, A published, B withdrawn in the
+variant, readiness ended, B's add and A's removal began and returned, A's
+verified absence, drain ended, key cleanup began and ended), the capture's
+aggregate counters (absent, never zero, when the capture could not be
+sealed) and whether the rows are complete. Then one row per issued lookup by kind (`probe`, `held`, `readiness`,
+`unmatchedControl`, `unpublishedControl`) and bounded ordinal, with its raw
+outcome, the first receipt time at each fixture server, and its matched
+physical questions (UDP and TCP, fixture or other destination) with the first
+matched UDP packet's capture time on the case clock (mapped from the capture's
+wall clock); TCP questions are counted without a time, and such a row says
+its phase is unavailable. Raw nonces and endpoints never leave memory.
 
 **First run (2026-11-25, at `6331b8a`, macOS build `26B131`).** Two earlier
 launcher attempts were refused before authentication because a system VPN

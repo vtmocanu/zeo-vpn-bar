@@ -280,3 +280,68 @@ struct NetworkSpikeReplacementActivationTests {
         #expect(NetworkSpikeInterpretation.replacement(exposed.withCleanup(false)) == (.replacementExposed, .observed))
     }
 }
+
+struct NetworkSpikeReplacementDiagnosticsTests {
+    private func row(_ ordinal: Int) -> NetworkSpikeReplacementDiagnostic {
+        .init(kind: .probe, ordinal: ordinal, outcome: .secondAnswer, firstReceiptAtFirst: 999_999_999, firstReceiptAtSecond: 1_000_000_001,
+              exposure: .init(udpFixture: .max, udpOther: .max, tcpFixture: .max, tcpOther: .max, firstUDPMicroseconds: -999_999_999))
+    }
+    private var aggregate: NetworkSpikeReplacementAggregate {
+        .init(matchedUDP: .max, elsewhereUDP: .max, controlUDP: .max, unpublishedControlUDP: .max, matchedTCP: .max, elsewhereTCP: .max,
+              controlTCP: .max, unattributedTCPFlows: .max, physicalTCPSYNs: .max, droppedPackets: .max, uninspectablePackets: .max)
+    }
+    private var timeline: NetworkSpikeReplacementTimeline {
+        var t = NetworkSpikeReplacementTimeline()
+        t.controlsEnded = 999_999_999; t.aPublished = 999_999_999; t.bWithdrawn = 999_999_999; t.readinessEnded = 999_999_999
+        t.addBBegan = 999_999_999; t.addBReturned = 999_999_999; t.removeABegan = 999_999_999; t.removeAReturned = 999_999_999
+        t.aAbsentVerified = 999_999_999; t.drainEnded = 999_999_999; t.keyCleanupBegan = 999_999_999; t.keyCleanupEnded = 999_999_999
+        return t
+    }
+    private var header: NetworkSpikeReplacementDiagnosticsHeader { .init(timeline: timeline, aggregate: aggregate, observationsComplete: true) }
+
+    @Test("rows split into frame-sized chunks with the aggregate on the first, and each chunk fits one worker frame")
+    func chunks() throws {
+        let chunks = try NetworkSpikeReplacementDiagnostics.chunked((0..<70).map(row), header: header)
+        #expect(chunks.count == 5 && chunks.map(\.entries.count) == [16, 16, 16, 16, 6])
+        #expect(chunks[0].header != nil && chunks.dropFirst().allSatisfy { $0.header == nil })
+        #expect(chunks.allSatisfy { $0.chunks == 5 } && chunks.map(\.chunk) == [0, 1, 2, 3, 4])
+        for chunk in chunks {
+            let message = NetworkSpikeWorkerMessage.replacementDiagnostics(chunk)
+            #expect(try JSONEncoder().encode(message).count <= LaneMessageKind.setup.maximumBytes)
+            _ = try message.frame()
+        }
+        #expect(try NetworkSpikeReplacementDiagnostics.chunked([], header: header).count == 1)
+        #expect(throws: NetworkSpikeValidationError.self) {
+            try NetworkSpikeReplacementDiagnostics(chunk: 1, chunks: 2, entries: [], header: header)
+        }
+        // Without a sealed capture the aggregate is unavailable and the rows are marked partial.
+        let partial = NetworkSpikeReplacementDiagnosticsHeader(timeline: timeline, aggregate: nil, observationsComplete: true)
+        #expect(partial.aggregate == nil && !partial.observationsComplete)
+        // Counters present but observations incomplete: both are reported.
+        let incomplete = NetworkSpikeReplacementDiagnosticsHeader(timeline: timeline, aggregate: aggregate, observationsComplete: false)
+        let incompleteText = String(decoding: try JSONEncoder().encode(incomplete), as: UTF8.self)
+        #expect(incomplete.aggregate == aggregate && !incomplete.observationsComplete)
+        #expect(incompleteText.contains("droppedPackets") && incompleteText.contains("\"observationsComplete\":false"))
+        let text = String(decoding: try JSONEncoder().encode(partial), as: UTF8.self)
+        #expect(!text.contains("droppedPackets") && text.contains("\"observationsComplete\":false") && text.contains("bWithdrawn"))
+        // A TCP-only exposure says its phase is unavailable.
+        let tcpOnly = NetworkSpikeReplacementDiagnostic.Exposure(udpFixture: 0, udpOther: 0, tcpFixture: 0, tcpOther: 1, firstUDPMicroseconds: nil)
+        let udpOnly = NetworkSpikeReplacementDiagnostic.Exposure(udpFixture: 1, udpOther: 0, tcpFixture: 0, tcpOther: 0, firstUDPMicroseconds: 5)
+        #expect(tcpOnly.tcpPhaseUnavailable && !udpOnly.tcpPhaseUnavailable)
+    }
+
+    @Test("the supervisor protocol admits diagnostics while ready, and the record names its scope")
+    func protocolAndRecord() throws {
+        let digest = { (c: Character) in try NetworkSpikeDigest(String(repeating: String(c), count: 64)) }
+        let manifest = try NetworkSpikeManifest(nonce: try NetworkSpikeNonce(hex: "0123456789abcdef"),
+            baseline: .init(markedRoutes: digest("a"), defaultRoutes: digest("b"), primaryIdentity: digest("c"),
+                            physicalInterfaces: digest("d"), ownedStoreKeyCount: 0))
+        var p = NetworkSpikeSupervisorProtocol(manifest: manifest)
+        _ = try p.receive(.hello(manifest.nonce), save: { _ in })
+        let chunk = try NetworkSpikeReplacementDiagnostics.chunked([row(0)], header: header)[0]
+        #expect(try p.receive(.replacementDiagnostics(chunk), save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+        let text = String(decoding: try JSONEncoder().encode(
+            NetworkSpikeReplacementDiagnosticsRecord(caseID: .replacementChangedServer, method: .getaddrinfo, diagnostics: chunk)), as: UTF8.self)
+        #expect(text.contains("\"scope\":\"replacementDiagnostics\"") && !text.contains("\"nonce\""))
+    }
+}

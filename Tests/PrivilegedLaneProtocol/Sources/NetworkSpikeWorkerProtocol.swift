@@ -35,6 +35,8 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     /// Measurement 14: each variant's grading facts. Diagnostics only.
     case replacementContext(NetworkSpikeReplacementFacts)
     case readinessFailureContext(NetworkSpikeReadinessFailureFacts)
+    /// Measurement 14 per-lookup diagnostics, in frame-sized chunks. Diagnostics only.
+    case replacementDiagnostics(NetworkSpikeReplacementDiagnostics)
     /// A route of a retired tunnel, for the supervisor to verify purged and settle.
     case settlePurged(sequence: UInt32, resource: NetworkSpikeResource)
     /// The supervisor could not verify the purge; the entry stays as it was.
@@ -121,7 +123,8 @@ public struct NetworkSpikeSupervisorProtocol {
             return .acknowledged(sequence: sequence)
         case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
              (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext),
-             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .replacementContext), (.ready, .readinessFailureContext):
+             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
+             (.ready, .replacementDiagnostics):
             return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {

@@ -131,6 +131,9 @@ final class RootNetworkSpikeWorkerChannel {
     func note(_ facts: NetworkSpikeReadinessFailureFacts) throws {
         try NetworkSpikeWorkerMessage.readinessFailureContext(facts).frame().write(to: 3)
     }
+    func note(_ diagnostics: NetworkSpikeReplacementDiagnostics) throws {
+        try NetworkSpikeWorkerMessage.replacementDiagnostics(diagnostics).frame().write(to: 3)
+    }
 
     func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)

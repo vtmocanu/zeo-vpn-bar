@@ -145,6 +145,9 @@ final class RootNetworkSpikeSupervisor {
                 guard request.caseID == .replacementReadinessFails, readinessFailureFacts == nil else { throw RootNetworkSpikeFailure.protocolViolation }
                 readinessFailureFacts = facts
                 networkSpikeReportReadinessFailureContext(.init(caseID: request.caseID, method: request.method, facts: facts))
+            } else if case .replacementDiagnostics(let diagnostics) = message {
+                guard request.caseID.measurement == .guardReplacement else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportReplacementDiagnostics(.init(caseID: request.caseID, method: request.method, diagnostics: diagnostics))
             } else if message == .caseFinished { return }
         }
     }

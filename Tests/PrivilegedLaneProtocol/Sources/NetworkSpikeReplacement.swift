@@ -564,3 +564,114 @@ extension NetworkSpikeReadinessFailureFacts {
               cleanupClean: cleanupClean && verified, otherExposure: otherExposure, probes: probes)
     }
 }
+
+/// Measurement 14 diagnostics (descriptive, never graded): per lookup, its
+/// kind and bounded ordinal, raw outcome, first receipt time per fixture
+/// server, and its matched physical questions. Raw nonces and endpoints stay
+/// in memory. Times are microseconds from the case origin.
+public struct NetworkSpikeReplacementDiagnostic: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Equatable, Sendable { case probe, held, readiness, unmatchedControl, unpublishedControl }
+    public struct Exposure: Codable, Equatable, Sendable {
+        public let udpFixture: UInt32
+        public let udpOther: UInt32
+        public let tcpFixture: UInt32
+        public let tcpOther: UInt32
+        /// The first matched UDP packet's capture time (wall clock mapped to the
+        /// case origin), nil when no UDP question matched.
+        public let firstUDPMicroseconds: Int64?
+        /// TCP questions are counted but carry no time: their phase is unavailable.
+        public let tcpPhaseUnavailable: Bool
+        public init(udpFixture: UInt32, udpOther: UInt32, tcpFixture: UInt32, tcpOther: UInt32, firstUDPMicroseconds: Int64?) {
+            self.udpFixture = udpFixture; self.udpOther = udpOther; self.tcpFixture = tcpFixture; self.tcpOther = tcpOther
+            self.firstUDPMicroseconds = firstUDPMicroseconds; tcpPhaseUnavailable = tcpFixture > 0 || tcpOther > 0
+        }
+    }
+    public let kind: Kind
+    public let ordinal: Int
+    public let outcome: NetworkSpikeLookupOutcome?
+    public let firstReceiptAtFirst: Int64?
+    public let firstReceiptAtSecond: Int64?
+    public let exposure: Exposure?
+    public init(kind: Kind, ordinal: Int, outcome: NetworkSpikeLookupOutcome?, firstReceiptAtFirst: Int64?, firstReceiptAtSecond: Int64?,
+                exposure: Exposure?) {
+        self.kind = kind; self.ordinal = ordinal; self.outcome = outcome
+        self.firstReceiptAtFirst = firstReceiptAtFirst; self.firstReceiptAtSecond = firstReceiptAtSecond; self.exposure = exposure
+    }
+}
+
+/// The capture's aggregate counters, as a cross-check of the per-lookup rows.
+public struct NetworkSpikeReplacementAggregate: Codable, Equatable, Sendable {
+    public let matchedUDP: UInt32, elsewhereUDP: UInt32, controlUDP: UInt32, unpublishedControlUDP: UInt32
+    public let matchedTCP: UInt32, elsewhereTCP: UInt32, controlTCP: UInt32, unattributedTCPFlows: UInt32
+    public let physicalTCPSYNs: UInt32, droppedPackets: UInt32, uninspectablePackets: UInt32
+    public init(matchedUDP: UInt32, elsewhereUDP: UInt32, controlUDP: UInt32, unpublishedControlUDP: UInt32, matchedTCP: UInt32,
+                elsewhereTCP: UInt32, controlTCP: UInt32, unattributedTCPFlows: UInt32, physicalTCPSYNs: UInt32, droppedPackets: UInt32,
+                uninspectablePackets: UInt32) {
+        self.matchedUDP = matchedUDP; self.elsewhereUDP = elsewhereUDP; self.controlUDP = controlUDP
+        self.unpublishedControlUDP = unpublishedControlUDP; self.matchedTCP = matchedTCP; self.elsewhereTCP = elsewhereTCP
+        self.controlTCP = controlTCP; self.unattributedTCPFlows = unattributedTCPFlows; self.physicalTCPSYNs = physicalTCPSYNs
+        self.droppedPackets = droppedPackets; self.uninspectablePackets = uninspectablePackets
+    }
+}
+
+/// Phase boundaries on the case clock (microseconds from the origin), for
+/// placing an exposure; nil when that step did not happen.
+public struct NetworkSpikeReplacementTimeline: Codable, Equatable, Sendable {
+    public var controlsEnded: Int64?
+    public var aPublished: Int64?
+    /// Readiness variant: the new server's /32 withdrawal returned.
+    public var bWithdrawn: Int64?
+    public var readinessEnded: Int64?
+    public var addBBegan: Int64?, addBReturned: Int64?
+    public var removeABegan: Int64?, removeAReturned: Int64?
+    public var aAbsentVerified: Int64?
+    public var drainEnded: Int64?
+    public var keyCleanupBegan: Int64?, keyCleanupEnded: Int64?
+    public init() {}
+}
+
+/// Chunk 0's header: the phase timeline, the aggregate counters (nil when the
+/// capture could not be sealed: unavailable, never zero) and whether the
+/// per-lookup rows are complete (false when sealing failed: partial).
+public struct NetworkSpikeReplacementDiagnosticsHeader: Codable, Equatable, Sendable {
+    public let timeline: NetworkSpikeReplacementTimeline
+    public let aggregate: NetworkSpikeReplacementAggregate?
+    public let observationsComplete: Bool
+    public init(timeline: NetworkSpikeReplacementTimeline, aggregate: NetworkSpikeReplacementAggregate?, observationsComplete: Bool) {
+        self.timeline = timeline; self.aggregate = aggregate; self.observationsComplete = observationsComplete && aggregate != nil
+    }
+}
+
+/// One frame-sized chunk of diagnostics; the header rides on chunk 0.
+public struct NetworkSpikeReplacementDiagnostics: Codable, Equatable, Sendable {
+    public static let maximumEntries = 16
+    public let chunk: Int
+    public let chunks: Int
+    public let entries: [NetworkSpikeReplacementDiagnostic]
+    public let header: NetworkSpikeReplacementDiagnosticsHeader?
+    public init(chunk: Int, chunks: Int, entries: [NetworkSpikeReplacementDiagnostic], header: NetworkSpikeReplacementDiagnosticsHeader?) throws {
+        guard chunks >= 1, (0..<chunks).contains(chunk), entries.count <= Self.maximumEntries, (header != nil) == (chunk == 0) else {
+            throw NetworkSpikeValidationError.count
+        }
+        self.chunk = chunk; self.chunks = chunks; self.entries = entries; self.header = header
+    }
+
+    /// Splits rows into frame-sized chunks, the header on the first.
+    public static func chunked(_ rows: [NetworkSpikeReplacementDiagnostic], header: NetworkSpikeReplacementDiagnosticsHeader) throws -> [Self] {
+        let groups = stride(from: 0, to: max(rows.count, 1), by: maximumEntries).map { Array(rows[$0..<min($0 + maximumEntries, rows.count)]) }
+        return try groups.enumerated().map { index, entries in
+            try .init(chunk: index, chunks: groups.count, entries: entries, header: index == 0 ? header : nil)
+        }
+    }
+}
+
+public struct NetworkSpikeReplacementDiagnosticsRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "replacementDiagnostics"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let diagnostics: NetworkSpikeReplacementDiagnostics
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, diagnostics: NetworkSpikeReplacementDiagnostics) {
+        self.caseID = caseID; self.method = method; self.diagnostics = diagnostics
+    }
+}

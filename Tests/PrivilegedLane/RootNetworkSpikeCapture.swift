@@ -35,6 +35,12 @@ final class RootNetworkSpikeCapture {
     /// nonces count here, never as exposure.
     private var controlNonces: [NetworkSpikeNonce] = []
     private(set) var unpublishedControlMatches: UInt32 = 0
+    /// Measurement 14: matched physical UDP questions per nonce label
+    /// (fixture, other destination) and the first one's capture stamp.
+    private(set) var udpByLabel: [String: (fixture: UInt32, other: UInt32, firstStamp: Int64)] = [:]
+    /// Matched reassembled TCP questions per nonce label, after `counts`.
+    var tcpByLabel: [String: (fixture: UInt32, other: UInt32)] { tcp?.matchedByLabel ?? sealedTCPByLabel }
+    private var sealedTCPByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
     func trackControl(_ nonce: NetworkSpikeNonce) throws {
         guard !controlNonces.contains(nonce), nonce != self.nonce, !trackedNonces.contains(nonce) else { throw RootNetworkSpikeFailure.worker }
         controlNonces.append(nonce)
@@ -97,8 +103,15 @@ final class RootNetworkSpikeCapture {
                     try increment(&unpublishedControlMatches)
                     continue
                 }
-                let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: [nonce] + trackedNonces,
-                                                                    matchDomains: matchDomains)
+                let attributed = NetworkSpikeCapturedPacket.classifyAttributed(frame, link: link, nonces: [nonce] + trackedNonces,
+                                                                              matchDomains: matchDomains)
+                let classified = attributed.observation
+                if let label = attributed.nonce?.label, classified == .matchedUDP || classified == .matchedUDPElsewhere {
+                    var entry = udpByLabel[label] ?? (0, 0, stamp)
+                    if classified == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }
+                    entry.firstStamp = min(entry.firstStamp, stamp)
+                    udpByLabel[label] = entry
+                }
                 try fault?.ingestUDP(classified, at: stamp)
                 switch classified {
                 case .matchedUDP: try increment(&matched)
@@ -125,6 +138,7 @@ final class RootNetworkSpikeCapture {
         finished = true
         finalDrained = try sample()
         let streams = try tcp?.finish()
+        sealedTCPByLabel = tcp?.matchedByLabel ?? [:]
         let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock) }
         let dropped = try drops()
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {

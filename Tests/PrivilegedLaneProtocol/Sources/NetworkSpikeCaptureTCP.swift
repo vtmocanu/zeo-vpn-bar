@@ -178,6 +178,8 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
     public let matchDomains: [String]
     /// Measurement 14: further query nonces matched like `nonce`.
     public private(set) var trackedNonces: [NetworkSpikeNonce] = []
+    /// Measurement 14: matched reassembled questions per nonce label (fixture, other destination).
+    public private(set) var matchedByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
     private var flows: [Key: Epoch] = [:]
     private var counts = NetworkSpikeCaptureTCPCounts()
     private var sealed: NetworkSpikeCaptureTCPCounts?
@@ -273,6 +275,7 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
         }
         guard epoch.known.allSatisfy({ $0 }) else { try counts.increment(\.unattributedTCPFlows); return }
         var found: [NetworkSpikeCaptureObservation] = []
+        var labels: [String?] = []
         var position = 0
         while position < epoch.bytes.count {
             guard epoch.bytes.count - position >= 2 else { try counts.increment(\.unattributedTCPFlows); return }
@@ -280,17 +283,24 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
             guard length >= 12, length <= NetworkSpikeDNS.maximumBytes, epoch.bytes.count - position - 2 >= length else {
                 try counts.increment(\.unattributedTCPFlows); return
             }
-            let result = NetworkSpikeCapturedPacket.message(epoch.bytes, start: position + 2, end: position + 2 + length,
-                                                            nonces: [nonce] + trackedNonces, matchDomains: matchDomains,
-                                                            destination: destination)
+            var matched: NetworkSpikeNonce?
+            let result = NetworkSpikeCapturedPacket.messageAttributed(epoch.bytes, start: position + 2, end: position + 2 + length,
+                                                                      nonces: [nonce] + trackedNonces, matchDomains: matchDomains,
+                                                                      destination: destination, matched: &matched)
             // A rejected header (response, opcode, question count) is not a
             // readable question, so it cannot establish non-matching attribution.
             guard result != .uninspectable, result != .unrelated else { try counts.increment(\.unattributedTCPFlows); return }
             found.append(result)
+            labels.append(matched?.label)
             position += 2 + length
         }
         // Counted only once the whole epoch is attributable.
-        for result in found {
+        for (result, label) in zip(found, labels) {
+            if let label, result == .matchedUDP || result == .matchedUDPElsewhere {
+                var entry = matchedByLabel[label] ?? (0, 0)
+                if result == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }
+                matchedByLabel[label] = entry
+            }
             switch result {
             case .matchedUDP: try counts.increment(\.matchedPhysicalTCPQueries)
             case .matchedUDPElsewhere:

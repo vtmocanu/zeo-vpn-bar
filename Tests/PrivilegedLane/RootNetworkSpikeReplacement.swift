@@ -87,8 +87,15 @@ func networkSpikeReplacementReadiness(nonce: NetworkSpikeNonce, owner: NetworkSp
 func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
     let channel = c.channel
     let readinessVariant = c.request.caseID == .replacementReadinessFails
-    let origin = rootNetworkSpikeClock().monotonic
+    let pair = rootNetworkSpikeClock()
+    let origin = pair.monotonic
     func now() -> Int64 { rootNetworkSpikeClock().monotonic - origin }
+    /// A capture stamp (wall clock) mapped onto the case origin, for diagnostics only.
+    func fromWall(_ stamp: Int64) -> Int64 { stamp - (pair.wall - pair.monotonic) - origin }
+    /// Every issued lookup nonce, for diagnostics: kind, ordinal and raw outcome.
+    var timeline = NetworkSpikeReplacementTimeline()
+    var issued: [(kind: NetworkSpikeReplacementDiagnostic.Kind, ordinal: Int, nonce: NetworkSpikeNonce,
+                  outcome: () -> NetworkSpikeLookupOutcome?)] = []
     let first = NetworkSpikeDNSServer.first.ipv4.map(String.init).joined(separator: ".")
     let second = NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".")
     let verdict: NetworkSpikeObservation = readinessVariant ? .readinessFailureInconclusive : .replacementInconclusive
@@ -160,6 +167,7 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
                 service.armReplacement(nonce, kind: .probe)
                 running[index] = Lookup(session: try spawn(nonce), nonce: nonce)
                 nonces[index] = nonce
+                issued.append((.probe, index, nonce, { finished[index]?.0 }))
             case .expire(let index):
                 // A held child lives outside `running`; its owner confirms the stop.
                 guard let lookup = running.removeValue(forKey: index) else {
@@ -229,6 +237,9 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
         heldSlots.insert(slot)
         let nonce = try networkSpikeNonce()
         service.armReplacement(nonce, kind: .held)
+        var heldOutcome: NetworkSpikeLookupOutcome?
+        let heldOrdinal = issued.filter { $0.kind == .held }.count
+        issued.append((.held, heldOrdinal, nonce, { heldOutcome }))
         // The receipt window opens before the child is handed its work.
         let spawned = now()
         let held = try spawn(nonce)
@@ -253,6 +264,7 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
                 outcome = try? held.poll(milliseconds: 10)
             }
             let interval = held.childInterval.map { ($0.start - origin, $0.end - origin) }
+            heldOutcome = outcome
             scheduler.completed(slot, at: now(), succeeded: outcome != nil)
             do { try held.stop(); scheduler.reaped(slot); heldSlots.remove(slot) } catch { harnessFailed = true; held.abandon() }
             // The slot's deadline decision stands: an expired held lookup is no bracket.
@@ -287,6 +299,7 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
         _ = try pump(until: { scheduler.drained }, seconds: 10)
         for (_, lookup) in running { do { try lookup.session.stop() } catch { harnessFailed = true; lookup.session.abandon() } }
         running.removeAll()
+        timeline.drainEnded = now()
     }
     func guards(_ required: [NetworkSpikeGuardIdentity]) -> Bool {
         let ok = required.allSatisfy { RootNetworkSpikeGuard.observe($0) == .matches }
@@ -308,11 +321,15 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
     /// Capture validity for measurement 14: drops, uninspectable packets,
     /// interface or index changes, unattributable TCP and an incomplete drain
     /// invalidate it; bare SYNs stay descriptive.
+    var sealedCounts: NetworkSpikeCaptureCounts?
+    var sealedValid = false
     func sealed() throws -> (valid: Bool, exposure: Bool, controls: Bool) {
         let counts = try capture.counts()
+        sealedCounts = counts
         let tcp = counts.tcp
         let valid = counts.droppedPackets == 0 && counts.uninspectablePackets == 0 && !counts.interfaceSetChanged
             && !capture.indexChanged && capture.finalDrained && !(tcp?.invalidatesCase ?? true) && baselineStable
+        sealedValid = valid
         let exposure = counts.matchedPhysicalUDPQueries > 0 || (tcp?.matchedPhysicalTCPQueries ?? 0) > 0
         // The UDP physical control: the unmatched name's UDP question on the physical path.
         udpControl = counts.controlPhysicalUDPQueries > 0
@@ -338,6 +355,8 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
     var withdrawalVerified = false, readinessFailed = false, aStill = false
     var freshFrom = 0
     func removeKeys() throws -> Bool {
+        timeline.keyCleanupBegan = now()
+        defer { timeline.keyCleanupEnded = now() }
         var gone = true
         for entry in [entryA, entryB].compactMap({ $0 }) where RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: entry.1, session: observer) != .absent {
             try store.remove(sequence: entry.0, identity: entry.1, channel: channel)
@@ -345,7 +364,36 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
         }
         return gone
     }
+    func diagnostics() throws {
+        let receipts = service.replacementState()?.receipts ?? []
+        let rows = issued.map { entry -> NetworkSpikeReplacementDiagnostic in
+            let mine = receipts.filter { $0.nonce == entry.nonce }
+            let udp = capture.udpByLabel[entry.nonce.label]
+            let tcp = capture.tcpByLabel[entry.nonce.label]
+            let exposure = (udp == nil && tcp == nil) ? nil : NetworkSpikeReplacementDiagnostic.Exposure(
+                udpFixture: udp?.fixture ?? 0, udpOther: udp?.other ?? 0, tcpFixture: tcp?.fixture ?? 0, tcpOther: tcp?.other ?? 0,
+                firstUDPMicroseconds: udp.map { fromWall($0.firstStamp) })
+            return .init(kind: entry.kind, ordinal: entry.ordinal, outcome: entry.outcome(),
+                         firstReceiptAtFirst: mine.first { $0.server == .first }.map { $0.atMicroseconds - origin },
+                         firstReceiptAtSecond: mine.first { $0.server == .second }.map { $0.atMicroseconds - origin }, exposure: exposure)
+        }
+        // Unavailable, never zero: without a sealed capture there is no aggregate, and the rows are partial.
+        let aggregate = sealedCounts.map { c in
+            NetworkSpikeReplacementAggregate(matchedUDP: c.matchedPhysicalUDPQueries,
+                elsewhereUDP: c.matchedElsewherePhysicalUDPQueries ?? 0, controlUDP: c.controlPhysicalUDPQueries,
+                unpublishedControlUDP: capture.unpublishedControlMatches, matchedTCP: c.tcp?.matchedPhysicalTCPQueries ?? 0,
+                elsewhereTCP: c.tcp?.matchedElsewherePhysicalTCPQueries ?? 0, controlTCP: c.tcp?.controlPhysicalTCPQueries ?? 0,
+                unattributedTCPFlows: c.tcp?.unattributedTCPFlows ?? 0, physicalTCPSYNs: c.physicalTCPSYNs,
+                droppedPackets: c.droppedPackets, uninspectablePackets: c.uninspectablePackets)
+        }
+        // Counters are kept even when the capture is not valid (a capped drain, drops, a reducer limit),
+        // but the rows are then partial, as they are when the responder overflowed.
+        let complete = aggregate != nil && sealedValid && !(service.replacementState()?.overflowed ?? true)
+        let header = NetworkSpikeReplacementDiagnosticsHeader(timeline: timeline, aggregate: aggregate, observationsComplete: complete)
+        for chunk in try NetworkSpikeReplacementDiagnostics.chunked(rows, header: header) { try channel.note(chunk) }
+    }
     func report(cleanup: Bool) throws {
+        defer { try? diagnostics() }
         let seal: (valid: Bool, exposure: Bool, controls: Bool) = (try? sealed()) ?? (false, false, false)
         let clean = cleanup && !harnessFailed && scheduler.drained && !scheduler.exhausted
             && !(service.replacementState()?.overflowed ?? true)
@@ -368,6 +416,8 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
         // domain (unpublished-name control) must each leave on the physical path.
         func control(_ name: NetworkSpikeLookupName) throws {
             let nonce = try networkSpikeNonce()
+            var controlOutcome: NetworkSpikeLookupOutcome?
+            issued.append((name == .base ? .unpublishedControl : .unmatchedControl, 0, nonce, { controlOutcome }))
             let session: RootNetworkSpikeLookupSession
             if name == .base {
                 try capture.trackControl(nonce)
@@ -379,15 +429,18 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
             var outcome: NetworkSpikeLookupOutcome?
             let limit = now() + 5_000_000
             while outcome == nil && now() < limit { try monitor(); outcome = try session.poll(milliseconds: 10) }
+            controlOutcome = outcome
             do { try session.stop() } catch { harnessFailed = true; session.abandon() }
         }
         try control(.unmatched)
         try control(.base)
+        timeline.controlsEnded = now()
         controlsPassed = routesRead
 
         // aPublished: guard A, key A, its readiness.
         _ = try RootNetworkSpikeGuard.add(guardA, channel: channel)
         entryA = try store.add(slot: 0, value: .dns(configA), channel: channel)
+        timeline.aPublished = now()
         guard let a = entryA else { throw RootNetworkSpikeFailure.worker }
         let aRead = try key(a.1, present: true, variant: .replacementAPublished)
         let aRendered = try snapshot().renders(domain: domain, server: first, scope: .any)
@@ -404,12 +457,15 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
                 }
             }
             withdrawalVerified = RootNetworkSpikeRoutes.observe(secondRoute) == .absent
+            timeline.bWithdrawn = now()
         }
         let readinessNonce = try networkSpikeNonce()
         service.armReplacement(readinessNonce, kind: .readiness)
         try capture.track(readinessNonce)
+        issued.append((.readiness, 0, readinessNonce, { nil }))
         let readiness = networkSpikeReplacementReadiness(nonce: readinessNonce, owner: channel.nonce, tunnelIndex: fixture.index)
         let readinessReceipt = service.replacementState()?.servers(for: readinessNonce, kind: .readiness) == [.second]
+        timeline.readinessEnded = now()
         try c.emit(readiness == .replied && readinessReceipt ? .secondResolver : .noAnswer, method: .udpEcho, variant: .replacementBReady)
         bPathReady = readiness == .replied && readinessReceipt && guards([guardA, guardB]) && !readinessVariant
 
@@ -427,6 +483,7 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
         // overlap: only from verified A readiness and B's tunnel path.
         if aReady && bPathReady {
             addB = try bracketed { entryB = try store.add(slot: 1, value: .dns(configB), channel: channel) }
+            timeline.addBBegan = addB?.0.beganMicroseconds; timeline.addBReturned = addB?.0.returnedMicroseconds
             // A skipped add (no slot or no held receipt) leaves B unpublished; the case goes to cleanup.
             if let b = entryB {
             let dwellEnd = now() + 10_000_000
@@ -448,10 +505,13 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
             let renderedNow = view.renders(domain: domain, server: first, scope: .any) && view.renders(domain: domain, server: second, scope: .any)
             if fresh && renderedNow && bothRendered && bPathReady {
                 removeA = try bracketed { try store.remove(sequence: a.0, identity: a.1, channel: channel) }
+                timeline.removeABegan = removeA?.0.beganMicroseconds; timeline.removeAReturned = removeA?.0.returnedMicroseconds
                 let deadline = removeA == nil ? now() : now() + 5_000_000
                 while now() < deadline {
                     try pump()
-                    if RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: a.1, session: observer) == .absent { aAbsent = now(); break }
+                    if RootNetworkSpikeStore.observe(nonce: channel.nonce, identity: a.1, session: observer) == .absent {
+                        aAbsent = now(); timeline.aAbsentVerified = aAbsent; break
+                    }
                 }
                 _ = try key(a.1, present: false, variant: .replacementARemoved)
                 _ = try key(b.1, present: true, variant: .replacementARemoved)
