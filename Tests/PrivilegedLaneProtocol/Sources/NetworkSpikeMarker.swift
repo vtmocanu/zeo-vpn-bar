@@ -138,9 +138,11 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
     /// A probe's child interval spanned the add.
     public let addSpanned: Bool
 
-    /// `udpTimes[i]` holds probe i's matching physical UDP packet times (case clock).
-    public static func compute(_ facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, udpTimes: [[Int64]], timesPartial: Bool,
-                               tcpMatched: Bool) -> Self {
+    /// `udpTimes[i]` holds probe i's matching physical UDP packet times (case
+    /// clock), possibly only its earliest; `lastUDPTimes[i]`, when given, is
+    /// probe i's latest observed packet time, kept even when `udpTimes` is partial.
+    public static func compute(_ facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, udpTimes: [[Int64]], lastUDPTimes: [Int64?] = [],
+                               timesPartial: Bool, tcpMatched: Bool) -> Self {
         let marker = facts.primaryMarker
         let pre: [Int] = facts.probes.indices.filter { index in
             guard let marker else { return true }
@@ -151,6 +153,7 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
             late = pre.reduce(0) { total, index in total + (index < udpTimes.count ? udpTimes[index].filter { $0 > marker }.count : 0) }
         }
         let all = udpTimes.flatMap { $0 }
+        let latest = (all + lastUDPTimes.compactMap { $0 }).max()
         // A probe spans the add only with a measured child interval covering it.
         let spanned = addBeganMicroseconds.flatMap { began in
             facts.addReturnedMicroseconds.map { returned in
@@ -165,7 +168,180 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
         return .init(preMarkerExposedProbes: pre.filter { facts.probes[$0].exposed }.count, lateUDPEmissions: late,
                      packetTimesPartial: timesPartial, lateTCPTimingUnavailable: tcpMatched,
                      firstObservedExposure: reference.flatMap { r in all.min().map { $0 - r } },
-                     lastObservedExposure: reference.flatMap { r in all.max().map { $0 - r } },
+                     lastObservedExposure: reference.flatMap { r in latest.map { $0 - r } },
                      addSpanned: spanned)
+    }
+}
+
+/// Measurement 15's bounds, larger than measurement 14's defaults so the
+/// marker deadline, window and lookup tail fit: about 100 probes at the
+/// 250 ms cadence, each armed at the responder and tracked by the capture,
+/// plus readiness and control names.
+public enum NetworkSpikeMarkerLimits {
+    public static let probes = 100
+    public static let armed = 128
+    public static let trackedNonces = 160
+    /// Every transported time lies within ±this (about 11.6 days), so sums
+    /// and differences used in grading cannot overflow.
+    public static let maximumMicroseconds: Int64 = 1_000_000_000_000
+
+    static func nonnegative(_ time: Int64?) -> Bool { time.map { (0...maximumMicroseconds).contains($0) } ?? true }
+    static func bounded(_ time: Int64) -> Bool { (-maximumMicroseconds...maximumMicroseconds).contains(time) }
+}
+
+/// One probe for transport, with its earliest matching physical UDP packet
+/// times on the case clock (at most `maximumTimes`; more set the context's
+/// partial flag) and its latest observed one, kept even when the earliest
+/// are partial. Every time is bounded by `NetworkSpikeMarkerLimits`.
+public struct NetworkSpikeMarkerProbeRow: Codable, Equatable, Sendable {
+    public static let maximumTimes = 4
+    public let probe: NetworkSpikeReplacementProbe
+    public let udpTimes: [Int64]
+    /// Present exactly when `udpTimes` is not empty, and not before any of them.
+    public let lastUDPTime: Int64?
+
+    public init(probe: NetworkSpikeReplacementProbe, udpTimes: [Int64], lastUDPTime: Int64?) throws {
+        guard udpTimes.count <= Self.maximumTimes, NetworkSpikeMarkerLimits.nonnegative(probe.startMicroseconds),
+              NetworkSpikeMarkerLimits.nonnegative(probe.endMicroseconds), udpTimes.allSatisfy(NetworkSpikeMarkerLimits.bounded),
+              (lastUDPTime == nil) == udpTimes.isEmpty,
+              lastUDPTime.map({ last in NetworkSpikeMarkerLimits.bounded(last) && udpTimes.allSatisfy { $0 <= last } }) ?? true else {
+            throw NetworkSpikeValidationError.count
+        }
+        self.probe = probe; self.udpTimes = udpTimes; self.lastUDPTime = lastUDPTime
+    }
+
+    private enum CodingKeys: String, CodingKey { case probe, udpTimes, lastUDPTime }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(probe: c.decode(NetworkSpikeReplacementProbe.self, forKey: .probe), udpTimes: c.decode([Int64].self, forKey: .udpTimes),
+                      lastUDPTime: c.decodeIfPresent(Int64.self, forKey: .lastUDPTime))
+    }
+}
+
+/// Chunk 0's header: the facts without their probes, the add's start, and
+/// how many probe rows follow across the chunks.
+public struct NetworkSpikeMarkerContextHeader: Codable, Equatable, Sendable {
+    public let facts: NetworkSpikeMarkerFacts
+    public let addBeganMicroseconds: Int64?
+    /// Some probe had more matching UDP packets than its row holds.
+    public let timesPartial: Bool
+    /// A TCP question matched a probe name (never placed in time).
+    public let tcpMatched: Bool
+    public let probeCount: Int
+
+    public init(facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, timesPartial: Bool, tcpMatched: Bool, probeCount: Int) throws {
+        let times = [facts.addReturnedMicroseconds, facts.keyVerifiedMicroseconds, facts.probingEndedMicroseconds, addBeganMicroseconds]
+        guard facts.probes.isEmpty, (0...NetworkSpikeMarkerLimits.probes).contains(probeCount), times.allSatisfy(NetworkSpikeMarkerLimits.nonnegative),
+              facts.lookupDeadlineMicroseconds.map({ (1...NetworkSpikeMarkerLimits.maximumMicroseconds).contains($0) }) ?? true else {
+            throw NetworkSpikeValidationError.count
+        }
+        self.facts = facts; self.addBeganMicroseconds = addBeganMicroseconds
+        self.timesPartial = timesPartial; self.tcpMatched = tcpMatched; self.probeCount = probeCount
+    }
+
+    private enum CodingKeys: String, CodingKey { case facts, addBeganMicroseconds, timesPartial, tcpMatched, probeCount }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(facts: c.decode(NetworkSpikeMarkerFacts.self, forKey: .facts),
+                      addBeganMicroseconds: c.decodeIfPresent(Int64.self, forKey: .addBeganMicroseconds),
+                      timesPartial: c.decode(Bool.self, forKey: .timesPartial), tcpMatched: c.decode(Bool.self, forKey: .tcpMatched),
+                      probeCount: c.decode(Int.self, forKey: .probeCount))
+    }
+}
+
+/// One frame-sized chunk of a marker case's context; the header rides on
+/// chunk 0. Rows are contiguous: chunk k holds rows from `offset`, and every
+/// chunk but the last is full.
+public struct NetworkSpikeMarkerContext: Codable, Equatable, Sendable {
+    public static let maximumRows = 24
+    public let chunk: Int
+    public let chunks: Int
+    public let offset: Int
+    public let rows: [NetworkSpikeMarkerProbeRow]
+    public let header: NetworkSpikeMarkerContextHeader?
+
+    public static func chunkCount(probes: Int) -> Int { max(1, (probes + maximumRows - 1) / maximumRows) }
+
+    public init(chunk: Int, chunks: Int, offset: Int, rows: [NetworkSpikeMarkerProbeRow], header: NetworkSpikeMarkerContextHeader?) throws {
+        let limit = Self.chunkCount(probes: NetworkSpikeMarkerLimits.probes)
+        guard (1...limit).contains(chunks), (0..<chunks).contains(chunk), rows.count <= Self.maximumRows,
+              offset == chunk * Self.maximumRows, (header != nil) == (chunk == 0) else {
+            throw NetworkSpikeValidationError.count
+        }
+        self.chunk = chunk; self.chunks = chunks; self.offset = offset; self.rows = rows; self.header = header
+    }
+
+    private enum CodingKeys: String, CodingKey { case chunk, chunks, offset, rows, header }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(chunk: c.decode(Int.self, forKey: .chunk), chunks: c.decode(Int.self, forKey: .chunks),
+                      offset: c.decode(Int.self, forKey: .offset), rows: c.decode([NetworkSpikeMarkerProbeRow].self, forKey: .rows),
+                      header: c.decodeIfPresent(NetworkSpikeMarkerContextHeader.self, forKey: .header))
+    }
+
+    /// Splits a case's facts and per-probe times into chunks. `udpTimes[i]`
+    /// holds probe i's times; a probe with more than `maximumTimes` keeps
+    /// its earliest and its latest, and marks the context partial.
+    public static func chunked(_ facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, udpTimes: [[Int64]], timesPartial: Bool,
+                               tcpMatched: Bool) throws -> [Self] {
+        guard udpTimes.count == facts.probes.count else { throw NetworkSpikeValidationError.count }
+        var partial = timesPartial
+        let rows = try zip(facts.probes, udpTimes).map { probe, times in
+            let sorted = times.sorted()
+            if sorted.count > NetworkSpikeMarkerProbeRow.maximumTimes { partial = true }
+            return try NetworkSpikeMarkerProbeRow(probe: probe, udpTimes: Array(sorted.prefix(NetworkSpikeMarkerProbeRow.maximumTimes)),
+                                                  lastUDPTime: sorted.last)
+        }
+        let bare = NetworkSpikeMarkerFacts(captureValid: facts.captureValid, controlsValid: facts.controlsValid, cleanupClean: facts.cleanupClean,
+            addReturnedMicroseconds: facts.addReturnedMicroseconds, keyVerifiedMicroseconds: facts.keyVerifiedMicroseconds,
+            probingEndedMicroseconds: facts.probingEndedMicroseconds, lookupDeadlineMicroseconds: facts.lookupDeadlineMicroseconds, probes: [])
+        let header = try NetworkSpikeMarkerContextHeader(facts: bare, addBeganMicroseconds: addBeganMicroseconds, timesPartial: partial,
+                                                         tcpMatched: tcpMatched, probeCount: rows.count)
+        let count = chunkCount(probes: rows.count)
+        return try (0..<count).map { index in
+            let low = index * maximumRows
+            return try .init(chunk: index, chunks: count, offset: low, rows: Array(rows[low..<min(low + maximumRows, rows.count)]),
+                             header: index == 0 ? header : nil)
+        }
+    }
+}
+
+/// The supervisor's reassembly of one case's marker chunks. Chunks must
+/// arrive once each, in order, with the counts the header implies; anything
+/// else is refused and the case's context stays unavailable.
+public struct NetworkSpikeMarkerAssembly: Equatable, Sendable {
+    public struct Result: Equatable, Sendable {
+        public let facts: NetworkSpikeMarkerFacts
+        public let addBeganMicroseconds: Int64?
+        public let udpTimes: [[Int64]]
+        public let lastUDPTimes: [Int64?]
+        public let timesPartial: Bool
+        public let tcpMatched: Bool
+    }
+    private var header: NetworkSpikeMarkerContextHeader?
+    private var rows: [NetworkSpikeMarkerProbeRow] = []
+    private var next = 0
+    public private(set) var result: Result?
+
+    public init() {}
+
+    public mutating func accept(_ context: NetworkSpikeMarkerContext) throws {
+        guard result == nil, context.chunk == next else { throw NetworkSpikeValidationError.count }
+        if context.chunk == 0 { header = context.header }
+        guard let header, context.chunks == NetworkSpikeMarkerContext.chunkCount(probes: header.probeCount),
+              context.offset == rows.count,
+              context.rows.count == min(NetworkSpikeMarkerContext.maximumRows, header.probeCount - rows.count) else {
+            throw NetworkSpikeValidationError.count
+        }
+        rows += context.rows
+        next += 1
+        guard next == context.chunks else { return }
+        let f = header.facts
+        result = .init(facts: .init(captureValid: f.captureValid, controlsValid: f.controlsValid, cleanupClean: f.cleanupClean,
+                                    addReturnedMicroseconds: f.addReturnedMicroseconds, keyVerifiedMicroseconds: f.keyVerifiedMicroseconds,
+                                    probingEndedMicroseconds: f.probingEndedMicroseconds, lookupDeadlineMicroseconds: f.lookupDeadlineMicroseconds,
+                                    probes: rows.map(\.probe)),
+                       addBeganMicroseconds: header.addBeganMicroseconds, udpTimes: rows.map(\.udpTimes), lastUDPTimes: rows.map(\.lastUDPTime),
+                       timesPartial: header.timesPartial, tcpMatched: header.tcpMatched)
     }
 }

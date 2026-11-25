@@ -148,6 +148,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .replacementDiagnostics(let diagnostics) = message {
                 guard request.caseID.measurement == .guardReplacement else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportReplacementDiagnostics(.init(caseID: request.caseID, method: request.method, diagnostics: diagnostics))
+            } else if case .markerContext = message {
+                // Measurement 15 is not wired yet: no case may send its context.
+                throw RootNetworkSpikeFailure.protocolViolation
             } else if message == .caseFinished { return }
         }
     }

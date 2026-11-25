@@ -133,4 +133,128 @@ struct NetworkSpikeMarkerTests {
         let none = NetworkSpikeMarkerReport.compute(facts([]), addBeganMicroseconds: nil, udpTimes: [], timesPartial: false, tcpMatched: false)
         #expect(none.lateUDPEmissions == nil && !none.addSpanned && none.firstObservedExposure == nil)
     }
+
+    // Worst-case magnitudes for every encoded field.
+    private func widest(_ count: Int) -> (NetworkSpikeMarkerFacts, [[Int64]]) {
+        let big: Int64 = 999_999_999_999
+        let probes = (0..<count).map { _ in
+            NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true)
+        }
+        let facts = NetworkSpikeMarkerFacts(captureValid: true, controlsValid: true, cleanupClean: true, addReturnedMicroseconds: big,
+            keyVerifiedMicroseconds: big, probingEndedMicroseconds: big, lookupDeadlineMicroseconds: big, probes: probes)
+        return (facts, Array(repeating: Array(repeating: big, count: NetworkSpikeMarkerProbeRow.maximumTimes), count: count))
+    }
+
+    @Test("the worker context at the 100-probe bound splits into chunks that each fit one worker frame and reassemble exactly")
+    func frameBound() throws {
+        let (facts, times) = widest(NetworkSpikeMarkerLimits.probes)
+        let chunks = try NetworkSpikeMarkerContext.chunked(facts, addBeganMicroseconds: 999_999_999_999, udpTimes: times,
+                                                           timesPartial: true, tcpMatched: true)
+        #expect(chunks.count == 5 && chunks.map(\.rows.count) == [24, 24, 24, 24, 4])
+        var assembly = NetworkSpikeMarkerAssembly()
+        for chunk in chunks {
+            let message = NetworkSpikeWorkerMessage.markerContext(chunk)
+            #expect(try JSONEncoder().encode(message).count <= LaneMessageKind.setup.maximumBytes)
+            guard case .markerContext(let decoded) = try NetworkSpikeWorkerMessage.decode(message.frame()) else {
+                Issue.record("not a marker context"); return
+            }
+            try assembly.accept(decoded)
+        }
+        let result = try #require(assembly.result)
+        #expect(result.facts == facts && result.udpTimes == times && result.timesPartial && result.tcpMatched)
+        #expect(result.lastUDPTimes == Array(repeating: 999_999_999_999, count: NetworkSpikeMarkerLimits.probes))
+        #expect(result.addBeganMicroseconds == 999_999_999_999)
+        // More probes than the bound cannot be sent.
+        let (over, overTimes) = widest(NetworkSpikeMarkerLimits.probes + 1)
+        #expect(throws: NetworkSpikeValidationError.self) {
+            try NetworkSpikeMarkerContext.chunked(over, addBeganMicroseconds: nil, udpTimes: overTimes, timesPartial: false, tcpMatched: false)
+        }
+    }
+
+    @Test("a probe's packet times keep the earliest four and mark the context partial; an empty case is one chunk")
+    func timesAndEmpty() throws {
+        let f = facts([probe(2_000, 3_000, .first)])
+        let chunks = try NetworkSpikeMarkerContext.chunked(f, addBeganMicroseconds: 900, udpTimes: [[60, 10, 50, 20, 40, 30]],
+                                                           timesPartial: false, tcpMatched: false)
+        #expect(chunks.count == 1 && chunks[0].rows[0].udpTimes == [10, 20, 30, 40] && chunks[0].header?.timesPartial == true)
+        // The latest observed packet survives truncation and is the reported last exposure.
+        #expect(chunks[0].rows[0].lastUDPTime == 60)
+        var single = NetworkSpikeMarkerAssembly()
+        try single.accept(chunks[0])
+        let r = try #require(single.result)
+        let report = NetworkSpikeMarkerReport.compute(r.facts, addBeganMicroseconds: r.addBeganMicroseconds, udpTimes: r.udpTimes,
+                                                      lastUDPTimes: r.lastUDPTimes, timesPartial: r.timesPartial, tcpMatched: r.tcpMatched)
+        #expect(report.firstObservedExposure == 10 - 1_000 && report.lastObservedExposure == 60 - 1_000 && report.packetTimesPartial)
+        #expect(throws: NetworkSpikeValidationError.self) {
+            try NetworkSpikeMarkerContext.chunked(f, addBeganMicroseconds: nil, udpTimes: [], timesPartial: false, tcpMatched: false)
+        }
+        var assembly = NetworkSpikeMarkerAssembly()
+        try assembly.accept(NetworkSpikeMarkerContext.chunked(facts([]), addBeganMicroseconds: nil, udpTimes: [], timesPartial: false,
+                                                               tcpMatched: false)[0])
+        #expect(assembly.result?.facts == facts([]) && assembly.result?.udpTimes == [])
+    }
+
+    @Test("reassembly refuses missing, repeated, reordered or miscounted chunks and anything after completion")
+    func assemblyRefusals() throws {
+        let (f, times) = widest(30)
+        let chunks = try NetworkSpikeMarkerContext.chunked(f, addBeganMicroseconds: nil, udpTimes: times, timesPartial: false, tcpMatched: false)
+        #expect(chunks.count == 2)
+        var skipped = NetworkSpikeMarkerAssembly()
+        #expect(throws: NetworkSpikeValidationError.self) { try skipped.accept(chunks[1]) }
+        var repeated = NetworkSpikeMarkerAssembly()
+        try repeated.accept(chunks[0])
+        #expect(throws: NetworkSpikeValidationError.self) { try repeated.accept(chunks[0]) }
+        #expect(repeated.result == nil)
+        // A chunk whose row count disagrees with the header.
+        let short = try NetworkSpikeMarkerContext(chunk: 1, chunks: 2, offset: 24, rows: Array(chunks[1].rows.prefix(1)), header: nil)
+        var miscounted = NetworkSpikeMarkerAssembly()
+        try miscounted.accept(chunks[0])
+        #expect(throws: NetworkSpikeValidationError.self) { try miscounted.accept(short) }
+        // A chunk count other than the header implies.
+        let header = try #require(chunks[0].header)
+        let wrongTotal = try NetworkSpikeMarkerContext(chunk: 0, chunks: 3, offset: 0, rows: chunks[0].rows, header: header)
+        var total = NetworkSpikeMarkerAssembly()
+        #expect(throws: NetworkSpikeValidationError.self) { try total.accept(wrongTotal) }
+        var complete = NetworkSpikeMarkerAssembly()
+        for chunk in chunks { try complete.accept(chunk) }
+        #expect(complete.result != nil)
+        #expect(throws: NetworkSpikeValidationError.self) { try complete.accept(chunks[1]) }
+    }
+
+    @Test("decoding validates rows, headers and chunk placement like the initializers")
+    func decodeValidates() throws {
+        let decoder = JSONDecoder()
+        let probe = #"{"startMicroseconds":1,"succeeded":false,"exposed":false}"#
+        let max = "9223372036854775807", min = "-9223372036854775808"
+        let badRows = [
+            #"{"probe":\#(probe),"udpTimes":[1,2,3,4,5],"lastUDPTime":5}"#,
+            // Extreme times would overflow window, deadline and offset arithmetic.
+            #"{"probe":{"startMicroseconds":\#(max),"succeeded":false,"exposed":false},"udpTimes":[]}"#,
+            #"{"probe":{"startMicroseconds":1,"endMicroseconds":\#(max),"succeeded":true,"exposed":false},"udpTimes":[]}"#,
+            #"{"probe":\#(probe),"udpTimes":[\#(min)],"lastUDPTime":0}"#,
+            #"{"probe":\#(probe),"udpTimes":[1],"lastUDPTime":\#(max)}"#,
+            // The latest time is present exactly with packet times, and not before them.
+            #"{"probe":\#(probe),"udpTimes":[1]}"#, #"{"probe":\#(probe),"udpTimes":[],"lastUDPTime":1}"#,
+            #"{"probe":\#(probe),"udpTimes":[5],"lastUDPTime":4}"#,
+        ]
+        for row in badRows {
+            #expect(throws: NetworkSpikeValidationError.self) { try decoder.decode(NetworkSpikeMarkerProbeRow.self, from: Data(row.utf8)) }
+        }
+        #expect(try decoder.decode(NetworkSpikeMarkerProbeRow.self, from: Data(#"{"probe":\#(probe),"udpTimes":[-5,1],"lastUDPTime":9}"#.utf8))
+                .lastUDPTime == 9)
+        let chunk = try NetworkSpikeMarkerContext.chunked(facts([]), addBeganMicroseconds: nil, udpTimes: [], timesPartial: false,
+                                                          tcpMatched: false)[0]
+        let encoded = try #require(String(data: JSONEncoder().encode(chunk), encoding: .utf8))
+        for (from, to) in [(#""probeCount":0"#, #""probeCount":101"#), (#""offset":0"#, #""offset":24"#), (#""chunks":1"#, #""chunks":6"#),
+                           (#""addReturnedMicroseconds":1000"#, #""addReturnedMicroseconds":9223372036854775807"#),
+                           (#""probingEndedMicroseconds":30000000"#, #""probingEndedMicroseconds":-1"#),
+                           (#""lookupDeadlineMicroseconds":5000000"#, #""lookupDeadlineMicroseconds":9223372036854775807"#),
+                           (#""lookupDeadlineMicroseconds":5000000"#, #""lookupDeadlineMicroseconds":0"#)] {
+            #expect(encoded.contains(from))
+            #expect(throws: NetworkSpikeValidationError.self) {
+                try decoder.decode(NetworkSpikeMarkerContext.self, from: Data(encoded.replacingOccurrences(of: from, with: to).utf8))
+            }
+        }
+        #expect(try decoder.decode(NetworkSpikeMarkerContext.self, from: Data(encoded.utf8)) == chunk)
+    }
 }

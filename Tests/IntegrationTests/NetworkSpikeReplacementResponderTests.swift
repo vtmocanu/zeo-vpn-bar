@@ -134,6 +134,18 @@ struct NetworkSpikeReplacementResponderTests {
         #expect(responder.overflowed && responder.armed.count == NetworkSpikeReplacementResponder.maximumArmed)
     }
 
+    @Test("measurement 15 opts into the larger armed bound; the default stays 64 and requests are clamped")
+    func markerBound() throws {
+        #expect(NetworkSpikeReplacementResponder().armedLimit == 64)
+        #expect(NetworkSpikeReplacementResponder(armedLimit: 10_000).armedLimit == NetworkSpikeMarkerLimits.armed)
+        #expect(NetworkSpikeReplacementResponder(armedLimit: 0).armedLimit == 1)
+        var responder = NetworkSpikeReplacementResponder(armedLimit: NetworkSpikeMarkerLimits.armed)
+        for n in 0..<NetworkSpikeMarkerLimits.armed { responder.arm(try nonce(n + 1), kind: .probe) }
+        #expect(!responder.overflowed)
+        responder.arm(try nonce(10_000), kind: .probe)
+        #expect(responder.overflowed && responder.armed.count == NetworkSpikeMarkerLimits.armed)
+    }
+
     @Test("readiness route: only a selection elsewhere or ESRCH is a refusal; other lookup errors and a zero tunnel index are failures")
     func readinessRoute() {
         #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 7, tunnelIndex: 7) == .selectsTunnel)

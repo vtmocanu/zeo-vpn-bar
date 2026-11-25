@@ -241,7 +241,10 @@ public struct NetworkSpikeReplacementResponder: Sendable {
         public let atMicroseconds: Int64
     }
 
+    /// Measurement 14's armed bound, the default.
     public static let maximumArmed = 64
+    /// This responder's armed bound: the default, or measurement 15's larger one.
+    public let armedLimit: Int
     public static let maximumReceipts = 512
     public private(set) var armed: [(NetworkSpikeNonce, Kind)] = []
     public private(set) var receipts: [Receipt] = []
@@ -256,11 +259,14 @@ public struct NetworkSpikeReplacementResponder: Sendable {
     /// Set when a bound was reached; the case is then invalid.
     public private(set) var overflowed = false
 
-    public init() {}
+    /// `armedLimit` is clamped to 1...`NetworkSpikeMarkerLimits.armed`.
+    public init(armedLimit: Int = maximumArmed) {
+        self.armedLimit = max(1, min(armedLimit, NetworkSpikeMarkerLimits.armed))
+    }
 
     public mutating func arm(_ nonce: NetworkSpikeNonce, kind: Kind) {
         guard !armed.contains(where: { $0.0 == nonce }) else { return }
-        guard armed.count < Self.maximumArmed else { overflowed = true; return }
+        guard armed.count < armedLimit else { overflowed = true; return }
         armed.append((nonce, kind))
     }
 

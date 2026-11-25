@@ -31,6 +31,10 @@ final class RootNetworkSpikeCapture {
     /// one continuous capture covers every probe and readiness name.
     private(set) var trackedNonces: [NetworkSpikeNonce] = []
     static let maximumTrackedNonces = 128
+    /// This capture's tracked bound: measurement 14's default, or measurement 15's larger one.
+    var trackedLimit = maximumTrackedNonces {
+        didSet { trackedLimit = max(1, min(trackedLimit, NetworkSpikeMarkerLimits.trackedNonces)) }
+    }
     /// Measurement 14 unpublished-name controls: matched questions for these
     /// nonces count here, never as exposure.
     private var controlNonces: [NetworkSpikeNonce] = []
@@ -38,6 +42,13 @@ final class RootNetworkSpikeCapture {
     /// Measurement 14: matched physical UDP questions per nonce label
     /// (fixture, other destination) and the first one's capture stamp.
     private(set) var udpByLabel: [String: (fixture: UInt32, other: UInt32, firstStamp: Int64)] = [:]
+    /// Measurement 15: each nonce label's earliest matched physical UDP
+    /// capture stamps, at most `NetworkSpikeMarkerProbeRow.maximumTimes`;
+    /// a further packet sets `udpStampsPartial`.
+    private(set) var udpStampsByLabel: [String: [Int64]] = [:]
+    /// Each label's latest matched physical UDP capture stamp, kept even once the earliest are partial.
+    private(set) var udpLastStampByLabel: [String: Int64] = [:]
+    private(set) var udpStampsPartial = false
     /// Matched reassembled TCP questions per nonce label, after `counts`.
     var tcpByLabel: [String: (fixture: UInt32, other: UInt32)] { tcp?.matchedByLabel ?? sealedTCPByLabel }
     private var sealedTCPByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
@@ -47,7 +58,7 @@ final class RootNetworkSpikeCapture {
     }
     func track(_ nonce: NetworkSpikeNonce) throws {
         guard !trackedNonces.contains(nonce), nonce != self.nonce else { return }
-        guard trackedNonces.count < Self.maximumTrackedNonces else { throw RootNetworkSpikeFailure.worker }
+        guard trackedNonces.count < trackedLimit else { throw RootNetworkSpikeFailure.worker }
         trackedNonces.append(nonce)
         tcp?.track(nonce)
     }
@@ -111,6 +122,12 @@ final class RootNetworkSpikeCapture {
                     if classified == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }
                     entry.firstStamp = min(entry.firstStamp, stamp)
                     udpByLabel[label] = entry
+                    var stamps = udpStampsByLabel[label] ?? []
+                    stamps.append(stamp)
+                    stamps.sort()
+                    if stamps.count > NetworkSpikeMarkerProbeRow.maximumTimes { stamps.removeLast(); udpStampsPartial = true }
+                    udpStampsByLabel[label] = stamps
+                    udpLastStampByLabel[label] = max(udpLastStampByLabel[label] ?? stamp, stamp)
                 }
                 try fault?.ingestUDP(classified, at: stamp)
                 switch classified {
