@@ -167,7 +167,13 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
     /// probe i's latest observed packet time, kept even when `udpTimes` is partial.
     public static func compute(_ facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, udpTimes: [[Int64]], lastUDPTimes: [Int64?] = [],
                                timesPartial: Bool, tcpMatched: Bool) -> Self {
-        let marker = facts.primaryMarker
+        compute(facts, marker: facts.primaryMarker, addBeganMicroseconds: addBeganMicroseconds, udpTimes: udpTimes, lastUDPTimes: lastUDPTimes,
+                timesPartial: timesPartial, tcpMatched: tcpMatched)
+    }
+
+    /// The same report around any marker, such as measurement 16's checkpoint boundary.
+    public static func compute(_ facts: NetworkSpikeMarkerFacts, marker: Int64?, addBeganMicroseconds: Int64?, udpTimes: [[Int64]],
+                               lastUDPTimes: [Int64?] = [], timesPartial: Bool, tcpMatched: Bool) -> Self {
         let pre: [Int] = facts.probes.indices.filter { index in
             guard let marker else { return true }
             return facts.startedBy(facts.probes[index], marker)

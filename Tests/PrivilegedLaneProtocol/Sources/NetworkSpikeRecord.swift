@@ -93,6 +93,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case replacementSeamless, replacementExposed, replacementInconclusive
     case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
     case markerQuiet, markerExposed, markerInconclusive
+    case configuredQuiet, configuredExposed, configuredInconclusive
     case userSkipped
 }
 
