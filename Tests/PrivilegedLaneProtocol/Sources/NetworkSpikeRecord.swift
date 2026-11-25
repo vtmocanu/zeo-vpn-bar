@@ -4,6 +4,10 @@ public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
     case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
     case workingTCP, guardTCP, guardCoexistence
+    /// Measurement 14: changed-server resolver replacement.
+    case guardReplacement
+    /// Measurement 15: the first answer after a publication as a readiness marker.
+    case publicationMarker
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -19,9 +23,16 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case tcpWorking
     case guardTCPAttempt, guardTCPStream, guardTCPAttemptDetached, guardTCPStreamDetached
     case tcpHoldHealthyAttempt, tcpHoldHealthyStream
+    /// Measurement 12d pilot: the held question's retransmissions after a
+    /// route withdrawal, with the fault gated on the first checkpoint retransmission.
+    case guardTCPStreamRetry
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
+    /// Measurement 14 pilot: a changed-server replacement, and its readiness-failure variant.
+    case replacementChangedServer, replacementReadinessFails
+    /// Measurement 15 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
+    case publicationMarker1, publicationMarker2, publicationMarker3
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -39,8 +50,10 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream: .guardTCP
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
+        case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
+        case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
         }
     }
 }
@@ -75,6 +88,11 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case faultNotTriggered, holdNotTriggered
     case coexistenceAdmitted, coexistenceNotAdmitted, coexistenceBlocked, coexistenceInconclusive, coexistenceFixtureFailure
     case neighbourDisrupted, neighbourCloneSurvived, neighbourNotRestored, neighbourInconclusive
+    case retryGuardedExposure, retryControlExposedGuardedQuiet, retryControlExposedGuardedTimerAdvanced, retryNotObserved, retryInconclusive
+    case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
+    case replacementSeamless, replacementExposed, replacementInconclusive
+    case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
+    case markerQuiet, markerExposed, markerInconclusive
     case userSkipped
 }
 

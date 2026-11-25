@@ -59,6 +59,21 @@ struct NetworkSpikeCaptureTCPTests {
         #expect(NetworkSpikeCapturedPacket.tcp(v6, link: .raw) == .unknown)
     }
 
+    @Test("A tracked nonce's reassembled question counts per label, at the fixture or elsewhere")
+    func trackedPerLabel() throws {
+        let tracked = try NetworkSpikeNonce(hex: "00000000000000c1")
+        var r = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: ["probe.a.test"])
+        r.track(tracked)
+        for f in [frame(seq: 100, flags: 2), frame(seq: 101, payload: framed(query(domain: tracked.label + ".probe.a.test"))),
+                  frame(seq: 500, flags: 2, port: 50_001, to: elsewhere),
+                  frame(seq: 501, payload: framed(query(domain: tracked.label + ".probe.a.test")), port: 50_001, to: elsewhere)] {
+            try r.ingest(NetworkSpikeCapturedPacket.tcp(f, link: .raw))
+        }
+        _ = try r.finish()
+        #expect(r.matchedByLabel[tracked.label]?.fixture == 1 && r.matchedByLabel[tracked.label]?.other == 1)
+        #expect(r.matchedByLabel[nonce.label] == nil)
+    }
+
     @Test("A SYN and one framed nonce question count as server path evidence and one matched message")
     func singleQuestion() throws {
         let c = try reduce([frame(seq: 100, flags: 2), frame(seq: 101, payload: framed(query()))])

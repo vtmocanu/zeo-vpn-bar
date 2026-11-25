@@ -121,6 +121,45 @@ func networkSpikeReportHeldFlowContext(_ record: NetworkSpikeHeldFlowContextReco
     }
 }
 
+func networkSpikeReportRetryContext(_ record: NetworkSpikeRetryContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
+func networkSpikeReportReplacementContext(_ record: NetworkSpikeReplacementContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportReplacementDiagnostics(_ record: NetworkSpikeReplacementDiagnosticsRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportMarkerContext(_ record: NetworkSpikeMarkerContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportMarkerSummary(_ record: NetworkSpikeMarkerSummaryRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportReadinessFailureContext(_ record: NetworkSpikeReadinessFailureContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportTCPControl(_ record: NetworkSpikeTCPControlRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
 func networkSpikeReportCleanup(_ report: NetworkSpikeCleanupReport) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(report) {

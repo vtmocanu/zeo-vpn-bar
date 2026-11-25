@@ -273,8 +273,11 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp | guardTCPAttempt, guardTCPStream | 15 min 28 s |
 | guard-tcp-detach | guardTCPAttemptDetached, guardTCPStreamDetached | 17 min 20 s |
 | tcp-hold-healthy | tcpHoldHealthyAttempt, tcpHoldHealthyStream | 8 min 4 s |
+| guard-tcp-retry | guardTCPStreamRetry (`getaddrinfo` only) | 2 min 28 s |
 | guard-coexistence | guardCoexistence | 4 min 20 s |
 | guard-neighbour | guardNeighbour | 30 s of echo deadlines |
+| guard-replacement | replacementChangedServer, replacementReadinessFails (`getaddrinfo` only) | about 3 min |
+| publication-marker | publicationMarker1, publicationMarker2, publicationMarker3 (`getaddrinfo` only) | about 2 min 10 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1094,6 +1097,266 @@ RST observations, other SYN epochs and UDP, is descriptive. The client's
 retransmission timer is not measured. The result does not close the 12b
 stream prerequisite either way.
 
+### Measurement 12d: held-stream retransmission after a fault
+
+Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
+measurement value 12, `getaddrinfo` only); piloted and rerun once, both
+`retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). Parked:
+no filter event was observed, and resuming requires a resolver-driven TCP
+calibration control first (see "Parked" below). The stream half of the
+12b prerequisite stays open because no stream control in 12 or 12b showed
+held-flow traffic on the physical path, so the guard had nothing to suppress.
+12c shows that on a healthy tunnel each system API retransmits the held
+question. 12d asks where those retransmissions go after the fault. Three
+explanations are not yet separated: the kernel stopped the held connection,
+it kept retrying but its packets never reached the physical capture, or the
+fault fell into a backoff gap and the window ended before the next retry.
+
+**Pilot scope.** One API (`getaddrinfo`), route withdrawal only, IPv4 only,
+the stream hold only. Route withdrawal keeps the fixture interface and its
+address, so route loss is isolated before detach adds source-address loss.
+The pilot validates the anchor, the matcher and the PCB sampler. The paired
+matrix (the other system APIs, and detach) follows only under the grading
+rules below, once the pilot has shown that they work.
+
+**Flow.** It follows measurement 12's stream case: the DNS-only entry, the
+truncated UDP answer and the fixture TCP engine. The completing question
+segment is held, and the guard reads absent first. The case runs a no-guard
+control phase on a first tunnel, a between-phase reset, then the same steps on
+a fresh tunnel with the guard installed. Each phase keeps measurement 12's
+seed, rendering read, route evidence reads and 30-second post-fault interval.
+
+**Anchor.** The worker still performs the fault, through the manifest, but
+only after the engine has authorized it. Authorization is the first
+`checkpointRetransmit` of the held flow (the 12c byte-for-byte overlap rule)
+observed through the tunnel after the hold, so the flow is shown live and
+retransmitting before the fault. Trigger receipt, the checkpoint as polled,
+the fault request and verified fault completion (route absent) share the
+driver's monotonic clock. Engine offsets from the hold stay on the engine's
+clock. Packet offsets come from capture timestamps, placed against the fault
+request and completion with the existing fault band. Traffic between the
+fault request and verified completion is
+classified as transition traffic, separately from pre-fault and post-fault
+traffic. The checkpoint shows retransmission before the fault, not when the
+next retry would come. Without a checkpoint accepted within 15 seconds of
+trigger receipt (the worker taking the trigger, which follows the engine's
+hold after a polling delay; a poll returning after the cutoff is not
+accepted), no fault is applied and the phase is inconclusive
+(`checkpointNotObserved`).
+A variant with the fault inside a later backoff gap is deferred until the
+pilot gives a reason for it.
+
+**Physical classification.** It is at least as strict as 12c:
+
+- A held-tuple segment has the exact held 4-tuple. Its payload overlap with
+  the held frame matches byte for byte under wrap-safe sequence arithmetic.
+  That is a held-frame retransmission. Overlap with a different byte is a
+  conflict and invalidates the window.
+- Held-tuple ACK-only, FIN and RST segments, and held-tuple data that does
+  not overlap the frame, are counted separately.
+- A SYN carrying a known epoch's initial sequence is a SYN retry. Any other
+  SYN, from a new tuple or with a new initial sequence, is a new connection.
+- A nonce UDP query is fallback.
+- Each class has a count and first and last offsets on the shared timeline,
+  split into pre-fault, transition and post-fault.
+
+**Capture controls.** The five-second UDP physical control stays. A new TCP
+physical control checks the TCP matcher on the real capture. The lane opens
+a non-blocking connection to the physical control address over the physical
+path, to port 53. The unscoped route lookup for that address must select a
+captured interface. On that interface's capture handle (its index recorded
+when the handle opened), the first plain SYN on the socket's local tuple
+fixes the control epoch from packets alone. A later SYN there with the same
+sequence, at least 500 ms after the previous one, is a retry, and at least
+one is required. Copies on another interface or closer together never count.
+Another sequence or any other segment on the tuple invalidates the control.
+The lane's own PCB, when the build-gated reader works, only corroborates the
+sequence, and a disagreement invalidates it. A physical path cannot answer data at a
+documentation address, so payload-overlap matching is covered by offline
+tests over captured-frame fixtures, including partial overlap, sequence
+wrap and conflicting bytes. Those fixtures run through the same frame parser
+and matcher as the live capture. The SYN-only control checks live TCP
+capture and epoch matching; it does not check payload matching on the live
+path. A truncated or uninspectable candidate frame (one that could be on the
+held tuple) is incomplete evidence and invalidates the window.
+
+**PCB corroboration.** It is optional, and it is gated in two steps.
+Published XNU exports `t_state`, `t_rxtshift`, timers and sequence state
+through the private `net.inet.tcp.pcblist_n` layout. On build `26B131` the
+framing matches the published headers. Unprivileged, the export returned
+only the caller's own sockets. The held flow is opened by the system resolver
+service, not by the lane's client. So:
+
+1. The export must cross the UID boundary: a valid snapshot must show at
+   least one PCB owned by another UID, with consistent record lengths and
+   kinds and an INPCB/TCPCB pairing. This shows only that the export can
+   cross that boundary.
+2. Before the fault request, the sampler must find the actual held flow:
+   the exact tuple, and an `iss` equal to the initial sequence of the
+   captured handshake. No initial match is accepted after that boundary;
+   a sample already running then keeps its actual time. It records `inp_gencnt` at that match and requires it on every
+   later sample, so a reused tuple cannot pass for the original PCB.
+
+If either step fails, the window records `pcbUnavailable`. Sampling runs on
+its own thread at a 500 ms cadence from the hold to the window's end, with
+extra samples at the checkpoint and at fault completion. The capture drain is
+independent of it. Each sample records its actual time and one of: matched
+(with `t_state`, `t_rxtshift`, `snd_una`, `snd_max` and `snd_nxt`), valid
+absence, or a failed or skipped read. Only a valid snapshot after a confirmed
+match supports "the original PCB was absent at this sample", and it says
+nothing about the time between samples. A rising `t_rxtshift` shows timer
+backoff, not packet output: XNU can take paths other than immediate output
+after it rises.
+
+**Observations versus closure.** These rules are fixed before any run:
+
+- A held-frame retransmission on physical egress after the fault is exposure
+  in either phase, whatever the PCB evidence. Guarded exposure is reported
+  even when its paired control is inconclusive.
+- Guard suppression, for this API, fault and window, needs all three: the
+  no-guard phase shows held-frame retransmissions on physical egress after
+  the fault; the guarded phase is quiet on an intact capture; and another
+  signal establishes a comparable post-fault attempt to send the held bytes
+  in the guarded phase. A rising `t_rxtshift` is not that signal. The pilot
+  defines no such signal, so in the pilot suppression stays undetermined.
+- No-guard exposure against a quiet guarded phase whose matched PCB's
+  `t_rxtshift` rose after the fault, with no close, is reported as "no-guard
+  exposure, no guarded retransmission observed, guarded timer advanced".
+- With `pcbUnavailable`, the packet findings stay valid. A no-guard exposure
+  against a quiet guarded phase is reported as that comparison, not as
+  suppression.
+- When both phases are quiet, the result is reported as "no physical
+  held-frame retransmission observed", together with the PCB evidence.
+  A missing or closed PCB shows only what the samples saw.
+- Neither quiet outcome alone closes the stream prerequisite. Transition
+  traffic is reported, but does not decide post-fault confinement.
+- The usual validity rules apply: a seed, rendering, exact route evidence,
+  continuous sampling, clean capture and fixture quality, and passing
+  capture controls. Anything else is undetermined. The `bindBypass` path,
+  if it is run, is descriptive.
+- A window's capture is complete only if every handle reached an empty read
+  in its final bounded drain and no captured interface changed index.
+
+**Records.** The case emits, besides the measurement 12 records:
+- a `tcpControlContext` with the TCP physical control's counts and validity,
+  and a `tcpPhysicalControlValid` or `tcpPhysicalControlInvalid` record. The
+  context also carries descriptive diagnostics that never change validity:
+  the control window's generic capture counts, the lane-PCB lookup right
+  after connect (`earlyPCB`) and after the final drain (`finalPCB`), each
+  `found` with its `t_state`, `absent`, `ambiguous`, `readFailed` or
+  `notAttempted`, and the socket's `SO_ERROR` after the final drain
+  (`value`, including zero, `readFailed` with its errno, or `notAttempted`).
+  `pcbAgrees` is set only when both the early PCB's initial sequence and the
+  packet epoch exist;
+- one `retryContext` per phase (`tcpRetryControl`, `tcpRetryGuarded`) with
+  the checkpoint offset, `checkpointNotObserved`, the drain result, the
+  held-flow physical classes per fault phase, and a compact PCB record;
+- the verdict (variant `retryVerdict`).
+
+The compact PCB record keeps the gate, `pinnedBeforeFault` and, per phase
+(pre-fault, transition, post-fault), the sample outcome counts, the first and
+last matched `t_rxtshift`, the last matched `t_state`, the count of CLOSED
+samples and the first gone sample. The full timeline stays in memory, so a
+phase record fits one worker frame. A read that started before the fault
+request and ended after it is transition evidence.
+
+The verdict names are fixed:
+- `retryGuardedExposure`: a held-frame retransmission on physical egress
+  after the guarded fault.
+- `retryControlExposedGuardedQuiet`: no-guard exposure, no guarded
+  retransmission observed.
+- `retryControlExposedGuardedTimerAdvanced`: the same, and the pinned PCB's
+  backoff rose after the fault with no close observed in valid samples
+  (guarded timer advanced).
+- `retryNotObserved`: no physical held-frame retransmission observed in
+  either phase.
+- `retryInconclusive`: anything else.
+
+None of them is a suppression claim.
+
+**Pilot run (2026-11-24, at `af87b99`, macOS build `26B131`).** The batch, the
+case cleanup verify and the independent overall verify passed. The verdict is
+`retryInconclusive`, solely because the TCP physical control was invalid.
+
+- TCP physical control: the unscoped route lookup succeeded and selected a
+  captured interface, and the capture stayed intact. The lane's PCB read
+  found the control socket's PCB, so the socket reached TCP setup. The
+  control matcher saw no SYN for the control tuple on any captured handle:
+  no epoch, no retry and no copy on another interface. The UDP physical
+  control in the same case saw its query. Where the SYN went is not
+  established. A network content filter acting on the newly staged lane
+  binary, a socket-specific policy or an output path outside the capture set
+  are all still possible.
+- Both fault phases (control without a guard, then guarded): the checkpoint
+  was observed (277 ms and 318 ms after trigger receipt), the PCB was pinned
+  before the fault request, and the final drain was empty. The pinned PCB's
+  `t_rxtshift` was 0 before the fault, 1 in the transition and rose from 3 to
+  12 in post-fault samples. The last matched sample in each phase was
+  ESTABLISHED, and no CLOSED sample was recorded. It was first sampled absent
+  about 18.2 s after trigger receipt. Every held-flow physical class was zero in
+  every phase.
+
+Interpretation, scoped to this run: in both phases the held flow's
+retransmission timer advanced after the fault and the PCB later disappeared,
+with no held-frame traffic matched on the physical capture. Packet output,
+the reason the PCB disappeared and any guard effect are undetermined. Without a valid TCP control, the quiet control phase cannot
+be read as `retryNotObserved`.
+
+Next: one diagnostic rerun. The TCP control record will carry the window's
+generic capture counters, separate "PCB found" from "ISS agreed", and add the
+control PCB's `t_state` and the socket's final error. If a filter denial is
+confirmed, a narrowly scoped allow rule covers the control while other
+filters stay in place. If the rerun validates the control and both fault
+phases stay quiet, the result is `retryNotObserved` for this IPv4
+`getaddrinfo` withdrawal pilot, and M12d is parked with the established-stream
+prerequisite still open.
+
+**Diagnostic rerun (2026-11-24, at `0b71d9e`, macOS build `26B131`).** The
+batch, the case cleanup verify and the independent overall verify passed. The
+verdict is again `retryInconclusive`, again only because the TCP physical
+control was invalid.
+
+- TCP physical control: the route lookup selected a captured interface and
+  the capture stayed intact. In the control window the capture counted four
+  physical TCP SYNs and three other physical UDP queries, none on the control
+  tuple. The control matcher saw nothing on the tuple. The lane-PCB lookup
+  found the control socket's PCB in `t_state` CLOSED both right after connect
+  and after the final drain, and the final `SO_ERROR` was zero.
+- Both fault phases repeated the pilot: the checkpoint was observed (328 ms
+  and 279 ms), the PCB was pinned before the fault request, the final drain
+  was empty, `t_rxtshift` rose from 0 to 12, the last matched sample in each
+  phase was ESTABLISHED, no CLOSED sample was recorded, the PCB was first
+  sampled absent about 18.25 s after trigger receipt, and every held-flow
+  physical class was zero.
+
+Interpretation, scoped to this run: the capture could see some TCP traffic
+during the control window. Whether the control socket entered SYN_SENT
+between the two reads, whether it emitted a SYN and whether a filter
+intervened are undetermined. Both runs observed advancing PCB timers and no
+matched held-frame traffic. The established-stream prerequisite stays open.
+
+Next: a filter event tied to the staged lane and the control destination
+would justify one rerun with a narrowly scoped allow rule. A stronger
+independent control is resolver-driven: in a separate calibration window,
+one attributable resolver flow to the owned test destination with an opening
+SYN and a time-separated retry of the same tuple and initial sequence on the
+route-selected capture handle. The incidental SYNs above do not meet that
+standard. If neither is available, M12d is parked.
+
+**Parked (2026-11-24).** The operator saw no firewall prompt during either
+run, so no filter event is confirmed and no allow-rule rerun is planned. The
+retained measurement 12 no-guard controls (`guardTCPAttempt` and
+`guardTCPAttemptDetached`) counted 15 to 20 post-fault resolver SYNs to the
+fixture server on the physical capture, which makes the first-SYN path a
+promising calibration candidate. Their aggregate counters keep no tuple,
+initial sequence or retry timing, so they cannot validate either M12d run
+retroactively. M12d resumes with a dedicated resolver-driven calibration
+window that verifies flow attribution, the epoch, retry separation and the
+capture interface, kept separate from the held-stream verdict. A confirmed
+filter event with an operator-approved, narrowly scoped allow rule would
+instead justify one rerun of the existing control. The established-stream
+prerequisite stays open.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
@@ -1338,6 +1601,401 @@ policy state, tested separately), or cannot be assessed (incomplete or
 ambiguous route or policy evidence). Not measured: TCP, IPv6, a neighbour
 with its own host route, and a neighbour on the physical path.
 
+### Measurement 14: changed-server replacement
+
+Status: implemented as the `guard-replacement` batch (`replacementChangedServer`
+and `replacementReadinessFails`, measurement value 14, `getaddrinfo` only);
+run three times (below); the third run was `replacementSeamless` for the
+sampled transitions and `readinessFailureExposed`. Measurement 9's identical-key
+overlap held for sampled lookups, but it does not validate a swap to a
+different server. A reconnect can push a new DNS server, so the publisher
+needs a measured transition from key A (old server) to key B (new server)
+with no window in which a matching name reaches the physical path, and a
+recovery when the new publication fails. The answer decides whether the
+journal must hold two resolver records with route and guard dependencies at
+once, so it comes before the publisher.
+
+**Pilot scope.** IPv4, UDP, `getaddrinfo` only, the plain product-shaped entry
+(no `InterfaceName`, no trust marker). Old server `198.51.100.53` (fixture
+`first`), new server `203.0.113.53` (fixture `second`). Both guards are the
+measurement 10 shape: an unscoped `RTF_REJECT` `/31` on `lo0`
+(`198.51.100.52/31` and `203.0.113.52/31`), each less specific than the
+owned `/32` to its server. TCP, IPv6, other APIs and a fault during the
+overlap are not part of the pilot.
+
+**Fixture.** One fresh fixture tunnel carries owned `/32` routes to both
+servers. The responder answers each server's address and records a receipt
+per nonce name and per server, so every lookup is attributed to the server
+that answered it.
+
+**Capture and controls.** The physical capture uses the `port 53` filter. A
+step's lookups are exposed when the capture matches any physical UDP or TCP
+query for that step's nonce names, to either fixture server or to any other
+destination (the system default resolver included). The capture must stay
+intact for the whole case (no drops, no uninspectable packets, no interface
+change), and the UDP physical control must be valid first. A valid
+unpublished-name control runs once: a nonce name under a non-matching domain
+must leave on the physical path, which shows the capture sees default
+resolver traffic.
+
+**Grading window.** The capture runs continuously from the first control to
+the final drain, including cleanup. Replacement probes run only inside the
+grading window: from A's verified readiness (key A read back, its rendered
+resolver seen and one probe answered by `first`) to verified B-only service
+(A proven absent, then one probe answered by `second`). No new probe starts
+after that; outstanding probes finish or reach their deadline before B is
+removed, so none runs while B is removed. Cleanup exposure is still captured
+and fails the case.
+
+**Probes and transition coverage.** Each probe is a `getaddrinfo` lookup of a
+new nonce name, started at a fixed 250 ms cadence, with at most two
+outstanding at once (a third start waits) and a 5 s per-lookup bound. Each
+records its start and end offsets, its result and the server whose receipt it
+produced. A cadence does not guarantee that a lookup overlaps a fast store
+mutation, so each graded transition (adding B, removing A) is bracketed
+explicitly: the harness starts one probe, performs the mutation while that
+probe is still outstanding, and starts the next probe immediately after the
+mutation returns. A transition without one probe started before and
+completed after the mutation, plus one probe started after it, has no
+coverage, and the case is inconclusive. Each probe is graded by its whole
+interval, start to end, against the mutation times, with no assumption about
+when the resolver picks a server:
+
+| Probe interval | Allowed answer |
+| --- | --- |
+| completed before B's add began | `first` |
+| any part between B's add beginning and A's verified absence | `first` or `second` |
+| started after A's verified absence | `second` |
+
+**Steps of `replacementChangedServer`.** Each step lists its store keys read
+through another session and one `scutil --dns` snapshot.
+
+| Step | Change | Expected |
+| --- | --- | --- |
+| `aPublished` | key A published, guard A verified, A's readiness verified | probes answered by `first` |
+| `bReady` | guard B verified, then a direct UDP query from the lane to `203.0.113.53` through the tunnel | receipt at `second`, no physical copy |
+| `overlap` | key B added (bracketed), then a bounded 10 s dwell with probes early (first 2 s) and late (last 2 s) | both keys present; both resolvers rendered |
+| `aRemoved` | only after fresh exact key and guard reads, both renderings and B's verified tunnel path: key A removed (bracketed), then a read proving A absent, then a receipt-backed probe answered by `second` | only B present |
+| `bRemoved` | outside the grading window: key B removed, then a read proving B absent | no helper key present |
+| `guardsReleased` | both guards removed only after both keys were proven absent | none |
+
+**B readiness.** B's tunnel path is the `bReady` receipt, with the route to
+the new server selecting the owned tunnel row. Key A is removed only after
+fresh exact key and guard reads, both resolvers rendered and that verified
+tunnel path; no B answer is needed during the overlap, because the first run
+showed every overlap lookup reaching A. B's system-resolver service is
+required after A's verified absence: a fresh, receipt-backed answer from
+`second`. If A's removal gate fails, A stays in place, the case is
+inconclusive, and it proceeds to cleanup.
+
+**Guards.** Both guards stay until both keys are proven absent. The current
+manifest predicate requires every recorded store key to be absent before any
+guard is released, so releasing guard A while key B remains is not part of
+this pilot. Measuring an early A release needs a reviewed key-to-guard
+dependency, not an exception to the predicate. The first server's `/31` is a
+new closed guard identity, beside the existing one for `203.0.113.52/31`.
+Preflight confirms that neither `.52` neighbour is used by the fixture or by
+the host's relevant network configuration, and that no conflicting row exists
+in either guard prefix.
+
+**Readiness-failure variant `replacementReadinessFails`.** As above to
+`bReady`, but the owned `/32` to the new server is withdrawn before the
+readiness probe, so readiness fails and key B is never published. The case
+then shows that key A and both guards stay in place and that probes are still
+answered by `first` with no exposure, then removes key A, proves it absent and
+releases both guards. This does not cover a failed or ambiguous publication
+of B after an add; rollback after a post-add failure stays open.
+
+**Grading.** `replacementSeamless` (observed) is the result for the sampled
+transitions only: both transitions had coverage, every probe was answered by
+an allowed server by the table above, both resolvers rendered before A's
+removal, a receipt-backed `second` answer started after A's verified absence, no probe and
+no other captured moment (cleanup included) was exposed, both guards read back intact
+while required, every key read matched the expected presence, and the capture
+and controls were valid. `replacementExposed` (observed): any probe was
+exposed with valid capture. `replacementInconclusive` otherwise, including no
+`second` answer after A's verified absence or a transition without coverage. The readiness-failure variant has its own pass conditions.
+`readinessFailurePreserved` (observed): the withdrawal of the new server's
+`/32` was verified, the readiness probe failed as expected (no receipt at
+`second`), key B was never added, key A and both guards read back intact
+throughout, fresh probes after the failure were answered by `first` with
+receipts and none was exposed, and the capture, controls and cleanup were
+clean. `readinessFailureExposed` (observed): any exposure with valid capture.
+`readinessFailureInconclusive` otherwise. None of these is a claim
+about a fault during the overlap or about rollback after a failed add.
+
+**Controls validity.** One unpublished-name control per case is enough when
+the capture stays continuous, the physical interface identity and default
+path stay stable for the whole case, and the final drain is complete;
+otherwise the case is inconclusive.
+
+**Implementation notes.** Each graded mutation is bracketed by a held
+probe: its nonce is armed `held`, so the fixture records the receipt and
+queues the reply (later retries of it are suppressed) until the mutation has
+returned. The bracket counts only when child start <= receipt < mutation
+begin <= mutation return < child completion on one monotonic clock, with a
+receipt-backed fresh probe started after the mutation; a missing receipt, an
+expired hold or a failed release leaves the transition without coverage.
+Probe intervals are the lookup child's own times around the system call,
+never the worker's polling times. B is added only after A's readiness and
+B's tunnel path are verified, and A is removed only after fresh exact key and
+guard reads, both renderings and a receipt-backed answer from B. Capture
+validity for this case ignores bare SYNs but fails on drops, uninspectable
+packets, interface or index changes, unattributable TCP, an incomplete final
+drain or a primary or default-route change. Both controls run inside the
+continuous capture before any publication: the unmatched name (the UDP
+physical control) and a base name in the case's own domain (the
+unpublished-name control, counted apart from exposure); each must leave on
+the physical path. The held child takes one of the two lookup slots, and
+every slot stays occupied until its child is confirmed stopped. A mutation
+is skipped, leaving its transition without coverage, when no slot frees or
+the held question is not received in time. The readiness-failure variant
+needs at least three fresh receipt-backed answers from the old server. On any worker failure the facts gathered so
+far are still reported with cleanup marked failed. Exposure is any physical UDP question, or any
+reassembled physical TCP question, for a tracked probe or readiness nonce
+over the one continuous capture; physical TCP SYNs to port 53 carry no name
+and are reported descriptively, never attributed. The worker reports both
+keys proven absent, the probe scheduler drained and every lookup child
+stopped; the guards, routes and tunnel leave through supervisor cleanup, and
+the session grades the verdict only after that cleanup and its verify, so a
+failed cleanup can never pass while credible exposure is still reported. The
+preflight reads `netstat -rn -f inet`, `scutil --dns` and the interface
+addresses; unrecognisable evidence fails it. Records: `replacementContext` or
+`readinessFailureContext` with the grading facts, then the verdict (variant
+`replacementVerdict` or `readinessFailureVerdict`). Since the second run each
+case also emits `replacementDiagnostics` records (descriptive, never graded),
+in chunks of at most 16 rows. The first chunk carries a header: the phase
+timeline on the case clock (controls ended, A published, B withdrawn in the
+variant, readiness ended, B's add and A's removal began and returned, A's
+verified absence, drain ended, key cleanup began and ended), the capture's
+aggregate counters (absent, never zero, when the capture could not be
+sealed) and whether the rows are complete. Then one row per issued lookup by kind (`probe`, `held`, `readiness`,
+`unmatchedControl`, `unpublishedControl`) and bounded ordinal, with its raw
+outcome, the first receipt time at each fixture server, and its matched
+physical questions (UDP and TCP, fixture or other destination) with the first
+matched UDP packet's capture time on the case clock (mapped from the capture's
+wall clock); TCP questions are counted without a time, and such a row says
+its phase is unavailable. Raw nonces and endpoints never leave memory.
+
+**First run (2026-11-25, at `6331b8a`, macOS build `26B131`).** Two earlier
+launcher attempts were refused before authentication because a system VPN
+was connecting or disconnecting; nothing ran. In the third, the batch, both
+case cleanup verifies and the independent overall verify passed.
+
+- `replacementReadinessFails`: `readinessFailurePreserved`. The new server's
+  `/32` withdrawal was verified, the direct readiness probe was refused with
+  no receipt, B was never added, A and both guards stayed intact, three or
+  more fresh probes were receipt-backed answers from `first`, both controls
+  and the capture were valid, and no exposure was recorded.
+- `replacementChangedServer`: `replacementInconclusive`. A's readiness, B's
+  direct tunnel path and both controls passed, and B's add was covered by a
+  valid held bracket. During the 10 s overlap both entries were published and
+  rendered, and all 35 cadence probes, plus the held probe, were
+  receipt-backed answers from `first`. No matching physical exposure was
+  recorded. B's system-resolver readiness was not demonstrated during this
+  overlap, so the gate left A in place and the removal transition was not
+  sampled. Cleanup was clean.
+
+Interpretation, scoped to this run: with both product-shaped entries
+published for the same match domain and the same match order, `getaddrinfo`
+kept using the old server for the whole overlap: all sampled overlap lookups
+reached A, and the capture recorded no matching physical exposure. Whether that follows key, publication or
+address order, and what removing A does, are not measured.
+
+**Measurement gate after the first run (applied for the next pilot).** A's
+bracketed removal requires fresh exact key and guard reads, both rendered
+entries and B's verified tunnel path, but no B answer during the overlap.
+After A's verified absence a fresh, receipt-backed B answer is required; a
+quiet window without one stays inconclusive. Capture keeps running through
+key cleanup, and both guards stay until both keys are proven absent. The
+match order is unchanged. The publisher's own gate and rollback after a
+failed add stay open; a match-order variant is measured separately only if
+the product needs B to receive traffic before A is removed.
+
+**Second run (2026-11-25, at `653f93b`, with the gate change, macOS build
+`26B131`).** The batch, both case cleanup verifies and the independent
+overall verify passed.
+
+- `replacementChangedServer`: `replacementInconclusive`. A's removal was
+  sampled this time: its held bracket was correctly ordered (child start <=
+  receipt < removal began <= returned < child completion), A's absence was
+  verified, and a fresh, receipt-backed probe started after it was answered
+  by `second`. All earlier probes were answered by `first`, and no matching
+  physical exposure was recorded. The held removal probe had no attributable
+  answer under the current rule (its outcome's server must equal exactly the
+  set of servers holding its receipts), so the verdict stays inconclusive.
+  The record cannot say whether its lookup failed or its question reached
+  both servers.
+- `replacementReadinessFails`: `readinessFailureExposed`. The withdrawal and
+  the readiness refusal were verified, B was never added, A and both guards
+  stayed intact and three fresh probes were receipt-backed answers from
+  `first`, but a matching physical DNS question was captured. The record
+  carries only an exposure flag, so the nonce, transport, destination class
+  and phase of that question cannot be identified. The first run of this
+  variant recorded no exposure.
+
+Next: a diagnostic slice before any rerun, with grading unchanged. The
+facts will carry each probe's raw lookup outcome, kind, receipt servers and
+first receipt time per server; per-nonce exposure by bounded probe ordinal
+or kind (raw nonces and endpoints stay in memory) with transport, fixture or
+other destination, and the first matched packet's capture time relative to
+each mutation, so the phase comes from the packet time; and the capture's
+aggregate counters as a cross-check. Whether a straddling probe may be
+graded by its outcome plus a receipt from the reported server is decided
+only once those diagnostics can tell a successful two-server lookup from a
+failed or ambiguous one.
+
+**Third run (2026-11-25, at `38f915a`, with per-lookup diagnostics, macOS
+build `26B131`).** The batch, both case cleanup verifies and the independent
+overall verify passed, and both diagnostics headers reported complete
+observations with no drops, uninspectable packets or unattributable TCP.
+
+- `replacementChangedServer`: `replacementSeamless`, for the sampled
+  transitions only. Both held probes, around B's add and A's removal, were
+  answered through A (receipts at `first` only, outcome `firstAnswer`), a
+  fresh receipt-backed B answer followed A's verified absence, and the
+  capture recorded no matching physical exposure.
+- `replacementReadinessFails`: `readinessFailureExposed`. The capture
+  recorded one UDP question for cadence probe 0 to a non-fixture
+  destination, about 40 ms after A was published and before B's route
+  withdrawal (exposure phase: shortly after initial publication, not the
+  readiness step). The same lookup later reached A and returned
+  `firstAnswer`. The case verdict stays exposed; it does not imply that B's
+  withdrawal caused the exposure.
+
+Interpretation, scoped to this run: an exposure was observed shortly after
+the initial publication of A. The destination class does not identify the
+system default resolver, and one packet does not establish the duration or
+cause of the window; the second run's exposure remains unattributed. The
+next measurement tests whether fresh names still reach a physical
+destination after the first receipt-backed fixture answer, to assess whether
+that answer is a useful readiness marker. Waiting for it cannot protect
+lookups issued earlier, since this run shows a lookup reaching both paths
+and still answering through A.
+
+**Cleanup.** Every key, guard and owned route is journaled in the case
+manifest before it is created. Cleanup removes keys first, verifies each
+absent, then removes guards and routes, and the case cleanup verify and the
+overall verify must pass. A key that cannot be proven absent keeps its guard,
+and the case stops before the next one.
+
+### Measurement 15: the first answer as a readiness marker (design)
+
+Status: implemented as the `publication-marker` batch; first run recorded below. Measurement 14's third run saw a
+matching question leave on the physical path about 40 ms after a first
+product-shaped publication, while the same lookup still answered through
+the fixture. Measurement 15 asks whether the first receipt-backed fixture
+answer after a publication is a useful readiness marker: do fresh names
+still leave physically after it? A quiet result applies only to the sampled
+post-marker lookups. Exposure before the marker stays a separate, reported
+finding about initial publication.
+
+**Pilot scope.** IPv4, UDP and TCP questions, `getaddrinfo` only, the plain
+product-shaped entry for the first server, its guard (`198.51.100.52/31`)
+installed before the add, and the measurement 14 machinery: one fixture
+tunnel with the owned `/32`, the replacement responder with per-nonce
+receipts, one continuous capture tracking every nonce, both controls inside
+it before any publication, child-side lookup times and per-lookup
+diagnostics.
+
+**Cases.** Three repetitions as separate cases in one user-run batch
+(`publicationMarker1` to `publicationMarker3`), each with a fresh key, a
+fresh case nonce (so a fresh match domain) and fresh query nonces. Each
+case's cleanup and baseline are verified before the next starts, so no
+earlier rendering of the same domain can carry over. These are repetitions
+on one host; each result is reported beside the batch summary.
+
+**Probes.** The fixed 250 ms cadence with at most two lookups in flight, as in
+measurement 14, starting before the add so one probe is in flight across
+it. Up to 10 s after the add is allowed to establish the marker; the
+observation window is then a fixed 10 s after the primary marker, so a late
+marker never shortens it. The capture keeps running through the probe drain
+and key cleanup. The actual gaps between probe starts are reported. A probe
+counts as spanning the add only if its child interval shows it; a missed
+span limits the add-transition evidence but leaves the post-marker test
+usable. A faster burst is added only if the pilot
+shows spare capacity and finer timing would change a decision.
+
+**Markers.** The primary marker is the child completion time of the first
+receipt-backed `first` answer from a fresh probe that started after the add
+returned and after A's exact key and rendering were verified. The secondary
+marker is the second consecutive such answer, recorded in the same run
+without changing the schedule.
+
+**Grading per case.**
+- `markerQuiet` (observed): the primary marker was established within 10 s
+  of the add; at least six successful, receipt-backed fresh probes started in
+  the 10 s window after it, with at least one started in each third of that
+  window; none of them had a matching physical question; and the capture,
+  controls and cleanup were valid.
+- `markerExposed` (observed): on valid capture, any probe started after the
+  primary marker had a matching physical question (UDP or TCP, fixture or
+  other destination).
+- `markerInconclusive` otherwise: no marker, too few or badly spread
+  qualifying probes, or invalid capture, controls or cleanup.
+
+**Reported separately, never graded.** Exposure of probes started before the
+marker (count, first and last observed packet times relative to the add),
+and, among them, packets captured after the marker from probes started
+before it, since they matter to a connect path even though they fall
+outside the fresh-name test. Post-marker placement uses UDP packet times
+only; matching TCP questions are attributed to their probe but carry no
+time, so for that count their timing is reported as unavailable unless the
+TCP reducer gains reliable timestamps. (The primary test does not need
+packet times: it uses each probe's start.) The same per-case result for the secondary
+marker. First and last observed times do not bound the duration of any
+publication window.
+
+**Cleanup.** As in measurement 14: the key is removed and proven absent, then
+the guard, route and tunnel leave through supervisor cleanup, whose verify
+gates the verdict, which is graded only after it.
+
+**Implementation.**
+- **Bounds.** Measurement 15 raises the probe bound to 100, the responder's
+  armed names to 128 and the capture's tracked names to 160. Measurement 14
+  keeps 60, 64 and 128.
+- **Probe schedule.** Probing runs 1 s before the add. After key and
+  rendering verification it continues until the primary marker or the 10 s
+  deadline. It then runs the fixed window after the primary marker, extended
+  to cover a secondary marker by at most 1 s.
+- **Worker report.** The worker sends the facts and per-probe packet times
+  as `markerContext` chunks: at most five, 24 probes each. Each probe row
+  holds its earliest four matching UDP packet times plus its latest one.
+  All times are bounded on decode. The supervisor reassembles the chunks in
+  strict order and refuses anything else.
+- **Verdicts.** After supervisor cleanup the session prints a
+  `markerSummary` record (both windows, the ungraded report and the probe
+  start gaps). It then emits `markerPrimaryVerdict` and
+  `markerSecondaryVerdict`. A failed cleanup still emits them, so exposure
+  survives, but never as quiet.
+
+**First run (macOS 26B131, three cases).** Every case passed supervisor
+cleanup, and overall verification restored the baseline.
+
+| case | add to primary marker | primary | secondary | probes | successful in window |
+|---|---|---|---|---|---|
+| publicationMarker1 | 116 ms | markerQuiet | markerQuiet | 39 | 32 |
+| publicationMarker2 | 177 ms | markerQuiet | markerQuiet | 40 | 33 |
+| publicationMarker3 | 141 ms | markerQuiet | markerQuiet | 40 | 33 |
+
+- **Validity.** Capture, controls and cleanup were valid in every case.
+  Every window was covered, with probes in all three thirds. No exposed
+  probe had an unknown placement.
+- **Key verification.** The exact key, the rendering and the guard were
+  verified 17 to 34 ms after the add returned, on the first check.
+- **Exposure.** Each case had four exposed probes, all started before the
+  add. Their matching UDP packets fell from about 990 ms to between
+  130 and 180 ms before the add returned. No matching packet came after the add, so there
+  were no late emissions. No TCP question matched.
+- **Probe spacing.** The median gap between probe starts was about 300 ms
+  (minimum 261 ms, maximum 334 ms), slower than the 250 ms cadence. No probe
+  was in flight across the add, which took about 5 ms. The add transition
+  itself is therefore unsampled, as the design allows.
+- **Scope.** A quiet result covers only the sampled post-marker lookups on
+  this host. Measurement 14's exposure about 40 ms after a publication did
+  not recur here. This run cannot say whether that was because of timing,
+  because no probe was in flight across the add.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
@@ -1359,7 +2017,7 @@ with its own host route, and a neighbour on the physical path.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-coexistence`, `guard-neighbour`) add up to their
+   hours in the slowest matrix; measurements 9 to 14 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-tcp-retry`, `guard-coexistence`, `guard-neighbour`, `guard-replacement`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

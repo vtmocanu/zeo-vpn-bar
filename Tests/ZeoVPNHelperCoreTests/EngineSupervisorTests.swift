@@ -85,11 +85,13 @@ struct EngineFixture {
 
     /// Starts an engine and brings it up.
     func startUp(_ lease: CreatedLease, _ profile: ProfileID, _ attemptID: AttemptID, address: String = "198.51.100.10") async throws -> FakeRunner {
+        // The new runner's index, read before `start` can register it.
+        let index = harness.processes.launches.count
         guard case .success = try start(lease, profile, attemptID) else {
             Issue.record("start refused")
             throw LeaseTestError.unexpectedBody
         }
-        let runner = try #require(await launchedRunner(harness.processes.launches.count))
+        let runner = try #require(await launchedRunner(index))
         _ = await eventually { runner.sentCommands.contains("tunnelStart") }
         runner.push(.tlsConnected)
         runner.push(.up(try metadata(ipv4: address)))

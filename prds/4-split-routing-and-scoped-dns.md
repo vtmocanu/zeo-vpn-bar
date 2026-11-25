@@ -74,6 +74,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | Foreign state | Never modified. Overlaps with foreign resolver entries or routes are reported in diagnostics. An existing route for a planned prefix (`EEXIST`) is skipped, never replaced |
 | Health | App-side probe; Degraded is a connection detail, not a lifecycle state; never removes state |
 | Failure | A failure to install the resolver entry or a non-conflict route error rolls back the attempt's network state and ends it with `networkApplyFailed` |
+| Initial publication | Routes and guards are ready before the entry is published. Withhold any DNS confinement claim until an agreed production readiness criterion and the remaining confinement prerequisites are satisfied; the initial-publication exception ends at that agreed criterion. Until then the profile shows that DNS is not yet protected, and lookups may use the physical resolver, as before publication. On a missed deadline, the helper withdraws its owned resolver entry and keeps the guards installed until the withdrawal is confirmed. Once the withdrawal is confirmed, the connection stays up and shows a visible DNS failure. The readiness criterion, the deadline and the handling of an unconfirmed withdrawal stay open |
 
 ## Decision log
 
@@ -101,6 +102,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-10-08 | Split M1 into M1a (measurement spike) and M1b (contracts and one profile's routes) | Measurements can amend the contracts; a docs-and-harness PR before the implementation PR keeps both reviewable | M1b blocked by M1a; M2 blocked by M1b | User |
 | 2026-10-07 | Never remove routes or keys the helper cannot prove it created | Ownership-scoped cleanup (PRD #3, 2026-09-26) | Foreign stale state is reported | User (PRD #3) |
 | 2026-11-23 | Pursue the covering /31 reject guard as the fail-closed DNS candidate; measure its neighbour cost next | Measurement 13 stage 1 gave the host-guard shape no healthy-path admission: the tunnel-scoped route alone did not carry the DNS-only lookups, and the guarded candidate stayed inconclusive. The /31 is the most specific covering prefix that coexists with the tunnel's unscoped /32, and it also covers the adjacent address. The established-stream prerequisite stays open regardless | Stage 2 measures neighbour reachability with a probe that succeeds before installation, then compares it during installation and after removal (a failed baseline leaves it inconclusive). Any product proposal must skip a resolver whose neighbour is in use, already protected or cannot be assessed. Installing a guard only after route loss is rejected (publication gap) | User, recommended by lead and peer reviewer |
+| 2026-11-25 | Accept and disclose an initial-publication interval in which matching lookups may use the physical resolver; it ends at an agreed production readiness criterion | Measurement 14 saw one matching physical query about 40 ms after a first publication. Measurement 15 saw none in three sampled 10 s windows after the first tunnel-server answer (116 to 177 ms after the add); it did not sample the add transition. Neither establishes the interval's maximum duration or a mechanism that would prevent it. Before publication the same names already use the physical resolver | Narrows the fail-closed requirement for this interval only; the lifetime path-confinement invariant after it is unchanged, and the established-stream prerequisite stays open. Open: the production criterion (a positive answer is a health signal, not proof of confinement; a read-only configuration checkpoint is the candidate for a "DNS configured" state), the deadline, and missed-deadline cleanup. Publisher activation stays held until those are agreed | User, recommended by lead; peer reviewer preferred keeping the strict requirement |
+| 2026-11-25 | On a missed initial-publication deadline, keep the connection up with a visible DNS failure, after a verified withdrawal of the owned resolver entry | Routed traffic keeps working, and no entry stays published that has not reached the readiness criterion. Failing the whole connection on a DNS rendering delay was rejected as too disruptive | Guards stay installed until the withdrawal is confirmed. The deadline value is proposed from the readiness measurement; the criterion and an unconfirmed withdrawal stay open. Publisher activation stays held | User, recommended by lead and peer reviewer |
 
 ## Modules and seams
 
@@ -2080,6 +2083,72 @@ product rule stays: skip a resolver whose neighbour is in use, protected or
 cannot be assessed. TCP, IPv6, a neighbour with its own host route and a
 neighbour on the physical path are not measured. The established-stream
 prerequisite is still open.
+
+### Measurement 12d: held-stream retransmission pilot (2026-11-24)
+
+Run at `af87b99` on macOS build `26B131`, `guard-tcp-retry` only. The design,
+records and pilot details are in `docs/network-measurement-spike.md`
+("Measurement 12d"). The batch, the case cleanup verify and the independent
+overall verify passed. The verdict is `retryInconclusive` because the TCP
+physical control was invalid: the control socket's PCB existed, but no SYN for
+its tuple was matched on any captured physical handle. The cause is not
+established.
+
+In both fault phases the checkpoint was observed, the PCB was pinned before
+the fault, its retransmission shift rose from 0 to 12 and it was first sampled
+absent about 18.2 s after trigger receipt. No held-flow traffic was matched on
+the physical capture in either phase. Packet output, the reason the PCB
+disappeared and any guard effect are undetermined.
+
+A diagnostic rerun at `0b71d9e` (same day) was again `retryInconclusive` from
+the TCP control, with cleanup verified. The capture counted four other TCP
+SYNs in the control window, while the control socket's PCB was CLOSED at both
+reads with a zero `SO_ERROR`. Whether it emitted a SYN, and whether a filter
+intervened, are undetermined. The fault phases repeated the pilot. Next is a
+filter event plus a scoped allow-rule rerun, or a resolver-driven TCP
+calibration control; otherwise M12d is parked.
+
+M12d is parked. The operator saw no firewall prompt, so no filter event is
+confirmed. Resuming requires a dedicated resolver-driven TCP calibration
+window (flow attribution, epoch, retry separation, capture interface), kept
+separate from the held-stream verdict. The established-stream prerequisite is
+still open.
+
+### Measurement 14: changed-server replacement pilot (2026-11-25)
+
+Run at `6331b8a` on macOS build `26B131`, `guard-replacement` only; details in
+`docs/network-measurement-spike.md` ("Measurement 14"). The batch and both
+verifies passed. `replacementReadinessFails` was `readinessFailurePreserved`:
+when the new server never became ready, the old publication and both guards
+stayed in place and lookups kept reaching the old server without exposure.
+`replacementChangedServer` was `replacementInconclusive`: with both entries
+published and rendered, every overlap lookup was answered by the old server,
+so B's system-resolver readiness was not demonstrated and the old entry was
+not removed. No exposure was recorded. The next pilot changes the measurement
+gate so A is removed once B is rendered and its tunnel path is verified, and
+then requires a B answer after A's absence. The publisher gate and rollback
+after a failed add stay open.
+
+A second run at `653f93b` with that gate change sampled A's removal: a
+correctly ordered held bracket, A's verified absence, then a receipt-backed
+B answer, with no exposure recorded. It stayed `replacementInconclusive`
+because the held removal probe had no attributable answer under the current
+rule. The readiness-failure variant recorded `readinessFailureExposed`: a
+matching physical DNS question was captured but cannot be attributed from
+the record. A diagnostic slice comes before any rerun, with grading
+unchanged.
+
+A third run at `38f915a`, with per-lookup diagnostics, was
+`replacementSeamless` for the sampled transitions: both held probes answered
+through A, a receipt-backed B answer followed A's verified absence, and no
+matching physical exposure was recorded. The readiness-failure variant was
+`readinessFailureExposed`: the physical capture saw one UDP question for the
+first probe addressed to a non-fixture destination about 40 ms after A's
+initial publication, before
+B's withdrawal, and the same lookup still answered through A. That is an
+observed exposure shortly after initial publication; its duration and cause
+are not established. The next measurement asks whether fresh names still
+reach a physical destination after the first receipt-backed fixture answer.
 
 ### Separate production exhaustion risk
 

@@ -33,7 +33,13 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
 }
 public struct NetworkSpikeLookupReply: Codable, Sendable {
     public let outcome: NetworkSpikeLookupOutcome
-    public init(_ outcome: NetworkSpikeLookupOutcome) { self.outcome = outcome }
+    /// The child's own CLOCK_MONOTONIC_RAW microseconds just before and just
+    /// after the system API call (measurement 14); absent in older replies.
+    public let startMicroseconds: Int64?
+    public let endMicroseconds: Int64?
+    public init(_ outcome: NetworkSpikeLookupOutcome, startMicroseconds: Int64? = nil, endMicroseconds: Int64? = nil) {
+        self.outcome = outcome; self.startMicroseconds = startMicroseconds; self.endMicroseconds = endMicroseconds
+    }
 }
 
 extension NetworkSpikeMethod {

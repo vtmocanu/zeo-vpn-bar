@@ -114,6 +114,31 @@ final class RootNetworkSpikeWorkerChannel {
         try NetworkSpikeWorkerMessage.heldFlowContext(context).frame().write(to: 3)
     }
 
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ context: NetworkSpikeRetryContext) throws {
+        try NetworkSpikeWorkerMessage.retryContext(context).frame().write(to: 3)
+    }
+
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ control: NetworkSpikeTCPControl) throws {
+        try NetworkSpikeWorkerMessage.tcpControlContext(control).frame().write(to: 3)
+    }
+
+    /// Measurement 14 grading facts; diagnostics only, no grant, no ledger state.
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ context: NetworkSpikeMarkerContext) throws {
+        try NetworkSpikeWorkerMessage.markerContext(context).frame().write(to: 3)
+    }
+    func note(_ facts: NetworkSpikeReplacementFacts) throws {
+        try NetworkSpikeWorkerMessage.replacementContext(facts).frame().write(to: 3)
+    }
+    func note(_ facts: NetworkSpikeReadinessFailureFacts) throws {
+        try NetworkSpikeWorkerMessage.readinessFailureContext(facts).frame().write(to: 3)
+    }
+    func note(_ diagnostics: NetworkSpikeReplacementDiagnostics) throws {
+        try NetworkSpikeWorkerMessage.replacementDiagnostics(diagnostics).frame().write(to: 3)
+    }
+
     func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)
         guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {

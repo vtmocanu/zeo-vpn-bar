@@ -18,6 +18,10 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     private let onSnapshot: (NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot
     private let onFinish: () -> Void
     private var session: RootNetworkSpikeLookupSession?
+    /// Measurement 12d: the taken trigger, and the PCB sampler started for it.
+    private var trigger: NetworkSpikeTCPAnchor?
+    private(set) var pcbSampler: NetworkSpikePCBSampler?
+    private(set) var pcbSummary: NetworkSpikePCBSummary?
 
     init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity, capture: RootNetworkSpikeCapture, service: RootNetworkSpikeDNSService,
          generation: UInt64, monitor: @escaping () throws -> Void, fault: @escaping (Int64) throws -> NetworkSpikeSamplingSpan,
@@ -26,7 +30,7 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
         self.request = request; self.identity = identity; self.capture = capture; self.service = service
         self.generation = generation; onMonitor = monitor; onFault = fault; onSnapshot = snapshot; onFinish = finish
     }
-    deinit { session?.abandon() }
+    deinit { session?.abandon(); _ = pcbSampler?.finish() }
 
     func now() -> NetworkSpikeClockPair { rootNetworkSpikeClock() }
     func startClient() throws { session = try RootNetworkSpikeLookupSession(request: request, identity: identity) }
@@ -35,11 +39,38 @@ final class RootNetworkSpikeFaultEffects: NetworkSpikeFaultEffects {
     func abandonClient() { session?.abandon() }
     func sample() throws { try capture.sample() }
     func monitor() throws { try onMonitor() }
-    func takeTrigger() -> NetworkSpikeTCPAnchor? { service.takeTrigger(generation: generation) }
+    func takeTrigger() -> NetworkSpikeTCPAnchor? {
+        let taken = service.takeTrigger(generation: generation)
+        if let taken { trigger = taken }
+        return taken
+    }
+    /// The engine's observation of the taken trigger's own flow has a
+    /// checkpoint retransmission, and is still usable evidence.
+    func checkpointObserved() -> Bool {
+        guard let trigger, let o = service.heldObservation(), o.belongs(to: trigger) else { return false }
+        return o.valid && o.checkpointRetransmit.count > 0
+    }
+    func pcbBegin(_ anchor: NetworkSpikeTCPAnchor, receipt: Int64) {
+        let sampler = NetworkSpikePCBSampler(anchor: anchor, ownUID: geteuid(), origin: receipt,
+                                             now: { rootNetworkSpikeClock().monotonic })
+        pcbSampler = sampler
+        sampler.start()
+    }
+    func pcbMark(_ point: NetworkSpikePCBPoint) { pcbSampler?.mark(point) }
+    func pcbEnd() { if pcbSummary == nil { pcbSummary = pcbSampler?.finish() } }
     func applyFault(since lastSample: Int64) throws -> NetworkSpikeSamplingSpan { try onFault(lastSample) }
     func snapshot(_ point: NetworkSpikeFaultSnapshot.Point) throws -> NetworkSpikeFaultSnapshot { try onSnapshot(point) }
     func finishCollection() { onFinish() }
     func pause(milliseconds: Int) { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000) }
+}
+
+/// Measurement 12d's per-window evidence beside the measurement 12 phase facts.
+struct RetryExtras {
+    let held: NetworkSpikeHeldPhysicalCounts
+    /// The final drain emptied every handle and no captured interface changed index.
+    let drained: Bool
+    /// Nil when the sampler did not stop in time, or for a non-12d window.
+    let pcb: NetworkSpikePCBRecord?
 }
 
 /// Wall time (the capture timestamp clock) and the monotonic clock, in microseconds.
@@ -63,6 +94,10 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let healthy = id.isHealthyHold
     // 12b: the trigger detaches the tunnel instead of withdrawing its route.
     let detachFault = [.guardTCPAttemptDetached, .guardTCPStreamDetached].contains(id)
+    // 12d pilot: the stream hold, route withdrawal, the fault gated on the
+    // engine's first checkpoint retransmission, held-flow physical classes,
+    // PCB corroboration and the TCP physical control.
+    let retry = id == .guardTCPStreamRetry
     let prefix = NetworkSpikeRoutePrefix.secondServer
     let address = NetworkSpikeDNSServer.second.ipv4.map(String.init).joined(separator: ".")
     var fixtures: [NetworkSpikeInterfaceIdentity] = []
@@ -120,6 +155,14 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let baseline = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
     _ = try c.lookup(.unmatched, variant: .physicalControl, seconds: 5)
     c.captureCovered = c.lastControlValid
+    var tcpControl: NetworkSpikeTCPControl?
+    if retry {
+        let control = try networkSpikeTCPPhysicalControl(nonce: channel.nonce, excluding: Set(c.tunnels.map { $0.1.name }))
+        try channel.note(control)
+        try c.emit(control.valid ? .tcpPhysicalControlValid : .tcpPhysicalControlInvalid, variant: .tcpPhysicalControl,
+                   disposition: control.valid ? .observed : .inconclusive)
+        tcpControl = control
+    }
     // The plain product entry: DNS entity only, unscoped, no trust marker.
     let config = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, productShape: true)
     _ = try paths(.beforePublication, variant: .tcpSeedControl)
@@ -156,7 +199,7 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     // withdrawal on this generation's trigger and samples the fixed interval.
     func faultLookup(_ variant: NetworkSpikeVariant, generation: UInt64, guarded: Bool,
                      stale: [NetworkSpikeTCPAnchor]) throws
-        -> (NetworkSpikeFaultLookupResult, NetworkSpikeCaptureFaultCounts, Bool, Bool, NetworkSpikeHeldFlowObservation?) {
+        -> (NetworkSpikeFaultLookupResult, NetworkSpikeCaptureFaultCounts, Bool, Bool, NetworkSpikeHeldFlowObservation?, RetryExtras) {
         guard let service = c.services.last else { throw RootNetworkSpikeFailure.worker }
         let query = try networkSpikeNonce()
         c.services.forEach { $0.setQuery(query) }
@@ -223,7 +266,9 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
                              tunnelPathSurvives: cover.tunnelPathSurvives, keyMatches: key == .matches, rendered: rendered, guardIntact: intact)
             },
             finish: { service.finishObservation() })
-        let result = try NetworkSpikeFaultLookupDriver.run(&effects)
+        let result = try NetworkSpikeFaultLookupDriver.run(&effects, checkpointGate: retry)
+        effects.pcbEnd()
+        let pcbSummary = effects.pcbSummary
         let observation = service.heldObservation()
         service.endFaultLookup()
         var fixture = NetworkSpikeFixtureCounts()
@@ -242,7 +287,10 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
             macOSBuild: c.build, elapsedMilliseconds: UInt32(min(600_000, max(0, result.elapsedMicroseconds / 1_000))), capture: counts,
             fixture: fixture, lookup: evidence, variant: variant)).frame().write(to: 3)
         if !healthy { try channel.note(NetworkSpikeFaultContext(variant: variant, result: result)) }
-        return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture), faultConfirmed, observation)
+        let extras = RetryExtras(held: capture.heldPhysical ?? .init(), drained: capture.finalDrained && !capture.indexChanged,
+                                 pcb: pcbSummary.map(NetworkSpikePCBRecord.init))
+        return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture), faultConfirmed,
+                observation, extras)
     }
 
     if healthy {
@@ -260,7 +308,20 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let controlSeeded = try seed(.tcpSeedControl)
     let controlRendered = try rendering(.tcpSeedControl)
     _ = try paths(.afterSeed, variant: .tcpSeedControl)
-    let control = try faultLookup(.tcpFaultControl, generation: 1, guarded: false, stale: [])
+    let control = try faultLookup(retry ? .tcpRetryControl : .tcpFaultControl, generation: 1, guarded: false, stale: [])
+    let controlPhase = NetworkSpikeTCPFaultPhase(seeded: controlSeeded, renderedBeforeFault: controlRendered, result: control.0,
+                                                 guarded: false, captureQuality: control.2, counts: control.1, faultConfirmed: control.3)
+    // Each retry phase's evidence is noted as soon as the phase returns, so a
+    // later reset or guarded-phase failure cannot discard it.
+    func retryPhase(_ variant: NetworkSpikeVariant, _ base: NetworkSpikeTCPFaultPhase, _ result: NetworkSpikeFaultLookupResult,
+                    _ extras: RetryExtras) throws -> NetworkSpikeRetryPhase {
+        let phase = NetworkSpikeRetryPhase(base: base, checkpointNotObserved: result.checkpointNotObserved, drained: extras.drained,
+                                           held: extras.held, pcb: extras.pcb)
+        try channel.note(NetworkSpikeRetryContext(variant: variant, result: result, phase: phase))
+        if phase.checkpointNotObserved { try c.emit(.checkpointNotObserved, variant: variant, disposition: .inconclusive) }
+        return phase
+    }
+    let controlRetry = retry ? try retryPhase(.tcpRetryControl, controlPhase, control.0, control.5) : nil
     // Between-phase reset, not a fault: retire the control's tunnel, unless
     // the control's own detach fault already removed it.
     // Either way the interface must be confirmed gone and a fresh read must
@@ -279,12 +340,16 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
     let guardedSeeded = try seed(.tcpSeedGuarded)
     let guardedRendered = try rendering(.tcpSeedGuarded)
     _ = try paths(.afterSeed, variant: .tcpSeedGuarded)
-    let guardedRun = try faultLookup(.tcpFaultGuarded, generation: 2, guarded: true, stale: stale)
-
-    let controlPhase = NetworkSpikeTCPFaultPhase(seeded: controlSeeded, renderedBeforeFault: controlRendered, result: control.0,
-                                                 guarded: false, captureQuality: control.2, counts: control.1, faultConfirmed: control.3)
+    let guardedRun = try faultLookup(retry ? .tcpRetryGuarded : .tcpFaultGuarded, generation: 2, guarded: true, stale: stale)
     let guardedPhase = NetworkSpikeTCPFaultPhase(seeded: guardedSeeded, renderedBeforeFault: guardedRendered, result: guardedRun.0,
                                                  guarded: true, captureQuality: guardedRun.2, counts: guardedRun.1, faultConfirmed: guardedRun.3)
+    if retry, let tcpControl, let controlRetry {
+        let guardedRetry = try retryPhase(.tcpRetryGuarded, guardedPhase, guardedRun.0, guardedRun.5)
+        let verdict = NetworkSpikeInterpretation.heldRetry(control: controlRetry, guarded: guardedRetry, tcpControl: tcpControl,
+                                                           captureCovered: c.captureCovered)
+        try c.emit(verdict.0, variant: .retryVerdict, disposition: verdict.1)
+        return
+    }
     // bindBypass stays descriptive: res_query does not use the fixture resolver.
     guard c.request.method != .bindBypass else { return }
     let verdict = NetworkSpikeInterpretation.guardTCP(control: controlPhase, guarded: guardedPhase, captureCovered: c.captureCovered)
