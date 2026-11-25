@@ -148,7 +148,8 @@ struct NetworkSpikeMarkerTests {
     private func widest(_ count: Int) -> (NetworkSpikeMarkerFacts, [[Int64]]) {
         let big: Int64 = 999_999_999_999
         let probes = (0..<count).map { _ in
-            NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true)
+            NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true,
+                                         startMeasured: false, latestStartMicroseconds: big)
         }
         let facts = NetworkSpikeMarkerFacts(captureValid: true, controlsValid: true, cleanupClean: true, addReturnedMicroseconds: big,
             keyVerifiedMicroseconds: big, probingEndedMicroseconds: big, probes: probes)

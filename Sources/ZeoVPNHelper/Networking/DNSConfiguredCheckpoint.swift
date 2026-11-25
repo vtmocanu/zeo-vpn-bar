@@ -138,3 +138,35 @@ enum DNSConfiguredCheckpoint {
         return reasons.isEmpty ? .configured : .notConfigured(reasons)
     }
 }
+
+extension DNSConfiguredCheckpoint.RenderedResolver {
+    /// A server address as the resolver configuration printed it, already
+    /// normalized by the reader: canonical text, or an IPv6 address with a zone.
+    enum PrintedServer: Equatable, Sendable {
+        case address(String)
+        case zoned
+    }
+
+    struct UnreadableRendering: Error, Equatable {}
+
+    /// The evidence for one parsed resolver block of the ordinary section.
+    /// Nil when the block has no match domain, or one outside the
+    /// checkpoint's form after folding case and dropping one root dot: such
+    /// a block cannot be an expected domain. Throws when an unzoned address
+    /// has no canonical literal, which makes the rendering unreadable.
+    static func printed(domain: String?, servers: [PrintedServer], port: UInt16?, interfaceIndex: UInt32?) throws(UnreadableRendering) -> Self? {
+        guard var text = domain?.lowercased() else { return nil }
+        if text.hasSuffix(".") { text.removeLast() }
+        guard let domain = DNSDomain(rawValue: text) else { return nil }
+        var rendered: [Server] = []
+        for server in servers {
+            switch server {
+            case .address(let text):
+                guard let address = IPAddressLiteral(rawValue: text) else { throw UnreadableRendering() }
+                rendered.append(.address(address))
+            case .zoned: rendered.append(.zoned)
+            }
+        }
+        return .init(domain: domain, servers: rendered, port: port, interfaceIndex: interfaceIndex)
+    }
+}

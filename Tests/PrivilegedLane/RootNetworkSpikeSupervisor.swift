@@ -90,6 +90,10 @@ final class RootNetworkSpikeSupervisor {
     /// Set by the first chunk: the case may then finish only with a complete assembly.
     private var markerStarted = false
     var markerResult: NetworkSpikeMarkerAssembly.Result? { markerAssembly.result }
+    /// Measurement 16: the case's chunks, reassembled in strict order.
+    private var boundaryAssembly = NetworkSpikeBoundaryAssembly()
+    private var boundaryStarted = false
+    var boundaryResult: NetworkSpikeBoundaryAssembly.Result? { boundaryAssembly.result }
     private(set) var readinessFailureFacts: NetworkSpikeReadinessFailureFacts?
 
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
@@ -158,9 +162,15 @@ final class RootNetworkSpikeSupervisor {
                 markerStarted = true
                 do { try markerAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportMarkerContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .boundaryContext(let context) = message {
+                guard request.caseID.measurement == .configuredBoundary else { throw RootNetworkSpikeFailure.protocolViolation }
+                boundaryStarted = true
+                do { try boundaryAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportBoundaryContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished {
-                // A started but incomplete marker context fails the case; a preflight refusal sends none.
+                // A started but incomplete marker or boundary context fails the case; a preflight refusal sends none.
                 guard !markerStarted || markerAssembly.result != nil else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard !boundaryStarted || boundaryAssembly.result != nil else { throw RootNetworkSpikeFailure.protocolViolation }
                 return
             }
         }

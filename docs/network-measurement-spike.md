@@ -1996,6 +1996,77 @@ cleanup, and overall verification restored the baseline.
   not recur here. This run cannot say whether that was because of timing,
   because no probe was in flight across the add.
 
+### Measurement 16: the DNS configured checkpoint as the readiness boundary (design)
+
+Status: implemented as the `configured-boundary` batch; not yet run.
+Measurement 15 sampled quiet windows after the first fixture answer, and
+measurement 14 saw one matching physical query after a publication. Neither
+used the offline "DNS configured" checkpoint as the boundary. Measurement 16
+asks when that checkpoint first passes after an add, and whether matching
+names leave on the physical path after it. Its add-to-boundary times are a
+starting point for a deadline proposal, not a production upper bound.
+
+**Scope.** Measurement 15's fixture and cadence: IPv4, UDP and TCP
+questions, `getaddrinfo` only, the plain product-shaped entry for the first
+server, its guard (`198.51.100.52/31`) installed before the add, one fixture
+tunnel with the owned `/32`, the replacement responder with per-nonce
+receipts, one continuous capture, and both controls before any publication.
+Three cases (`configuredBoundary1` to `configuredBoundary3`), each with a
+fresh key, case nonce and query nonces. The first publication is unchanged.
+
+**Checkpoint polls.** One poll in flight, on its own thread so capture and
+probes keep being serviced. Each poll reads the exact key, the strict
+resolver dump (`/usr/sbin/scutil --dns`, read to EOF within the remaining
+budget and at most five seconds, exit zero, at most 1 MiB, then the strict
+reader), the kernel's route for the server and a complete IPv4 route dump for
+the guard, and evaluates the checkpoint. A read that fails, or a poll that
+ends past its deadline (the earlier of five seconds and the phase's end), is
+a failed poll. Poll starts are at least 50 ms apart until the checkpoint first
+passes and 250 ms apart after it. Each poll records its start, end and
+outcome (configured, the reasons it is not, or failed), up to 320 polls.
+
+**Boundaries.** The primary boundary is the end of the first configured poll
+after the add; the secondary is the end of the second of the first two
+consecutive configured polls. Both are graded the same way on their own
+window. The same reads also give measurement 15's own verification (exact
+key, its lenient rendering match and the guard), which gates measurement
+15's first-answer marker for comparison only.
+
+**Probes.** Measurement 15's 250 ms cadence with at most two lookups in
+flight, from 1 s before the add, plus one probe reserved just before the add.
+The add counts as sampled only when a probe's measured interval brackets it
+(start at or before the add began, end after it returned); otherwise the add
+transition stays unanswered and the post-boundary verdict stands. Probing
+and polling continue past the later boundary's window and its end check;
+capture runs through the drain and key cleanup.
+
+**Grading per boundary**, window `(boundary, boundary + 10 s]`:
+- `configuredExposed` (observed): on valid capture, a probe started in the
+  window had a matching physical question, whatever the checkpoint did.
+- `configuredQuiet` (observed): the boundary within 10 s of the add;
+  measurement 15's coverage (at least six successful receipt-backed probes,
+  one in each third, the window covered, no exposed probe of unknown
+  placement); the checkpoint held across the window (every follow-up poll
+  configured, a configured end check starting at or after the window's end,
+  one in-order poll trace, and no gap between poll starts, nor end-check
+  duration, above 1 s); and valid capture, controls and cleanup.
+- `configuredInconclusive` otherwise. A missing secondary window leaves the
+  secondary verdict inconclusive and the primary one standing.
+
+**Reported, never graded.** Add-to-boundary time, polls to the boundary, the
+reasons and failed polls before it, poll gaps before and after it, whether
+the add was sampled and whether that probe was exposed, the signed delta
+from the boundary to measurement 15's marker, and measurement 15's exposure
+report around the boundary (pre-boundary exposure, late emissions and
+observed packet times).
+
+**Transport and verdicts.** The worker sends the facts, probe rows (24 per
+chunk) and polls (64 per chunk) as `boundaryContext` chunks; the supervisor
+reassembles them in strict order. After supervisor cleanup the session
+prints a `boundarySummary` record, then `boundaryPrimaryVerdict` and
+`boundarySecondaryVerdict`. A failed cleanup still emits them, never as
+quiet.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that

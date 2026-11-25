@@ -188,7 +188,8 @@ struct NetworkSpikeBoundaryTests {
     private func widest(probes count: Int, polls pollCount: Int) throws -> (NetworkSpikeBoundaryFacts, [[Int64]]) {
         let big: Int64 = 999_999_999_999
         let probes = (0..<count).map { _ in
-            NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true)
+            NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true,
+                                         startMeasured: false, latestStartMicroseconds: big)
         }
         let polls = try (0..<pollCount).map { _ in
             try NetworkSpikeBoundaryPoll(startMicroseconds: big, endMicroseconds: big, outcome: .notConfigured(.all))
@@ -271,5 +272,43 @@ struct NetworkSpikeBoundaryTests {
         #expect(summary.probeCount == probes.count && summary.pollCount == f.polls.count)
         let failed = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: false)
         #expect(failed.primary.observation == .configuredInconclusive && failed.secondary.observation == .configuredInconclusive)
+    }
+}
+
+/// The single-job slot behind measurement 16's poll and stability threads.
+struct NetworkSpikePollSlotTests {
+    @Test("a result that lands before the next begin is kept: no new job starts until it is taken")
+    func completionBeforeBegin() {
+        let slot = NetworkSpikePollSlot<Int>()
+        #expect(slot.idle && slot.take() == nil)
+        #expect(slot.begin() && !slot.begin())
+        // The caller looked for a result and found none, then the job finished.
+        #expect(slot.take() == nil)
+        slot.complete(1)
+        #expect(!slot.idle && !slot.begin())
+        #expect(slot.take() == 1 && slot.idle)
+        #expect(slot.begin())
+        slot.complete(2)
+        slot.complete(3)
+        #expect(slot.take() == 2 && slot.take() == nil)
+        // A completion without a begun job is ignored.
+        slot.complete(4)
+        #expect(slot.idle && slot.take() == nil)
+    }
+
+    @Test("concurrent jobs never lose or reorder a result")
+    func concurrent() async {
+        let slot = NetworkSpikePollSlot<Int>()
+        var taken: [Int] = []
+        var next = 0
+        while taken.count < 200 {
+            if let value = slot.take() { taken.append(value) }
+            if slot.begin() {
+                let value = next; next += 1
+                Thread { slot.complete(value) }.start()
+            }
+            await Task.yield()
+        }
+        #expect(taken == Array(0..<200))
     }
 }

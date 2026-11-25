@@ -8,6 +8,8 @@ public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case guardReplacement
     /// Measurement 15: the first answer after a publication as a readiness marker.
     case publicationMarker
+    /// Measurement 16: the DNS configured checkpoint as the readiness boundary.
+    case configuredBoundary
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -33,6 +35,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case replacementChangedServer, replacementReadinessFails
     /// Measurement 15 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
     case publicationMarker1, publicationMarker2, publicationMarker3
+    /// Measurement 16 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
+    case configuredBoundary1, configuredBoundary2, configuredBoundary3
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -54,6 +58,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
+        case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: .configuredBoundary
         }
     }
 }

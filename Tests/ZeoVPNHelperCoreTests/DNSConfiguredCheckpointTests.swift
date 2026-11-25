@@ -114,4 +114,17 @@ struct DNSConfiguredCheckpointTests {
             #expect(Checkpoint.evaluate(try evidence(rendered: rendering() + [variant])) == .notConfigured([.unreadable]))
         }
     }
+
+    @Test("a printed block folds case and one root dot, skips a foreign or missing domain, and refuses a noncanonical address")
+    func printed() throws {
+        typealias Rendered = Checkpoint.RenderedResolver
+        let block = try Rendered.printed(domain: "A.Test.", servers: [.address("198.51.100.53"), .zoned], port: 53, interfaceIndex: 4)
+        #expect(block == .init(domain: domains[0], servers: [.address(servers[0]), .zoned], port: 53, interfaceIndex: 4))
+        #expect(try Rendered.printed(domain: nil, servers: [], port: nil, interfaceIndex: nil) == nil)
+        #expect(try Rendered.printed(domain: "local..", servers: [], port: nil, interfaceIndex: nil) == nil)
+        #expect(try Rendered.printed(domain: "under_score.test", servers: [], port: nil, interfaceIndex: nil) == nil)
+        #expect(throws: Rendered.UnreadableRendering.self) {
+            try Rendered.printed(domain: "a.test", servers: [.address("2001:0db8::53")], port: nil, interfaceIndex: nil)
+        }
+    }
 }

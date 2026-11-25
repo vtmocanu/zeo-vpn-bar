@@ -4,27 +4,24 @@ import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-/// The ordinary section's resolvers, as the checkpoint's rendering evidence.
-/// Scoped-query resolvers never count. Nil when a parsed address has no
-/// canonical literal, which a normalized address always has.
+/// The ordinary section's resolvers, as the checkpoint's rendering evidence,
+/// mapped as the measurement lane maps them. Scoped-query resolvers never
+/// count. Nil when an address has no canonical literal.
 private func renderedResolvers(_ dump: NetworkSpikeResolverDump) -> [DNSConfiguredCheckpoint.RenderedResolver]? {
     var rendered: [DNSConfiguredCheckpoint.RenderedResolver] = []
     for resolver in dump.resolvers where resolver.section == .ordinary {
-        // DNS names compare without case or a single root dot. A domain outside the
-        // checkpoint's form cannot be an expected one.
-        guard var text = resolver.domain?.lowercased() else { continue }
-        if text.hasSuffix(".") { text.removeLast() }
-        guard let domain = DNSDomain(rawValue: text) else { continue }
-        var servers: [DNSConfiguredCheckpoint.RenderedResolver.Server] = []
-        for server in resolver.nameservers {
+        let servers = resolver.nameservers.map { server -> DNSConfiguredCheckpoint.RenderedResolver.PrintedServer in
             switch server {
-            case .ipv4(let text), .ipv6(let text):
-                guard let address = IPAddressLiteral(rawValue: text) else { return nil }
-                servers.append(.address(address))
-            case .zonedIPv6: servers.append(.zoned)
+            case .ipv4(let text), .ipv6(let text): .address(text)
+            case .zonedIPv6: .zoned
             }
         }
-        rendered.append(.init(domain: domain, servers: servers, port: resolver.port, interfaceIndex: resolver.interface?.index))
+        do {
+            if let block = try DNSConfiguredCheckpoint.RenderedResolver.printed(domain: resolver.domain, servers: servers, port: resolver.port,
+                                                                                 interfaceIndex: resolver.interface?.index) {
+                rendered.append(block)
+            }
+        } catch { return nil }
     }
     return rendered
 }

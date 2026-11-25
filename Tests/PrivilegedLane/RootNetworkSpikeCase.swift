@@ -23,6 +23,12 @@ func networkSpikeNonce() throws -> NetworkSpikeNonce {
 
 enum RootNetworkSpikeRead {
     static func output(_ path: String, _ arguments: [String], allowFailure: Bool = false, maximumBytes: Int = 1_048_576) throws -> String {
+        String(decoding: try bytes(path, arguments, allowFailure: allowFailure, maximumBytes: maximumBytes), as: UTF8.self)
+    }
+    /// The raw output, read to EOF within `timeout` (at most five seconds) and at most
+    /// `maximumBytes`, from a child that exited zero unless `allowFailure`.
+    static func bytes(_ path: String, _ arguments: [String], allowFailure: Bool = false, maximumBytes: Int = 1_048_576,
+                      timeout: Duration = .seconds(5)) throws -> [UInt8] {
         guard ["/usr/bin/sw_vers", "/usr/sbin/scutil", "/usr/sbin/netstat", "/sbin/route"].contains(path) else { throw RootNetworkSpikeFailure.worker }
         let executable = try LaneFiles.openExecutable(path, invokingUID: 0); Darwin.close(executable)
         var descriptors: [Int32] = [-1, -1]
@@ -51,7 +57,7 @@ enum RootNetworkSpikeRead {
         let child = LaneChild(pid: pid)
         defer { _ = try? child.stop(grace: .milliseconds(250)) }
         Darwin.close(descriptors[1]); descriptors[1] = -1
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(5)))
         var bytes = Data(), buffer = [UInt8](repeating: 0, count: 16_384), eof = false
         while ContinuousClock.now < deadline {
             let count = Darwin.read(descriptors[0], &buffer, buffer.count)
@@ -67,7 +73,7 @@ enum RootNetworkSpikeRead {
         guard eof else { throw RootNetworkSpikeFailure.worker }
         while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
         guard let outcome = try child.poll(), allowFailure || outcome.exitStatus == 0 else { throw RootNetworkSpikeFailure.worker }
-        return String(decoding: bytes, as: UTF8.self)
+        return Array(bytes)
     }
     static func build() throws -> NetworkSpikeBuild {
         try NetworkSpikeBuild(output("/usr/bin/sw_vers", ["-buildVersion"]).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -319,6 +325,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
     if id.measurement == .guardReplacement { try rootNetworkSpikeReplacement(c); return }
     if id.measurement == .publicationMarker { try rootNetworkSpikeMarker(c); return }
+    if id.measurement == .configuredBoundary { try rootNetworkSpikeBoundary(c); return }
     // Stage 2 shares measurement value 13; dispatch it before stage 1.
     if id == .guardNeighbour { try rootNetworkSpikeNeighbour(c); return }
     if id.measurement == .guardCoexistence { try rootNetworkSpikeCoexistence(c); return }

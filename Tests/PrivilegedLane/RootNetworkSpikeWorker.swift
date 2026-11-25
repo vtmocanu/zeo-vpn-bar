@@ -129,6 +129,9 @@ final class RootNetworkSpikeWorkerChannel {
     func note(_ context: NetworkSpikeMarkerContext) throws {
         try NetworkSpikeWorkerMessage.markerContext(context).frame().write(to: 3)
     }
+    func note(_ context: NetworkSpikeBoundaryContext) throws {
+        try NetworkSpikeWorkerMessage.boundaryContext(context).frame().write(to: 3)
+    }
     func note(_ facts: NetworkSpikeReplacementFacts) throws {
         try NetworkSpikeWorkerMessage.replacementContext(facts).frame().write(to: 3)
     }
