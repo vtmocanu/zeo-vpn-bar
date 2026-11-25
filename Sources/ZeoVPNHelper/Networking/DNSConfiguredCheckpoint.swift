@@ -35,15 +35,14 @@ enum DNSConfiguredCheckpoint {
         let publication: Publication
         let expected: ResolverEntry
         let tunnelInterfaceIndex: UInt32
-        /// Each guard's exact kernel request; its observation comes from the
-        /// guard matcher, which compares the reject semantics.
-        let requiredGuards: [RouteRequest]
+        /// Each required guard; its observation comes from `GuardRouteMatcher`.
+        let requiredGuards: [GuardRoute]
 
         /// The read of the publication's own key; a read of another key is not this evidence.
         let readback: (publication: Publication, value: ResolverStoreValue)?
         let rendering: (publication: Publication, resolvers: [RenderedResolver])?
         let serverRoutes: (publication: Publication, routes: [IPAddressLiteral: ServerRoute])?
-        let guards: (publication: Publication, observations: [RouteRequest: ProtectionRouteObservation])?
+        let guards: (publication: Publication, observations: [GuardRoute: ProtectionRouteObservation])?
     }
 
     enum Reason: Hashable, Sendable {

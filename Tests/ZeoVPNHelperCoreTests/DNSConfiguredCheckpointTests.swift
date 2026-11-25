@@ -13,7 +13,7 @@ struct DNSConfiguredCheckpointTests {
     private let key = ResolverKey(token: String(repeating: "a1", count: 16))!
     private let servers = ["198.51.100.53", "198.51.100.54"].map { IPAddressLiteral(rawValue: $0)! }
     private let domains = ["a.test", "b.test"].map { DNSDomain(rawValue: $0)! }
-    private let guardA = RouteRequest(prefix: IPPrefix(rawValue: "198.51.100.52/31")!, gateway: .link(index: 1), interfaceIndex: 1, scoped: false)
+    private let guardA = GuardRoute(prefix: IPPrefix(rawValue: "198.51.100.52/31")!, loopbackIndex: 1)!
     private let tunnel: UInt32 = 21
 
     private func expected() throws -> ResolverEntry { try ResolverEntry(servers: servers, matchDomains: domains, interfaceName: nil) }
@@ -27,7 +27,7 @@ struct DNSConfiguredCheckpointTests {
     private func evidence(readback: ResolverStoreValue? = nil, readbackFrom: Checkpoint.Publication? = nil,
                           rendered: [Checkpoint.RenderedResolver]? = nil, renderingFrom: Checkpoint.Publication? = nil,
                           routes: [IPAddressLiteral: Checkpoint.ServerRoute]? = nil, routesFrom: Checkpoint.Publication? = nil,
-                          guards: [RouteRequest: ProtectionRouteObservation]? = nil, guardsFrom: Checkpoint.Publication? = nil,
+                          guards: [GuardRoute: ProtectionRouteObservation]? = nil, guardsFrom: Checkpoint.Publication? = nil,
                           tunnelIndex: UInt32? = nil, omit: Set<String> = []) throws -> Checkpoint.Evidence {
         let entry = try expected()
         let index = tunnelIndex ?? tunnel
