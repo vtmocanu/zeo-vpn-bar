@@ -47,6 +47,7 @@ public enum NetworkSpikePlan {
         case .guardNeighbour: [.udpEcho]
         // The pilot runs one API.
         case .guardTCPStreamRetry: [.getaddrinfo]
+        case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
         default: APIs
         }
     }
@@ -59,7 +60,8 @@ public enum NetworkSpikePlan {
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour]
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour,
+        .replacementChangedServer, .replacementReadinessFails]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -80,6 +82,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardTCPRetry = "guard-tcp-retry"
     case guardCoexistence = "guard-coexistence"
     case guardNeighbour = "guard-neighbour"
+    case guardReplacement = "guard-replacement"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -115,6 +118,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCPRetry: [.guardTCPStreamRetry]
         case .guardCoexistence: [.guardCoexistence]
         case .guardNeighbour: [.guardNeighbour]
+        case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

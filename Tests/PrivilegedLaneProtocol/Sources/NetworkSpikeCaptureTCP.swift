@@ -176,6 +176,8 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
 
     public let nonce: NetworkSpikeNonce
     public let matchDomains: [String]
+    /// Measurement 14: further query nonces matched like `nonce`.
+    public private(set) var trackedNonces: [NetworkSpikeNonce] = []
     private var flows: [Key: Epoch] = [:]
     private var counts = NetworkSpikeCaptureTCPCounts()
     private var sealed: NetworkSpikeCaptureTCPCounts?
@@ -184,6 +186,11 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
 
     public init(nonce: NetworkSpikeNonce, matchDomains: [String]) {
         self.nonce = nonce; self.matchDomains = matchDomains
+    }
+
+    public mutating func track(_ tracked: NetworkSpikeNonce) {
+        guard tracked != nonce, !trackedNonces.contains(tracked) else { return }
+        trackedNonces.append(tracked)
     }
 
     public mutating func ingest(_ observation: NetworkSpikeCapturedTCP) throws {
@@ -274,7 +281,8 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
                 try counts.increment(\.unattributedTCPFlows); return
             }
             let result = NetworkSpikeCapturedPacket.message(epoch.bytes, start: position + 2, end: position + 2 + length,
-                                                            nonce: nonce, matchDomains: matchDomains, destination: destination)
+                                                            nonces: [nonce] + trackedNonces, matchDomains: matchDomains,
+                                                            destination: destination)
             // A rejected header (response, opcode, question count) is not a
             // readable question, so it cannot establish non-matching attribution.
             guard result != .uninspectable, result != .unrelated else { try counts.increment(\.unattributedTCPFlows); return }

@@ -276,6 +276,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-tcp-retry | guardTCPStreamRetry (`getaddrinfo` only) | 2 min 28 s |
 | guard-coexistence | guardCoexistence | 4 min 20 s |
 | guard-neighbour | guardNeighbour | 30 s of echo deadlines |
+| guard-replacement | replacementChangedServer, replacementReadinessFails (`getaddrinfo` only) | about 3 min |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1599,9 +1600,11 @@ policy state, tested separately), or cannot be assessed (incomplete or
 ambiguous route or policy evidence). Not measured: TCP, IPv6, a neighbour
 with its own host route, and a neighbour on the physical path.
 
-### Measurement 14: changed-server replacement (design)
+### Measurement 14: changed-server replacement
 
-Status: design for review; not implemented. Measurement 9's identical-key
+Status: implemented as the `guard-replacement` batch (`replacementChangedServer`
+and `replacementReadinessFails`, measurement value 14, `getaddrinfo` only);
+not yet run. Measurement 9's identical-key
 overlap held for sampled lookups, but it does not validate a swap to a
 different server. A reconnect can push a new DNS server, so the publisher
 needs a measured transition from key A (old server) to key B (new server)
@@ -1721,6 +1724,41 @@ the capture stays continuous, the physical interface identity and default
 path stay stable for the whole case, and the final drain is complete;
 otherwise the case is inconclusive.
 
+**Implementation notes.** Each graded mutation is bracketed by a held
+probe: its nonce is armed `held`, so the fixture records the receipt and
+queues the reply (later retries of it are suppressed) until the mutation has
+returned. The bracket counts only when child start <= receipt < mutation
+begin <= mutation return < child completion on one monotonic clock, with a
+receipt-backed fresh probe started after the mutation; a missing receipt, an
+expired hold or a failed release leaves the transition without coverage.
+Probe intervals are the lookup child's own times around the system call,
+never the worker's polling times. B is added only after A's readiness and
+B's tunnel path are verified, and A is removed only after fresh exact key and
+guard reads, both renderings and a receipt-backed answer from B. Capture
+validity for this case ignores bare SYNs but fails on drops, uninspectable
+packets, interface or index changes, unattributable TCP, an incomplete final
+drain or a primary or default-route change. Both controls run inside the
+continuous capture before any publication: the unmatched name (the UDP
+physical control) and a base name in the case's own domain (the
+unpublished-name control, counted apart from exposure); each must leave on
+the physical path. The held child takes one of the two lookup slots, and
+every slot stays occupied until its child is confirmed stopped. A mutation
+is skipped, leaving its transition without coverage, when no slot frees or
+the held question is not received in time. The readiness-failure variant
+needs at least three fresh receipt-backed answers from the old server. On any worker failure the facts gathered so
+far are still reported with cleanup marked failed. Exposure is any physical UDP question, or any
+reassembled physical TCP question, for a tracked probe or readiness nonce
+over the one continuous capture; physical TCP SYNs to port 53 carry no name
+and are reported descriptively, never attributed. The worker reports both
+keys proven absent, the probe scheduler drained and every lookup child
+stopped; the guards, routes and tunnel leave through supervisor cleanup, and
+the session grades the verdict only after that cleanup and its verify, so a
+failed cleanup can never pass while credible exposure is still reported. The
+preflight reads `netstat -rn -f inet`, `scutil --dns` and the interface
+addresses; unrecognisable evidence fails it. Records: `replacementContext` or
+`readinessFailureContext` with the grading facts, then the verdict (variant
+`replacementVerdict` or `readinessFailureVerdict`).
+
 **Cleanup.** Every key, guard and owned route is journaled in the case
 manifest before it is created. Cleanup removes keys first, verifies each
 absent, then removes guards and routes, and the case cleanup verify and the
@@ -1748,7 +1786,7 @@ and the case stops before the next one.
    The printer does not execute any of those privileged lines.
 5. Run the full matrix or explicitly select batches with `BATCHES=ID,...`
    when printing commands. The full online measurements 1-7 can take roughly two
-   hours in the slowest matrix; measurements 9, 10, 11 and 12 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-tcp-retry`, `guard-coexistence`, `guard-neighbour`) add up to their
+   hours in the slowest matrix; measurements 9 to 14 (`confinement`, `trusted-confinement`, `guard-confinement`, `guard-withdrawal`, `tcp-working`, `guard-tcp`, `guard-tcp-detach`, `tcp-hold-healthy`, `guard-tcp-retry`, `guard-coexistence`, `guard-neighbour`, `guard-replacement`) add up to their
    own budgets. Review the printed selection record. At each
    selected offline/default-DNS prompt, explicitly choose run or skip. Preserve
    all notRun records; skipped and omitted phases leave the corresponding M1a

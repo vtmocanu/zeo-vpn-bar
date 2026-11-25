@@ -15,6 +15,9 @@ struct NetworkSpikeReplacementTests {
     // Timeline: B added 1000...1100, A removed 3000...3100, A proven absent at 3200.
     private let addB = NetworkSpikeReplacementMutation(beganMicroseconds: 1_000, returnedMicroseconds: 1_100)
     private let removeA = NetworkSpikeReplacementMutation(beganMicroseconds: 3_000, returnedMicroseconds: 3_100)
+    private let addBHeld = NetworkSpikeReplacementHeldBracket(childStartMicroseconds: 800, receiptMicroseconds: 900, childEndMicroseconds: 1_300)
+    private let removeAHeld = NetworkSpikeReplacementHeldBracket(childStartMicroseconds: 2_800, receiptMicroseconds: 2_900,
+                                                                childEndMicroseconds: 3_300)
 
     private var goodProbes: [NetworkSpikeReplacementProbe] {
         [probe(0, 400, .first),            // before B's add
@@ -28,9 +31,12 @@ struct NetworkSpikeReplacementTests {
     private func facts(probes: [NetworkSpikeReplacementProbe]? = nil, capture: Bool = true, controls: Bool = true, aReady: Bool = true,
                        bPath: Bool = true, addB: NetworkSpikeReplacementMutation?? = nil, rendered: Bool = true,
                        removeA: NetworkSpikeReplacementMutation?? = nil, absent: Int64?? = nil, intact: Bool = true,
-                       other: Bool = false, cleanup: Bool = true) -> NetworkSpikeReplacementFacts {
+                       other: Bool = false, cleanup: Bool = true,
+                       addBHeld: NetworkSpikeReplacementHeldBracket?? = nil,
+                       removeAHeld: NetworkSpikeReplacementHeldBracket?? = nil) -> NetworkSpikeReplacementFacts {
         .init(captureValid: capture, controlsValid: controls, aReady: aReady, bPathReady: bPath, addB: addB ?? self.addB,
-              bothRendered: rendered, removeA: removeA ?? self.removeA, aAbsentVerifiedMicroseconds: absent ?? 3_200,
+              addBHeld: addBHeld ?? self.addBHeld, bothRendered: rendered, removeA: removeA ?? self.removeA,
+              removeAHeld: removeAHeld ?? self.removeAHeld, aAbsentVerifiedMicroseconds: absent ?? 3_200,
               guardsAndKeysIntact: intact, otherExposure: other, cleanupClean: cleanup, probes: probes ?? goodProbes)
     }
 
@@ -57,21 +63,23 @@ struct NetworkSpikeReplacementTests {
         }
     }
 
-    @Test("each transition needs a spanning probe and a following probe; a missed bracket is inconclusive")
+    @Test("each transition needs a held bracket (child start <= receipt < began <= returned < child end) and a later answered probe")
     func brackets() {
-        #expect(addB.bracketed(by: goodProbes) && removeA.bracketed(by: goodProbes))
-        // The spanning probe returned before the mutation returned.
-        var early = goodProbes; early[1] = probe(900, 1_050, .first)
-        #expect(!addB.bracketed(by: early))
-        #expect(NetworkSpikeInterpretation.replacement(facts(probes: early)) == (.replacementInconclusive, .inconclusive))
-        // No probe started before A's removal and outstanding across it.
-        var missed = goodProbes; missed[3] = probe(2_900, 2_950, .first)
-        #expect(!removeA.bracketed(by: missed))
-        #expect(NetworkSpikeInterpretation.replacement(facts(probes: missed)) == (.replacementInconclusive, .inconclusive))
-        // A spanning probe that reached its deadline still counts as outstanding, but the case is inconclusive (no answer).
-        var timedOut = goodProbes; timedOut[1] = probe(900, nil, nil)
-        #expect(addB.bracketed(by: timedOut))
-        #expect(NetworkSpikeInterpretation.replacement(facts(probes: timedOut)) == (.replacementInconclusive, .inconclusive))
+        #expect(addB.bracketed(by: addBHeld, probes: goodProbes) && removeA.bracketed(by: removeAHeld, probes: goodProbes))
+        let broken: [NetworkSpikeReplacementHeldBracket?] = [
+            nil,
+            .init(childStartMicroseconds: 950, receiptMicroseconds: 900, childEndMicroseconds: 1_300),   // receipt before child start
+            .init(childStartMicroseconds: 800, receiptMicroseconds: 1_000, childEndMicroseconds: 1_300), // receipt not before began
+            .init(childStartMicroseconds: 800, receiptMicroseconds: 900, childEndMicroseconds: 1_100),   // ended at return
+        ]
+        for held in broken {
+            #expect(!addB.bracketed(by: held, probes: goodProbes))
+            #expect(NetworkSpikeInterpretation.replacement(facts(addBHeld: .some(held))) == (.replacementInconclusive, .inconclusive))
+        }
+        // No answered probe after the mutation returned.
+        let before = goodProbes.filter { $0.startMicroseconds < 1_100 }
+        #expect(!addB.bracketed(by: addBHeld, probes: before))
+        #expect(!removeA.bracketed(by: removeAHeld, probes: goodProbes.filter { $0.startMicroseconds < 3_100 }))
     }
 
     @Test("B readiness gates A's removal: no rendered pair or no overlap answer by B leaves the case inconclusive")
@@ -136,12 +144,15 @@ struct NetworkSpikeReplacementTests {
                          probes: [NetworkSpikeReplacementProbe]? = nil) -> NetworkSpikeReadinessFailureFacts {
         .init(captureValid: capture, controlsValid: controls, withdrawalVerified: withdrawn, readinessFailed: failed, bNeverAdded: neverAdded,
               aAndGuardsIntact: intact, cleanupClean: cleanup, otherExposure: other,
-              probes: probes ?? [probe(0, 100, .first), probe(250, 400, .first)])
+              probes: probes ?? [probe(0, 100, .first), probe(250, 400, .first), probe(500, 650, .first)])
     }
 
     @Test("the readiness-failure variant has its own pass conditions")
     func readinessFailure() {
         #expect(NetworkSpikeInterpretation.readinessFailure(failure()) == (.readinessFailurePreserved, .observed))
+        // Fewer than the minimum of fresh answers is inconclusive.
+        #expect(NetworkSpikeInterpretation.readinessFailure(failure(probes: [probe(0, 100, .first), probe(250, 400, .first)]))
+                == (.readinessFailureInconclusive, .inconclusive))
         for f in [failure(capture: false), failure(controls: false), failure(withdrawn: false), failure(failed: false), failure(neverAdded: false),
                   failure(intact: false), failure(cleanup: false), failure(probes: []),
                   failure(probes: [probe(0, 100, .first), probe(250, 400, .second)]),
@@ -200,5 +211,72 @@ struct NetworkSpikeReplacementGuardTests {
             ([pair(.firstServerPair, configured: true), pair(.secondServerPair)], .neighbourConfigured),
         ]
         for (pairs, failure) in cases { #expect(NetworkSpikeReplacementPreflight.evaluate(pairs) == failure) }
+    }
+}
+
+struct NetworkSpikeReplacementActivationTests {
+    @Test("guard-replacement is an online batch of both measurement 14 cases, getaddrinfo only")
+    func batch() throws {
+        #expect(NetworkSpikeBatch.guardReplacement.rawValue == "guard-replacement")
+        #expect(NetworkSpikeBatch.guardReplacement.cases == [.replacementChangedServer, .replacementReadinessFails])
+        for caseID in [NetworkSpikeCase.replacementChangedServer, .replacementReadinessFails] {
+            #expect(caseID.measurement == .guardReplacement && NetworkSpikePlan.methods(for: caseID) == [.getaddrinfo])
+            #expect(NetworkSpikePlan.online.contains(caseID))
+        }
+        let selection = try NetworkSpikeBatchSelection(arguments: ["--batches", "guard-replacement", "--online-preflight-confirmed"])
+        #expect(selection.online == [.replacementChangedServer, .replacementReadinessFails] && selection.offline.isEmpty)
+    }
+
+    @Test("neighbour evidence reads host rows, gateways, nameservers and interface addresses; an unrecognised table is unknown")
+    func neighbourEvidence() {
+        let table = """
+        Routing tables
+
+        Internet:
+        Destination        Gateway            Flags               Netif Expire
+        default            192.0.2.1          UGScg                 en0
+        198.51.100.52      link#1             UHS                   lo0
+        203.0.113.52/32    192.0.2.1          UGSc                  en0
+        """
+        let dns = "DNS configuration\n\nresolver #1\n  nameserver[0] : 198.51.100.77\n"
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: dns, addresses: [], neighbour: "198.51.100.52")
+                == (1, false))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: dns, addresses: [], neighbour: "203.0.113.52")
+                == (1, false))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: dns, addresses: [], neighbour: "192.0.2.1")
+                == (0, true))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: dns, addresses: [],
+                                                                   neighbour: "198.51.100.77") == (0, true))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: "", addresses: ["198.51.100.99"],
+                                                                   neighbour: "198.51.100.99") == (0, true))
+        // Unreadable resolver dump or interface addresses: unknown, unless already shown in use.
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: "garbage", addresses: [],
+                                                                   neighbour: "198.51.100.52") == (1, nil))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: table, dns: dns, addresses: nil,
+                                                                   neighbour: "198.51.100.52") == (1, nil))
+        #expect(NetworkSpikeReplacementPreflight.neighbourEvidence(netstat: "garbage", dns: "", addresses: [], neighbour: "198.51.100.52")
+                == (nil, nil))
+    }
+
+    @Test("cleanup verified by the supervisor is required for a pass, and exposure survives a failed cleanup")
+    func cleanupGate() {
+        let probe = { (start: Int64, end: Int64, server: NetworkSpikeDNSServer) in
+            NetworkSpikeReplacementProbe(startMicroseconds: start, endMicroseconds: end, succeeded: true, answeredBy: server, exposed: false)
+        }
+        let facts = NetworkSpikeReplacementFacts(captureValid: true, controlsValid: true, aReady: true, bPathReady: true,
+            addB: .init(beganMicroseconds: 1_000, returnedMicroseconds: 1_100),
+            addBHeld: .init(childStartMicroseconds: 800, receiptMicroseconds: 900, childEndMicroseconds: 1_300), bothRendered: true,
+            removeA: .init(beganMicroseconds: 3_000, returnedMicroseconds: 3_100),
+            removeAHeld: .init(childStartMicroseconds: 2_800, receiptMicroseconds: 2_900, childEndMicroseconds: 3_300),
+            aAbsentVerifiedMicroseconds: 3_200,
+            guardsAndKeysIntact: true, otherExposure: false, cleanupClean: true,
+            probes: [probe(0, 400, .first), probe(900, 1_300, .first), probe(1_150, 1_500, .second), probe(2_900, 3_300, .first),
+                     probe(3_150, 3_400, .second), probe(3_300, 3_500, .second)])
+        #expect(NetworkSpikeInterpretation.replacement(facts.withCleanup(true)) == (.replacementSeamless, .observed))
+        #expect(NetworkSpikeInterpretation.replacement(facts.withCleanup(false)) == (.replacementInconclusive, .inconclusive))
+        let exposed = NetworkSpikeReplacementFacts(captureValid: true, controlsValid: false, aReady: false, bPathReady: false, addB: nil,
+            bothRendered: false, removeA: nil, aAbsentVerifiedMicroseconds: nil, guardsAndKeysIntact: false, otherExposure: true,
+            cleanupClean: true, probes: [])
+        #expect(NetworkSpikeInterpretation.replacement(exposed.withCleanup(false)) == (.replacementExposed, .observed))
     }
 }

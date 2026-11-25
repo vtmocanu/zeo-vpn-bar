@@ -4,6 +4,8 @@ public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case resolverEntities = 1, unreachableServers, resolverSelection, negativeCache
     case temporaryStoreLifetime, interfaceRoutePurge, equalLANPrefix, defaultResolver, resolverConfinement, guardConfinement
     case workingTCP, guardTCP, guardCoexistence
+    /// Measurement 14: changed-server resolver replacement.
+    case guardReplacement
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -25,6 +27,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
+    /// Measurement 14 pilot: a changed-server replacement, and its readiness-failure variant.
+    case replacementChangedServer, replacementReadinessFails
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -44,6 +48,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
              .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
+        case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
         }
     }
 }

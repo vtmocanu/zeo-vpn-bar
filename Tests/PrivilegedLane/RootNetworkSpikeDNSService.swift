@@ -29,6 +29,8 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     /// Measurement 14: when set, answers armed nonces on both servers with
     /// per-nonce, per-server receipts. Off for every other case.
     private var replacement: NetworkSpikeReplacementResponder?
+    /// Released held replies, written by the responder thread in order.
+    private var outbox: [Data] = []
     private let started = ContinuousClock.now
 
     init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS, additionalFixtures: [NetworkSpikeTunnelDNS] = [],
@@ -54,6 +56,16 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     func enableReplacement() { lock.withLock { replacement = NetworkSpikeReplacementResponder() } }
     func armReplacement(_ nonce: NetworkSpikeNonce, kind: NetworkSpikeReplacementResponder.Kind) {
         lock.withLock { replacement?.arm(nonce, kind: kind) }
+    }
+    /// Releases a held nonce's queued reply; the responder thread writes it.
+    /// True only when a reply was queued and released before the hold limit,
+    /// decided under the lock at the release time itself.
+    func releaseReplacement(_ nonce: NetworkSpikeNonce) -> Bool {
+        lock.withLock {
+            guard let result = replacement?.release(nonce, at: rootNetworkSpikeClock().monotonic) else { return false }
+            if let reply = result.reply { outbox.append(reply) }
+            return result.onTime
+        }
     }
     /// A copy of the responder's receipts and bounds; nil when not enabled.
     func replacementState() -> NetworkSpikeReplacementResponder? { lock.withLock { replacement } }
@@ -130,9 +142,10 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: NetworkSpikeTunnelDNS.maximumPacketBytes)
         while !lock.withLock({ stopping }) {
             let due = lock.withLock { () -> [Data] in
-                guard let step = tcp?.tick(now: milliseconds()), let engine = tcp else { return [] }
+                let released = outbox + (replacement?.expireHolds(now: rootNetworkSpikeClock().monotonic) ?? []); outbox.removeAll()
+                guard let step = tcp?.tick(now: milliseconds()), let engine = tcp else { return released }
                 counts.setTCP(engine.counts)
-                return step.packets
+                return released + step.packets
             }
             guard writeAll(due) else { lock.withLock { failed = true }; return }
             var ready = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
@@ -161,7 +174,9 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
                         }
                     }
                     // Replacement mode is exclusive: its result stands even when empty.
-                    if replacement != nil { return (replacement?.respond(packet).map { [$0] } ?? [], nil) }
+                    if replacement != nil {
+                        return (replacement?.respond(packet, at: rootNetworkSpikeClock().monotonic).map { [$0] } ?? [], nil)
+                    }
                     if let step = tcp?.receive(packet, now: milliseconds()) ?? nil, let engine = tcp {
                         counts.setTCP(engine.counts)
                         if let trigger = step.trigger { arming.offer(trigger) }

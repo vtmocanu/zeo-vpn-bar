@@ -31,10 +31,19 @@ final class RootNetworkSpikeCapture {
     /// one continuous capture covers every probe and readiness name.
     private(set) var trackedNonces: [NetworkSpikeNonce] = []
     static let maximumTrackedNonces = 128
+    /// Measurement 14 unpublished-name controls: matched questions for these
+    /// nonces count here, never as exposure.
+    private var controlNonces: [NetworkSpikeNonce] = []
+    private(set) var unpublishedControlMatches: UInt32 = 0
+    func trackControl(_ nonce: NetworkSpikeNonce) throws {
+        guard !controlNonces.contains(nonce), nonce != self.nonce, !trackedNonces.contains(nonce) else { throw RootNetworkSpikeFailure.worker }
+        controlNonces.append(nonce)
+    }
     func track(_ nonce: NetworkSpikeNonce) throws {
         guard !trackedNonces.contains(nonce), nonce != self.nonce else { return }
         guard trackedNonces.count < Self.maximumTrackedNonces else { throw RootNetworkSpikeFailure.worker }
         trackedNonces.append(nonce)
+        tcp?.track(nonce)
     }
     /// Indices of the captured physical interfaces, as recorded when each handle opened.
     var interfaceIndices: Set<UInt32> { Set(handleInterfaces.map(\.index)) }
@@ -82,6 +91,12 @@ final class RootNetworkSpikeCapture {
                 try tcp?.ingest(segment)
                 tcpControl?.ingest(segment, index: index, at: stamp)
                 try fault?.ingest(segment, at: stamp)
+                if !controlNonces.isEmpty,
+                   [.matchedUDP, .matchedUDPElsewhere].contains(NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: controlNonces,
+                                                                                                     matchDomains: matchDomains)) {
+                    try increment(&unpublishedControlMatches)
+                    continue
+                }
                 let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: [nonce] + trackedNonces,
                                                                     matchDomains: matchDomains)
                 try fault?.ingestUDP(classified, at: stamp)

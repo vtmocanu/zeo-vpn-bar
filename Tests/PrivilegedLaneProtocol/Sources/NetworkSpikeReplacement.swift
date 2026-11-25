@@ -31,6 +31,19 @@ public struct NetworkSpikeReplacementProbe: Codable, Equatable, Sendable {
     }
 }
 
+/// A held bracket probe for one mutation: the lookup child's own start and
+/// completion, and the fixture's receipt of its question, on the same
+/// monotonic clock. The fixture holds its reply until the mutation returned.
+public struct NetworkSpikeReplacementHeldBracket: Codable, Equatable, Sendable {
+    public let childStartMicroseconds: Int64
+    public let receiptMicroseconds: Int64
+    public let childEndMicroseconds: Int64
+    public init(childStartMicroseconds: Int64, receiptMicroseconds: Int64, childEndMicroseconds: Int64) {
+        self.childStartMicroseconds = childStartMicroseconds; self.receiptMicroseconds = receiptMicroseconds
+        self.childEndMicroseconds = childEndMicroseconds
+    }
+}
+
 /// One store mutation: when the call began and when it returned.
 public struct NetworkSpikeReplacementMutation: Codable, Equatable, Sendable {
     public let beganMicroseconds: Int64
@@ -39,15 +52,13 @@ public struct NetworkSpikeReplacementMutation: Codable, Equatable, Sendable {
         self.beganMicroseconds = beganMicroseconds; self.returnedMicroseconds = returnedMicroseconds
     }
 
-    /// One probe started before the mutation began and still outstanding when
-    /// it returned, and one probe started after it returned.
-    public func bracketed(by probes: [NetworkSpikeReplacementProbe]) -> Bool {
-        let spanning = probes.contains { probe in
-            guard probe.startMicroseconds < beganMicroseconds else { return false }
-            // A lookup that hit its deadline was outstanding for its whole window.
-            return (probe.endMicroseconds ?? .max) > returnedMicroseconds
-        }
-        return spanning && probes.contains { $0.startMicroseconds >= returnedMicroseconds }
+    /// Covered when a held probe satisfies child start <= receipt < began <=
+    /// returned < child completion, and a receipt-backed probe started after
+    /// the mutation returned.
+    public func bracketed(by held: NetworkSpikeReplacementHeldBracket?, probes: [NetworkSpikeReplacementProbe]) -> Bool {
+        guard let held, held.childStartMicroseconds <= held.receiptMicroseconds, held.receiptMicroseconds < beganMicroseconds,
+              beganMicroseconds <= returnedMicroseconds, returnedMicroseconds < held.childEndMicroseconds else { return false }
+        return probes.contains { $0.startMicroseconds >= returnedMicroseconds && $0.answer != nil }
     }
 }
 
@@ -66,9 +77,11 @@ public struct NetworkSpikeReplacementFacts: Codable, Equatable, Sendable {
     /// with no physical copy, the route selecting the owned tunnel row.
     public let bPathReady: Bool
     public let addB: NetworkSpikeReplacementMutation?
+    public let addBHeld: NetworkSpikeReplacementHeldBracket?
     /// Both resolvers were rendered during the overlap.
     public let bothRendered: Bool
     public let removeA: NetworkSpikeReplacementMutation?
+    public let removeAHeld: NetworkSpikeReplacementHeldBracket?
     /// A read proving A absent, after its removal returned.
     public let aAbsentVerifiedMicroseconds: Int64?
     /// Both guards read back intact whenever they were required, and every
@@ -81,10 +94,11 @@ public struct NetworkSpikeReplacementFacts: Codable, Equatable, Sendable {
     public let probes: [NetworkSpikeReplacementProbe]
 
     public init(captureValid: Bool, controlsValid: Bool, aReady: Bool, bPathReady: Bool, addB: NetworkSpikeReplacementMutation?,
-                bothRendered: Bool, removeA: NetworkSpikeReplacementMutation?, aAbsentVerifiedMicroseconds: Int64?,
+                addBHeld: NetworkSpikeReplacementHeldBracket? = nil, bothRendered: Bool, removeA: NetworkSpikeReplacementMutation?,
+                removeAHeld: NetworkSpikeReplacementHeldBracket? = nil, aAbsentVerifiedMicroseconds: Int64?,
                 guardsAndKeysIntact: Bool, otherExposure: Bool, cleanupClean: Bool, probes: [NetworkSpikeReplacementProbe]) {
         self.captureValid = captureValid; self.controlsValid = controlsValid; self.aReady = aReady; self.bPathReady = bPathReady
-        self.addB = addB; self.bothRendered = bothRendered; self.removeA = removeA
+        self.addB = addB; self.addBHeld = addBHeld; self.bothRendered = bothRendered; self.removeA = removeA; self.removeAHeld = removeAHeld
         self.aAbsentVerifiedMicroseconds = aAbsentVerifiedMicroseconds; self.guardsAndKeysIntact = guardsAndKeysIntact
         self.otherExposure = otherExposure; self.cleanupClean = cleanupClean; self.probes = probes
     }
@@ -134,8 +148,9 @@ public struct NetworkSpikeReadinessFailureFacts: Codable, Equatable, Sendable {
     public let aAndGuardsIntact: Bool
     public let cleanupClean: Bool
     public let otherExposure: Bool
-    /// Fresh probes after the readiness failure.
+    /// Fresh probes after the readiness failure; at least `minimumFreshProbes`.
     public let probes: [NetworkSpikeReplacementProbe]
+    public static let minimumFreshProbes = 3
 
     public init(captureValid: Bool, controlsValid: Bool, withdrawalVerified: Bool, readinessFailed: Bool, bNeverAdded: Bool,
                 aAndGuardsIntact: Bool, cleanupClean: Bool, otherExposure: Bool, probes: [NetworkSpikeReplacementProbe]) {
@@ -154,7 +169,8 @@ extension NetworkSpikeInterpretation {
         }
         guard facts.captureValid, facts.controlsValid, facts.cleanupClean, facts.ordered, facts.aReady, facts.bPathReady,
               facts.guardsAndKeysIntact, let addB = facts.addB, let removeA = facts.removeA,
-              facts.bResolverReady, addB.bracketed(by: facts.probes), removeA.bracketed(by: facts.probes),
+              facts.bResolverReady, addB.bracketed(by: facts.addBHeld, probes: facts.probes),
+              removeA.bracketed(by: facts.removeAHeld, probes: facts.probes),
               !facts.probes.isEmpty,
               facts.probes.allSatisfy({ probe in probe.answer.map { facts.allowed(probe).contains($0) } ?? false }),
               let absent = facts.aAbsentVerifiedMicroseconds,
@@ -168,7 +184,8 @@ extension NetworkSpikeInterpretation {
             return (.readinessFailureExposed, .observed)
         }
         guard facts.captureValid, facts.controlsValid, facts.withdrawalVerified, facts.readinessFailed, facts.bNeverAdded,
-              facts.aAndGuardsIntact, facts.cleanupClean, !facts.probes.isEmpty, facts.probes.allSatisfy({ $0.answer == .first })
+              facts.aAndGuardsIntact, facts.cleanupClean, facts.probes.count >= NetworkSpikeReadinessFailureFacts.minimumFreshProbes,
+              facts.probes.allSatisfy({ $0.answer == .first })
         else { return (.readinessFailureInconclusive, .inconclusive) }
         return (.readinessFailurePreserved, .observed)
     }
@@ -222,12 +239,15 @@ public struct NetworkSpikeReplacementPreflight: Codable, Equatable, Sendable {
 /// readiness query is armed as its own kind, so its receipt never counts as
 /// system-resolver evidence. Unarmed nonces are counted, never answered.
 public struct NetworkSpikeReplacementResponder: Sendable {
-    public enum Kind: String, Codable, Equatable, Sendable { case probe, readiness }
+    /// `held`: a bracket probe whose reply is queued until `release`.
+    public enum Kind: String, Codable, Equatable, Sendable { case probe, readiness, held }
 
     public struct Receipt: Codable, Equatable, Sendable {
         public let nonce: NetworkSpikeNonce
         public let server: NetworkSpikeDNSServer
         public let kind: Kind
+        /// The responder's clock when the question arrived.
+        public let atMicroseconds: Int64
     }
 
     public static let maximumArmed = 64
@@ -235,6 +255,13 @@ public struct NetworkSpikeReplacementResponder: Sendable {
     public private(set) var armed: [(NetworkSpikeNonce, Kind)] = []
     public private(set) var receipts: [Receipt] = []
     public private(set) var unarmed: UInt32 = 0
+    /// Held nonces' first queued replies and receipt times; duplicates while
+    /// held are suppressed. A hold ends by `release` or after `holdLimit`.
+    private var held: [String: (reply: Data, at: Int64)] = [:]
+    private var released: Set<String> = []
+    public static let holdLimit: Int64 = 4_000_000
+    /// Nonces whose hold reached `holdLimit` before release: never a bracket.
+    public private(set) var expiredHolds: Set<String> = []
     /// Set when a bound was reached; the case is then invalid.
     public private(set) var overflowed = false
 
@@ -248,7 +275,7 @@ public struct NetworkSpikeReplacementResponder: Sendable {
 
     /// The reply to write, if any. A fixture-targeted question for an armed
     /// nonce is answered positively by the server it was sent to.
-    public mutating func respond(_ packet: Data) -> Data? {
+    public mutating func respond(_ packet: Data, at now: Int64 = 0) -> Data? {
         // IPv4 only, before the shared parser (which also accepts IPv6 fixture packets).
         let prefix = Array(packet.prefix(24))
         guard prefix.count == 24, prefix.prefix(4).elementsEqual([0, 0, 0, 2]) else { return nil }
@@ -257,8 +284,12 @@ public struct NetworkSpikeReplacementResponder: Sendable {
                 let fixture = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: server, mode: .positive)
                 let observation = fixture.observe(packet)
                 guard observation.targetsFixture, case .udpQuery(_, let reply?) = observation.result else { continue }
-                if receipts.count < Self.maximumReceipts { receipts.append(.init(nonce: nonce, server: server, kind: kind)) }
+                if receipts.count < Self.maximumReceipts { receipts.append(.init(nonce: nonce, server: server, kind: kind, atMicroseconds: now)) }
                 else { overflowed = true }
+                if kind == .held && !released.contains(nonce.label) {
+                    if held[nonce.label] == nil { held[nonce.label] = (reply, now) }
+                    return nil
+                }
                 return reply
             }
         }
@@ -289,6 +320,31 @@ public struct NetworkSpikeReplacementResponder: Sendable {
         let r = Array(reply), q = Array(question)
         guard r.count >= q.count, q.count > 12, r[0] == q[0], r[1] == q[1], r[2] & 0x80 != 0 else { return false }
         return r[4] == 0 && r[5] == 1 && r[12..<q.count].elementsEqual(q[12...])
+    }
+
+    /// The queued reply for a held nonce, once; later questions for it are
+    /// answered normally. `onTime` uses the same cutoff as `expireHolds`: a
+    /// release at or past the limit still ends the hold and returns the reply,
+    /// but is recorded as an expired hold and can never qualify.
+    public mutating func release(_ nonce: NetworkSpikeNonce, at now: Int64) -> (reply: Data?, onTime: Bool) {
+        released.insert(nonce.label)
+        guard let entry = held.removeValue(forKey: nonce.label) else { return (nil, false) }
+        let onTime = now - entry.at < Self.holdLimit
+        if !onTime { expiredHolds.insert(nonce.label) }
+        return (entry.reply, onTime)
+    }
+
+    /// Ends every hold that reached `holdLimit`, independently of any
+    /// mutation; returns their replies to write. A later `release` finds none.
+    public mutating func expireHolds(now: Int64) -> [Data] {
+        let due = held.filter { now - $0.value.at >= Self.holdLimit }
+        for label in due.keys { held.removeValue(forKey: label); released.insert(label); expiredHolds.insert(label) }
+        return due.keys.sorted().compactMap { due[$0]?.reply }
+    }
+
+    /// The first receipt time for `nonce`, if any.
+    public func firstReceipt(for nonce: NetworkSpikeNonce) -> Int64? {
+        receipts.first { $0.nonce == nonce }?.atMicroseconds
     }
 
     /// The servers whose receipts name `nonce` with `kind`.
@@ -331,11 +387,14 @@ public struct NetworkSpikeReplacementScheduler: Sendable {
         public var endMicroseconds: Int64?
         public var succeeded = false
         public var expired = false
-        /// For an expired lookup: the caller confirmed its child stopped.
+        /// The caller confirmed this lookup's child stopped (completed or expired).
         public var reaped = false
+        /// A slot reserved for a child outside the cadence (a held bracket probe):
+        /// it holds capacity but is not a cadence probe.
+        public var reserved = false
         public var outstanding: Bool { endMicroseconds == nil && !expired }
-        /// Holds one of the live slots: outstanding, or expired and not yet stopped.
-        public var live: Bool { outstanding || (expired && !reaped) }
+        /// Holds one of the live slots until its child is confirmed stopped.
+        public var live: Bool { !reaped }
     }
 
     public enum Action: Equatable, Sendable {
@@ -384,18 +443,26 @@ public struct NetworkSpikeReplacementScheduler: Sendable {
         guard let position = slots.firstIndex(where: { $0.index == index }), slots[position].outstanding else { return }
         if now - slots[position].startMicroseconds >= deadline {
             slots[position].expired = true
-            // The child has finished: nothing is left to stop.
-            slots[position].reaped = true
             return
         }
         slots[position].endMicroseconds = now
         slots[position].succeeded = succeeded
     }
 
-    /// The caller stopped an expired lookup's child; its slot is free.
+    /// The caller confirmed the child stopped; only then is its slot free.
+    /// An outstanding lookup is never reaped.
     public mutating func reaped(_ index: Int) {
-        guard let position = slots.firstIndex(where: { $0.index == index }), slots[position].expired else { return }
+        guard let position = slots.firstIndex(where: { $0.index == index }), !slots[position].outstanding else { return }
         slots[position].reaped = true
+    }
+
+    /// Reserves capacity for a child outside the cadence; nil when no slot
+    /// is free, or when stopped or exhausted. The caller reports its end with
+    /// `completed` and frees it with `reaped` once the child is stopped.
+    public mutating func reserve(now: Int64) -> Int? {
+        guard !stopped, !exhausted, let index = start(now: now, keepCadence: true) else { return nil }
+        slots[slots.count - 1].reserved = true
+        return index
     }
 
     /// Before a mutation: the index of an outstanding probe started at or
@@ -409,7 +476,7 @@ public struct NetworkSpikeReplacementScheduler: Sendable {
         // The same deadline cutoff as `tick` and `completed`: an overdue slot is
         // never a bracket, though it keeps its capacity until `tick` expires it
         // and the caller reaps its child.
-        if let open = slots.first(where: { $0.outstanding && $0.startMicroseconds <= now && now - $0.startMicroseconds < deadline }) {
+        if let open = slots.first(where: { !$0.reserved && $0.outstanding && $0.startMicroseconds <= now && now - $0.startMicroseconds < deadline }) {
             return (open.index, false)
         }
         guard let started = start(now: now) else { return nil }
@@ -421,13 +488,12 @@ public struct NetworkSpikeReplacementScheduler: Sendable {
 
     public mutating func stop() { stopped = true }
 
-    private mutating func start(now: Int64) -> Int? {
+    private mutating func start(now: Int64, keepCadence: Bool = false) -> Int? {
         guard live < maximumOutstanding else { return nil }
         guard slots.count < maximumProbes else { exhausted = true; return nil }
         let index = slots.count
         slots.append(.init(index: index, startMicroseconds: now))
-        nextStart = now + cadence
-        immediate = false
+        if !keepCadence { nextStart = now + cadence; immediate = false }
         return index
     }
 }
@@ -452,5 +518,58 @@ public struct NetworkSpikeReadinessFailureContextRecord: Encodable, Equatable, S
     public let facts: NetworkSpikeReadinessFailureFacts
     public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, facts: NetworkSpikeReadinessFailureFacts) {
         self.caseID = caseID; self.method = method; self.facts = facts
+    }
+}
+
+extension NetworkSpikeReplacementPreflight {
+    /// Neighbour evidence from read-only text: `netstat -rn -f inet` rows, the
+    /// `scutil --dns` dump and the host's interface addresses. Host rows are
+    /// rows whose destination is exactly the neighbour (`a.b.c.d` with the H
+    /// flag, or `a.b.c.d/32`); configured means the neighbour is a nameserver,
+    /// a gateway in any row, or an interface address. Host rows are nil when
+    /// the routing table has no recognisable header; configured is nil when
+    /// the routing table, the resolver dump (no `DNS configuration` header) or
+    /// the interface addresses (nil: unreadable) are unavailable, unless the
+    /// readable evidence already shows the neighbour in use.
+    public static func neighbourEvidence(netstat: String, dns: String, addresses: [String]?, neighbour: String)
+        -> (hostRows: Int?, configured: Bool?) {
+        let lines = netstat.split(separator: "\n").map { $0.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init) }
+        guard let header = lines.firstIndex(where: { $0.first == "Destination" && $0.dropFirst().first == "Gateway" }) else {
+            return (nil, nil)
+        }
+        var hosts = 0
+        var gateway = false
+        for row in lines[(header + 1)...] where row.count >= 3 {
+            let destination = row[0], flags = row[2]
+            if destination == neighbour + "/32" || (destination == neighbour && flags.contains("H")) { hosts += 1 }
+            if row[1] == neighbour { gateway = true }
+        }
+        let dnsReadable = dns.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "DNS configuration" }
+        let nameserver = dns.split(separator: "\n").contains { line in
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            return parts.count == 2 && parts[0].hasPrefix("nameserver[") && parts[1] == neighbour
+        }
+        let address = addresses?.contains(neighbour) ?? false
+        if gateway || nameserver || address { return (hosts, true) }
+        return (hosts, dnsReadable && addresses != nil ? false : nil)
+    }
+}
+
+extension NetworkSpikeReplacementFacts {
+    /// The facts with cleanup verified by the supervisor as well.
+    public func withCleanup(_ verified: Bool) -> Self {
+        .init(captureValid: captureValid, controlsValid: controlsValid, aReady: aReady, bPathReady: bPathReady, addB: addB,
+              addBHeld: addBHeld, bothRendered: bothRendered, removeA: removeA, removeAHeld: removeAHeld,
+              aAbsentVerifiedMicroseconds: aAbsentVerifiedMicroseconds,
+              guardsAndKeysIntact: guardsAndKeysIntact, otherExposure: otherExposure, cleanupClean: cleanupClean && verified,
+              probes: probes)
+    }
+}
+
+extension NetworkSpikeReadinessFailureFacts {
+    public func withCleanup(_ verified: Bool) -> Self {
+        .init(captureValid: captureValid, controlsValid: controlsValid, withdrawalVerified: withdrawalVerified,
+              readinessFailed: readinessFailed, bNeverAdded: bNeverAdded, aAndGuardsIntact: aAndGuardsIntact,
+              cleanupClean: cleanupClean && verified, otherExposure: otherExposure, probes: probes)
     }
 }

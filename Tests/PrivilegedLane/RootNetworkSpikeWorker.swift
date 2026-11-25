@@ -124,6 +124,14 @@ final class RootNetworkSpikeWorkerChannel {
         try NetworkSpikeWorkerMessage.tcpControlContext(control).frame().write(to: 3)
     }
 
+    /// Measurement 14 grading facts; diagnostics only, no grant, no ledger state.
+    func note(_ facts: NetworkSpikeReplacementFacts) throws {
+        try NetworkSpikeWorkerMessage.replacementContext(facts).frame().write(to: 3)
+    }
+    func note(_ facts: NetworkSpikeReadinessFailureFacts) throws {
+        try NetworkSpikeWorkerMessage.readinessFailureContext(facts).frame().write(to: 3)
+    }
+
     func configure(sequence: UInt32, resource: NetworkSpikeResource, operation: () throws -> Void) throws {
         try NetworkSpikeWorkerMessage.willConfigure(sequence: sequence, resource: resource).frame().write(to: 3)
         guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: sequence) else {

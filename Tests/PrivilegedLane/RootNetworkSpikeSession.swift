@@ -245,11 +245,29 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                         networkSpikeProgress(.cleanupComplete, caseID: caseID, method: method)
                     })
                 }
+                // Measurement 14: graded only once supervisor cleanup's outcome is known;
+                // a failed cleanup still emits the verdict, so exposure evidence survives.
+                var verdictEmitted = false
+                func replacementVerdict(cleanupVerified: Bool) throws {
+                    guard !verdictEmitted else { return }
+                    verdictEmitted = true
+                    if let facts = supervisor.replacementFacts {
+                        let (observation, disposition) = NetworkSpikeInterpretation.replacement(facts.withCleanup(cleanupVerified))
+                        try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: disposition, observation: observation,
+                                       macOSBuild: build, elapsedMilliseconds: 0, capture: .init(), variant: .replacementVerdict))
+                    }
+                    if let facts = supervisor.readinessFailureFacts {
+                        let (observation, disposition) = NetworkSpikeInterpretation.readinessFailure(facts.withCleanup(cleanupVerified))
+                        try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: disposition, observation: observation,
+                                       macOSBuild: build, elapsedMilliseconds: 0, capture: .init(), variant: .readinessFailureVerdict))
+                    }
+                }
                 do {
                     try supervisor.verifyBaseline()
                     networkSpikeProgress(.baselineVerificationComplete, caseID: caseID, method: method)
                     try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation, report: emit)
-                    try cleanup()
+                    do { try cleanup() } catch { try? replacementVerdict(cleanupVerified: false); throw error }
+                    try replacementVerdict(cleanupVerified: supervisor.departedCleanly)
                     guard supervisor.departedCleanly else { throw RootNetworkSpikeFailure.worker }
                     networkSpikeProgress(.caseComplete, caseID: caseID, method: method)
                 } catch {
@@ -263,7 +281,9 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                             outcome: supervisor.workerOutcome)
                     }
                     networkSpikeProgress(.caseFailed, caseID: caseID, method: method)
-                    try cleanup()
+                    do { try cleanup() } catch { try? replacementVerdict(cleanupVerified: false); throw error }
+                    // A failed case never verifies cleanup for grading, but its exposure evidence is still graded.
+                    try? replacementVerdict(cleanupVerified: false)
                     throw failure
                 }
             }

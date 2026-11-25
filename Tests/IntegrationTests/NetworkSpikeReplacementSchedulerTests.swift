@@ -13,6 +13,9 @@ struct NetworkSpikeReplacementSchedulerTests {
         #expect(s.tick(now: 250_000) == [.start(1)])
         #expect(s.tick(now: 500_000).isEmpty && s.outstanding == 2)
         s.completed(0, at: 600_000, succeeded: true)
+        // A completed lookup holds its slot until its child is confirmed stopped.
+        #expect(s.tick(now: 600_000).isEmpty && s.live == 2)
+        s.reaped(0)
         #expect(s.tick(now: 600_000) == [.start(2)] && s.outstanding == 2)
         #expect(s.slots[0].endMicroseconds == 600_000 && s.slots[0].succeeded)
     }
@@ -34,7 +37,9 @@ struct NetworkSpikeReplacementSchedulerTests {
         var s = NetworkSpikeReplacementScheduler()
         _ = s.tick(now: 0)
         s.completed(0, at: 5_000_000, succeeded: true)
-        #expect(s.slots[0].expired && s.slots[0].reaped && s.slots[0].endMicroseconds == nil && !s.slots[0].succeeded)
+        #expect(s.slots[0].expired && !s.slots[0].reaped && s.slots[0].endMicroseconds == nil && !s.slots[0].succeeded)
+        #expect(s.live == 1)
+        s.reaped(0)
         #expect(s.live == 0 && s.tick(now: 5_000_001).isEmpty == false)
         var t = NetworkSpikeReplacementScheduler()
         _ = t.tick(now: 0)
@@ -81,6 +86,7 @@ struct NetworkSpikeReplacementSchedulerTests {
         var spent = NetworkSpikeReplacementScheduler(maximumProbes: 2)
         _ = spent.tick(now: 0); _ = spent.tick(now: 250_000)
         spent.completed(0, at: 300_000, succeeded: true)
+        spent.reaped(0)
         _ = spent.tick(now: 500_000)
         #expect(spent.exhausted && spent.outstanding == 1 && spent.prepareMutation(now: 600_000) == nil)
         var full = NetworkSpikeReplacementScheduler(maximumProbes: 1)
@@ -102,6 +108,7 @@ struct NetworkSpikeReplacementSchedulerTests {
         s.stop()
         #expect(!s.drained && s.tick(now: 500_000).isEmpty && s.prepareMutation(now: 600_000)?.started != true)
         s.completed(1, at: 700_000, succeeded: true)
+        s.reaped(1)
         #expect(!s.drained)
         #expect(s.tick(now: 5_000_000) == [.expire(0)] && !s.drained)
         s.reaped(0)
@@ -113,6 +120,40 @@ struct NetworkSpikeReplacementSchedulerTests {
         var s = NetworkSpikeReplacementScheduler(maximumProbes: 2)
         _ = s.tick(now: 0); _ = s.tick(now: 250_000)
         s.completed(0, at: 300_000, succeeded: true)
+        s.reaped(0)
         #expect(s.tick(now: 500_000).isEmpty && s.exhausted)
+    }
+
+    @Test("a reserved slot counts against the limit until reaped and is never a cadence bracket; outstanding slots cannot be reaped")
+    func reservedSlots() {
+        var s = NetworkSpikeReplacementScheduler()
+        _ = s.tick(now: 0)
+        let held = s.reserve(now: 10)
+        #expect(held == 1 && s.slots[1].reserved && s.live == 2)
+        // No cadence start while the reserved child holds capacity.
+        #expect(s.tick(now: 300_000).isEmpty)
+        s.reaped(1)
+        #expect(!s.slots[1].reaped && s.live == 2)
+        s.completed(1, at: 400_000, succeeded: true)
+        s.reaped(1)
+        #expect(s.live == 1)
+        // A reserved slot is not reused as a cadence bracket.
+        var t = NetworkSpikeReplacementScheduler(maximumOutstanding: 3)
+        _ = t.reserve(now: 0)
+        let bracket = t.prepareMutation(now: 10)
+        #expect(bracket?.index == 1 && bracket?.started == true)
+        var full = NetworkSpikeReplacementScheduler(maximumOutstanding: 1)
+        _ = full.tick(now: 0)
+        #expect(full.reserve(now: 10) == nil)
+    }
+
+    @Test("a reserved slot expired by tick stays live until its owner reaps it")
+    func reservedExpiry() {
+        var s = NetworkSpikeReplacementScheduler()
+        let held = s.reserve(now: 0)
+        #expect(s.tick(now: 5_000_000).contains(.expire(held ?? -1)) && s.live >= 1 && s.slots[0].expired)
+        let before = s.live
+        s.reaped(held ?? -1)
+        #expect(s.live == before - 1)
     }
 }

@@ -83,6 +83,10 @@ final class RootNetworkSpikeSupervisor {
         return message
     }
 
+    /// Measurement 14: the worker's facts, graded by the session only after cleanup.
+    private(set) var replacementFacts: NetworkSpikeReplacementFacts?
+    private(set) var readinessFailureFacts: NetworkSpikeReadinessFailureFacts?
+
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
         guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
         // Measurement 13 stage 2 only: a live guard release, and no DNS publication for the whole case.
@@ -133,6 +137,14 @@ final class RootNetworkSpikeSupervisor {
             } else if case .tcpControlContext(let control) = message {
                 guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportTCPControl(.init(caseID: request.caseID, method: request.method, control: control))
+            } else if case .replacementContext(let facts) = message {
+                guard request.caseID == .replacementChangedServer, replacementFacts == nil else { throw RootNetworkSpikeFailure.protocolViolation }
+                replacementFacts = facts
+                networkSpikeReportReplacementContext(.init(caseID: request.caseID, method: request.method, facts: facts))
+            } else if case .readinessFailureContext(let facts) = message {
+                guard request.caseID == .replacementReadinessFails, readinessFailureFacts == nil else { throw RootNetworkSpikeFailure.protocolViolation }
+                readinessFailureFacts = facts
+                networkSpikeReportReadinessFailureContext(.init(caseID: request.caseID, method: request.method, facts: facts))
             } else if message == .caseFinished { return }
         }
     }

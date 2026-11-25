@@ -35,7 +35,8 @@ struct NetworkSpikeReplacementResponderTests {
         #expect(responder.respond(query(a, to: .first)) != nil)
         #expect(responder.respond(query(b, to: .second)) != nil)
         #expect(responder.servers(for: a, kind: .probe) == [.first] && responder.servers(for: b, kind: .probe) == [.second])
-        #expect(responder.receipts == [.init(nonce: a, server: .first, kind: .probe), .init(nonce: b, server: .second, kind: .probe)])
+        #expect(responder.receipts == [.init(nonce: a, server: .first, kind: .probe, atMicroseconds: 0),
+                                       .init(nonce: b, server: .second, kind: .probe, atMicroseconds: 0)])
     }
 
     @Test("the readiness question is the fixture's own question shape")
@@ -83,6 +84,45 @@ struct NetworkSpikeReplacementResponderTests {
         #expect(!NetworkSpikeReplacementResponder.replyMatches(same, question: same)) // a question is not a response
         let other = NetworkSpikeReplacementResponder.question(try nonce(5), owner: owner, id: 0x1234)
         #expect(!NetworkSpikeReplacementResponder.replyMatches(dns, question: other))
+    }
+
+    @Test("a held nonce's reply is queued with its receipt time, duplicates are suppressed, and release returns it once")
+    func heldReplies() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let n = try nonce(7)
+        responder.arm(n, kind: .held)
+        #expect(responder.respond(query(n, to: .first), at: 100) == nil)
+        #expect(responder.respond(query(n, to: .first), at: 900) == nil)
+        #expect(responder.firstReceipt(for: n) == 100 && responder.receipts.count == 2)
+        let release = responder.release(n, at: 1_000)
+        #expect(release.reply != nil && release.onTime && responder.release(n, at: 1_000).reply == nil)
+        // After release, a retry is answered normally.
+        #expect(responder.respond(query(n, to: .first), at: 1_000) != nil)
+    }
+
+    @Test("a hold ends at its limit independently of release; the expired hold is recorded and a later release finds nothing")
+    func holdLimit() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let n = try nonce(8)
+        responder.arm(n, kind: .held)
+        #expect(responder.respond(query(n, to: .first), at: 1_000) == nil)
+        #expect(responder.expireHolds(now: 1_000 + NetworkSpikeReplacementResponder.holdLimit - 1).isEmpty)
+        #expect(responder.expireHolds(now: 1_000 + NetworkSpikeReplacementResponder.holdLimit).count == 1)
+        #expect(responder.expiredHolds.contains(n.label) && responder.release(n, at: 9_000_000).reply == nil)
+    }
+
+    @Test("a release exactly at the limit, before any expiry pass, ends the hold but cannot qualify")
+    func lateRelease() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let n = try nonce(9)
+        responder.arm(n, kind: .held)
+        #expect(responder.respond(query(n, to: .first), at: 1_000) == nil)
+        let late = responder.release(n, at: 1_000 + NetworkSpikeReplacementResponder.holdLimit)
+        #expect(late.reply != nil && !late.onTime && responder.expiredHolds.contains(n.label))
+        var early = NetworkSpikeReplacementResponder()
+        early.arm(n, kind: .held)
+        _ = early.respond(query(n, to: .first), at: 1_000)
+        #expect(early.release(n, at: 1_000 + NetworkSpikeReplacementResponder.holdLimit - 1).onTime)
     }
 
     @Test("arming beyond the bound marks the responder overflowed")

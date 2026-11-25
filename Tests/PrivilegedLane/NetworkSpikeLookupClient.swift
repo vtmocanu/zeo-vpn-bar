@@ -98,15 +98,19 @@ func runNetworkSpikeLookupClient() throws {
     let request = try JSONDecoder().decode(NetworkSpikeLookupRequest.self, from: setup.body)
     let name = request.queryName
     let outcome: NetworkSpikeLookupOutcome
+    var started: Int64?, ended: Int64?
     guard request.method != .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
     do {
         let mode: Int32 = request.method == .getaddrinfo ? 0 : request.method == .multiResolver ? 1 : 2
+        started = Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000)
         let code = name.withCString { zeovpn_lane_network_lookup($0, mode) }
+        ended = Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000)
         let outcomes: [NetworkSpikeLookupOutcome] = [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost,
             .temporaryFailure, .serverFailure, .negativeAnswer, .noAnswer, .otherFailure]
         outcome = (0..<outcomes.count).contains(Int(code)) ? outcomes[Int(code)] : .otherFailure
     }
-    try LaneMessage(kind: .progress, body: JSONEncoder().encode(NetworkSpikeLookupReply(outcome))).write(to: 3)
+    try LaneMessage(kind: .progress, body: JSONEncoder().encode(NetworkSpikeLookupReply(outcome, startMicroseconds: started,
+                                                                                         endMicroseconds: ended))).write(to: 3)
     _ = shutdown(3, SHUT_WR)
 }
 
@@ -151,6 +155,8 @@ final class RootNetworkSpikeLookupSession {
     private var reply = NetworkSpikeLookupReplyBuffer()
     private var endOfOutput = false
     private var stopped = false
+    /// The child's own lookup boundaries from its reply, when it sent them.
+    private(set) var childInterval: (start: Int64, end: Int64)?
 
     init(request: NetworkSpikeLookupRequest, identity: InvokingIdentity) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
@@ -225,6 +231,7 @@ final class RootNetworkSpikeLookupSession {
             guard frame.kind == .progress else { throw RootNetworkSpikeFailure.protocolViolation }
             let reply = try JSONDecoder().decode(NetworkSpikeLookupReply.self, from: frame.body)
             guard method.lookupOutcomes.contains(reply.outcome) else { throw RootNetworkSpikeFailure.protocolViolation }
+            if let start = reply.startMicroseconds, let end = reply.endMicroseconds, end >= start { childInterval = (start, end) }
             return reply.outcome
         }
         if method != .dscacheutil, try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
