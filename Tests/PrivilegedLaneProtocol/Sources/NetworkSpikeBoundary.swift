@@ -272,3 +272,196 @@ public struct NetworkSpikeBoundaryReport: Codable, Equatable, Sendable {
                                         lastUDPTimes: lastUDPTimes, timesPartial: timesPartial, tcpMatched: tcpMatched))
     }
 }
+
+/// Measurement 16's bounds: measurement 15's probe, responder and capture
+/// bounds, plus the poll trace. Before the boundary at most one poll per
+/// 50 ms for 10 s (200); after it one per 250 ms through the secondary
+/// window and its end check, with headroom.
+public enum NetworkSpikeBoundaryLimits {
+    public static let probes = NetworkSpikeMarkerLimits.probes
+    public static let polls = 320
+}
+
+/// Chunk 0's header: the facts without polls or probes, and how many of
+/// each follow across the chunks.
+public struct NetworkSpikeBoundaryContextHeader: Codable, Equatable, Sendable {
+    public let facts: NetworkSpikeBoundaryFacts
+    /// Some probe had more matching UDP packets than its row holds.
+    public let timesPartial: Bool
+    /// A TCP question matched a probe name (never placed in time).
+    public let tcpMatched: Bool
+    public let probeCount: Int
+    public let pollCount: Int
+
+    public init(facts: NetworkSpikeBoundaryFacts, timesPartial: Bool, tcpMatched: Bool, probeCount: Int, pollCount: Int) throws {
+        guard facts.polls.isEmpty, facts.probes.isEmpty, (0...NetworkSpikeBoundaryLimits.probes).contains(probeCount),
+              (0...NetworkSpikeBoundaryLimits.polls).contains(pollCount) else { throw NetworkSpikeValidationError.count }
+        self.facts = facts; self.timesPartial = timesPartial; self.tcpMatched = tcpMatched; self.probeCount = probeCount; self.pollCount = pollCount
+    }
+
+    private enum CodingKeys: String, CodingKey { case facts, timesPartial, tcpMatched, probeCount, pollCount }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(facts: c.decode(NetworkSpikeBoundaryFacts.self, forKey: .facts), timesPartial: c.decode(Bool.self, forKey: .timesPartial),
+                      tcpMatched: c.decode(Bool.self, forKey: .tcpMatched), probeCount: c.decode(Int.self, forKey: .probeCount),
+                      pollCount: c.decode(Int.self, forKey: .pollCount))
+    }
+}
+
+/// One frame-sized chunk of a boundary case's context. Probe-row chunks
+/// come first, then poll chunks; each holds one kind only, every chunk of a
+/// kind but its last is full, and the header rides on chunk 0.
+public struct NetworkSpikeBoundaryContext: Codable, Equatable, Sendable {
+    public static let maximumRows = NetworkSpikeMarkerContext.maximumRows
+    public static let maximumPolls = 64
+    public let chunk: Int
+    public let chunks: Int
+    public let rows: [NetworkSpikeMarkerProbeRow]
+    public let polls: [NetworkSpikeBoundaryPoll]
+    public let header: NetworkSpikeBoundaryContextHeader?
+
+    static func rowChunks(_ probes: Int) -> Int { (probes + maximumRows - 1) / maximumRows }
+    static func pollChunks(_ polls: Int) -> Int { (polls + maximumPolls - 1) / maximumPolls }
+    public static func chunkCount(probes: Int, polls: Int) -> Int { max(1, rowChunks(probes) + pollChunks(polls)) }
+
+    public init(chunk: Int, chunks: Int, rows: [NetworkSpikeMarkerProbeRow], polls: [NetworkSpikeBoundaryPoll],
+                header: NetworkSpikeBoundaryContextHeader?) throws {
+        let limit = Self.chunkCount(probes: NetworkSpikeBoundaryLimits.probes, polls: NetworkSpikeBoundaryLimits.polls)
+        guard (1...limit).contains(chunks), (0..<chunks).contains(chunk), rows.count <= Self.maximumRows, polls.count <= Self.maximumPolls,
+              rows.isEmpty || polls.isEmpty, (header != nil) == (chunk == 0) else {
+            throw NetworkSpikeValidationError.count
+        }
+        self.chunk = chunk; self.chunks = chunks; self.rows = rows; self.polls = polls; self.header = header
+    }
+
+    private enum CodingKeys: String, CodingKey { case chunk, chunks, rows, polls, header }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(chunk: c.decode(Int.self, forKey: .chunk), chunks: c.decode(Int.self, forKey: .chunks),
+                      rows: c.decode([NetworkSpikeMarkerProbeRow].self, forKey: .rows), polls: c.decode([NetworkSpikeBoundaryPoll].self, forKey: .polls),
+                      header: c.decodeIfPresent(NetworkSpikeBoundaryContextHeader.self, forKey: .header))
+    }
+
+    /// Splits a case's facts, per-probe times and poll trace into chunks.
+    /// `udpTimes[i]` holds probe i's times; a probe with more than
+    /// `NetworkSpikeMarkerProbeRow.maximumTimes` keeps its earliest and its
+    /// latest, and marks the context partial.
+    public static func chunked(_ facts: NetworkSpikeBoundaryFacts, udpTimes: [[Int64]], timesPartial: Bool, tcpMatched: Bool) throws -> [Self] {
+        guard udpTimes.count == facts.probes.count else { throw NetworkSpikeValidationError.count }
+        var partial = timesPartial
+        let rows = try zip(facts.probes, udpTimes).map { probe, times in
+            let sorted = times.sorted()
+            if sorted.count > NetworkSpikeMarkerProbeRow.maximumTimes { partial = true }
+            return try NetworkSpikeMarkerProbeRow(probe: probe, udpTimes: Array(sorted.prefix(NetworkSpikeMarkerProbeRow.maximumTimes)),
+                                                  lastUDPTime: sorted.last)
+        }
+        let bare = try NetworkSpikeBoundaryFacts(captureValid: facts.captureValid, controlsValid: facts.controlsValid, cleanupClean: facts.cleanupClean,
+            addBeganMicroseconds: facts.addBeganMicroseconds, addReturnedMicroseconds: facts.addReturnedMicroseconds,
+            keyVerifiedMicroseconds: facts.keyVerifiedMicroseconds, probingEndedMicroseconds: facts.probingEndedMicroseconds, polls: [], probes: [])
+        let header = try NetworkSpikeBoundaryContextHeader(facts: bare, timesPartial: partial, tcpMatched: tcpMatched, probeCount: rows.count,
+                                                           pollCount: facts.polls.count)
+        let rowChunks = rowChunks(rows.count), count = chunkCount(probes: rows.count, polls: facts.polls.count)
+        return try (0..<count).map { index in
+            let rowSlice = index < rowChunks ? Array(rows[(index * maximumRows)..<min((index + 1) * maximumRows, rows.count)]) : []
+            let p = index - rowChunks
+            let pollSlice = p >= 0 && p * maximumPolls < facts.polls.count
+                ? Array(facts.polls[(p * maximumPolls)..<min((p + 1) * maximumPolls, facts.polls.count)]) : []
+            return try .init(chunk: index, chunks: count, rows: rowSlice, polls: pollSlice, header: index == 0 ? header : nil)
+        }
+    }
+}
+
+/// The supervisor's reassembly of one case's boundary chunks: once each, in
+/// order, with exactly the kinds and counts the header implies; anything
+/// else is refused and the case's context stays unavailable.
+public struct NetworkSpikeBoundaryAssembly: Equatable, Sendable {
+    public struct Result: Equatable, Sendable {
+        public let facts: NetworkSpikeBoundaryFacts
+        public let udpTimes: [[Int64]]
+        public let lastUDPTimes: [Int64?]
+        public let timesPartial: Bool
+        public let tcpMatched: Bool
+    }
+    private var header: NetworkSpikeBoundaryContextHeader?
+    private var rows: [NetworkSpikeMarkerProbeRow] = []
+    private var polls: [NetworkSpikeBoundaryPoll] = []
+    private var next = 0
+    public private(set) var result: Result?
+
+    public init() {}
+
+    public mutating func accept(_ context: NetworkSpikeBoundaryContext) throws {
+        guard result == nil, context.chunk == next else { throw NetworkSpikeValidationError.count }
+        if context.chunk == 0 { header = context.header }
+        guard let header, context.chunks == NetworkSpikeBoundaryContext.chunkCount(probes: header.probeCount, polls: header.pollCount)
+        else { throw NetworkSpikeValidationError.count }
+        let rowChunks = NetworkSpikeBoundaryContext.rowChunks(header.probeCount)
+        let expectedRows = context.chunk < rowChunks ? min(NetworkSpikeBoundaryContext.maximumRows, header.probeCount - rows.count) : 0
+        let expectedPolls = context.chunk < rowChunks ? 0 : min(NetworkSpikeBoundaryContext.maximumPolls, header.pollCount - polls.count)
+        guard context.rows.count == expectedRows, context.polls.count == expectedPolls else { throw NetworkSpikeValidationError.count }
+        rows += context.rows
+        polls += context.polls
+        next += 1
+        guard next == context.chunks else { return }
+        let f = header.facts
+        result = .init(facts: try .init(captureValid: f.captureValid, controlsValid: f.controlsValid, cleanupClean: f.cleanupClean,
+                                        addBeganMicroseconds: f.addBeganMicroseconds, addReturnedMicroseconds: f.addReturnedMicroseconds,
+                                        keyVerifiedMicroseconds: f.keyVerifiedMicroseconds, probingEndedMicroseconds: f.probingEndedMicroseconds,
+                                        polls: polls, probes: rows.map(\.probe)),
+                       udpTimes: rows.map(\.udpTimes), lastUDPTimes: rows.map(\.lastUDPTime), timesPartial: header.timesPartial,
+                       tcpMatched: header.tcpMatched)
+    }
+}
+
+/// One case's graded result for both boundaries, with the ungraded report,
+/// computed only after supervisor cleanup's outcome is known.
+public struct NetworkSpikeBoundarySummary: Codable, Equatable, Sendable {
+    public struct Graded: Codable, Equatable, Sendable {
+        public let observation: NetworkSpikeObservation
+        public let disposition: NetworkSpikeDisposition
+        public let boundaryMicroseconds: Int64?
+        public let window: NetworkSpikeBoundaryWindow
+    }
+    public let primary: Graded
+    public let secondary: Graded
+    public let report: NetworkSpikeBoundaryReport
+    public let probeGaps: NetworkSpikeMarkerGaps
+    public let probeCount: Int
+    public let pollCount: Int
+
+    public static func compute(_ result: NetworkSpikeBoundaryAssembly.Result, cleanupVerified: Bool) -> Self {
+        let facts = result.facts.withCleanup(cleanupVerified)
+        func graded(_ boundary: Int64?) -> Graded {
+            let (observation, disposition) = NetworkSpikeBoundary.grade(facts, boundary: boundary)
+            return .init(observation: observation, disposition: disposition, boundaryMicroseconds: boundary,
+                         window: NetworkSpikeBoundary.window(after: boundary, facts: facts))
+        }
+        let report = NetworkSpikeBoundaryReport.compute(facts, udpTimes: result.udpTimes, lastUDPTimes: result.lastUDPTimes,
+                                                        timesPartial: result.timesPartial, tcpMatched: result.tcpMatched)
+        return .init(primary: graded(facts.primaryBoundary), secondary: graded(facts.secondaryBoundary), report: report,
+                     probeGaps: .compute(facts.probes), probeCount: facts.probes.count, pollCount: facts.polls.count)
+    }
+}
+
+public struct NetworkSpikeBoundaryContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "boundaryContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeBoundaryContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeBoundaryContext) {
+        self.caseID = caseID; self.method = method; self.context = context
+    }
+}
+
+public struct NetworkSpikeBoundarySummaryRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "boundarySummary"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let cleanupVerified: Bool
+    public let summary: NetworkSpikeBoundarySummary
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, cleanupVerified: Bool, summary: NetworkSpikeBoundarySummary) {
+        self.caseID = caseID; self.method = method; self.cleanupVerified = cleanupVerified; self.summary = summary
+    }
+}
