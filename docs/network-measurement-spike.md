@@ -1998,7 +1998,7 @@ cleanup, and overall verification restored the baseline.
 
 ### Measurement 16: the DNS configured checkpoint as the readiness boundary (design)
 
-Status: implemented as the `configured-boundary` batch; not yet run.
+Status: implemented as the `configured-boundary` batch; first run recorded below.
 Measurement 15 sampled quiet windows after the first fixture answer, and
 measurement 14 saw one matching physical query after a publication. Neither
 used the offline "DNS configured" checkpoint as the boundary. Measurement 16
@@ -2066,6 +2066,53 @@ reassembles them in strict order. After supervisor cleanup the session
 prints a `boundarySummary` record, then `boundaryPrimaryVerdict` and
 `boundarySecondaryVerdict`. A failed cleanup still emits them, never as
 quiet.
+
+**First run (2026-11-25, at `9a4f82e`, macOS 26B131, three cases).** Every
+case passed supervisor cleanup, and overall and independent verification
+restored the baseline.
+
+| case | add to primary | add to secondary | primary | secondary | probes | successful in primary / secondary window |
+|---|---|---|---|---|---|---|
+| configuredBoundary1 | 40.8 ms | 67.1 ms | configuredExposed | configuredQuiet | 46 | 41 / 39 |
+| configuredBoundary2 | 22.7 ms | 66.5 ms | configuredExposed | configuredQuiet | 46 | 41 / 39 |
+| configuredBoundary3 | 21.8 ms | 66.3 ms | configuredExposed | configuredQuiet | 46 | 40 / 39 |
+
+Times are from the add's return.
+
+- **Validity.** Capture, controls and cleanup were valid in every case, with
+  no dropped or uninspectable packets. Every window was covered, with probes
+  in all three thirds and no exposed probe of unknown placement.
+- **Checkpoint.** The first poll began within 0.4 ms of the add's return and
+  already passed. The full poll took 21.7 to 40.5 ms. No poll
+  failed and no poll reported a reason. Every follow-up poll and end check
+  passed, with poll gaps of at most 265 ms after the boundary.
+- **Exposure after the primary boundary.** Five probes (one, two and two)
+  started 3.0 to 14.2 ms after the primary boundary and had a matching
+  physical UDP question 7.6 to 17.8 ms after it. Four of the five also
+  received a fixture answer, so a fixture answer alone does not rule out a
+  physical query for that lookup. No TCP question matched.
+- **Secondary window.** No probe started after the secondary boundary was
+  exposed in any case, across 39 successful receipt-backed probes per case
+  over 10 s; all follow-up polls and the end check passed.
+- **Before the add.** Each case had four exposed probes started before the
+  add, as expected without a published entry. No measured probe interval
+  bracketed the add (1.6 to 6.9 ms), so the add transition stayed unsampled.
+- **Probe spacing.** The median gap between probe starts was about 253 ms
+  (maximum 272 ms).
+- **What it establishes.** A single passing checkpoint is not a sufficient
+  readiness boundary: physical questions for the scoped names can overlap it
+  by tens of milliseconds. The run does not establish the cause or the bound
+  of that overlap. The probe rows record exposure and UDP times but not the
+  physical destination class, so they cannot say whether the leaked queries
+  were aimed at the guarded fixture server or at another resolver.
+- **Scope.** The quiet secondary windows cover only the sampled lookups on
+  this host. The 66 to 67 ms to the second pass describes this run's poll
+  schedule, not a production upper bound.
+- **Next.** Test a prespecified two-pass rule with an enforced minimum
+  separation between passes, with fresh probes between and after them, and
+  carry measurement 14's fixture-versus-other destination counters into the
+  probe rows. A fixed delay after the first pass can be compared separately.
+  Repeat the candidate before proposing a deadline.
 
 ## Root-session handoff checklist
 
