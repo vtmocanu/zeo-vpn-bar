@@ -1878,6 +1878,77 @@ absent, then removes guards and routes, and the case cleanup verify and the
 overall verify must pass. A key that cannot be proven absent keeps its guard,
 and the case stops before the next one.
 
+### Measurement 15: the first answer as a readiness marker (design)
+
+Status: design for review; not implemented. Measurement 14's third run saw a
+matching question leave on the physical path about 40 ms after a first
+product-shaped publication, while the same lookup still answered through
+the fixture. Measurement 15 asks whether the first receipt-backed fixture
+answer after a publication is a useful readiness marker: do fresh names
+still leave physically after it? A quiet result applies only to the sampled
+post-marker lookups. Exposure before the marker stays a separate, reported
+finding about initial publication.
+
+**Pilot scope.** IPv4, UDP and TCP questions, `getaddrinfo` only, the plain
+product-shaped entry for the first server, its guard (`198.51.100.52/31`)
+installed before the add, and the measurement 14 machinery: one fixture
+tunnel with the owned `/32`, the replacement responder with per-nonce
+receipts, one continuous capture tracking every nonce, both controls inside
+it before any publication, child-side lookup times and per-lookup
+diagnostics.
+
+**Cases.** Three repetitions as separate cases in one user-run batch
+(`publicationMarker1` to `publicationMarker3`), each with a fresh key, a
+fresh case nonce (so a fresh match domain) and fresh query nonces. Each
+case's cleanup and baseline are verified before the next starts, so no
+earlier rendering of the same domain can carry over. These are repetitions
+on one host; each result is reported beside the batch summary.
+
+**Probes.** The fixed 250 ms cadence with at most two lookups in flight, as in
+measurement 14, starting before the add so one probe is in flight across
+it. Up to 10 s after the add is allowed to establish the marker; the
+observation window is then a fixed 10 s after the primary marker, so a late
+marker never shortens it. The capture keeps running through the probe drain
+and key cleanup. The actual gaps between probe starts are reported. A probe
+counts as spanning the add only if its child interval shows it; a missed
+span limits the add-transition evidence but leaves the post-marker test
+usable. A faster burst is added only if the pilot
+shows spare capacity and finer timing would change a decision.
+
+**Markers.** The primary marker is the child completion time of the first
+receipt-backed `first` answer from a fresh probe that started after the add
+returned and after A's exact key and rendering were verified. The secondary
+marker is the second consecutive such answer, recorded in the same run
+without changing the schedule.
+
+**Grading per case.**
+- `markerQuiet` (observed): the primary marker was established within 10 s
+  of the add; at least six successful, receipt-backed fresh probes started in
+  the 10 s window after it, with at least one started in each third of that
+  window; none of them had a matching physical question; and the capture,
+  controls and cleanup were valid.
+- `markerExposed` (observed): on valid capture, any probe started after the
+  primary marker had a matching physical question (UDP or TCP, fixture or
+  other destination).
+- `markerInconclusive` otherwise: no marker, too few or badly spread
+  qualifying probes, or invalid capture, controls or cleanup.
+
+**Reported separately, never graded.** Exposure of probes started before the
+marker (count, first and last observed packet times relative to the add),
+and, among them, packets captured after the marker from probes started
+before it, since they matter to a connect path even though they fall
+outside the fresh-name test. Post-marker placement uses UDP packet times
+only; matching TCP questions are attributed to their probe but carry no
+time, so for that count their timing is reported as unavailable unless the
+TCP reducer gains reliable timestamps. (The primary test does not need
+packet times: it uses each probe's start.) The same per-case result for the secondary
+marker. First and last observed times do not bound the duration of any
+publication window.
+
+**Cleanup.** As in measurement 14: the key is removed and proven absent, then
+the guard, route and tunnel leave through supervisor cleanup, whose verify
+gates the verdict, which is graded only after it.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
