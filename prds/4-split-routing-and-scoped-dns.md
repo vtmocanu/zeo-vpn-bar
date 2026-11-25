@@ -2126,6 +2126,15 @@ gate so A is removed once B is rendered and its tunnel path is verified, and
 then requires a B answer after A's absence. The publisher gate and rollback
 after a failed add stay open.
 
+A second run at `653f93b` with that gate change sampled A's removal: a
+correctly ordered held bracket, A's verified absence, then a receipt-backed
+B answer, with no exposure recorded. It stayed `replacementInconclusive`
+because the held removal probe had no attributable answer under the current
+rule. The readiness-failure variant recorded `readinessFailureExposed`: a
+matching physical DNS question was captured but cannot be attributed from
+the record. A diagnostic slice comes before any rerun, with grading
+unchanged.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`

@@ -1604,7 +1604,7 @@ with its own host route, and a neighbour on the physical path.
 
 Status: implemented as the `guard-replacement` batch (`replacementChangedServer`
 and `replacementReadinessFails`, measurement value 14, `getaddrinfo` only);
-run once (below): `replacementInconclusive` and `readinessFailurePreserved`. Measurement 9's identical-key
+run twice (below); neither run produced a conclusive replacement verdict. Measurement 9's identical-key
 overlap held for sampled lookups, but it does not validate a swap to a
 different server. A reconnect can push a new DNS server, so the publisher
 needs a measured transition from key A (old server) to key B (new server)
@@ -1796,6 +1796,39 @@ key cleanup, and both guards stay until both keys are proven absent. The
 match order is unchanged. The publisher's own gate and rollback after a
 failed add stay open; a match-order variant is measured separately only if
 the product needs B to receive traffic before A is removed.
+
+**Second run (2026-11-25, at `653f93b`, with the gate change, macOS build
+`26B131`).** The batch, both case cleanup verifies and the independent
+overall verify passed.
+
+- `replacementChangedServer`: `replacementInconclusive`. A's removal was
+  sampled this time: its held bracket was correctly ordered (child start <=
+  receipt < removal began <= returned < child completion), A's absence was
+  verified, and a fresh, receipt-backed probe started after it was answered
+  by `second`. All earlier probes were answered by `first`, and no matching
+  physical exposure was recorded. The held removal probe had no attributable
+  answer under the current rule (its outcome's server must equal exactly the
+  set of servers holding its receipts), so the verdict stays inconclusive.
+  The record cannot say whether its lookup failed or its question reached
+  both servers.
+- `replacementReadinessFails`: `readinessFailureExposed`. The withdrawal and
+  the readiness refusal were verified, B was never added, A and both guards
+  stayed intact and three fresh probes were receipt-backed answers from
+  `first`, but a matching physical DNS question was captured. The record
+  carries only an exposure flag, so the nonce, transport, destination class
+  and phase of that question cannot be identified. The first run of this
+  variant recorded no exposure.
+
+Next: a diagnostic slice before any rerun, with grading unchanged. The
+facts will carry each probe's raw lookup outcome, kind, receipt servers and
+first receipt time per server; per-nonce exposure by bounded probe ordinal
+or kind (raw nonces and endpoints stay in memory) with transport, fixture or
+other destination, and the first matched packet's capture time relative to
+each mutation, so the phase comes from the packet time; and the capture's
+aggregate counters as a cross-check. Whether a straddling probe may be
+graded by its outcome plus a receipt from the reported server is decided
+only once those diagnostics can tell a successful two-server lookup from a
+failed or ambiguous one.
 
 **Cleanup.** Every key, guard and owned route is journaled in the case
 manifest before it is created. Cleanup removes keys first, verifies each
