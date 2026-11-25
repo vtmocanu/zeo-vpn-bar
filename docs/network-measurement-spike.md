@@ -1881,7 +1881,7 @@ and the case stops before the next one.
 
 ### Measurement 15: the first answer as a readiness marker (design)
 
-Status: implemented as the `publication-marker` batch; not yet run. Measurement 14's third run saw a
+Status: implemented as the `publication-marker` batch; first run recorded below. Measurement 14's third run saw a
 matching question leave on the physical path about 40 ms after a first
 product-shaped publication, while the same lookup still answered through
 the fixture. Measurement 15 asks whether the first receipt-backed fixture
@@ -1968,6 +1968,33 @@ gates the verdict, which is graded only after it.
   start gaps). It then emits `markerPrimaryVerdict` and
   `markerSecondaryVerdict`. A failed cleanup still emits them, so exposure
   survives, but never as quiet.
+
+**First run (macOS 26B131, three cases).** Every case passed supervisor
+cleanup, and overall verification restored the baseline.
+
+| case | add to primary marker | primary | secondary | probes | successful in window |
+|---|---|---|---|---|---|
+| publicationMarker1 | 116 ms | markerQuiet | markerQuiet | 39 | 32 |
+| publicationMarker2 | 177 ms | markerQuiet | markerQuiet | 40 | 33 |
+| publicationMarker3 | 141 ms | markerQuiet | markerQuiet | 40 | 33 |
+
+- **Validity.** Capture, controls and cleanup were valid in every case.
+  Every window was covered, with probes in all three thirds. No exposed
+  probe had an unknown placement.
+- **Key verification.** The exact key, the rendering and the guard were
+  verified 17 to 34 ms after the add returned, on the first check.
+- **Exposure.** Each case had four exposed probes, all started before the
+  add. Their matching UDP packets fell from about 990 ms to between
+  130 and 180 ms before the add returned. No matching packet came after the add, so there
+  were no late emissions. No TCP question matched.
+- **Probe spacing.** The median gap between probe starts was about 300 ms
+  (minimum 261 ms, maximum 334 ms), slower than the 250 ms cadence. No probe
+  was in flight across the add, which took about 5 ms. The add transition
+  itself is therefore unsampled, as the design allows.
+- **Scope.** A quiet result covers only the sampled post-marker lookups on
+  this host. Measurement 14's exposure about 40 ms after a publication did
+  not recur here. This run cannot say whether that was because of timing,
+  because no probe was in flight across the add.
 
 ## Root-session handoff checklist
 
