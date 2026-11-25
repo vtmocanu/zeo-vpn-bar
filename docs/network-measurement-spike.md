@@ -2116,7 +2116,7 @@ Times are from the add's return.
 
 ### Measurement 17: a separated two-pass rule as the readiness boundary (design)
 
-Status: implemented as the `readiness-boundary` batch; not yet run.
+Status: implemented as the `readiness-boundary` batch; first run recorded below.
 Measurement 16 found that a single passing checkpoint is not a sufficient
 readiness boundary: matching physical questions overlapped it by up to
 17.8 ms, while the second consecutive pass was quiet. Measurement 17 tests
@@ -2175,6 +2175,50 @@ summary carries its secondary result instead.
 **What it can show.** Five quiet readiness windows would support the
 candidate under the tested conditions on this host. A production deadline
 needs broader evidence.
+
+**First run (2026-11-25, at `1f8536d`, macOS 26B131, five cases).** Every
+case passed supervisor cleanup, and overall and independent verification
+restored the baseline.
+
+| case | add to primary | add to readiness | anchor to readiness | primary | readiness | exposed between passes |
+|---|---|---|---|---|---|---|
+| readinessBoundary1 | 39.7 ms | 176.4 ms | 136.7 ms | configuredQuiet | configuredQuiet | 0 |
+| readinessBoundary2 | 33.8 ms | 179.0 ms | 145.2 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary3 | 28.6 ms | 173.9 ms | 145.2 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary4 | 31.1 ms | 179.1 ms | 147.9 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary5 | 35.8 ms | 175.1 ms | 139.2 ms | configuredExposed | configuredQuiet | 2 |
+
+Times are from the add's return.
+
+- **Validity.** Capture, controls and cleanup were valid in every case. Every
+  readiness window was covered, with 40 or 41 successful receipt-backed
+  probes, probes in all three thirds and no exposed probe of unknown
+  placement. All follow-up polls and the end check passed, with poll gaps of
+  at most 257 ms after readiness.
+- **Rule.** No run was broken before readiness. Every case had three probes
+  with a measured start between the anchor and readiness and two in the
+  250 ms after readiness, so both intervals were covered.
+- **Exposure.** The first-pass window was exposed in four of five cases,
+  replicating measurement 16. No probe started after readiness was exposed,
+  and no matching UDP packet from an earlier probe was captured after
+  readiness. The last observed matching packet was 45.8 ms after the add
+  returned. No TCP question matched.
+- **Destinations.** All five post-first-pass matching physical questions
+  were UDP to non-fixture addresses. No matching physical question to a
+  fixture address was observed. The capture does not identify the resolver
+  at the other destination or establish why it received the query. Each
+  case also had four exposed probes started before the add, each with one
+  matching UDP question to a non-fixture address. The exposed probes after
+  the first pass started 33.5 to 43.1 ms after the add returned.
+- **Before the add.** No measured probe interval bracketed the add, so the
+  add transition stayed unsampled.
+- **Probe spacing.** The median gap between probe starts was about 253 ms
+  (maximum 290 ms).
+- **What it establishes.** The five cases support the separated two-pass
+  rule as a candidate readiness boundary under the tested conditions on
+  this host. The add-to-readiness times describe this host and poll
+  schedule; they establish neither a minimum safe wait nor a production
+  upper bound. Established-stream confinement remains open.
 
 ## Root-session handoff checklist
 
