@@ -61,7 +61,7 @@ struct NetworkSpikePlanTests {
         // Primary batches partition the cases; subset selectors only repeat members of one primary batch.
         let members = NetworkSpikeBatch.allCases.filter { !NetworkSpikeBatch.subsets.contains($0) }.flatMap(\.cases)
         #expect(members.count == Set(members).count)
-        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal])
+        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal, .guardTCPCalibratedPilot])
         #expect(Set(NetworkSpikeBatch.guardWithdrawal.cases).isSubset(of: Set(NetworkSpikeBatch.guardConfinement.cases)))
         #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
         let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
@@ -93,6 +93,8 @@ struct NetworkSpikePlanTests {
             (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
             (.tcpHoldHealthy, [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]),
             (.guardTCPRetry, [.guardTCPStreamRetry]),
+            (.guardTCPCalibrated, [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]),
+            (.guardTCPCalibratedPilot, [.guardTCPStreamCalibrated1]),
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),

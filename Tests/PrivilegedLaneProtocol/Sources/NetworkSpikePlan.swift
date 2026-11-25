@@ -14,6 +14,8 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
     case neighbourBefore, neighbourGuarded, neighbourAfter, neighbourVerdict
     case tcpPhysicalControl, tcpRetryControl, tcpRetryGuarded, retryVerdict
+    /// Measurement 12e's SYN calibration window.
+    case tcpSeedCalibration, tcpRetryCalibration, synCalibrationVerdict
     /// Measurement 14 steps and verdicts.
     case replacementPreflight, replacementAPublished, replacementBReady, replacementOverlap, replacementARemoved, replacementBRemoved
     case replacementVerdict, readinessFailureVerdict
@@ -51,7 +53,7 @@ public enum NetworkSpikePlan {
         case .overridePrimary: [.sourceInspection]
         case .guardNeighbour: [.udpEcho]
         // The pilot runs one API.
-        case .guardTCPStreamRetry: [.getaddrinfo]
+        case .guardTCPStreamRetry, .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3: [.getaddrinfo]
         case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
@@ -68,7 +70,8 @@ public enum NetworkSpikePlan {
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour,
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry,
+        .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3, .guardCoexistence, .guardNeighbour,
         .replacementChangedServer, .replacementReadinessFails, .publicationMarker1, .publicationMarker2, .publicationMarker3,
         .configuredBoundary1, .configuredBoundary2, .configuredBoundary3,
         .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]
@@ -90,6 +93,9 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardTCPDetach = "guard-tcp-detach"
     case tcpHoldHealthy = "tcp-hold-healthy"
     case guardTCPRetry = "guard-tcp-retry"
+    case guardTCPCalibrated = "guard-tcp-calibrated"
+    /// The first operator run: one calibrated case, before the three-case batch.
+    case guardTCPCalibratedPilot = "guard-tcp-calibrated-pilot"
     case guardCoexistence = "guard-coexistence"
     case guardNeighbour = "guard-neighbour"
     case guardReplacement = "guard-replacement"
@@ -101,7 +107,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
 
     /// Selectors for a subset of another batch's cases. Selection dedupes
     /// through a set, so a case still runs once.
-    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal]
+    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal, .guardTCPCalibratedPilot]
 
     public var cases: [NetworkSpikeCase] {
         switch self {
@@ -129,6 +135,8 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
         case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
         case .guardTCPRetry: [.guardTCPStreamRetry]
+        case .guardTCPCalibrated: [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]
+        case .guardTCPCalibratedPilot: [.guardTCPStreamCalibrated1]
         case .guardCoexistence: [.guardCoexistence]
         case .guardNeighbour: [.guardNeighbour]
         case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]

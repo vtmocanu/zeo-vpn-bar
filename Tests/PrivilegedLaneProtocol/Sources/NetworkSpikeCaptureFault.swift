@@ -202,6 +202,8 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
     struct Key: Hashable, Sendable { let source: [UInt8]; let sourcePort: UInt16; let destination: [UInt8] }
     struct Descriptor: Sendable {
         let at: Int64
+        /// The capture handle's interface index (0 when the caller does not say).
+        let interface: UInt32
         let flags: UInt8
         let sequence: UInt32
         let payload: [UInt8]
@@ -228,12 +230,14 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
 
     private static let fixtureServers: Set<[UInt8]> = [NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4]
     private var heldClock: NetworkSpikeFaultClock?
+    /// Measurement 12e: the route-selected interface after the fault, for held-SYN retries.
+    private var heldSelected: UInt32?
 
     public init(server: NetworkSpikeDNSServer, nonce: NetworkSpikeNonce, matchDomains: [String]) {
         self.server = server.ipv4; self.nonce = nonce; self.matchDomains = matchDomains
     }
 
-    public mutating func ingest(_ observation: NetworkSpikeCapturedTCP, at: Int64) throws {
+    public mutating func ingest(_ observation: NetworkSpikeCapturedTCP, at: Int64, interface: UInt32 = 0) throws {
         guard sealed == nil else { throw NetworkSpikeValidationError.count }
         switch observation {
         case .notTCP53: return
@@ -249,7 +253,8 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
                 tuple.overflow = true
                 try counts.increment(\.limitExceeded)
             } else {
-                tuple.segments.append(Descriptor(at: at, flags: s.flags, sequence: s.sequence, payload: s.payload, truncated: s.truncated))
+                tuple.segments.append(Descriptor(at: at, interface: interface, flags: s.flags, sequence: s.sequence, payload: s.payload,
+                                                 truncated: s.truncated))
                 tuple.storedBytes += s.payload.count
             }
             tuples[key] = tuple
@@ -265,10 +270,13 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
     }
 
     /// Seals the window once. Without a clock every descriptor is `untimed`.
+    /// `selectedInterface`, for a held SYN, is the interface the route
+    /// lookup selected after the fault: its retries elsewhere are counted apart.
     public mutating func finish(anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)],
-                                clock: NetworkSpikeFaultClock?) throws -> NetworkSpikeCaptureFaultCounts {
+                                clock: NetworkSpikeFaultClock?, selectedInterface: UInt32? = nil) throws -> NetworkSpikeCaptureFaultCounts {
         if let sealed { return sealed }
         heldClock = clock
+        heldSelected = selectedInterface
         // Too many anchors: none is used, so their flows stay unresolved.
         var anchors = anchors
         if anchors.count > Self.maximumAnchors { try counts.increment(\.limitExceeded); anchors = [] }
@@ -377,7 +385,8 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
     }
 
     /// Measurement 12d classes for a resolved tuple: the current question
-    /// hold's segments, and SYNs opening an unanchored epoch.
+    /// hold's segments, the current SYN hold's SYN retries (measurement
+    /// 12e), and SYNs opening an unanchored epoch.
     private mutating func classifyHeld(roles: [UInt32: Role], heldFrame: [UInt32: NetworkSpikeTCPFrameCheckpoint],
                                        epochs: [UInt32: [Descriptor]],
                                        phase: (Int64) -> WritableKeyPath<NetworkSpikeCaptureFaultCounts, NetworkSpikeFaultPhaseCounts>) throws {
@@ -394,6 +403,8 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
         for (isn, segments) in epochs {
             let frame = heldFrame[isn]
             let newEpoch = roles[isn] == .newAttempt
+            // A current epoch without a held frame is a held SYN: its opening SYN went to the tunnel.
+            let heldSYN = frame == nil && roles[isn] == .current
             // The earliest captured SYN opens a new epoch; later ones retry it.
             let opening = newEpoch ? segments.filter { $0.syn && $0.sequence == isn }.map(\.at).min() : nil
             var opened = false
@@ -414,6 +425,12 @@ public struct NetworkSpikeTCPFaultReducer: Sendable {
                     // Already rejected by the epoch's reference check; never reached.
                     case .conflicting: throw NetworkSpikeValidationError.count
                     }
+                } else if heldSYN {
+                    // Only a plain opening SYN (no ACK, RST or FIN) retries the held SYN.
+                    guard d.flags & 0x17 == 0x02, d.sequence == isn else { continue }
+                    // A selection never matches an unknown (0) interface.
+                    if heldSelected.map({ $0 != 0 && $0 == d.interface }) ?? true { try held[keyPath: p].heldSYNRetry.note(at) }
+                    else { try held[keyPath: p].heldSYNRetryElsewhere.note(at) }
                 } else if newEpoch, d.syn, d.sequence == isn {
                     if !opened, d.at == opening { opened = true; try held[keyPath: p].newSYN.note(at) }
                     else { try held[keyPath: p].newSYNRetry.note(at) }

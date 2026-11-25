@@ -107,7 +107,7 @@ final class RootNetworkSpikeCapture {
                 let segment = NetworkSpikeCapturedPacket.tcp(frame, link: link)
                 try tcp?.ingest(segment)
                 tcpControl?.ingest(segment, index: index, at: stamp)
-                try fault?.ingest(segment, at: stamp)
+                try fault?.ingest(segment, at: stamp, interface: index)
                 if !controlNonces.isEmpty,
                    [.matchedUDP, .matchedUDPElsewhere].contains(NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: controlNonces,
                                                                                                      matchDomains: matchDomains)) {
@@ -149,14 +149,15 @@ final class RootNetworkSpikeCapture {
     /// must pass its anchors and clock (nil when chronology is unavailable);
     /// any other window must not.
     func counts(ownedTunnelTCPSYNs: UInt32 = 0,
-                fault input: (anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)], clock: NetworkSpikeFaultClock?)? = nil)
+                fault input: (anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)], clock: NetworkSpikeFaultClock?)? = nil,
+                selectedInterface: UInt32? = nil)
         throws -> NetworkSpikeCaptureCounts {
         guard !finished, (fault == nil) == (input == nil) else { throw RootNetworkSpikeFailure.worker }
         finished = true
         finalDrained = try sample()
         let streams = try tcp?.finish()
         sealedTCPByLabel = tcp?.matchedByLabel ?? [:]
-        let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock) }
+        let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock, selectedInterface: selectedInterface) }
         let dropped = try drops()
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {
             throw RootNetworkSpikeFailure.worker

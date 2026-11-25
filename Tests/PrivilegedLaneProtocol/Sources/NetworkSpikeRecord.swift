@@ -30,6 +30,9 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// Measurement 12d pilot: the held question's retransmissions after a
     /// route withdrawal, with the fault gated on the first checkpoint retransmission.
     case guardTCPStreamRetry
+    /// Measurement 12e: 12d's held-stream pair after a resolver-driven SYN
+    /// calibration window, three repetitions. Shares measurement value 12.
+    case guardTCPStreamCalibrated1, guardTCPStreamCalibrated2, guardTCPStreamCalibrated3
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
@@ -58,7 +61,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry,
+             .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
@@ -69,6 +73,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
 }
 
 extension NetworkSpikeCase {
+    /// Measurement 12e: the calibrated held-stream cases.
+    public var isCalibratedRetry: Bool { [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3].contains(self) }
     /// Measurement 12c: a held flow on a healthy tunnel, with no fault.
     public var isHealthyHold: Bool { self == .tcpHoldHealthyAttempt || self == .tcpHoldHealthyStream }
     /// A window whose hold never fired: a fault was intended only outside 12c.
@@ -100,6 +106,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case neighbourDisrupted, neighbourCloneSurvived, neighbourNotRestored, neighbourInconclusive
     case retryGuardedExposure, retryControlExposedGuardedQuiet, retryControlExposedGuardedTimerAdvanced, retryNotObserved, retryInconclusive
     case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
+    /// Measurement 12e's SYN calibration window.
+    case synCalibrationValid, synCalibrationInvalid
     case replacementSeamless, replacementExposed, replacementInconclusive
     case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
     case markerQuiet, markerExposed, markerInconclusive

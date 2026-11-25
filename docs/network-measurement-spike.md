@@ -1103,7 +1103,8 @@ Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
 measurement value 12, `getaddrinfo` only); piloted and rerun once, both
 `retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). Parked:
 no filter event was observed, and resuming requires a resolver-driven TCP
-calibration control first (see "Parked" below). The stream half of the
+calibration control first (see "Parked" below). Measurement 12e adds that
+calibration. The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1356,6 +1357,63 @@ capture interface, kept separate from the held-stream verdict. A confirmed
 filter event with an operator-approved, narrowly scoped allow rule would
 instead justify one rerun of the existing control. The established-stream
 prerequisite stays open.
+
+### Measurement 12e: calibrated held-stream retransmission (design)
+
+Status: implemented as the `guard-tcp-calibrated` batch
+(`guardTCPStreamCalibrated1` to `guardTCPStreamCalibrated3`, measurement
+value 12, `getaddrinfo` only); not yet run. The first operator run is the
+one-case `guard-tcp-calibrated-pilot` batch; the three-case batch follows
+once the pilot shows an attributable retry. It resumes measurement 12d on the
+terms its "Parked" paragraph set: a resolver-driven calibration window,
+separate from the held-stream verdict, replaces the lane-opened TCP
+physical control.
+
+**Calibration window.** On a first tunnel with no guard, after a TCP-grade
+seed: the fixture holds the resolver's first SYN to the tunnel server and
+the tunnel route is withdrawn as soon as the trigger is taken (no
+checkpoint gate). After the fault the worker records the interface that the
+unscoped route lookup for the server selects. The physical classes count a
+SYN on the held tuple with the held initial sequence as a held-SYN retry
+when it is on that interface, and apart when it is on another captured
+interface. The window is valid only if it is clean (measurement 12d's
+`clean` phase rule: seed, rendering, fault and key evidence, chronology,
+a complete window, capture quality and a complete drain), the selected
+interface is one the capture holds, and some held-SYN retry on it came
+after confirmed path loss, at least 500 ms after trigger receipt (which
+follows the held SYN). Only a plain SYN (no ACK, RST or FIN) counts, and an
+unknown interface never matches the selection. The record reports the
+intervals from trigger receipt to the first and the last such retry.
+
+A valid calibration shows only that capture saw a time-separated,
+same-tuple, same-epoch SYN retry on the selected physical interface after
+route withdrawal. It does not establish the held-data retransmission
+schedule. An invalid one leaves open whether a same-epoch retry occurred at
+all.
+
+**Held-stream pair.** After a verified retirement of the calibration tunnel,
+measurement 12d's control (no guard) and guarded phases run unchanged, each
+on a fresh tunnel whose engine knows the earlier held flows.
+
+**Verdict.** Measurement 12d's names and rules, with the calibration in
+place of the TCP physical control: a guarded held-frame retransmission
+after the fault is `retryGuardedExposure` whatever the calibration shows;
+every other outcome other than `retryInconclusive` needs a valid
+calibration. The calibration has its own record
+(`synCalibrationValid` or `synCalibrationInvalid`, variant
+`synCalibrationVerdict`) and a `retryContext` (variant
+`tcpRetryCalibration`) with its physical classes, the delete latency and
+mutation times, and the calibration facts.
+
+**What it can show.** If the calibration is valid and both held phases are
+quiet, the result is "no physical held-frame retransmission observed", and
+established-stream confinement stays open. A suppression claim needs the
+unguarded fault itself to produce held-frame egress, and evidence of a
+comparable attempt to send those bytes in the guarded phase; a rising PCB
+timer alone is not that evidence. A separately controlled held-data flow
+would be needed to validate live payload matching. An end calibration is
+deferred unless the capture path could change during the pair, or this
+pilot leaves its stability uncertain.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 

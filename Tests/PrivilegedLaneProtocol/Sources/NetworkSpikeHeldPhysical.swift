@@ -1,6 +1,6 @@
 import Foundation
 
-/// Measurement 12d: physical segments of the current held flow, and new
+/// Measurements 12d and 12e: physical segments of the current held flow, and new
 /// connection attempts to the server, by class and fault phase. Produced by
 /// `NetworkSpikeTCPFaultReducer` only for a tuple that resolved completely,
 /// so a conflicting, truncated or unassignable segment never reaches it (the
@@ -37,8 +37,12 @@ public struct NetworkSpikeHeldPhysicalCounts: Codable, Equatable, Sendable {
         public internal(set) var heldACKOnly = Seen()
         public internal(set) var heldFIN = Seen()
         public internal(set) var heldRST = Seen()
-        /// A SYN carrying the held epoch's initial sequence.
+        /// A SYN carrying the held epoch's initial sequence. For a held SYN
+        /// (measurement 12e) only on the route-selected interface, when the
+        /// window names one.
         public internal(set) var heldSYNRetry = Seen()
+        /// A held SYN's retries on another captured interface.
+        public internal(set) var heldSYNRetryElsewhere = Seen()
         /// The earliest captured SYN of an epoch no anchor names: one per
         /// new connection, in the phase it was first seen.
         public internal(set) var newSYN = Seen()
