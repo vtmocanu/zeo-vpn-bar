@@ -225,7 +225,7 @@ reviewed wrapper; the lane exited 0. All four cases passed:
 `network-apply-remove`, `network-apply-remove-ipv6`, `network-crash-recovery`
 (fixture rows absent before recovery, measured) and `network-lan-precedence`,
 and the owned-resource cleanup check passed. IPv6 routes are now established
-for apply on up and removal on disconnect; IPv6 crash recovery is not.
+for apply on up and removal on disconnect; IPv6 crash recovery was not covered by that run (see below).
 
 `network-apply-remove-ipv6`: the fixture pushes only
 the IPv6 documentation include `2001:db8:1::/64`, with the IPv6 tunnel
@@ -237,9 +237,17 @@ show exactly one row for the prefix, the slice's tunnel route on the owned
 utun. After disconnect the row and the utun are gone, the journal is
 engine-free v2, and default routes and other helper-marked rows of both
 families are unchanged. Host IPv6 connectivity is not required. IPv6 crash
-recovery stays pending.
+recovery is covered by `network-crash-recovery-ipv6` below.
 
-**Added, not yet run: `network-crash-recovery-ipv6`.** As
+**IPv6 crash recovery (2026-11-25, at `7614a5a`, macOS 27.2.1 build `26B131`,
+arm64).** The user ran the route-slice lane as root through a reviewed
+wrapper; the lane exited 0. All five cases passed, including
+`network-crash-recovery-ipv6`: after the driver was reaped the IPv6 row was
+already absent (measured, not attributed), and startup recovery cleared the
+engine journal to v2. The owned-resource cleanup check passed. IPv6 apply,
+removal and crash recovery are now established for the route-only slice.
+
+`network-crash-recovery-ipv6`: as
 `network-crash-recovery`, with only the IPv6 include. Before the helper is
 killed the utun must carry both host addresses, exactly one IPv6 tunnel row
 for the prefix and no IPv4 fixture row, with the live v3 journal. After the
