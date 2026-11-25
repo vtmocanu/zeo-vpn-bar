@@ -87,6 +87,7 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
     case replacementSeamless, replacementExposed, replacementInconclusive
     case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
+    case markerQuiet, markerExposed, markerInconclusive
     case userSkipped
 }
 
