@@ -122,17 +122,6 @@ public struct NetworkSpikeReplacementFacts: Codable, Equatable, Sendable {
         return [.first, .second]
     }
 
-    /// B's system-resolver readiness: both resolvers rendered and a
-    /// receipt-backed probe answered by `second` lying wholly between B's add
-    /// returning and A's removal beginning. A is removed only after it.
-    public var bResolverReady: Bool {
-        guard bothRendered, let addB else { return false }
-        let limit = removeA?.beganMicroseconds ?? .max
-        return probes.contains { probe in
-            guard probe.answer == .second, let end = probe.endMicroseconds else { return false }
-            return probe.startMicroseconds >= addB.returnedMicroseconds && end <= limit
-        }
-    }
 }
 
 /// The facts the `replacementReadinessFails` variant records for grading.
@@ -169,7 +158,9 @@ extension NetworkSpikeInterpretation {
         }
         guard facts.captureValid, facts.controlsValid, facts.cleanupClean, facts.ordered, facts.aReady, facts.bPathReady,
               facts.guardsAndKeysIntact, let addB = facts.addB, let removeA = facts.removeA,
-              facts.bResolverReady, addB.bracketed(by: facts.addBHeld, probes: facts.probes),
+              // The measurement gate (after the first run): A is removed once B is rendered and its
+              // tunnel path verified; B's system-resolver service is required after A's absence.
+              facts.bothRendered, addB.bracketed(by: facts.addBHeld, probes: facts.probes),
               removeA.bracketed(by: facts.removeAHeld, probes: facts.probes),
               !facts.probes.isEmpty,
               facts.probes.allSatisfy({ probe in probe.answer.map { facts.allowed(probe).contains($0) } ?? false }),

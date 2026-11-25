@@ -82,17 +82,17 @@ struct NetworkSpikeReplacementTests {
         #expect(!removeA.bracketed(by: removeAHeld, probes: goodProbes.filter { $0.startMicroseconds < 3_100 }))
     }
 
-    @Test("B readiness gates A's removal: no rendered pair or no overlap answer by B leaves the case inconclusive")
+    @Test("A's removal needs both renderings, not a B answer during the overlap; B must answer after A's verified absence")
     func bReadiness() {
-        #expect(facts().bResolverReady)
-        #expect(!facts(rendered: false).bResolverReady)
+        // An overlap answered only by A (the first run's result) no longer blocks a pass:
+        // B's service is required after A's verified absence instead.
         var allFirst = goodProbes; allFirst[2] = probe(1_150, 1_500, .first)
-        #expect(!facts(probes: allFirst).bResolverReady)
-        #expect(NetworkSpikeInterpretation.replacement(facts(probes: allFirst)) == (.replacementInconclusive, .inconclusive))
-        // A B answer that overlaps A's removal does not count as readiness before it.
-        var late = goodProbes; late[2] = probe(2_950, 3_050, .second)
-        #expect(!facts(probes: late).bResolverReady)
-        // The gate failed, so A was never removed: inconclusive.
+        #expect(NetworkSpikeInterpretation.replacement(facts(probes: allFirst)) == (.replacementSeamless, .observed))
+        #expect(NetworkSpikeInterpretation.replacement(facts(rendered: false)) == (.replacementInconclusive, .inconclusive))
+        // No receipt-backed B answer after A's absence: inconclusive.
+        let quiet = allFirst.filter { $0.startMicroseconds <= 3_200 || $0.answeredBy != .second }
+        #expect(NetworkSpikeInterpretation.replacement(facts(probes: quiet)) == (.replacementInconclusive, .inconclusive))
+        // A was never removed: inconclusive.
         #expect(NetworkSpikeInterpretation.replacement(facts(removeA: .some(nil), absent: .some(nil))) == (.replacementInconclusive, .inconclusive))
     }
 

@@ -440,13 +440,13 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
                 }
             }
             try c.emit(bothRendered ? .expectedRendering : .unexpectedRendering, method: .resolverConfiguration, variant: .replacementOverlap)
-            // Fresh exact reads gate A's removal, with both renderings and a receipt-backed B answer after B's add.
+            // Fresh exact reads gate A's removal, with both renderings and B's verified tunnel path
+            // (the measurement gate after the first run: B's service is required after A's absence).
             let fresh = try key(a.1, present: true, variant: .replacementOverlap) && key(b.1, present: true, variant: .replacementOverlap)
                 && guards([guardA, guardB])
             let view = try snapshot()
             let renderedNow = view.renders(domain: domain, server: first, scope: .any) && view.renders(domain: domain, server: second, scope: .any)
-            let bAnswered = answeredBy(.second, after: addB?.0.returnedMicroseconds ?? .max)
-            if fresh && renderedNow && bothRendered && bAnswered {
+            if fresh && renderedNow && bothRendered && bPathReady {
                 removeA = try bracketed { try store.remove(sequence: a.0, identity: a.1, channel: channel) }
                 let deadline = removeA == nil ? now() : now() + 5_000_000
                 while now() < deadline {

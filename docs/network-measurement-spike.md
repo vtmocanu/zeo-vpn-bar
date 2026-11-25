@@ -1672,17 +1672,19 @@ through another session and one `scutil --dns` snapshot.
 | --- | --- | --- |
 | `aPublished` | key A published, guard A verified, A's readiness verified | probes answered by `first` |
 | `bReady` | guard B verified, then a direct UDP query from the lane to `203.0.113.53` through the tunnel | receipt at `second`, no physical copy |
-| `overlap` | key B added (bracketed), then a bounded 10 s dwell with probes early (first 2 s) and late (last 2 s) | both keys present; both resolvers rendered; at least one receipt-backed probe answered by `second` |
-| `aRemoved` | key A removed (bracketed), then a read proving A absent, then one probe answered by `second` | only B present |
+| `overlap` | key B added (bracketed), then a bounded 10 s dwell with probes early (first 2 s) and late (last 2 s) | both keys present; both resolvers rendered |
+| `aRemoved` | only after fresh exact key and guard reads, both renderings and B's verified tunnel path: key A removed (bracketed), then a read proving A absent, then a receipt-backed probe answered by `second` | only B present |
 | `bRemoved` | outside the grading window: key B removed, then a read proving B absent | no helper key present |
 | `guardsReleased` | both guards removed only after both keys were proven absent | none |
 
-**B readiness gates A's removal.** B's tunnel path is the `bReady` receipt,
-with the route to the new server selecting the owned tunnel row. B's
-system-resolver readiness needs both resolvers rendered and at least one
-receipt-backed probe answered by `second` during the overlap. Key A is
-removed only when both hold. If the dwell ends without them, A stays in
-place, the case is inconclusive, and it proceeds to cleanup.
+**B readiness.** B's tunnel path is the `bReady` receipt, with the route to
+the new server selecting the owned tunnel row. Key A is removed only after
+fresh exact key and guard reads, both resolvers rendered and that verified
+tunnel path; no B answer is needed during the overlap, because the first run
+showed every overlap lookup reaching A. B's system-resolver service is
+required after A's verified absence: a fresh, receipt-backed answer from
+`second`. If A's removal gate fails, A stays in place, the case is
+inconclusive, and it proceeds to cleanup.
 
 **Guards.** Both guards stay until both keys are proven absent. The current
 manifest predicate requires every recorded store key to be absent before any
@@ -1704,12 +1706,13 @@ of B after an add; rollback after a post-add failure stays open.
 
 **Grading.** `replacementSeamless` (observed) is the result for the sampled
 transitions only: both transitions had coverage, every probe was answered by
-an allowed server by the table above, B's readiness gate passed, no probe and
+an allowed server by the table above, both resolvers rendered before A's
+removal, a receipt-backed `second` answer started after A's verified absence, no probe and
 no other captured moment (cleanup included) was exposed, both guards read back intact
 while required, every key read matched the expected presence, and the capture
 and controls were valid. `replacementExposed` (observed): any probe was
-exposed with valid capture. `replacementInconclusive` otherwise, including an
-overlap with no `second` answer or a transition without coverage. The readiness-failure variant has its own pass conditions.
+exposed with valid capture. `replacementInconclusive` otherwise, including no
+`second` answer after A's verified absence or a transition without coverage. The readiness-failure variant has its own pass conditions.
 `readinessFailurePreserved` (observed): the withdrawal of the new server's
 `/32` was verified, the readiness probe failed as expected (no receipt at
 `second`), key B was never added, key A and both guards read back intact
@@ -1784,7 +1787,7 @@ kept using the old server for the whole overlap: all sampled overlap lookups
 reached A, and the capture recorded no matching physical exposure. Whether that follows key, publication or
 address order, and what removing A does, are not measured.
 
-**Prospective change to the measurement gate.** For the next pilot, A's
+**Measurement gate after the first run (applied for the next pilot).** A's
 bracketed removal requires fresh exact key and guard reads, both rendered
 entries and B's verified tunnel path, but no B answer during the overlap.
 After A's verified absence a fresh, receipt-backed B answer is required; a
