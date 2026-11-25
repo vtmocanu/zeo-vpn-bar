@@ -314,3 +314,119 @@ public enum NetworkSpikeReadinessRoute: Equatable, Sendable {
         return index == tunnelIndex ? .selectsTunnel : .refused
     }
 }
+
+/// Measurement 14 probe scheduler, as a pure state machine over a caller's
+/// clock (microseconds). The caller runs each started lookup and reports its
+/// end; `tick` says what to start and which lookups reached their deadline.
+/// Probes start at a fixed cadence, at most `maximumOutstanding` at once (a
+/// due start waits for capacity). A mutation is bracketed: `prepareMutation`
+/// starts a probe if none is outstanding, the caller mutates while it is
+/// outstanding, and after `mutationReturned` the next start is due at once.
+/// After `stop` no probe starts, and `drained` holds once none is outstanding.
+public struct NetworkSpikeReplacementScheduler: Sendable {
+    public struct Slot: Equatable, Sendable {
+        public let index: Int
+        public let startMicroseconds: Int64
+        public var endMicroseconds: Int64?
+        public var succeeded = false
+        public var expired = false
+        /// For an expired lookup: the caller confirmed its child stopped.
+        public var reaped = false
+        public var outstanding: Bool { endMicroseconds == nil && !expired }
+        /// Holds one of the live slots: outstanding, or expired and not yet stopped.
+        public var live: Bool { outstanding || (expired && !reaped) }
+    }
+
+    public enum Action: Equatable, Sendable {
+        case start(Int)
+        /// The lookup reached its deadline; the caller abandons it.
+        case expire(Int)
+    }
+
+    public let cadence: Int64
+    public let deadline: Int64
+    public let maximumOutstanding: Int
+    public let maximumProbes: Int
+    public private(set) var slots: [Slot] = []
+    public private(set) var stopped = false
+    /// Set when a start was refused by `maximumProbes`; the case is then invalid.
+    public private(set) var exhausted = false
+    private var nextStart: Int64?
+    private var immediate = false
+
+    public init(cadence: Int64 = 250_000, deadline: Int64 = 5_000_000, maximumOutstanding: Int = 2, maximumProbes: Int = 60) {
+        self.cadence = cadence; self.deadline = deadline
+        self.maximumOutstanding = maximumOutstanding; self.maximumProbes = maximumProbes
+    }
+
+    public var outstanding: Int { slots.filter(\.outstanding).count }
+    /// Outstanding plus expired lookups whose children have not stopped yet:
+    /// what the capacity limit counts.
+    public var live: Int { slots.filter(\.live).count }
+    public var drained: Bool { stopped && live == 0 }
+
+    /// Expires overdue lookups, then starts at most one due probe.
+    public mutating func tick(now: Int64) -> [Action] {
+        var actions: [Action] = []
+        for position in slots.indices where slots[position].outstanding && now - slots[position].startMicroseconds >= deadline {
+            slots[position].expired = true
+            actions.append(.expire(slots[position].index))
+        }
+        let due = immediate || (nextStart.map { now >= $0 } ?? true)
+        if !stopped, due, let started = start(now: now) { actions.append(.start(started)) }
+        return actions
+    }
+
+    /// A completion at or past the deadline expires the slot instead, the
+    /// same cutoff `tick` uses, whichever arrives first.
+    public mutating func completed(_ index: Int, at now: Int64, succeeded: Bool) {
+        guard let position = slots.firstIndex(where: { $0.index == index }), slots[position].outstanding else { return }
+        if now - slots[position].startMicroseconds >= deadline {
+            slots[position].expired = true
+            // The child has finished: nothing is left to stop.
+            slots[position].reaped = true
+            return
+        }
+        slots[position].endMicroseconds = now
+        slots[position].succeeded = succeeded
+    }
+
+    /// The caller stopped an expired lookup's child; its slot is free.
+    public mutating func reaped(_ index: Int) {
+        guard let position = slots.firstIndex(where: { $0.index == index }), slots[position].expired else { return }
+        slots[position].reaped = true
+    }
+
+    /// Before a mutation: the index of an outstanding probe started at or
+    /// before `now`, starting one if none is outstanding. The caller begins
+    /// the mutation at a strictly later clock reading and records that
+    /// reading as its start, so the probe starts before it; the grader checks
+    /// that and that the probe was still outstanding when the mutation
+    /// returned. Nil (stopped or exhausted) means it cannot be bracketed.
+    public mutating func prepareMutation(now: Int64) -> (index: Int, started: Bool)? {
+        guard !stopped, !exhausted else { return nil }
+        // The same deadline cutoff as `tick` and `completed`: an overdue slot is
+        // never a bracket, though it keeps its capacity until `tick` expires it
+        // and the caller reaps its child.
+        if let open = slots.first(where: { $0.outstanding && $0.startMicroseconds <= now && now - $0.startMicroseconds < deadline }) {
+            return (open.index, false)
+        }
+        guard let started = start(now: now) else { return nil }
+        return (started, true)
+    }
+
+    /// After a mutation returned: the next start is due immediately.
+    public mutating func mutationReturned() { immediate = true }
+
+    public mutating func stop() { stopped = true }
+
+    private mutating func start(now: Int64) -> Int? {
+        guard live < maximumOutstanding else { return nil }
+        guard slots.count < maximumProbes else { exhausted = true; return nil }
+        let index = slots.count
+        slots.append(.init(index: index, startMicroseconds: now))
+        nextStart = now + cadence
+        immediate = false
+        return index
+    }
+}
