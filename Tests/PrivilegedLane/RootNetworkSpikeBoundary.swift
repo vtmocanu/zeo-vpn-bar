@@ -126,7 +126,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
             }
             let keyState = RootNetworkSpikeStore.observe(nonce: nonce, identity: identity, session: session)
             let readback: ResolverStoreValue = keyState == .matches ? .entry(expected) : keyState == .absent ? .absent : .unreadable
-            // The budget left after the key read; a poll never blocks past its deadline.
+            // The budget left after the key read bounds the scutil read; a read that still finishes late is recorded failed.
             let remaining = deadline - now()
             guard remaining > 0, let bytes = try? RootNetworkSpikeRead.bytes("/usr/sbin/scutil", ["--dns"], timeout: .microseconds(remaining))
             else { return done(.failed) }
