@@ -19,7 +19,7 @@ struct DNSConfiguredCheckpointTests {
     private func expected() throws -> ResolverEntry { try ResolverEntry(servers: servers, matchDomains: domains, interfaceName: nil) }
 
     private func rendering(_ servers: [IPAddressLiteral]? = nil) -> [Checkpoint.RenderedResolver] {
-        domains.map { .init(domain: $0, servers: servers ?? self.servers) }
+        domains.map { .init(domain: $0, servers: (servers ?? self.servers).map(Checkpoint.RenderedResolver.Server.address)) }
     }
 
     private var publication: Checkpoint.Publication { .init(attempt: attempt, key: key) }
@@ -43,7 +43,7 @@ struct DNSConfiguredCheckpointTests {
     func configured() throws {
         #expect(Checkpoint.evaluate(try evidence()) == .configured)
         // Unrelated rendered blocks for other domains do not matter.
-        let extra = rendering() + [.init(domain: DNSDomain(rawValue: "c.test")!, servers: [IPAddressLiteral(rawValue: "203.0.113.1")!])]
+        let extra = rendering() + [.init(domain: DNSDomain(rawValue: "c.test")!, servers: [.address(IPAddressLiteral(rawValue: "203.0.113.1")!)])]
         #expect(Checkpoint.evaluate(try evidence(rendered: extra)) == .configured)
     }
 
@@ -90,8 +90,28 @@ struct DNSConfiguredCheckpointTests {
         // Every required guard must be observed, and only those.
         #expect(Checkpoint.evaluate(try evidence(guards: [:])) == .notConfigured([.unreadable]))
         // Two blocks for one domain cannot be attributed to this entry, even when one is exact.
-        let duplicate = rendering() + [.init(domain: domains[0], servers: [IPAddressLiteral(rawValue: "203.0.113.1")!])]
+        let duplicate = rendering() + [.init(domain: domains[0], servers: [.address(IPAddressLiteral(rawValue: "203.0.113.1")!)])]
         #expect(Checkpoint.evaluate(try evidence(rendered: duplicate)) == .notConfigured([.unreadable]))
         #expect(Checkpoint.evaluate(try evidence(rendered: rendering() + rendering())) == .notConfigured([.unreadable]))
+        // Ambiguity is decided before exactness: two inexact blocks are not "not rendered".
+        let inexact = rendering(servers.reversed()) + rendering([servers[0]])
+        #expect(Checkpoint.evaluate(try evidence(rendered: inexact)) == .notConfigured([.unreadable]))
+    }
+
+    @Test("a block is exact only on the default port, with no interface index and no zoned server")
+    func exactness() throws {
+        let addresses = servers.map(Checkpoint.RenderedResolver.Server.address)
+        func only(_ first: Checkpoint.RenderedResolver) -> [Checkpoint.RenderedResolver] { [first] + Array(rendering().dropFirst()) }
+        #expect(Checkpoint.evaluate(try evidence(rendered: only(.init(domain: domains[0], servers: addresses, port: 53)))) == .configured)
+        let variants: [Checkpoint.RenderedResolver] = [
+            .init(domain: domains[0], servers: addresses, port: 5353),
+            .init(domain: domains[0], servers: addresses, interfaceIndex: tunnel),
+            .init(domain: domains[0], servers: [addresses[0], .zoned]),
+        ]
+        for variant in variants {
+            // Alone it is not the expected rendering; beside an exact block it makes the domain ambiguous.
+            #expect(Checkpoint.evaluate(try evidence(rendered: only(variant))) == .notConfigured([.notRendered]))
+            #expect(Checkpoint.evaluate(try evidence(rendered: rendering() + [variant])) == .notConfigured([.unreadable]))
+        }
     }
 }

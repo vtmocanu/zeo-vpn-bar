@@ -9,11 +9,34 @@ import VPNCore
 /// criterion that ends the initial-publication exception, "DNS protected"
 /// and established-stream confinement stay open.
 enum DNSConfiguredCheckpoint {
-    /// One rendered resolver block, as parsed from the system's resolver
-    /// configuration: its match domain and ordered server list.
+    /// One rendered resolver block from the ordinary (not scoped-query)
+    /// section of the system's resolver configuration, as parsed: its match
+    /// domain, ordered servers, printed port and interface index.
     struct RenderedResolver: Equatable, Sendable {
+        enum Server: Equatable, Sendable {
+            case address(IPAddressLiteral)
+            /// An IPv6 server with an interface zone. It never equals an
+            /// expected server, which carries no zone.
+            case zoned
+        }
+
         let domain: DNSDomain
-        let servers: [IPAddressLiteral]
+        let servers: [Server]
+        /// Nil when no port is printed.
+        let port: UInt16?
+        /// Nil when no `if_index` is printed.
+        let interfaceIndex: UInt32?
+
+        init(domain: DNSDomain, servers: [Server], port: UInt16? = nil, interfaceIndex: UInt32? = nil) {
+            self.domain = domain; self.servers = servers; self.port = port; self.interfaceIndex = interfaceIndex
+        }
+
+        /// The block an entry without a confirmed service renders: its exact
+        /// ordered servers on the default port, and no interface index
+        /// (configd drops the entry's interface name, so none is printed).
+        func renders(_ entry: ResolverEntry) -> Bool {
+            servers == entry.servers.map(Server.address) && (port == nil || port == 53) && interfaceIndex == nil
+        }
     }
 
     /// The route the kernel selects for one advertised server.
@@ -80,10 +103,11 @@ enum DNSConfiguredCheckpoint {
         if let rendering = e.rendering, rendering.publication == e.publication {
             for domain in e.expected.matchDomains {
                 let blocks = rendering.resolvers.filter { $0.domain == domain }
-                let exact = blocks.filter { $0.servers == e.expected.servers }
-                // One exact block is rendered. Several exact blocks, or an exact one beside another
-                // for the same domain, cannot be attributed to this entry.
-                if exact.isEmpty { reasons.insert(.notRendered) } else if blocks.count > 1 { reasons.insert(.unreadable) }
+                // Several blocks for one domain, exact or not, cannot be attributed to this
+                // entry. A sole block is rendered only when it is exact.
+                if blocks.count > 1 { reasons.insert(.unreadable) } else if blocks.first?.renders(e.expected) != true {
+                    reasons.insert(.notRendered)
+                }
             }
         } else {
             reasons.insert(.unreadable)
