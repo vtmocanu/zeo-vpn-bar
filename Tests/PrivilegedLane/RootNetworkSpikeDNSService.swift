@@ -26,6 +26,9 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     private var echoArmed: NetworkSpikeNonce?
     private var echoReceipts: [(NetworkSpikeEcho.Target, NetworkSpikeNonce)] = []
     private var echoStale: UInt32 = 0
+    /// Measurement 14: when set, answers armed nonces on both servers with
+    /// per-nonce, per-server receipts. Off for every other case.
+    private var replacement: NetworkSpikeReplacementResponder?
     private let started = ContinuousClock.now
 
     init(descriptor ownedDescriptor: Int32, fixture: NetworkSpikeTunnelDNS, additionalFixtures: [NetworkSpikeTunnelDNS] = [],
@@ -48,6 +51,12 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     }
 
     func enableEcho() { lock.withLock { echoEnabled = true } }
+    func enableReplacement() { lock.withLock { replacement = NetworkSpikeReplacementResponder() } }
+    func armReplacement(_ nonce: NetworkSpikeNonce, kind: NetworkSpikeReplacementResponder.Kind) {
+        lock.withLock { replacement?.arm(nonce, kind: kind) }
+    }
+    /// A copy of the responder's receipts and bounds; nil when not enabled.
+    func replacementState() -> NetworkSpikeReplacementResponder? { lock.withLock { replacement } }
     /// One attempt's nonce; nil disarms. Receipts are kept per nonce.
     func armEcho(_ nonce: NetworkSpikeNonce?) { lock.withLock { echoArmed = nonce } }
     func echoReceived(_ target: NetworkSpikeEcho.Target, nonce: NetworkSpikeNonce) -> Bool {
@@ -151,6 +160,8 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
                         case .notEcho: break
                         }
                     }
+                    // Replacement mode is exclusive: its result stands even when empty.
+                    if replacement != nil { return (replacement?.respond(packet).map { [$0] } ?? [], nil) }
                     if let step = tcp?.receive(packet, now: milliseconds()) ?? nil, let engine = tcp {
                         counts.setTCP(engine.counts)
                         if let trigger = step.trigger { arming.offer(trigger) }

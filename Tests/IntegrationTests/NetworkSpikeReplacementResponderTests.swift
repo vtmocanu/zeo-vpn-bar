@@ -1,0 +1,106 @@
+import Foundation
+@testable import PrivilegedLaneProtocol
+import Testing
+
+/// Measurement 14 fixture responder: receipts bound to nonce, destination
+/// server and kind; unarmed nonces counted and never answered; bounds.
+struct NetworkSpikeReplacementResponderTests {
+    private func word(_ value: UInt16) -> [UInt8] { [UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)] }
+    private func checksum(_ bytes: [UInt8]) -> UInt16 {
+        let padded = bytes + (bytes.count.isMultiple(of: 2) ? [] : [0])
+        var total = stride(from: 0, to: padded.count, by: 2).reduce(UInt32(0)) { $0 + UInt32(padded[$1]) * 256 + UInt32(padded[$1 + 1]) }
+        while total > 0xffff { total = (total & 0xffff) + (total >> 16) }
+        return UInt16(0xffff - total)
+    }
+    private func nonce(_ n: Int) throws -> NetworkSpikeNonce { try .init(hex: String(format: "%016x", n)) }
+
+    /// An IPv4 UDP question for `nonce` to `server`, utun-framed.
+    private func query(_ nonce: NetworkSpikeNonce, to server: NetworkSpikeDNSServer) -> Data {
+        let source: [UInt8] = [192, 0, 2, 10], destination = server.ipv4
+        let body = Array(NetworkSpikeReplacementResponder.question(nonce, id: 0x1234))
+        var transport = word(40_000) + word(53) + word(UInt16(8 + body.count)) + [0, 0] + body
+        let sum = checksum(source + destination + [0, 17] + word(UInt16(transport.count)) + transport)
+        transport.replaceSubrange(6..<8, with: word(sum == 0 ? 0xffff : sum))
+        var header: [UInt8] = [0x45, 0] + word(UInt16(20 + transport.count)) + [0, 0, 0x40, 0, 64, 17, 0, 0] + source + destination
+        header.replaceSubrange(10..<12, with: word(checksum(header)))
+        return Data([0, 0, 0, 2] + header + transport)
+    }
+
+    @Test("an armed probe nonce is answered by the server it was sent to, with a receipt naming nonce, server and kind")
+    func receipts() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let (a, b) = (try nonce(1), try nonce(2))
+        responder.arm(a, kind: .probe); responder.arm(b, kind: .probe)
+        #expect(responder.respond(query(a, to: .first)) != nil)
+        #expect(responder.respond(query(b, to: .second)) != nil)
+        #expect(responder.servers(for: a, kind: .probe) == [.first] && responder.servers(for: b, kind: .probe) == [.second])
+        #expect(responder.receipts == [.init(nonce: a, server: .first, kind: .probe), .init(nonce: b, server: .second, kind: .probe)])
+    }
+
+    @Test("the readiness question is the fixture's own question shape")
+    func questionShape() throws {
+        let q = try NetworkSpikeDNS.question(NetworkSpikeReplacementResponder.question(try nonce(5), id: 7))
+        #expect(q.questionBytes.count > 0)
+        #expect(Array(NetworkSpikeReplacementResponder.question(try nonce(5), id: 7).prefix(2)) == [0, 7])
+    }
+
+    @Test("a readiness receipt is its own kind and never counts as probe evidence")
+    func readinessKind() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let ready = try nonce(3)
+        responder.arm(ready, kind: .readiness)
+        #expect(responder.respond(query(ready, to: .second)) != nil)
+        #expect(responder.servers(for: ready, kind: .readiness) == [.second] && responder.servers(for: ready, kind: .probe).isEmpty)
+        // Re-arming the same nonce as another kind does not change it.
+        responder.arm(ready, kind: .probe)
+        #expect(responder.armed.count == 1 && responder.armed[0].1 == .readiness)
+    }
+
+    @Test("an unarmed nonce to a fixture server is counted and never answered; other destinations are ignored")
+    func unarmed() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        responder.arm(try nonce(1), kind: .probe)
+        #expect(responder.respond(query(try nonce(9), to: .second)) == nil && responder.unarmed == 1 && responder.receipts.isEmpty)
+        #expect(responder.respond(Data([0, 0, 0, 2])) == nil && responder.unarmed == 1)
+    }
+
+    @Test("IPv6 fixture packets are ignored before parsing; a matching reply needs the ID, response bit and question")
+    func ipv4OnlyAndReplyMatch() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        let n = try nonce(4)
+        responder.arm(n, kind: .readiness)
+        var v6 = Array(query(n, to: .second)); v6[3] = 30
+        #expect(responder.respond(Data(v6)) == nil && responder.receipts.isEmpty && responder.unarmed == 0)
+        let question = NetworkSpikeReplacementResponder.question(n, id: 0x0102)
+        let answered = responder.respond(query(n, to: .second))
+        let reply = try #require(answered)
+        // The utun reply carries IP and UDP headers; its DNS payload starts after them.
+        let dns = Data(Array(reply)[(4 + 20 + 8)...])
+        #expect(!NetworkSpikeReplacementResponder.replyMatches(dns, question: question)) // other ID (the query used 0x1234)
+        let same = NetworkSpikeReplacementResponder.question(n, id: 0x1234)
+        #expect(NetworkSpikeReplacementResponder.replyMatches(dns, question: same))
+        #expect(!NetworkSpikeReplacementResponder.replyMatches(same, question: same)) // a question is not a response
+        let other = NetworkSpikeReplacementResponder.question(try nonce(5), id: 0x1234)
+        #expect(!NetworkSpikeReplacementResponder.replyMatches(dns, question: other))
+    }
+
+    @Test("arming beyond the bound marks the responder overflowed")
+    func bounds() throws {
+        var responder = NetworkSpikeReplacementResponder()
+        for n in 0..<NetworkSpikeReplacementResponder.maximumArmed { responder.arm(try nonce(n + 1), kind: .probe) }
+        #expect(!responder.overflowed)
+        responder.arm(try nonce(10_000), kind: .probe)
+        #expect(responder.overflowed && responder.armed.count == NetworkSpikeReplacementResponder.maximumArmed)
+    }
+
+    @Test("readiness route: only a selection elsewhere or ESRCH is a refusal; other lookup errors and a zero tunnel index are failures")
+    func readinessRoute() {
+        #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 7, tunnelIndex: 7) == .selectsTunnel)
+        #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 4, tunnelIndex: 7) == .refused)
+        #expect(NetworkSpikeReadinessRoute.classify(status: -1, error: ESRCH, index: 0, tunnelIndex: 7) == .refused)
+        #expect(NetworkSpikeReadinessRoute.classify(status: -1, error: EPERM, index: 0, tunnelIndex: 7) == .lookupFailed(EPERM))
+        #expect(NetworkSpikeReadinessRoute.classify(status: -1, error: EIO, index: 7, tunnelIndex: 7) == .lookupFailed(EIO))
+        #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 0, tunnelIndex: 7) == .lookupFailed(0))
+        #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 7, tunnelIndex: 0) == .invalidSetup)
+    }
+}

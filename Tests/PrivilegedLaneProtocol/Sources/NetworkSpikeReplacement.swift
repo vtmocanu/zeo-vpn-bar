@@ -215,3 +215,102 @@ public struct NetworkSpikeReplacementPreflight: Codable, Equatable, Sendable {
         return nil
     }
 }
+
+/// Measurement 14 fixture responder (pure): answers IPv4 UDP questions for
+/// any armed nonce on either fixture server, and records a receipt bound to
+/// the nonce, the destination server and the nonce's kind. A direct
+/// readiness query is armed as its own kind, so its receipt never counts as
+/// system-resolver evidence. Unarmed nonces are counted, never answered.
+public struct NetworkSpikeReplacementResponder: Sendable {
+    public enum Kind: String, Codable, Equatable, Sendable { case probe, readiness }
+
+    public struct Receipt: Codable, Equatable, Sendable {
+        public let nonce: NetworkSpikeNonce
+        public let server: NetworkSpikeDNSServer
+        public let kind: Kind
+    }
+
+    public static let maximumArmed = 64
+    public static let maximumReceipts = 512
+    public private(set) var armed: [(NetworkSpikeNonce, Kind)] = []
+    public private(set) var receipts: [Receipt] = []
+    public private(set) var unarmed: UInt32 = 0
+    /// Set when a bound was reached; the case is then invalid.
+    public private(set) var overflowed = false
+
+    public init() {}
+
+    public mutating func arm(_ nonce: NetworkSpikeNonce, kind: Kind) {
+        guard !armed.contains(where: { $0.0 == nonce }) else { return }
+        guard armed.count < Self.maximumArmed else { overflowed = true; return }
+        armed.append((nonce, kind))
+    }
+
+    /// The reply to write, if any. A fixture-targeted question for an armed
+    /// nonce is answered positively by the server it was sent to.
+    public mutating func respond(_ packet: Data) -> Data? {
+        // IPv4 only, before the shared parser (which also accepts IPv6 fixture packets).
+        let prefix = Array(packet.prefix(24))
+        guard prefix.count == 24, prefix.prefix(4).elementsEqual([0, 0, 0, 2]) else { return nil }
+        for (nonce, kind) in armed {
+            for server in [NetworkSpikeDNSServer.first, .second] {
+                let fixture = NetworkSpikeTunnelDNS(nonce: nonce, zone: .a, server: server, mode: .positive)
+                let observation = fixture.observe(packet)
+                guard observation.targetsFixture, case .udpQuery(_, let reply?) = observation.result else { continue }
+                if receipts.count < Self.maximumReceipts { receipts.append(.init(nonce: nonce, server: server, kind: kind)) }
+                else { overflowed = true }
+                return reply
+            }
+        }
+        // An IPv4 packet to either fixture server that no armed nonce answered.
+        if [NetworkSpikeDNSServer.first, .second].contains(where: { Array(prefix[20..<24]) == $0.ipv4 }) {
+            if unarmed < .max { unarmed += 1 }
+        }
+        return nil
+    }
+
+    /// The DNS payload of a direct A question for `nonce` (`<label>.probe.a.test`),
+    /// as the lane sends it to a fixture server for the readiness probe.
+    public static func question(_ nonce: NetworkSpikeNonce, id: UInt16) -> Data {
+        var bytes: [UInt8] = [UInt8(id >> 8), UInt8(id & 0xff), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+        let text = nonce.label + ".probe." + NetworkSpikeDNSZone.a.rawValue
+        for label in text.split(separator: ".") {
+            bytes.append(UInt8(label.utf8.count))
+            bytes.append(contentsOf: Array(label.utf8))
+        }
+        bytes.append(contentsOf: [0, 0, 1, 0, 1])
+        return Data(bytes)
+    }
+
+    /// Whether `reply` answers `question`: same ID, the response bit set, and
+    /// the same question section.
+    public static func replyMatches(_ reply: Data, question: Data) -> Bool {
+        let r = Array(reply), q = Array(question)
+        guard r.count >= q.count, q.count > 12, r[0] == q[0], r[1] == q[1], r[2] & 0x80 != 0 else { return false }
+        return r[4] == 0 && r[5] == 1 && r[12..<q.count].elementsEqual(q[12...])
+    }
+
+    /// The servers whose receipts name `nonce` with `kind`.
+    public func servers(for nonce: NetworkSpikeNonce, kind: Kind) -> Set<NetworkSpikeDNSServer> {
+        Set(receipts.filter { $0.nonce == nonce && $0.kind == kind }.map(\.server))
+    }
+}
+
+/// Measurement 14: what the readiness route lookup established. Only a
+/// usable selection away from the tunnel, or the kernel's explicit no-route
+/// reply (ESRCH), is a refusal; any other lookup error is a harness failure.
+public enum NetworkSpikeReadinessRoute: Equatable, Sendable {
+    case selectsTunnel
+    case refused
+    case lookupFailed(Int32)
+    case invalidSetup
+
+    /// `status` is the lookup's return (0 on success), `error` its errno,
+    /// `index` the selected interface on success.
+    public static func classify(status: Int32, error: Int32, index: UInt32, tunnelIndex: UInt32) -> Self {
+        guard tunnelIndex != 0 else { return .invalidSetup }
+        if status != 0 { return error == ESRCH ? .refused : .lookupFailed(error) }
+        guard index != 0 else { return .lookupFailed(0) }
+        return index == tunnelIndex ? .selectsTunnel : .refused
+    }
+}
