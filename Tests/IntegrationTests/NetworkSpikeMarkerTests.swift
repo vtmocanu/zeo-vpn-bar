@@ -91,13 +91,23 @@ struct NetworkSpikeMarkerTests {
         #expect(NetworkSpikeMarker.grade(f, marker: f.primaryMarker) == (.markerInconclusive, .inconclusive))
         // A probe that timed out between two qualifying answers breaks the run.
         // Terminal order: 3_000 (first), 5_002_100 (timeout), 6_000_000 (first), 7_000_000 (first).
-        let timedOut = [probe(2_000, 3_000, .first), probe(2_100, nil, nil), probe(5_990_000, 6_000_000, .first),
+        // The timeout's terminal time is its confirmed stop.
+        func timeout(stoppedAt: Int64?) -> NetworkSpikeReplacementProbe {
+            .init(startMicroseconds: 2_100, endMicroseconds: nil, succeeded: false, answeredBy: nil, exposed: false, startMeasured: false,
+                  latestStartMicroseconds: stoppedAt)
+        }
+        let timedOut = [probe(2_000, 3_000, .first), timeout(stoppedAt: 5_002_100), probe(5_990_000, 6_000_000, .first),
                         probe(6_990_000, 7_000_000, .first)]
         #expect(facts(timedOut).secondaryMarker == 7_000_000)
-        // With an unknown deadline the timed-out probe has no terminal time: consecutiveness is unproven.
-        let unknown = NetworkSpikeMarkerFacts(captureValid: true, controlsValid: true, cleanupClean: true, addReturnedMicroseconds: 1_000,
-            keyVerifiedMicroseconds: 1_200, probingEndedMicroseconds: 30_000_000, lookupDeadlineMicroseconds: nil, probes: timedOut)
-        #expect(unknown.secondaryMarker == nil && unknown.primaryMarker == 3_000)
+        // Without a confirmed stop the timed-out probe has no terminal time: consecutiveness is unproven.
+        var unknown = timedOut
+        unknown[1] = timeout(stoppedAt: nil)
+        #expect(facts(unknown).secondaryMarker == nil && facts(unknown).primaryMarker == 3_000)
+        // A scheduled start before the gate whose child may have started after it still breaks the run.
+        let early = NetworkSpikeReplacementProbe(startMicroseconds: 1_000, endMicroseconds: nil, succeeded: false, answeredBy: nil,
+                                                 exposed: false, startMeasured: false, latestStartMicroseconds: 5_002_100)
+        #expect(facts([timedOut[0], early, timedOut[2], timedOut[3]]).secondaryMarker == 7_000_000)
+        #expect(facts([timedOut[0], early, timedOut[2]]).secondaryMarker == nil)
     }
 
     @Test("an unmeasured interval never spans the add, and exposure offsets need the add's return time")
@@ -141,7 +151,7 @@ struct NetworkSpikeMarkerTests {
             NetworkSpikeReplacementProbe(startMicroseconds: big, endMicroseconds: big, succeeded: true, answeredBy: .second, exposed: true)
         }
         let facts = NetworkSpikeMarkerFacts(captureValid: true, controlsValid: true, cleanupClean: true, addReturnedMicroseconds: big,
-            keyVerifiedMicroseconds: big, probingEndedMicroseconds: big, lookupDeadlineMicroseconds: big, probes: probes)
+            keyVerifiedMicroseconds: big, probingEndedMicroseconds: big, probes: probes)
         return (facts, Array(repeating: Array(repeating: big, count: NetworkSpikeMarkerProbeRow.maximumTimes), count: count))
     }
 
@@ -224,18 +234,21 @@ struct NetworkSpikeMarkerTests {
     @Test("decoding validates rows, headers and chunk placement like the initializers")
     func decodeValidates() throws {
         let decoder = JSONDecoder()
-        let probe = #"{"startMicroseconds":1,"succeeded":false,"exposed":false}"#
+        let probe = #"{"startMicroseconds":1,"succeeded":false,"exposed":false,"startMeasured":true}"#
         let max = "9223372036854775807", min = "-9223372036854775808"
         let badRows = [
             #"{"probe":\#(probe),"udpTimes":[1,2,3,4,5],"lastUDPTime":5}"#,
             // Extreme times would overflow window, deadline and offset arithmetic.
-            #"{"probe":{"startMicroseconds":\#(max),"succeeded":false,"exposed":false},"udpTimes":[]}"#,
-            #"{"probe":{"startMicroseconds":1,"endMicroseconds":\#(max),"succeeded":true,"exposed":false},"udpTimes":[]}"#,
+            #"{"probe":{"startMicroseconds":\#(max),"succeeded":false,"exposed":false,"startMeasured":true},"udpTimes":[]}"#,
+            #"{"probe":{"startMicroseconds":1,"endMicroseconds":\#(max),"succeeded":true,"exposed":false,"startMeasured":true},"udpTimes":[]}"#,
             #"{"probe":\#(probe),"udpTimes":[\#(min)],"lastUDPTime":0}"#,
             #"{"probe":\#(probe),"udpTimes":[1],"lastUDPTime":\#(max)}"#,
             // The latest time is present exactly with packet times, and not before them.
             #"{"probe":\#(probe),"udpTimes":[1]}"#, #"{"probe":\#(probe),"udpTimes":[],"lastUDPTime":1}"#,
             #"{"probe":\#(probe),"udpTimes":[5],"lastUDPTime":4}"#,
+            // An observed upper bound on an unmeasured start is bounded and not before the start.
+            #"{"probe":{"startMicroseconds":5,"succeeded":false,"exposed":false,"startMeasured":false,"latestStartMicroseconds":4},"udpTimes":[]}"#,
+            #"{"probe":{"startMicroseconds":5,"succeeded":false,"exposed":false,"startMeasured":false,"latestStartMicroseconds":\#(max)},"udpTimes":[]}"#,
         ]
         for row in badRows {
             #expect(throws: NetworkSpikeValidationError.self) { try decoder.decode(NetworkSpikeMarkerProbeRow.self, from: Data(row.utf8)) }
@@ -247,14 +260,81 @@ struct NetworkSpikeMarkerTests {
         let encoded = try #require(String(data: JSONEncoder().encode(chunk), encoding: .utf8))
         for (from, to) in [(#""probeCount":0"#, #""probeCount":101"#), (#""offset":0"#, #""offset":24"#), (#""chunks":1"#, #""chunks":6"#),
                            (#""addReturnedMicroseconds":1000"#, #""addReturnedMicroseconds":9223372036854775807"#),
-                           (#""probingEndedMicroseconds":30000000"#, #""probingEndedMicroseconds":-1"#),
-                           (#""lookupDeadlineMicroseconds":5000000"#, #""lookupDeadlineMicroseconds":9223372036854775807"#),
-                           (#""lookupDeadlineMicroseconds":5000000"#, #""lookupDeadlineMicroseconds":0"#)] {
+                           (#""probingEndedMicroseconds":30000000"#, #""probingEndedMicroseconds":-1"#)] {
             #expect(encoded.contains(from))
             #expect(throws: NetworkSpikeValidationError.self) {
                 try decoder.decode(NetworkSpikeMarkerContext.self, from: Data(encoded.replacingOccurrences(of: from, with: to).utf8))
             }
         }
         #expect(try decoder.decode(NetworkSpikeMarkerContext.self, from: Data(encoded.utf8)) == chunk)
+    }
+
+    private func assembled(_ f: NetworkSpikeMarkerFacts, times: [[Int64]]? = nil) throws -> NetworkSpikeMarkerAssembly.Result {
+        var assembly = NetworkSpikeMarkerAssembly()
+        for chunk in try NetworkSpikeMarkerContext.chunked(f, addBeganMicroseconds: 700, udpTimes: times ?? f.probes.map { _ in [] },
+                                                           timesPartial: false, tcpMatched: false) {
+            try assembly.accept(chunk)
+        }
+        return try #require(assembly.result)
+    }
+
+    @Test("the summary grades both markers only with verified supervisor cleanup, and keeps exposure when cleanup fails")
+    func summary() throws {
+        let quiet = try assembled(facts(steady()))
+        let verified = NetworkSpikeMarkerSummary.compute(quiet, cleanupVerified: true)
+        #expect(verified.primary.observation == .markerQuiet && verified.secondary.observation == .markerQuiet)
+        #expect(verified.probeCount == 22 && verified.gaps == .init(count: 21, minimum: 1_000_000, median: 1_000_000, maximum: 1_000_000))
+        let unverified = NetworkSpikeMarkerSummary.compute(quiet, cleanupVerified: false)
+        #expect(unverified.primary.observation == .markerInconclusive && unverified.secondary.observation == .markerInconclusive)
+        var probes = steady()
+        probes[5] = probe(probes[5].startMicroseconds, probes[5].endMicroseconds, .first, exposed: true)
+        let exposed = NetworkSpikeMarkerSummary.compute(try assembled(facts(probes)), cleanupVerified: false)
+        #expect(exposed.primary.observation == .markerExposed && exposed.primary.disposition == .observed)
+        #expect(NetworkSpikeMarkerGaps.compute([]) == .init(count: 0, minimum: nil, median: nil, maximum: nil))
+    }
+
+    @Test("a scheduler start is a lower bound and the confirmed stop an upper one: exposure it cannot place prevents a quiet result")
+    func unmeasuredStarts() throws {
+        func unmeasured(_ lower: Int64, _ upper: Int64?) -> NetworkSpikeReplacementProbe {
+            .init(startMicroseconds: lower, endMicroseconds: nil, succeeded: false, answeredBy: nil, exposed: true, startMeasured: false,
+                  latestStartMicroseconds: upper)
+        }
+        let base = steady()
+        let marker = facts(base).primaryMarker!
+        let end = marker + NetworkSpikeMarker.window
+        // Scheduled before the marker, stopped inside the window: placement unknown.
+        let straddling = facts(base + [unmeasured(marker - 1_000_000, marker + 3_000_000)])
+        let w = NetworkSpikeMarker.window(after: marker, facts: straddling)
+        #expect(w.unplacedExposedProbes == 1 && w.exposedProbes == 0)
+        #expect(NetworkSpikeMarker.grade(straddling, marker: marker) == (.markerInconclusive, .inconclusive))
+        // The report places it on neither side of the marker.
+        let report = NetworkSpikeMarkerReport.compute(straddling, addBeganMicroseconds: nil, udpTimes: straddling.probes.map { _ in [] },
+                                                      timesPartial: false, tcpMatched: false)
+        #expect(report.unplacedExposedProbes == 1 && report.preMarkerExposedProbes == 0)
+        // Scheduled and stopped inside the window: placed, so exposure.
+        let placed = facts(base + [unmeasured(marker + 1_000_000, marker + 4_000_000)])
+        #expect(NetworkSpikeMarker.window(after: marker, facts: placed).exposedProbes == 1)
+        #expect(NetworkSpikeMarker.grade(placed, marker: marker) == (.markerExposed, .observed))
+        // Inside the window but stopped after its end, or never confirmed stopped: not placed.
+        for upper in [end + 1, nil] as [Int64?] {
+            #expect(NetworkSpikeMarker.window(after: marker, facts: facts(base + [unmeasured(marker + 8_000_000, upper)])).unplacedExposedProbes == 1)
+        }
+        // Stopped before the marker: pre-marker, still quiet; scheduled after the window: outside.
+        let before = facts(base + [unmeasured(marker - 6_000_000, marker - 1)])
+        #expect(NetworkSpikeMarker.grade(before, marker: marker) == (.markerQuiet, .observed))
+        #expect(NetworkSpikeMarkerReport.compute(before, addBeganMicroseconds: nil, udpTimes: before.probes.map { _ in [] }, timesPartial: false,
+                                                 tcpMatched: false).preMarkerExposedProbes == 1)
+        #expect(NetworkSpikeMarker.grade(facts(base + [unmeasured(end + 1, nil)]), marker: marker) == (.markerQuiet, .observed))
+        // A measured probe carries no upper bound.
+        #expect(probe(1, 2, .first).latestStartMicroseconds == nil)
+        // The flag travels only when false, and round-trips both ways.
+        for value in [unmeasured(5, 9), unmeasured(5, nil), probe(5, 9, .first)] {
+            let data = try! JSONEncoder().encode(value)
+            #expect(String(data: data, encoding: .utf8)!.contains("startMeasured") == !value.startMeasured)
+            #expect(try! JSONDecoder().decode(NetworkSpikeReplacementProbe.self, from: data) == value)
+        }
+        // An unmeasured start is never an answer.
+        #expect(NetworkSpikeReplacementProbe(startMicroseconds: 1, endMicroseconds: 2, succeeded: true, answeredBy: .first, exposed: false,
+                                             startMeasured: false).answer == nil)
     }
 }

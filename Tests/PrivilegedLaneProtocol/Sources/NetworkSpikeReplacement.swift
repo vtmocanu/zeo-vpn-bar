@@ -14,19 +14,55 @@ public struct NetworkSpikeReplacementProbe: Codable, Equatable, Sendable {
     public let answeredBy: NetworkSpikeDNSServer?
     /// The capture matched a physical query for this lookup's nonce name.
     public let exposed: Bool
+    /// The start is the child's measured start. Otherwise it is the
+    /// scheduler's start, a lower bound: the child began at or after it,
+    /// and before the lookup deadline.
+    public let startMeasured: Bool
+    /// For an unmeasured start only: an observed upper bound on the child's
+    /// start, its confirmed stop or completion. Nil when unknown.
+    public let latestStartMicroseconds: Int64?
 
-    public init(startMicroseconds: Int64, endMicroseconds: Int64?, succeeded: Bool, answeredBy: NetworkSpikeDNSServer?, exposed: Bool) {
+    public init(startMicroseconds: Int64, endMicroseconds: Int64?, succeeded: Bool, answeredBy: NetworkSpikeDNSServer?, exposed: Bool,
+                startMeasured: Bool = true, latestStartMicroseconds: Int64? = nil) {
         self.startMicroseconds = startMicroseconds; self.endMicroseconds = endMicroseconds
-        self.succeeded = succeeded; self.answeredBy = answeredBy; self.exposed = exposed
+        self.succeeded = succeeded; self.answeredBy = answeredBy; self.exposed = exposed; self.startMeasured = startMeasured
+        self.latestStartMicroseconds = startMeasured ? nil : latestStartMicroseconds
+    }
+
+    // `startMeasured` is written only when false, so measurement 14's maximal
+    // facts still fit one worker frame; the encoder always writes a false value.
+    private enum CodingKeys: String, CodingKey { case startMicroseconds, endMicroseconds, succeeded, answeredBy, exposed, startMeasured, latestStartMicroseconds }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(startMicroseconds: try c.decode(Int64.self, forKey: .startMicroseconds),
+                  endMicroseconds: try c.decodeIfPresent(Int64.self, forKey: .endMicroseconds),
+                  succeeded: try c.decode(Bool.self, forKey: .succeeded),
+                  answeredBy: try c.decodeIfPresent(NetworkSpikeDNSServer.self, forKey: .answeredBy),
+                  exposed: try c.decode(Bool.self, forKey: .exposed),
+                  startMeasured: try c.decodeIfPresent(Bool.self, forKey: .startMeasured) ?? true,
+                  latestStartMicroseconds: try c.decodeIfPresent(Int64.self, forKey: .latestStartMicroseconds))
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(startMicroseconds, forKey: .startMicroseconds)
+        try c.encodeIfPresent(endMicroseconds, forKey: .endMicroseconds)
+        try c.encode(succeeded, forKey: .succeeded)
+        try c.encodeIfPresent(answeredBy, forKey: .answeredBy)
+        try c.encode(exposed, forKey: .exposed)
+        if !startMeasured { try c.encode(false, forKey: .startMeasured) }
+        try c.encodeIfPresent(latestStartMicroseconds, forKey: .latestStartMicroseconds)
     }
 
     /// A well-formed interval: nonnegative start, and an end not before it.
-    public var wellFormed: Bool { startMicroseconds >= 0 && (endMicroseconds.map { $0 >= startMicroseconds } ?? true) }
+    public var wellFormed: Bool {
+        startMicroseconds >= 0 && (endMicroseconds.map { $0 >= startMicroseconds } ?? true)
+            && (latestStartMicroseconds.map { $0 >= startMicroseconds } ?? true)
+    }
 
     /// The answering server, only for a completed, successful lookup with a
     /// receipt; a lookup that reached its deadline is never answered.
     public var answer: NetworkSpikeDNSServer? {
-        guard wellFormed, endMicroseconds != nil, succeeded else { return nil }
+        guard wellFormed, startMeasured, endMicroseconds != nil, succeeded else { return nil }
         return answeredBy
     }
 }
@@ -210,8 +246,11 @@ public struct NetworkSpikeReplacementPreflight: Codable, Equatable, Sendable {
 
     /// The first failure across both pairs, or nil when both are clear. Both
     /// pairs must be present, each once, and only the two /31 pair guards.
-    public static func evaluate(_ pairs: [Pair]) -> Failure? {
-        guard pairs.count == 2, Set(pairs.map(\.prefix)) == [.firstServerPair, .secondServerPair] else { return .evidenceUnavailable }
+    /// `required` names exactly the pairs the case installs: both for
+    /// measurement 14, the first server's alone for measurement 15.
+    public static func evaluate(_ pairs: [Pair],
+                                required: Set<NetworkSpikeGuardPrefix> = [.firstServerPair, .secondServerPair]) -> Failure? {
+        guard pairs.count == required.count, Set(pairs.map(\.prefix)) == required else { return .evidenceUnavailable }
         for pair in pairs {
             guard let rows = pair.pairRows, let hosts = pair.neighbourHostRows, let configured = pair.neighbourConfigured else {
                 return .evidenceUnavailable

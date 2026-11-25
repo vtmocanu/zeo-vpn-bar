@@ -138,6 +138,16 @@ func networkSpikeReportReplacementDiagnostics(_ record: NetworkSpikeReplacementD
     if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
 }
 
+func networkSpikeReportMarkerContext(_ record: NetworkSpikeMarkerContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportMarkerSummary(_ record: NetworkSpikeMarkerSummaryRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
 func networkSpikeReportReadinessFailureContext(_ record: NetworkSpikeReadinessFailureContextRecord) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }

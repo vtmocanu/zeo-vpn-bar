@@ -6,6 +6,8 @@ public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case workingTCP, guardTCP, guardCoexistence
     /// Measurement 14: changed-server resolver replacement.
     case guardReplacement
+    /// Measurement 15: the first answer after a publication as a readiness marker.
+    case publicationMarker
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -29,6 +31,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case guardNeighbour
     /// Measurement 14 pilot: a changed-server replacement, and its readiness-failure variant.
     case replacementChangedServer, replacementReadinessFails
+    /// Measurement 15 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
+    case publicationMarker1, publicationMarker2, publicationMarker3
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -49,6 +53,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
              .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
+        case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
         }
     }
 }

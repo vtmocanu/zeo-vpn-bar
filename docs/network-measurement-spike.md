@@ -277,6 +277,7 @@ after Task's `--` separator are rejected before printer execution.
 | guard-coexistence | guardCoexistence | 4 min 20 s |
 | guard-neighbour | guardNeighbour | 30 s of echo deadlines |
 | guard-replacement | replacementChangedServer, replacementReadinessFails (`getaddrinfo` only) | about 3 min |
+| publication-marker | publicationMarker1, publicationMarker2, publicationMarker3 (`getaddrinfo` only) | about 2 min 10 s |
 | offline-publication | dnsOnlyOffline, dnsWithIPv4Offline | 8 min |
 | empty-default | emptyMatchDefault | 20 s |
 | unmatched-default | unmatchedDefault | 20 s |
@@ -1880,7 +1881,7 @@ and the case stops before the next one.
 
 ### Measurement 15: the first answer as a readiness marker (design)
 
-Status: design for review; not implemented. Measurement 14's third run saw a
+Status: implemented as the `publication-marker` batch; not yet run. Measurement 14's third run saw a
 matching question leave on the physical path about 40 ms after a first
 product-shaped publication, while the same lookup still answered through
 the fixture. Measurement 15 asks whether the first receipt-backed fixture
@@ -1948,6 +1949,25 @@ publication window.
 **Cleanup.** As in measurement 14: the key is removed and proven absent, then
 the guard, route and tunnel leave through supervisor cleanup, whose verify
 gates the verdict, which is graded only after it.
+
+**Implementation.**
+- **Bounds.** Measurement 15 raises the probe bound to 100, the responder's
+  armed names to 128 and the capture's tracked names to 160. Measurement 14
+  keeps 60, 64 and 128.
+- **Probe schedule.** Probing runs 1 s before the add. After key and
+  rendering verification it continues until the primary marker or the 10 s
+  deadline. It then runs the fixed window after the primary marker, extended
+  to cover a secondary marker by at most 1 s.
+- **Worker report.** The worker sends the facts and per-probe packet times
+  as `markerContext` chunks: at most five, 24 probes each. Each probe row
+  holds its earliest four matching UDP packet times plus its latest one.
+  All times are bounded on decode. The supervisor reassembles the chunks in
+  strict order and refuses anything else.
+- **Verdicts.** After supervisor cleanup the session prints a
+  `markerSummary` record (both windows, the ungraded report and the probe
+  start gaps). It then emits `markerPrimaryVerdict` and
+  `markerSecondaryVerdict`. A failed cleanup still emits them, so exposure
+  survives, but never as quiet.
 
 ## Root-session handoff checklist
 

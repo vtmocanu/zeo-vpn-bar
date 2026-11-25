@@ -53,7 +53,9 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     }
 
     func enableEcho() { lock.withLock { echoEnabled = true } }
-    func enableReplacement() { lock.withLock { replacement = NetworkSpikeReplacementResponder() } }
+    func enableReplacement(armedLimit: Int = NetworkSpikeReplacementResponder.maximumArmed) {
+        lock.withLock { replacement = NetworkSpikeReplacementResponder(armedLimit: armedLimit) }
+    }
     func armReplacement(_ nonce: NetworkSpikeNonce, kind: NetworkSpikeReplacementResponder.Kind) {
         lock.withLock { replacement?.arm(nonce, kind: kind) }
     }

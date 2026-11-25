@@ -17,6 +17,8 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     /// Measurement 14 steps and verdicts.
     case replacementPreflight, replacementAPublished, replacementBReady, replacementOverlap, replacementARemoved, replacementBRemoved
     case replacementVerdict, readinessFailureVerdict
+    /// Measurement 15 steps and verdicts.
+    case markerPreflight, markerPublished, markerRemoved, markerPrimaryVerdict, markerSecondaryVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -48,6 +50,7 @@ public enum NetworkSpikePlan {
         // The pilot runs one API.
         case .guardTCPStreamRetry: [.getaddrinfo]
         case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
+        case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         default: APIs
         }
     }
@@ -61,7 +64,7 @@ public enum NetworkSpikePlan {
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
         .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour,
-        .replacementChangedServer, .replacementReadinessFails]
+        .replacementChangedServer, .replacementReadinessFails, .publicationMarker1, .publicationMarker2, .publicationMarker3]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -83,6 +86,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardCoexistence = "guard-coexistence"
     case guardNeighbour = "guard-neighbour"
     case guardReplacement = "guard-replacement"
+    case publicationMarker = "publication-marker"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -119,6 +123,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardCoexistence: [.guardCoexistence]
         case .guardNeighbour: [.guardNeighbour]
         case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]
+        case .publicationMarker: [.publicationMarker1, .publicationMarker2, .publicationMarker3]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

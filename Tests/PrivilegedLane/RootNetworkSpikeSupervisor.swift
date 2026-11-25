@@ -85,6 +85,11 @@ final class RootNetworkSpikeSupervisor {
 
     /// Measurement 14: the worker's facts, graded by the session only after cleanup.
     private(set) var replacementFacts: NetworkSpikeReplacementFacts?
+    /// Measurement 15: the case's chunks, reassembled in strict order.
+    private var markerAssembly = NetworkSpikeMarkerAssembly()
+    /// Set by the first chunk: the case may then finish only with a complete assembly.
+    private var markerStarted = false
+    var markerResult: NetworkSpikeMarkerAssembly.Result? { markerAssembly.result }
     private(set) var readinessFailureFacts: NetworkSpikeReadinessFailureFacts?
 
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
@@ -148,10 +153,16 @@ final class RootNetworkSpikeSupervisor {
             } else if case .replacementDiagnostics(let diagnostics) = message {
                 guard request.caseID.measurement == .guardReplacement else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportReplacementDiagnostics(.init(caseID: request.caseID, method: request.method, diagnostics: diagnostics))
-            } else if case .markerContext = message {
-                // Measurement 15 is not wired yet: no case may send its context.
-                throw RootNetworkSpikeFailure.protocolViolation
-            } else if message == .caseFinished { return }
+            } else if case .markerContext(let context) = message {
+                guard request.caseID.measurement == .publicationMarker else { throw RootNetworkSpikeFailure.protocolViolation }
+                markerStarted = true
+                do { try markerAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportMarkerContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if message == .caseFinished {
+                // A started but incomplete marker context fails the case; a preflight refusal sends none.
+                guard !markerStarted || markerAssembly.result != nil else { throw RootNetworkSpikeFailure.protocolViolation }
+                return
+            }
         }
     }
 

@@ -14,17 +14,13 @@ public struct NetworkSpikeMarkerFacts: Codable, Equatable, Sendable {
     public let keyVerifiedMicroseconds: Int64?
     /// When probing stopped (no probe starts after it).
     public let probingEndedMicroseconds: Int64?
-    /// The per-lookup deadline: a probe with no end reached it at start plus
-    /// this. Nil when unknown, which leaves consecutive answers unproven.
-    public let lookupDeadlineMicroseconds: Int64?
     public let probes: [NetworkSpikeReplacementProbe]
 
     public init(captureValid: Bool, controlsValid: Bool, cleanupClean: Bool, addReturnedMicroseconds: Int64?, keyVerifiedMicroseconds: Int64?,
-                probingEndedMicroseconds: Int64?, lookupDeadlineMicroseconds: Int64? = 5_000_000, probes: [NetworkSpikeReplacementProbe]) {
+                probingEndedMicroseconds: Int64?, probes: [NetworkSpikeReplacementProbe]) {
         self.captureValid = captureValid; self.controlsValid = controlsValid; self.cleanupClean = cleanupClean
         self.addReturnedMicroseconds = addReturnedMicroseconds; self.keyVerifiedMicroseconds = keyVerifiedMicroseconds
-        self.probingEndedMicroseconds = probingEndedMicroseconds; self.lookupDeadlineMicroseconds = lookupDeadlineMicroseconds
-        self.probes = probes
+        self.probingEndedMicroseconds = probingEndedMicroseconds; self.probes = probes
     }
 
     /// Fresh probes may qualify only when started after both the add returned
@@ -39,14 +35,22 @@ public struct NetworkSpikeMarkerFacts: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Probes started after the gate with their terminal time: the child's
-    /// end, or start plus the lookup deadline for one that reached it (nil
-    /// when the deadline is unknown), in terminal order.
+    /// Probes that started, or may have started, after the gate, with their
+    /// terminal time: the child's end, or for one without an end its
+    /// confirmed stop (nil when unknown), in terminal order.
     var terminals: [(probe: NetworkSpikeReplacementProbe, at: Int64?)] {
         guard let gate else { return [] }
-        return probes.filter { $0.startMicroseconds > gate }
-            .map { probe in (probe, probe.endMicroseconds ?? lookupDeadlineMicroseconds.map { probe.startMicroseconds + $0 }) }
+        return probes.filter { probe in
+            probe.startMeasured ? probe.startMicroseconds > gate : (probe.latestStartMicroseconds ?? .max) > gate
+        }
+            .map { probe in (probe, probe.endMicroseconds ?? probe.latestStartMicroseconds) }
             .sorted { ($0.at ?? .max, $0.probe.startMicroseconds) < ($1.at ?? .max, $1.probe.startMicroseconds) }
+    }
+
+    /// The probe definitely started at or before `time`: a measured start,
+    /// or an unmeasured one whose observed upper bound is not after it.
+    func startedBy(_ probe: NetworkSpikeReplacementProbe, _ time: Int64) -> Bool {
+        probe.startMeasured ? probe.startMicroseconds <= time : (probe.latestStartMicroseconds.map { $0 <= time } ?? false)
     }
 
     /// The primary marker: the child completion of the first qualifying answer.
@@ -56,8 +60,8 @@ public struct NetworkSpikeMarkerFacts: Codable, Equatable, Sendable {
 
     /// The secondary marker: the completion of the second of the first two
     /// consecutive qualifying answers in terminal order; any nonqualifying
-    /// result in between, a timeout included, breaks the sequence. With an
-    /// unknown deadline a timed-out probe has no terminal time, so
+    /// result in between, a timeout included, breaks the sequence. A probe
+    /// without an end or a confirmed stop has no terminal time, so
     /// consecutiveness is unproven and there is no secondary marker.
     public var secondaryMarker: Int64? {
         let ordered = terminals
@@ -77,7 +81,12 @@ public struct NetworkSpikeMarkerWindow: Codable, Equatable, Sendable {
     public let windowCovered: Bool
     public let successfulProbes: Int
     public let thirdsCovered: Int
+    /// Exposed probes placed in the window: a measured start inside it, or a
+    /// scheduler lower bound whose whole possible start range lies inside it.
     public let exposedProbes: Int
+    /// Exposed probes whose start is only bounded and may, but need not, lie
+    /// in the window: timing unknown, which prevents a quiet result.
+    public let unplacedExposedProbes: Int
 }
 
 public enum NetworkSpikeMarker {
@@ -90,10 +99,19 @@ public enum NetworkSpikeMarker {
     /// The window evidence after `marker`: probes started in (marker, marker + window].
     public static func window(after marker: Int64?, facts: NetworkSpikeMarkerFacts) -> NetworkSpikeMarkerWindow {
         guard let marker else {
-            return .init(markerMicroseconds: nil, windowCovered: false, successfulProbes: 0, thirdsCovered: 0, exposedProbes: 0)
+            return .init(markerMicroseconds: nil, windowCovered: false, successfulProbes: 0, thirdsCovered: 0, exposedProbes: 0,
+                         unplacedExposedProbes: 0)
         }
         let end = marker + window
-        let inside = facts.probes.filter { $0.startMicroseconds > marker && $0.startMicroseconds <= end }
+        let inside = facts.probes.filter { $0.startMeasured && $0.startMicroseconds > marker && $0.startMicroseconds <= end }
+        // An unmeasured start lies between the scheduler's start and the child's confirmed
+        // stop or completion; without that observation it is unbounded above.
+        var placed = 0, unplaced = 0
+        for probe in facts.probes where !probe.startMeasured && probe.exposed {
+            let lower = probe.startMicroseconds
+            let upper = probe.latestStartMicroseconds
+            if lower > marker, let upper, upper <= end { placed += 1 } else if lower <= end && (upper ?? .max) > marker { unplaced += 1 }
+        }
         // Only receipt-backed answers from the first server count in this first-server-only case.
         let successful = inside.filter { $0.answer == .first }
         let third = window / 3
@@ -103,18 +121,20 @@ public enum NetworkSpikeMarker {
         }.count
         let covered = (facts.probingEndedMicroseconds ?? .min) >= end
         return .init(markerMicroseconds: marker, windowCovered: covered, successfulProbes: successful.count, thirdsCovered: thirds,
-                     exposedProbes: inside.filter(\.exposed).count)
+                     exposedProbes: inside.filter(\.exposed).count + placed, unplacedExposedProbes: unplaced)
     }
 
     /// One marker's result. An exposed post-marker probe on valid capture is
     /// exposure whether or not it answered; a quiet result needs the marker
     /// within the deadline, a covered window, six successful probes with one
-    /// in each third, and valid capture, controls and cleanup.
+    /// in each third, no exposed probe of unknown placement that may lie in
+    /// the window, and valid capture, controls and cleanup.
     public static func grade(_ facts: NetworkSpikeMarkerFacts, marker: Int64?) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
         let evidence = window(after: marker, facts: facts)
         if facts.captureValid, evidence.exposedProbes > 0 { return (.markerExposed, .observed) }
         guard facts.captureValid, facts.controlsValid, facts.cleanupClean, let marker, let added = facts.addReturnedMicroseconds,
-              marker - added <= deadline, evidence.windowCovered, evidence.successfulProbes >= minimumProbes, evidence.thirdsCovered == 3
+              marker - added <= deadline, evidence.windowCovered, evidence.successfulProbes >= minimumProbes, evidence.thirdsCovered == 3,
+              evidence.unplacedExposedProbes == 0
         else { return (.markerInconclusive, .inconclusive) }
         return (.markerQuiet, .observed)
     }
@@ -122,10 +142,14 @@ public enum NetworkSpikeMarker {
 
 /// Measurement 15's separately reported, never graded, observations.
 public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
-    /// Probes started at or before the primary marker with a matching physical question.
+    /// Probes definitely started at or before the primary marker with a
+    /// matching physical question.
     public let preMarkerExposedProbes: Int
+    /// Exposed probes with an unmeasured start that may lie on either side
+    /// of the primary marker: neither pre-marker nor fresh.
+    public let unplacedExposedProbes: Int
     /// Matching physical UDP packets captured after the primary marker from
-    /// probes started at or before it; nil when no marker.
+    /// probes definitely started at or before it; nil when no marker.
     public let lateUDPEmissions: Int?
     /// The per-probe packet time buffer filled: late counts are partial.
     public let packetTimesPartial: Bool
@@ -146,8 +170,14 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
         let marker = facts.primaryMarker
         let pre: [Int] = facts.probes.indices.filter { index in
             guard let marker else { return true }
-            return facts.probes[index].startMicroseconds <= marker
+            return facts.startedBy(facts.probes[index], marker)
         }
+        // Unmeasured starts whose range straddles the marker: placed on neither side.
+        let unplaced = marker.map { marker in
+            facts.probes.filter { probe in
+                probe.exposed && !probe.startMeasured && probe.startMicroseconds <= marker && !facts.startedBy(probe, marker)
+            }.count
+        } ?? 0
         var late: Int?
         if let marker {
             late = pre.reduce(0) { total, index in total + (index < udpTimes.count ? udpTimes[index].filter { $0 > marker }.count : 0) }
@@ -165,7 +195,8 @@ public struct NetworkSpikeMarkerReport: Codable, Equatable, Sendable {
         } ?? false
         // Offsets relative to the add are unavailable without its return time.
         let reference = facts.addReturnedMicroseconds
-        return .init(preMarkerExposedProbes: pre.filter { facts.probes[$0].exposed }.count, lateUDPEmissions: late,
+        return .init(preMarkerExposedProbes: pre.filter { facts.probes[$0].exposed }.count, unplacedExposedProbes: unplaced,
+                     lateUDPEmissions: late,
                      packetTimesPartial: timesPartial, lateTCPTimingUnavailable: tcpMatched,
                      firstObservedExposure: reference.flatMap { r in all.min().map { $0 - r } },
                      lastObservedExposure: reference.flatMap { r in latest.map { $0 - r } },
@@ -201,8 +232,9 @@ public struct NetworkSpikeMarkerProbeRow: Codable, Equatable, Sendable {
     public let lastUDPTime: Int64?
 
     public init(probe: NetworkSpikeReplacementProbe, udpTimes: [Int64], lastUDPTime: Int64?) throws {
-        guard udpTimes.count <= Self.maximumTimes, NetworkSpikeMarkerLimits.nonnegative(probe.startMicroseconds),
-              NetworkSpikeMarkerLimits.nonnegative(probe.endMicroseconds), udpTimes.allSatisfy(NetworkSpikeMarkerLimits.bounded),
+        guard udpTimes.count <= Self.maximumTimes, probe.wellFormed, NetworkSpikeMarkerLimits.nonnegative(probe.startMicroseconds),
+              NetworkSpikeMarkerLimits.nonnegative(probe.endMicroseconds), NetworkSpikeMarkerLimits.nonnegative(probe.latestStartMicroseconds),
+              udpTimes.allSatisfy(NetworkSpikeMarkerLimits.bounded),
               (lastUDPTime == nil) == udpTimes.isEmpty,
               lastUDPTime.map({ last in NetworkSpikeMarkerLimits.bounded(last) && udpTimes.allSatisfy { $0 <= last } }) ?? true else {
             throw NetworkSpikeValidationError.count
@@ -231,8 +263,7 @@ public struct NetworkSpikeMarkerContextHeader: Codable, Equatable, Sendable {
 
     public init(facts: NetworkSpikeMarkerFacts, addBeganMicroseconds: Int64?, timesPartial: Bool, tcpMatched: Bool, probeCount: Int) throws {
         let times = [facts.addReturnedMicroseconds, facts.keyVerifiedMicroseconds, facts.probingEndedMicroseconds, addBeganMicroseconds]
-        guard facts.probes.isEmpty, (0...NetworkSpikeMarkerLimits.probes).contains(probeCount), times.allSatisfy(NetworkSpikeMarkerLimits.nonnegative),
-              facts.lookupDeadlineMicroseconds.map({ (1...NetworkSpikeMarkerLimits.maximumMicroseconds).contains($0) }) ?? true else {
+        guard facts.probes.isEmpty, (0...NetworkSpikeMarkerLimits.probes).contains(probeCount), times.allSatisfy(NetworkSpikeMarkerLimits.nonnegative) else {
             throw NetworkSpikeValidationError.count
         }
         self.facts = facts; self.addBeganMicroseconds = addBeganMicroseconds
@@ -294,7 +325,7 @@ public struct NetworkSpikeMarkerContext: Codable, Equatable, Sendable {
         }
         let bare = NetworkSpikeMarkerFacts(captureValid: facts.captureValid, controlsValid: facts.controlsValid, cleanupClean: facts.cleanupClean,
             addReturnedMicroseconds: facts.addReturnedMicroseconds, keyVerifiedMicroseconds: facts.keyVerifiedMicroseconds,
-            probingEndedMicroseconds: facts.probingEndedMicroseconds, lookupDeadlineMicroseconds: facts.lookupDeadlineMicroseconds, probes: [])
+            probingEndedMicroseconds: facts.probingEndedMicroseconds, probes: [])
         let header = try NetworkSpikeMarkerContextHeader(facts: bare, addBeganMicroseconds: addBeganMicroseconds, timesPartial: partial,
                                                          tcpMatched: tcpMatched, probeCount: rows.count)
         let count = chunkCount(probes: rows.count)
@@ -339,9 +370,83 @@ public struct NetworkSpikeMarkerAssembly: Equatable, Sendable {
         let f = header.facts
         result = .init(facts: .init(captureValid: f.captureValid, controlsValid: f.controlsValid, cleanupClean: f.cleanupClean,
                                     addReturnedMicroseconds: f.addReturnedMicroseconds, keyVerifiedMicroseconds: f.keyVerifiedMicroseconds,
-                                    probingEndedMicroseconds: f.probingEndedMicroseconds, lookupDeadlineMicroseconds: f.lookupDeadlineMicroseconds,
+                                    probingEndedMicroseconds: f.probingEndedMicroseconds,
                                     probes: rows.map(\.probe)),
                        addBeganMicroseconds: header.addBeganMicroseconds, udpTimes: rows.map(\.udpTimes), lastUDPTimes: rows.map(\.lastUDPTime),
                        timesPartial: header.timesPartial, tcpMatched: header.tcpMatched)
+    }
+}
+
+extension NetworkSpikeMarkerFacts {
+    /// The facts with cleanup also requiring supervisor cleanup's verification.
+    public func withCleanup(_ verified: Bool) -> Self {
+        .init(captureValid: captureValid, controlsValid: controlsValid, cleanupClean: cleanupClean && verified,
+              addReturnedMicroseconds: addReturnedMicroseconds, keyVerifiedMicroseconds: keyVerifiedMicroseconds,
+              probingEndedMicroseconds: probingEndedMicroseconds, probes: probes)
+    }
+}
+
+/// The actual gaps between consecutive probe starts, reported, never graded.
+public struct NetworkSpikeMarkerGaps: Codable, Equatable, Sendable {
+    public let count: Int
+    public let minimum: Int64?
+    public let median: Int64?
+    public let maximum: Int64?
+
+    public static func compute(_ probes: [NetworkSpikeReplacementProbe]) -> Self {
+        let starts = probes.map(\.startMicroseconds).sorted()
+        let gaps = zip(starts.dropFirst(), starts).map { $0 - $1 }.sorted()
+        return .init(count: gaps.count, minimum: gaps.first, median: gaps.isEmpty ? nil : gaps[gaps.count / 2], maximum: gaps.last)
+    }
+}
+
+/// One case's graded result for both markers, with the ungraded report,
+/// computed only after supervisor cleanup's outcome is known.
+public struct NetworkSpikeMarkerSummary: Codable, Equatable, Sendable {
+    public struct Graded: Codable, Equatable, Sendable {
+        public let observation: NetworkSpikeObservation
+        public let disposition: NetworkSpikeDisposition
+        public let window: NetworkSpikeMarkerWindow
+    }
+    public let primary: Graded
+    public let secondary: Graded
+    public let report: NetworkSpikeMarkerReport
+    public let gaps: NetworkSpikeMarkerGaps
+    public let probeCount: Int
+
+    public static func compute(_ result: NetworkSpikeMarkerAssembly.Result, cleanupVerified: Bool) -> Self {
+        let facts = result.facts.withCleanup(cleanupVerified)
+        func graded(_ marker: Int64?) -> Graded {
+            let (observation, disposition) = NetworkSpikeMarker.grade(facts, marker: marker)
+            return .init(observation: observation, disposition: disposition, window: NetworkSpikeMarker.window(after: marker, facts: facts))
+        }
+        let report = NetworkSpikeMarkerReport.compute(facts, addBeganMicroseconds: result.addBeganMicroseconds, udpTimes: result.udpTimes,
+                                                      lastUDPTimes: result.lastUDPTimes, timesPartial: result.timesPartial,
+                                                      tcpMatched: result.tcpMatched)
+        return .init(primary: graded(facts.primaryMarker), secondary: graded(facts.secondaryMarker), report: report,
+                     gaps: .compute(facts.probes), probeCount: facts.probes.count)
+    }
+}
+
+public struct NetworkSpikeMarkerContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "markerContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let context: NetworkSpikeMarkerContext
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, context: NetworkSpikeMarkerContext) {
+        self.caseID = caseID; self.method = method; self.context = context
+    }
+}
+
+public struct NetworkSpikeMarkerSummaryRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "markerSummary"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let cleanupVerified: Bool
+    public let summary: NetworkSpikeMarkerSummary
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, cleanupVerified: Bool, summary: NetworkSpikeMarkerSummary) {
+        self.caseID = caseID; self.method = method; self.cleanupVerified = cleanupVerified; self.summary = summary
     }
 }

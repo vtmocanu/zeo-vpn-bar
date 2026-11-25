@@ -211,7 +211,8 @@ func rootNetworkSpikeReplacement(_ c: RootNetworkSpikeCaseContext) throws {
             // Only an on-time completion counts: an expired slot is never an answer.
             guard !slot.expired, slot.endMicroseconds != nil,
                   let (outcome, interval) = finished[slot.index], let interval, let nonce = nonces[slot.index] else {
-                return .init(startMicroseconds: slot.startMicroseconds, endMicroseconds: nil, succeeded: false, answeredBy: nil, exposed: false)
+                return .init(startMicroseconds: slot.startMicroseconds, endMicroseconds: nil, succeeded: false, answeredBy: nil, exposed: false,
+                             startMeasured: false)
             }
             let server = answer(outcome, nonce: nonce, kind: .probe)
             return .init(startMicroseconds: interval.start, endMicroseconds: interval.end, succeeded: server != nil, answeredBy: server,

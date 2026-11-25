@@ -96,6 +96,7 @@ struct NetworkSpikePlanTests {
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),
+            (.publicationMarker, [.publicationMarker1, .publicationMarker2, .publicationMarker3]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)

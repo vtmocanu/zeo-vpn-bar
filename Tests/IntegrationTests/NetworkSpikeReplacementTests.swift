@@ -211,6 +211,12 @@ struct NetworkSpikeReplacementGuardTests {
             ([pair(.firstServerPair, configured: true), pair(.secondServerPair)], .neighbourConfigured),
         ]
         for (pairs, failure) in cases { #expect(NetworkSpikeReplacementPreflight.evaluate(pairs) == failure) }
+        // Measurement 15 requires exactly the first server's pair.
+        #expect(NetworkSpikeReplacementPreflight.evaluate([pair(.firstServerPair)], required: [.firstServerPair]) == nil)
+        #expect(NetworkSpikeReplacementPreflight.evaluate([pair(.secondServerPair)], required: [.firstServerPair]) == .evidenceUnavailable)
+        #expect(NetworkSpikeReplacementPreflight.evaluate([pair(.firstServerPair), pair(.secondServerPair)], required: [.firstServerPair])
+                == .evidenceUnavailable)
+        #expect(NetworkSpikeReplacementPreflight.evaluate([pair(.firstServerPair)]) == .evidenceUnavailable)
     }
 }
 

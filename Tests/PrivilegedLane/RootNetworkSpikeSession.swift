@@ -261,6 +261,16 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                         try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: disposition, observation: observation,
                                        macOSBuild: build, elapsedMilliseconds: 0, capture: .init(), variant: .readinessFailureVerdict))
                     }
+                    // Measurement 15: both markers graded, with the ungraded report beside them.
+                    if let result = supervisor.markerResult {
+                        let summary = NetworkSpikeMarkerSummary.compute(result, cleanupVerified: cleanupVerified)
+                        networkSpikeReportMarkerSummary(.init(caseID: caseID, method: method, cleanupVerified: cleanupVerified, summary: summary))
+                        for (graded, variant) in [(summary.primary, NetworkSpikeVariant.markerPrimaryVerdict), (summary.secondary, .markerSecondaryVerdict)] {
+                            try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: graded.disposition,
+                                           observation: graded.observation, macOSBuild: build, elapsedMilliseconds: 0, capture: .init(),
+                                           variant: variant))
+                        }
+                    }
                 }
                 do {
                     try supervisor.verifyBaseline()
