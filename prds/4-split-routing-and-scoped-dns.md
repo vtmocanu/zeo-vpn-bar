@@ -2111,6 +2111,21 @@ window (flow attribution, epoch, retry separation, capture interface), kept
 separate from the held-stream verdict. The established-stream prerequisite is
 still open.
 
+### Measurement 14: changed-server replacement pilot (2026-11-25)
+
+Run at `6331b8a` on macOS build `26B131`, `guard-replacement` only; details in
+`docs/network-measurement-spike.md` ("Measurement 14"). The batch and both
+verifies passed. `replacementReadinessFails` was `readinessFailurePreserved`:
+when the new server never became ready, the old publication and both guards
+stayed in place and lookups kept reaching the old server without exposure.
+`replacementChangedServer` was `replacementInconclusive`: with both entries
+published and rendered, every overlap lookup was answered by the old server,
+so B's system-resolver readiness was not demonstrated and the old entry was
+not removed. No exposure was recorded. The next pilot changes the measurement
+gate so A is removed once B is rendered and its tunnel path is verified, and
+then requires a B answer after A's absence. The publisher gate and rollback
+after a failed add stay open.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`

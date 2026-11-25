@@ -1604,7 +1604,7 @@ with its own host route, and a neighbour on the physical path.
 
 Status: implemented as the `guard-replacement` batch (`replacementChangedServer`
 and `replacementReadinessFails`, measurement value 14, `getaddrinfo` only);
-not yet run. Measurement 9's identical-key
+run once (below): `replacementInconclusive` and `readinessFailurePreserved`. Measurement 9's identical-key
 overlap held for sampled lookups, but it does not validate a swap to a
 different server. A reconnect can push a new DNS server, so the publisher
 needs a measured transition from key A (old server) to key B (new server)
@@ -1758,6 +1758,41 @@ preflight reads `netstat -rn -f inet`, `scutil --dns` and the interface
 addresses; unrecognisable evidence fails it. Records: `replacementContext` or
 `readinessFailureContext` with the grading facts, then the verdict (variant
 `replacementVerdict` or `readinessFailureVerdict`).
+
+**First run (2026-11-25, at `6331b8a`, macOS build `26B131`).** Two earlier
+launcher attempts were refused before authentication because a system VPN
+was connecting or disconnecting; nothing ran. In the third, the batch, both
+case cleanup verifies and the independent overall verify passed.
+
+- `replacementReadinessFails`: `readinessFailurePreserved`. The new server's
+  `/32` withdrawal was verified, the direct readiness probe was refused with
+  no receipt, B was never added, A and both guards stayed intact, three or
+  more fresh probes were receipt-backed answers from `first`, both controls
+  and the capture were valid, and no exposure was recorded.
+- `replacementChangedServer`: `replacementInconclusive`. A's readiness, B's
+  direct tunnel path and both controls passed, and B's add was covered by a
+  valid held bracket. During the 10 s overlap both entries were published and
+  rendered, and all 35 cadence probes, plus the held probe, were
+  receipt-backed answers from `first`. No matching physical exposure was
+  recorded. B's system-resolver readiness was not demonstrated during this
+  overlap, so the gate left A in place and the removal transition was not
+  sampled. Cleanup was clean.
+
+Interpretation, scoped to this run: with both product-shaped entries
+published for the same match domain and the same match order, `getaddrinfo`
+kept using the old server for the whole overlap: all sampled overlap lookups
+reached A, and the capture recorded no matching physical exposure. Whether that follows key, publication or
+address order, and what removing A does, are not measured.
+
+**Prospective change to the measurement gate.** For the next pilot, A's
+bracketed removal requires fresh exact key and guard reads, both rendered
+entries and B's verified tunnel path, but no B answer during the overlap.
+After A's verified absence a fresh, receipt-backed B answer is required; a
+quiet window without one stays inconclusive. Capture keeps running through
+key cleanup, and both guards stay until both keys are proven absent. The
+match order is unchanged. The publisher's own gate and rollback after a
+failed add stay open; a match-order variant is measured separately only if
+the product needs B to receive traffic before A is removed.
 
 **Cleanup.** Every key, guard and owned route is journaled in the case
 manifest before it is created. Cleanup removes keys first, verifies each
