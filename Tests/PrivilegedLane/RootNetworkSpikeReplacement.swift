@@ -24,7 +24,8 @@ enum RootNetworkSpikeReplacementReadiness: Equatable {
     case replied
 }
 
-func networkSpikeReplacementReadiness(nonce: NetworkSpikeNonce, tunnelIndex: UInt32) -> RootNetworkSpikeReplacementReadiness {
+func networkSpikeReplacementReadiness(nonce: NetworkSpikeNonce, owner: NetworkSpikeNonce,
+                                      tunnelIndex: UInt32) -> RootNetworkSpikeReplacementReadiness {
     var index: UInt32 = 0
     let status = zeovpn_lane_spike_server_route_get(1, 0, &index)
     switch NetworkSpikeReadinessRoute.classify(status: status, error: status == 0 ? 0 : errno, index: index, tunnelIndex: tunnelIndex) {
@@ -44,7 +45,7 @@ func networkSpikeReplacementReadiness(nonce: NetworkSpikeNonce, tunnelIndex: UIn
     address.sin_family = sa_family_t(AF_INET)
     address.sin_port = UInt16(53).bigEndian
     address.sin_addr.s_addr = serverAddress
-    let question = NetworkSpikeReplacementResponder.question(nonce, id: UInt16.random(in: 1...UInt16.max))
+    let question = NetworkSpikeReplacementResponder.question(nonce, owner: owner, id: UInt16.random(in: 1...UInt16.max))
     let payload = Array(question)
     let sent = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, payload, payload.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }

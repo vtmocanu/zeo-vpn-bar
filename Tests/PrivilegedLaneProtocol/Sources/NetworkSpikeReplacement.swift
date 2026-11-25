@@ -269,11 +269,12 @@ public struct NetworkSpikeReplacementResponder: Sendable {
         return nil
     }
 
-    /// The DNS payload of a direct A question for `nonce` (`<label>.probe.a.test`),
-    /// as the lane sends it to a fixture server for the readiness probe.
-    public static func question(_ nonce: NetworkSpikeNonce, id: UInt16) -> Data {
+    /// The DNS payload of a direct A question for `nonce` under the case's
+    /// own domain (`<label>.probe.<owner>.a.test`, the lookup's base name),
+    /// so the case capture matches it like every probe.
+    public static func question(_ nonce: NetworkSpikeNonce, owner: NetworkSpikeNonce, id: UInt16) -> Data {
         var bytes: [UInt8] = [UInt8(id >> 8), UInt8(id & 0xff), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
-        let text = nonce.label + ".probe." + NetworkSpikeDNSZone.a.rawValue
+        let text = nonce.label + ".probe." + owner.label + "." + NetworkSpikeDNSZone.a.rawValue
         for label in text.split(separator: ".") {
             bytes.append(UInt8(label.utf8.count))
             bytes.append(contentsOf: Array(label.utf8))
@@ -428,5 +429,28 @@ public struct NetworkSpikeReplacementScheduler: Sendable {
         nextStart = now + cadence
         immediate = false
         return index
+    }
+}
+
+/// The parent's stdout forms of the measurement 14 facts.
+public struct NetworkSpikeReplacementContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "replacementContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let facts: NetworkSpikeReplacementFacts
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, facts: NetworkSpikeReplacementFacts) {
+        self.caseID = caseID; self.method = method; self.facts = facts
+    }
+}
+
+public struct NetworkSpikeReadinessFailureContextRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "readinessFailureContext"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let facts: NetworkSpikeReadinessFailureFacts
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, facts: NetworkSpikeReadinessFailureFacts) {
+        self.caseID = caseID; self.method = method; self.facts = facts
     }
 }

@@ -27,6 +27,15 @@ final class RootNetworkSpikeCapture {
     private var finished = false
     /// Measurement 12d's TCP physical control matcher, when set.
     var tcpControl: NetworkSpikeTCPControlMatcher?
+    /// Measurement 14: further query nonces matched like the primary one, so
+    /// one continuous capture covers every probe and readiness name.
+    private(set) var trackedNonces: [NetworkSpikeNonce] = []
+    static let maximumTrackedNonces = 128
+    func track(_ nonce: NetworkSpikeNonce) throws {
+        guard !trackedNonces.contains(nonce), nonce != self.nonce else { return }
+        guard trackedNonces.count < Self.maximumTrackedNonces else { throw RootNetworkSpikeFailure.worker }
+        trackedNonces.append(nonce)
+    }
     /// Indices of the captured physical interfaces, as recorded when each handle opened.
     var interfaceIndices: Set<UInt32> { Set(handleInterfaces.map(\.index)) }
     /// A captured interface's name now resolves to another index, or none.
@@ -73,7 +82,8 @@ final class RootNetworkSpikeCapture {
                 try tcp?.ingest(segment)
                 tcpControl?.ingest(segment, index: index, at: stamp)
                 try fault?.ingest(segment, at: stamp)
-                let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonce: nonce, matchDomains: matchDomains)
+                let classified = NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: [nonce] + trackedNonces,
+                                                                    matchDomains: matchDomains)
                 try fault?.ingestUDP(classified, at: stamp)
                 switch classified {
                 case .matchedUDP: try increment(&matched)

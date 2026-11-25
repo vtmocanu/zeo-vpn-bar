@@ -493,6 +493,20 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(observation.targetsFixture)
     }
 
+    @Test("a capture tracking several nonces matches each of them and nothing else")
+    func trackedNonces() throws {
+        let owner = try NetworkSpikeNonce(hex: "1122334455667788")
+        let (first, second, foreign) = (try NetworkSpikeNonce(hex: "00000000000000a1"), try NetworkSpikeNonce(hex: "00000000000000a2"),
+                                        try NetworkSpikeNonce(hex: "00000000000000a3"))
+        func classify(_ query: NetworkSpikeNonce) throws -> NetworkSpikeCaptureObservation {
+            let request = try NetworkSpikeLookupRequest(owner: owner, query: query, name: .base, method: .getaddrinfo)
+            return NetworkSpikeCapturedPacket.classify(packet(ipv6: false, dns: self.query(domain: request.queryName)), link: .loop,
+                nonces: [nonce, first, second], matchDomains: [owner.label + ".a.test"])
+        }
+        #expect(try classify(first) == .matchedUDP && classify(second) == .matchedUDP && classify(nonce) == .matchedUDP)
+        #expect(try classify(foreign) == .otherUDP)
+    }
+
     @Test("interleaved matched, control and other questions keep independent counts")
     func interleavedPhysicalQuestions() {
         let domain = "n1122334455667788.a.test"

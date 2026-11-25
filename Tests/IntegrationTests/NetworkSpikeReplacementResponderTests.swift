@@ -13,11 +13,12 @@ struct NetworkSpikeReplacementResponderTests {
         return UInt16(0xffff - total)
     }
     private func nonce(_ n: Int) throws -> NetworkSpikeNonce { try .init(hex: String(format: "%016x", n)) }
+    private let owner = try! NetworkSpikeNonce(hex: "00000000000000ff")
 
     /// An IPv4 UDP question for `nonce` to `server`, utun-framed.
     private func query(_ nonce: NetworkSpikeNonce, to server: NetworkSpikeDNSServer) -> Data {
         let source: [UInt8] = [192, 0, 2, 10], destination = server.ipv4
-        let body = Array(NetworkSpikeReplacementResponder.question(nonce, id: 0x1234))
+        let body = Array(NetworkSpikeReplacementResponder.question(nonce, owner: owner, id: 0x1234))
         var transport = word(40_000) + word(53) + word(UInt16(8 + body.count)) + [0, 0] + body
         let sum = checksum(source + destination + [0, 17] + word(UInt16(transport.count)) + transport)
         transport.replaceSubrange(6..<8, with: word(sum == 0 ? 0xffff : sum))
@@ -39,9 +40,9 @@ struct NetworkSpikeReplacementResponderTests {
 
     @Test("the readiness question is the fixture's own question shape")
     func questionShape() throws {
-        let q = try NetworkSpikeDNS.question(NetworkSpikeReplacementResponder.question(try nonce(5), id: 7))
+        let q = try NetworkSpikeDNS.question(NetworkSpikeReplacementResponder.question(try nonce(5), owner: owner, id: 7))
         #expect(q.questionBytes.count > 0)
-        #expect(Array(NetworkSpikeReplacementResponder.question(try nonce(5), id: 7).prefix(2)) == [0, 7])
+        #expect(Array(NetworkSpikeReplacementResponder.question(try nonce(5), owner: owner, id: 7).prefix(2)) == [0, 7])
     }
 
     @Test("a readiness receipt is its own kind and never counts as probe evidence")
@@ -71,16 +72,16 @@ struct NetworkSpikeReplacementResponderTests {
         responder.arm(n, kind: .readiness)
         var v6 = Array(query(n, to: .second)); v6[3] = 30
         #expect(responder.respond(Data(v6)) == nil && responder.receipts.isEmpty && responder.unarmed == 0)
-        let question = NetworkSpikeReplacementResponder.question(n, id: 0x0102)
+        let question = NetworkSpikeReplacementResponder.question(n, owner: owner, id: 0x0102)
         let answered = responder.respond(query(n, to: .second))
         let reply = try #require(answered)
         // The utun reply carries IP and UDP headers; its DNS payload starts after them.
         let dns = Data(Array(reply)[(4 + 20 + 8)...])
         #expect(!NetworkSpikeReplacementResponder.replyMatches(dns, question: question)) // other ID (the query used 0x1234)
-        let same = NetworkSpikeReplacementResponder.question(n, id: 0x1234)
+        let same = NetworkSpikeReplacementResponder.question(n, owner: owner, id: 0x1234)
         #expect(NetworkSpikeReplacementResponder.replyMatches(dns, question: same))
         #expect(!NetworkSpikeReplacementResponder.replyMatches(same, question: same)) // a question is not a response
-        let other = NetworkSpikeReplacementResponder.question(try nonce(5), id: 0x1234)
+        let other = NetworkSpikeReplacementResponder.question(try nonce(5), owner: owner, id: 0x1234)
         #expect(!NetworkSpikeReplacementResponder.replyMatches(dns, question: other))
     }
 
@@ -102,5 +103,63 @@ struct NetworkSpikeReplacementResponderTests {
         #expect(NetworkSpikeReadinessRoute.classify(status: -1, error: EIO, index: 7, tunnelIndex: 7) == .lookupFailed(EIO))
         #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 0, tunnelIndex: 7) == .lookupFailed(0))
         #expect(NetworkSpikeReadinessRoute.classify(status: 0, error: 0, index: 7, tunnelIndex: 0) == .invalidSetup)
+    }
+
+    @Test("the readiness question lies under the case's own domain, so the case capture matches it")
+    func readinessUnderOwner() throws {
+        let q = try NetworkSpikeDNS.question(NetworkSpikeReplacementResponder.question(try nonce(6), owner: owner, id: 1))
+        #expect(q.labels == [try nonce(6).label, "probe", owner.label, "a", "test"])
+    }
+}
+
+/// Measurement 14 plumbing: facts cross one worker frame, the supervisor
+/// protocol admits them while ready, and the stdout records carry them.
+struct NetworkSpikeReplacementPlumbingTests {
+    private func probes(_ count: Int) -> [NetworkSpikeReplacementProbe] {
+        (0..<count).map { .init(startMicroseconds: Int64($0) * 250_000 + 999_999_999, endMicroseconds: Int64($0) * 250_000 + 1_004_999_999,
+                                succeeded: true, answeredBy: .second, exposed: true) }
+    }
+    private var facts: NetworkSpikeReplacementFacts {
+        .init(captureValid: true, controlsValid: true, aReady: true, bPathReady: true,
+              addB: .init(beganMicroseconds: 999_999_999, returnedMicroseconds: 1_000_999_999), bothRendered: true,
+              removeA: .init(beganMicroseconds: 2_000_999_999, returnedMicroseconds: 2_001_999_999),
+              aAbsentVerifiedMicroseconds: 2_002_999_999, guardsAndKeysIntact: true, otherExposure: true, cleanupClean: true,
+              probes: probes(NetworkSpikeReplacementScheduler().maximumProbes))
+    }
+    private var failure: NetworkSpikeReadinessFailureFacts {
+        .init(captureValid: true, controlsValid: true, withdrawalVerified: true, readinessFailed: true, bNeverAdded: true,
+              aAndGuardsIntact: true, cleanupClean: true, otherExposure: false, probes: probes(NetworkSpikeReplacementScheduler().maximumProbes))
+    }
+
+    @Test("maximal facts fit one worker frame for both variants")
+    func frameBound() throws {
+        for message in [NetworkSpikeWorkerMessage.replacementContext(facts), .readinessFailureContext(failure)] {
+            let body = try JSONEncoder().encode(message)
+            #expect(body.count <= LaneMessageKind.setup.maximumBytes)
+            _ = try message.frame()
+        }
+    }
+
+    @Test("the supervisor protocol admits both contexts while ready, without ledger changes")
+    func protocolReceipt() throws {
+        let digest = { (c: Character) in try NetworkSpikeDigest(String(repeating: String(c), count: 64)) }
+        let manifest = try NetworkSpikeManifest(nonce: try NetworkSpikeNonce(hex: "0123456789abcdef"),
+            baseline: .init(markedRoutes: digest("a"), defaultRoutes: digest("b"), primaryIdentity: digest("c"),
+                            physicalInterfaces: digest("d"), ownedStoreKeyCount: 0))
+        var p = NetworkSpikeSupervisorProtocol(manifest: manifest)
+        _ = try p.receive(.hello(manifest.nonce), save: { _ in })
+        for message in [NetworkSpikeWorkerMessage.replacementContext(facts), .readinessFailureContext(failure)] {
+            #expect(try p.receive(message, save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+        }
+    }
+
+    @Test("the stdout records name their scope and carry the facts")
+    func records() throws {
+        let replacement = String(decoding: try JSONEncoder().encode(
+            NetworkSpikeReplacementContextRecord(caseID: .guardNeighbour, method: .getaddrinfo, facts: facts)), as: UTF8.self)
+        #expect(replacement.contains("\"scope\":\"replacementContext\"") && replacement.contains("\"probes\""))
+        let readiness = String(decoding: try JSONEncoder().encode(
+            NetworkSpikeReadinessFailureContextRecord(caseID: .guardNeighbour, method: .getaddrinfo, facts: failure)), as: UTF8.self)
+        #expect(readiness.contains("\"scope\":\"readinessFailureContext\"") && readiness.contains("\"withdrawalVerified\""))
     }
 }

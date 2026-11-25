@@ -14,6 +14,12 @@ public enum NetworkSpikeCapturedPacket {
         NetworkSpikeDNSServer.first.ipv4, NetworkSpikeDNSServer.second.ipv4, NetworkSpikeDNSServer.first.ipv6, NetworkSpikeDNSServer.second.ipv6,
     ]
     public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonce: NetworkSpikeNonce, matchDomains: [String] = ["a.test"]) -> NetworkSpikeCaptureObservation {
+        classify(frame, link: link, nonces: [nonce], matchDomains: matchDomains)
+    }
+
+    /// As above, matching a question whose first label is any of `nonces`.
+    public static func classify(_ frame: Data, link: NetworkSpikeCaptureLink, nonces: [NetworkSpikeNonce],
+                                matchDomains: [String] = ["a.test"]) -> NetworkSpikeCaptureObservation {
         guard frame.count <= 2_048 else { return .uninspectable }
         let b = Array(frame)
         let version: UInt8
@@ -63,7 +69,7 @@ public enum NetworkSpikeCapturedPacket {
         guard udpLength >= 8 + 12, udpLength <= declaredEnd - offset else { return .uninspectable }
         offset += 8
         let dnsEnd = min(availableEnd, offset + udpLength - 8)
-        return message(b, start: offset, end: dnsEnd, nonce: nonce, matchDomains: matchDomains, destination: destination)
+        return message(b, start: offset, end: dnsEnd, nonces: nonces, matchDomains: matchDomains, destination: destination)
     }
 
     enum Network: Equatable { case ip(offset: Int, version: UInt8), unrelated, uninspectable }
@@ -106,6 +112,11 @@ public enum NetworkSpikeCapturedPacket {
     /// control name, or other. The UDP and TCP reducers share it.
     static func message(_ b: [UInt8], start: Int, end dnsEnd: Int, nonce: NetworkSpikeNonce, matchDomains: [String],
                         destination: [UInt8]) -> NetworkSpikeCaptureObservation {
+        message(b, start: start, end: dnsEnd, nonces: [nonce], matchDomains: matchDomains, destination: destination)
+    }
+
+    static func message(_ b: [UInt8], start: Int, end dnsEnd: Int, nonces: [NetworkSpikeNonce], matchDomains: [String],
+                        destination: [UInt8]) -> NetworkSpikeCaptureObservation {
         let offset = start
         guard dnsEnd - offset >= 12 else { return .uninspectable }
         guard NetworkSpikeDNS.word(b, offset + 2) & 0xf800 == 0,
@@ -126,7 +137,7 @@ public enum NetworkSpikeCapturedPacket {
             labels.append(String(decoding: label, as: UTF8.self)); cursor += length
         }
         guard cursor + 4 <= dnsEnd else { return .uninspectable }
-        guard labels.first == nonce.label else { return .otherUDP }
+        guard let first = labels.first, let nonce = nonces.first(where: { $0.label == first }) else { return .otherUDP }
         // Compare wire labels, never joined text: a dot octet within a
         // label must not forge a DNS domain boundary.
         if labels == [nonce.label, "unmatched", "a", "test"] { return .controlUDP }
