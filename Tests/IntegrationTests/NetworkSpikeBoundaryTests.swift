@@ -2,9 +2,9 @@ import Foundation
 @testable import PrivilegedLaneProtocol
 import Testing
 
-/// Measurement 16 boundary and grading: the first and second configured
-/// polls, the checkpoint held across each window, exposure, the add bracket
-/// and the separately reported counts.
+/// Measurements 16 and 17 boundary and grading: the first and second
+/// configured polls, the separated readiness rule, the checkpoint held across
+/// each window, exposure, the add bracket and the separately reported counts.
 struct NetworkSpikeBoundaryTests {
     private typealias Boundary = NetworkSpikeBoundary
     private let added: Int64 = 1_000_000
@@ -200,6 +200,11 @@ struct NetworkSpikeBoundaryTests {
         return (facts, Array(repeating: Array(repeating: big, count: NetworkSpikeMarkerProbeRow.maximumTimes), count: count))
     }
 
+    /// The widest destination counts.
+    private func wide(_ count: Int) -> [NetworkSpikeBoundaryDestinations] {
+        Array(repeating: .init(udpFixture: .max, udpOther: .max, tcpFixture: .max, tcpOther: .max), count: count)
+    }
+
     private func assemble(_ chunks: [NetworkSpikeBoundaryContext]) throws -> NetworkSpikeBoundaryAssembly.Result? {
         var assembly = NetworkSpikeBoundaryAssembly()
         for chunk in chunks { try assembly.accept(chunk) }
@@ -209,8 +214,9 @@ struct NetworkSpikeBoundaryTests {
     @Test("the context at both bounds splits into probe then poll chunks that each fit one worker frame and reassemble exactly")
     func frameBound() throws {
         let (facts, times) = try widest(probes: NetworkSpikeBoundaryLimits.probes, polls: NetworkSpikeBoundaryLimits.polls)
-        let chunks = try NetworkSpikeBoundaryContext.chunked(facts, udpTimes: times, timesPartial: true, tcpMatched: true)
-        #expect(chunks.map(\.rows.count) == [24, 24, 24, 24, 4, 0, 0, 0, 0, 0])
+        let chunks = try NetworkSpikeBoundaryContext.chunked(facts, udpTimes: times, destinations: wide(facts.probes.count), timesPartial: true,
+                                                              tcpMatched: true)
+        #expect(chunks.map(\.rows.count) == [20, 20, 20, 20, 20, 0, 0, 0, 0, 0])
         #expect(chunks.map(\.polls.count) == [0, 0, 0, 0, 0, 64, 64, 64, 64, 64])
         var assembly = NetworkSpikeBoundaryAssembly()
         for chunk in chunks {
@@ -222,20 +228,24 @@ struct NetworkSpikeBoundaryTests {
             try assembly.accept(decoded)
         }
         let result = try #require(assembly.result)
-        #expect(result.facts == facts && result.udpTimes == times && result.timesPartial && result.tcpMatched)
+        #expect(result.facts == facts && result.udpTimes == times && result.destinations == wide(facts.probes.count) && result.timesPartial
+                && result.tcpMatched)
         // More probes or polls than the bounds cannot be sent.
         for (probes, polls) in [(NetworkSpikeBoundaryLimits.probes + 1, 0), (0, NetworkSpikeBoundaryLimits.polls + 1)] {
             let (over, overTimes) = try widest(probes: probes, polls: polls)
             #expect(throws: NetworkSpikeValidationError.self) {
-                try NetworkSpikeBoundaryContext.chunked(over, udpTimes: overTimes, timesPartial: false, tcpMatched: false)
+                try NetworkSpikeBoundaryContext.chunked(over, udpTimes: overTimes, destinations: wide(over.probes.count), timesPartial: false,
+                                                        tcpMatched: false)
             }
         }
     }
 
     @Test("reassembly refuses a skipped, repeated or reordered chunk, a mixed chunk, and short or long counts")
     func assemblyRefusals() throws {
-        let f = facts()
-        let chunks = try NetworkSpikeBoundaryContext.chunked(f, udpTimes: f.probes.map { _ in [] }, timesPartial: false, tcpMatched: false)
+        // One full row chunk, then one poll chunk.
+        let f = facts(steady(count: NetworkSpikeBoundaryContext.maximumRows))
+        let chunks = try NetworkSpikeBoundaryContext.chunked(f, udpTimes: f.probes.map { _ in [] }, destinations: f.probes.map { _ in .init() },
+                                                             timesPartial: false, tcpMatched: false)
         #expect(chunks.count == 1 + 1)
         let result = try #require(try assemble(chunks))
         #expect(result.facts == f)
@@ -243,17 +253,27 @@ struct NetworkSpikeBoundaryTests {
         #expect(throws: NetworkSpikeValidationError.self) { try assemble([chunks[0], chunks[0]]) }
         #expect(throws: NetworkSpikeValidationError.self) { try assemble(chunks + [chunks[1]]) }
         // A poll chunk carrying a row, or with one poll missing, does not match the header.
-        let short = try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: [], polls: Array(chunks[1].polls.dropLast()), header: nil)
+        let short = try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: [], destinations: [], polls: Array(chunks[1].polls.dropLast()),
+                                                    header: nil)
         #expect(throws: NetworkSpikeValidationError.self) { try assemble([chunks[0], short]) }
         #expect(throws: NetworkSpikeValidationError.self) {
-            try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: chunks[0].rows.prefix(1).map { $0 }, polls: chunks[1].polls, header: nil)
+            try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: chunks[0].rows.prefix(1).map { $0 }, destinations: [.init()],
+                                            polls: chunks[1].polls, header: nil)
         }
-        let swapped = try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: chunks[0].rows.prefix(1).map { $0 }, polls: [], header: nil)
+        // Destinations must pair with the rows one for one.
+        for destinations in [[], [NetworkSpikeBoundaryDestinations(), .init()]] {
+            #expect(throws: NetworkSpikeValidationError.self) {
+                try NetworkSpikeBoundaryContext(chunk: 0, chunks: 2, rows: chunks[0].rows.prefix(1).map { $0 }, destinations: destinations,
+                                                polls: [], header: chunks[0].header)
+            }
+        }
+        let swapped = try NetworkSpikeBoundaryContext(chunk: 1, chunks: 2, rows: chunks[0].rows.prefix(1).map { $0 }, destinations: [.init()],
+                                                      polls: [], header: nil)
         #expect(throws: NetworkSpikeValidationError.self) { try assemble([chunks[0], swapped]) }
         // A header-only empty case is one chunk.
         let empty = try NetworkSpikeBoundaryFacts(captureValid: false, controlsValid: false, cleanupClean: false, addBeganMicroseconds: nil,
                                                   addReturnedMicroseconds: nil, probingEndedMicroseconds: nil, polls: [], probes: [])
-        let one = try NetworkSpikeBoundaryContext.chunked(empty, udpTimes: [], timesPartial: false, tcpMatched: false)
+        let one = try NetworkSpikeBoundaryContext.chunked(empty, udpTimes: [], destinations: [], timesPartial: false, tcpMatched: false)
         #expect(one.count == 1)
         #expect(try assemble(one)?.facts == empty)
     }
@@ -264,14 +284,157 @@ struct NetworkSpikeBoundaryTests {
         probes.insert(probe(added - 10_000, added + 30_000, nil, exposed: true), at: 0)
         let f = facts(probes, verified: 1_200_000)
         let times = probes.map { $0.exposed ? [added + 1_000, added + 2_000] : [] }
-        let result = try #require(try assemble(NetworkSpikeBoundaryContext.chunked(f, udpTimes: times, timesPartial: false, tcpMatched: false)))
-        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: true)
-        #expect(summary.primary.observation == .configuredQuiet && summary.secondary.observation == .configuredQuiet)
-        #expect(summary.primary.boundaryMicroseconds == 1_120_000 && summary.secondary.boundaryMicroseconds == 1_370_000)
+        let result = try #require(try assemble(NetworkSpikeBoundaryContext.chunked(f, udpTimes: times, destinations: probes.map { _ in .init() },
+                                                                                   timesPartial: false, tcpMatched: false)))
+        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: true, rule: .consecutive)
+        #expect(summary.primary.observation == .configuredQuiet && summary.secondary?.observation == .configuredQuiet)
+        #expect(summary.primary.boundaryMicroseconds == 1_120_000 && summary.secondary?.boundaryMicroseconds == 1_370_000)
+        #expect(summary.readiness == nil && summary.readinessReport == nil)
         #expect(summary.report.addSampled && summary.report.exposure.preMarkerExposedProbes == 1)
         #expect(summary.probeCount == probes.count && summary.pollCount == f.polls.count)
-        let failed = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: false)
-        #expect(failed.primary.observation == .configuredInconclusive && failed.secondary.observation == .configuredInconclusive)
+        let failed = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: false, rule: .consecutive)
+        #expect(failed.primary.observation == .configuredInconclusive && failed.secondary?.observation == .configuredInconclusive)
+    }
+
+    /// Measurement 17's trace: not configured, then configured polls every 50 ms from 1.1 s to 1.3 s, then every 250 ms to `until`.
+    private func separated(until: Int64 = 13_000_000) -> [NetworkSpikeBoundaryPoll] {
+        [poll(added, .notConfigured(.notRendered)), poll(added + 50_000, .notConfigured(.notRendered))]
+            + stride(from: Int64(1_100_000), through: 1_300_000, by: 50_000).map { poll($0) }
+            + stride(from: Int64(1_550_000), through: until, by: 250_000).map { poll($0) }
+    }
+
+    @Test("readiness is the first configured poll starting 100 ms after its unbroken run's anchor ended")
+    func readiness() {
+        // Anchor ends at 1.12 s; 1.15 and 1.2 s start too soon; 1.25 s starts 130 ms after it.
+        let f = facts(polls: separated())
+        #expect(f.readiness == .init(anchor: 1_120_000, boundary: 1_270_000, resets: 0))
+        // Exactly the separation qualifies.
+        let exact = facts(polls: [poll(added), poll(added + 60_000), poll(added + 120_000)])
+        #expect(exact.readiness.boundary == added + 140_000)
+        // A poll that is not configured, or failed, breaks the run; the next configured poll anchors anew.
+        for outcome in [NetworkSpikeBoundaryPoll.Outcome.notConfigured(.guardMissing), .failed] {
+            let broken = facts(polls: [poll(added), poll(added + 50_000, outcome), poll(added + 100_000), poll(added + 150_000),
+                                       poll(added + 200_000), poll(added + 250_000)])
+            #expect(broken.readiness == .init(anchor: added + 120_000, boundary: added + 270_000, resets: 1))
+        }
+        // A gap above the tolerance breaks the run, and the late configured poll anchors the next one.
+        let gapped = facts(polls: [poll(added), poll(added + 300_000), poll(added + 350_000), poll(added + 450_000)])
+        #expect(gapped.readiness == .init(anchor: added + 320_000, boundary: added + 470_000, resets: 1))
+        // A gap at the tolerance does not.
+        let held = facts(polls: [poll(added), poll(added + 250_000)])
+        #expect(held.readiness.boundary == added + 270_000)
+        // An open run reports its anchor; polls before the add never count.
+        #expect(facts(polls: [poll(500_000), poll(added), poll(added + 50_000)]).readiness == .init(anchor: added + 20_000, boundary: nil, resets: 0))
+        #expect(facts(polls: [poll(added, .failed)]).readiness == .init(anchor: nil, boundary: nil, resets: 0))
+        // Readiness is graded as any boundary: quiet with coverage and the checkpoint held.
+        #expect(Boundary.grade(f, boundary: f.readiness.boundary) == (.configuredQuiet, .observed))
+        // A confirming poll ending past the deadline is no readiness; the open anchor is still reported.
+        let late = facts(polls: [poll(added + 9_850_000), poll(added + 9_970_000, length: 40_000)])
+        #expect(late.readiness == .init(anchor: added + 9_870_000, boundary: nil, resets: 0))
+        let onTime = facts(polls: [poll(added + 9_850_000), poll(added + 9_970_000, length: 30_000)])
+        #expect(onTime.readiness.boundary == added + Boundary.deadline)
+    }
+
+    /// The separated trace with fresh probes between the passes (1.15 s) and just after readiness (1.3 s).
+    private func covered(_ extra: [NetworkSpikeReplacementProbe] = []) -> [NetworkSpikeReplacementProbe] {
+        [probe(1_150_000, 1_160_000, .first), probe(1_300_000, 1_310_000, .first)] + extra + steady()
+    }
+
+    @Test("a late confirmation cannot grade exposure on its window: the readiness verdict is inconclusive and the primary stands")
+    func lateReadiness() throws {
+        // Every gap breaks the run until a confirmation that ends past the deadline.
+        let trace = [poll(added)] + stride(from: added + 300_000, through: added + 9_900_000, by: 300_000).map { poll($0) }
+            + [poll(added + 10_100_000)] + stride(from: added + 10_400_000, through: 13_000_000, by: 250_000).map { poll($0) }
+        // An exposed probe at 11.5 s: inside a window after the late confirmation, outside the primary's.
+        let probes = steady().map { $0.startMicroseconds == 11_500_000 ? probe(11_500_000, 11_510_000, .first, exposed: true) : $0 }
+        let f = facts(probes, polls: trace)
+        #expect(f.readiness.boundary == nil)
+        let result = try #require(try assemble(NetworkSpikeBoundaryContext.chunked(f, udpTimes: f.probes.map { _ in [] },
+            destinations: f.probes.map { _ in .init() }, timesPartial: false, tcpMatched: false)))
+        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: true, rule: .separated)
+        #expect(summary.readiness?.observation == .configuredInconclusive && summary.readiness?.boundaryMicroseconds == nil)
+        #expect(summary.primary.observation == .configuredQuiet)
+    }
+
+    @Test("a quiet readiness verdict needs a measured probe start between the passes and just after readiness; exposure stands without")
+    func earlyCoverage() {
+        func verdict(_ probes: [NetworkSpikeReplacementProbe]) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+            let f = facts(probes, polls: separated())
+            let report = NetworkSpikeReadinessReport.compute(f, destinations: probes.map { _ in .init() }, udpTimes: probes.map { _ in [] },
+                                                             timesPartial: false, tcpMatched: false)
+            return Boundary.gradeReadiness(f, report: report)
+        }
+        #expect(verdict(covered()) == (.configuredQuiet, .observed))
+        // Steady probes from 2 s leave both intervals unsampled; one interval alone is not enough.
+        let later = steady(from: 2_000_000, count: 21)
+        #expect(verdict(later) == (.configuredInconclusive, .inconclusive))
+        #expect(verdict([probe(1_150_000, 1_160_000, .first)] + later) == (.configuredInconclusive, .inconclusive))
+        #expect(verdict([probe(1_300_000, 1_310_000, .first)] + later) == (.configuredInconclusive, .inconclusive))
+        // A reserved probe whose start was not measured does not cover its interval.
+        let unmeasured = NetworkSpikeReplacementProbe(startMicroseconds: 1_300_000, endMicroseconds: nil, succeeded: false, answeredBy: nil,
+                                                      exposed: false, startMeasured: false, latestStartMicroseconds: 1_310_000)
+        #expect(verdict([probe(1_150_000, 1_160_000, .first), unmeasured] + later) == (.configuredInconclusive, .inconclusive))
+        // Exposure in the readiness window stands even without that coverage.
+        #expect(verdict(later.map { $0.startMicroseconds == 3_000_000 ? probe(3_000_000, 3_010_000, .first, exposed: true) : $0 })
+            == (.configuredExposed, .observed))
+    }
+
+    @Test("the readiness report counts fresh probes between the passes and just after, and destinations by period")
+    func readinessReport() throws {
+        let between = probe(1_150_000, 1_160_000, .first, exposed: true)
+        let justAfter = probe(1_300_000, 1_310_000, .first)
+        let unplaced = NetworkSpikeReplacementProbe(startMicroseconds: 1_200_000, endMicroseconds: nil, succeeded: false, answeredBy: nil,
+                                                    exposed: true, startMeasured: false, latestStartMicroseconds: 1_400_000)
+        let before = probe(900_000, 950_000, nil, exposed: true)
+        let probes = [before, between, unplaced, justAfter] + steady()
+        let destinations = probes.map { probe -> NetworkSpikeBoundaryDestinations in
+            switch probe.startMicroseconds {
+            case 900_000: .init(udpOther: 2)
+            case 1_150_000: .init(udpFixture: 1, tcpOther: 1)
+            case 1_200_000: .init(udpOther: 1)
+            default: .init()
+            }
+        }
+        let f = facts(probes, polls: separated())
+        let times = probes.map { $0.startMicroseconds == 1_150_000 ? [Int64(1_280_000)] : [] }
+        let r = NetworkSpikeReadinessReport.compute(f, destinations: destinations, udpTimes: times, timesPartial: false, tcpMatched: true)
+        #expect(r.addToReadiness == 270_000 && r.anchorToReadiness == 150_000 && r.primaryToReadiness == 150_000)
+        // Just after: the 1.3 s probe and the first steady one at 1.5 s.
+        #expect(r.probesBetween == 1 && r.exposedBetween == 1 && r.probesJustAfter == 2 && r.exposedJustAfter == 0)
+        #expect(r.destinationsBeforePrimary == .init(probes: 1, udpFixture: 0, udpOther: 2, tcpFixture: 0, tcpOther: 0))
+        #expect(r.destinationsPrimaryToReadiness == .init(probes: 1, udpFixture: 1, udpOther: 0, tcpFixture: 0, tcpOther: 1))
+        #expect(r.destinationsAfterReadiness.probes == 1 + steady().count && r.destinationsAfterReadiness.udpOther == 0)
+        #expect(r.destinationsUnplaced == .init(probes: 1, udpFixture: 0, udpOther: 1, tcpFixture: 0, tcpOther: 0))
+        // The between probe's packet after readiness is a late emission, not exposure on a fresh probe.
+        #expect(r.exposure.lateUDPEmissions == 1)
+        // Without readiness its periods are empty and every placed probe after the primary falls between.
+        let open = facts(probes, polls: [poll(added), poll(added + 50_000)])
+        let o = NetworkSpikeReadinessReport.compute(open, destinations: destinations, udpTimes: times, timesPartial: false, tcpMatched: false)
+        #expect(o.readiness.boundary == nil && o.addToReadiness == nil && o.probesBetween == 0 && o.probesJustAfter == 0)
+        #expect(o.destinationsAfterReadiness.probes == 0 && o.destinationsPrimaryToReadiness.probes == 2 + steady().count)
+    }
+
+    @Test("the separated summary grades the primary and readiness boundaries, with the readiness report")
+    func separatedSummary() throws {
+        let f = facts(covered(), polls: separated())
+        let destinations = f.probes.map { _ in NetworkSpikeBoundaryDestinations(udpOther: 1) }
+        let result = try #require(try assemble(NetworkSpikeBoundaryContext.chunked(f, udpTimes: f.probes.map { _ in [] }, destinations: destinations,
+                                                                                   timesPartial: false, tcpMatched: false)))
+        #expect(result.destinations == destinations)
+        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: true, rule: .separated)
+        #expect(summary.secondary == nil)
+        #expect(summary.primary.observation == .configuredQuiet && summary.readiness?.observation == .configuredQuiet)
+        #expect(summary.readiness?.boundaryMicroseconds == 1_270_000 && summary.readinessReport?.addToReadiness == 270_000)
+        #expect(summary.readinessReport?.earlyCovered == true)
+        let failed = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: false, rule: .separated)
+        #expect(failed.readiness?.observation == .configuredInconclusive)
+        // No readiness within the trace: its verdict is inconclusive, the primary stands.
+        let open = facts(polls: [poll(added)] + stride(from: Int64(1_300_000), through: 13_000_000, by: 300_000).map { poll($0, length: 260_000) })
+        let openResult = try #require(try assemble(NetworkSpikeBoundaryContext.chunked(open, udpTimes: open.probes.map { _ in [] },
+            destinations: open.probes.map { _ in .init() }, timesPartial: false, tcpMatched: false)))
+        let o = NetworkSpikeBoundarySummary.compute(openResult, cleanupVerified: true, rule: .separated)
+        #expect(o.readiness?.boundaryMicroseconds == nil && o.readiness?.observation == .configuredInconclusive)
+        #expect(o.primary.observation == .configuredQuiet)
     }
 }
 

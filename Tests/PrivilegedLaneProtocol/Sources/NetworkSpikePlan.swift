@@ -19,8 +19,9 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case replacementVerdict, readinessFailureVerdict
     /// Measurement 15 steps and verdicts.
     case markerPreflight, markerPublished, markerRemoved, markerPrimaryVerdict, markerSecondaryVerdict
-    /// Measurement 16 steps and verdicts.
-    case boundaryPreflight, boundaryPublished, boundaryRemoved, boundaryPrimaryVerdict, boundarySecondaryVerdict
+    /// Measurement 16 and 17 steps and verdicts; the readiness verdict is measurement 17's only.
+    case boundaryPreflight, boundaryPublished, boundaryRemoved, boundaryPrimaryVerdict, boundarySecondaryVerdict,
+         boundaryReadinessVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -54,6 +55,7 @@ public enum NetworkSpikePlan {
         case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5: [.getaddrinfo]
         default: APIs
         }
     }
@@ -68,7 +70,8 @@ public enum NetworkSpikePlan {
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
         .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour,
         .replacementChangedServer, .replacementReadinessFails, .publicationMarker1, .publicationMarker2, .publicationMarker3,
-        .configuredBoundary1, .configuredBoundary2, .configuredBoundary3]
+        .configuredBoundary1, .configuredBoundary2, .configuredBoundary3,
+        .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -92,6 +95,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardReplacement = "guard-replacement"
     case publicationMarker = "publication-marker"
     case configuredBoundary = "configured-boundary"
+    case readinessBoundary = "readiness-boundary"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
@@ -130,6 +134,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]
         case .publicationMarker: [.publicationMarker1, .publicationMarker2, .publicationMarker3]
         case .configuredBoundary: [.configuredBoundary1, .configuredBoundary2, .configuredBoundary3]
+        case .readinessBoundary: [.readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

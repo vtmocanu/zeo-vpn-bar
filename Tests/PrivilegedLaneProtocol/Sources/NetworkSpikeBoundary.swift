@@ -119,6 +119,34 @@ public struct NetworkSpikeBoundaryFacts: Codable, Equatable, Sendable {
         return (1..<polls.count).first { polls[$0 - 1].configured && polls[$0].configured }.map { polls[$0].endMicroseconds }
     }
 
+    /// Measurement 17's separated two-pass rule over the polls after the add.
+    /// A run starts at a configured poll (its anchor) and breaks at a poll
+    /// that is not configured (not configured or failed), or at a gap
+    /// between consecutive poll starts above `NetworkSpikeBoundary.runGapTolerance`;
+    /// a configured poll that breaks a run on a gap anchors the next one.
+    /// Readiness is the end of the first configured poll in an unbroken run
+    /// that starts at least `NetworkSpikeBoundary.separation` after the
+    /// anchor ended, and only within `NetworkSpikeBoundary.deadline` of the
+    /// add: no poll ending later counts, so a late confirmation is no readiness.
+    public var readiness: NetworkSpikeReadiness {
+        var anchor: NetworkSpikeBoundaryPoll?, previous: NetworkSpikeBoundaryPoll?, resets = 0
+        for poll in afterAdd {
+            defer { previous = poll }
+            // `afterAdd` is empty without the add's return.
+            if let added = addReturnedMicroseconds, poll.endMicroseconds - added > NetworkSpikeBoundary.deadline { break }
+            if anchor != nil, !poll.configured
+                || previous.map({ poll.startMicroseconds - $0.startMicroseconds > NetworkSpikeBoundary.runGapTolerance }) ?? false {
+                anchor = nil; resets += 1
+            }
+            guard poll.configured else { continue }
+            guard let first = anchor else { anchor = poll; continue }
+            if poll.startMicroseconds - first.endMicroseconds >= NetworkSpikeBoundary.separation {
+                return .init(anchor: first.endMicroseconds, boundary: poll.endMicroseconds, resets: resets)
+            }
+        }
+        return .init(anchor: anchor?.endMicroseconds, boundary: nil, resets: resets)
+    }
+
     /// The probe evidence in measurement 15's form, for its window rules.
     var probeFacts: NetworkSpikeMarkerFacts {
         .init(captureValid: captureValid, controlsValid: controlsValid, cleanupClean: cleanupClean, addReturnedMicroseconds: addReturnedMicroseconds,
@@ -130,6 +158,52 @@ public struct NetworkSpikeBoundaryFacts: Codable, Equatable, Sendable {
         try! .init(captureValid: captureValid, controlsValid: controlsValid, cleanupClean: cleanupClean && verified,
               addBeganMicroseconds: addBeganMicroseconds, addReturnedMicroseconds: addReturnedMicroseconds,
               keyVerifiedMicroseconds: keyVerifiedMicroseconds, probingEndedMicroseconds: probingEndedMicroseconds, polls: polls, probes: probes)
+    }
+}
+
+/// Measurement 17's readiness state over a poll trace.
+public struct NetworkSpikeReadiness: Codable, Equatable, Sendable {
+    /// The end of the current run's anchor, or of the confirmed run's; nil outside a run.
+    public let anchor: Int64?
+    /// The confirming poll's end; nil until a run is confirmed.
+    public let boundary: Int64?
+    /// Runs broken before readiness.
+    public let resets: Int
+}
+
+/// How a case's graded boundaries are chosen.
+public enum NetworkSpikeBoundaryRule: Equatable, Sendable {
+    /// Measurement 16: the first configured poll, and the second of the first two consecutive configured polls.
+    case consecutive
+    /// Measurement 17: the first configured poll, and the separated two-pass readiness rule.
+    case separated
+}
+
+/// One probe's matching physical questions by destination: one of the
+/// fixture's server addresses, or any other address (not necessarily the
+/// system resolver; the address itself is never reported).
+public struct NetworkSpikeBoundaryDestinations: Codable, Equatable, Sendable {
+    public let udpFixture: UInt32
+    public let udpOther: UInt32
+    public let tcpFixture: UInt32
+    public let tcpOther: UInt32
+    public init(udpFixture: UInt32 = 0, udpOther: UInt32 = 0, tcpFixture: UInt32 = 0, tcpOther: UInt32 = 0) {
+        self.udpFixture = udpFixture; self.udpOther = udpOther; self.tcpFixture = tcpFixture; self.tcpOther = tcpOther
+    }
+}
+
+/// Destination totals over a group of probes. At most `NetworkSpikeBoundaryLimits.probes`
+/// rows of `UInt32` counts, so `Int` sums cannot overflow.
+public struct NetworkSpikeBoundaryDestinationTotals: Codable, Equatable, Sendable {
+    public let probes: Int
+    public let udpFixture: Int
+    public let udpOther: Int
+    public let tcpFixture: Int
+    public let tcpOther: Int
+
+    static func sum(_ rows: [NetworkSpikeBoundaryDestinations]) -> Self {
+        .init(probes: rows.count, udpFixture: rows.reduce(0) { $0 + Int($1.udpFixture) }, udpOther: rows.reduce(0) { $0 + Int($1.udpOther) },
+              tcpFixture: rows.reduce(0) { $0 + Int($1.tcpFixture) }, tcpOther: rows.reduce(0) { $0 + Int($1.tcpOther) })
     }
 }
 
@@ -170,6 +244,10 @@ public enum NetworkSpikeBoundary {
     public static let followUpSpacing: Int64 = 250_000
     /// A larger gap between follow-up poll starts leaves the window unobserved: no quiet result.
     public static let maximumPollGap: Int64 = 1_000_000
+    /// Measurement 17: the confirming poll starts at least this long after its run's anchor ended.
+    public static let separation: Int64 = 100_000
+    /// Measurement 17: a larger gap between consecutive poll starts breaks a run.
+    public static let runGapTolerance: Int64 = 250_000
 
     public static func hold(after boundary: Int64?, facts: NetworkSpikeBoundaryFacts) -> NetworkSpikeBoundaryHold {
         let sequential = facts.sequential
@@ -191,6 +269,15 @@ public enum NetworkSpikeBoundary {
         let gaps = zip(starts.dropFirst(), starts).map { $0 - $1 } + (closing.map { [$0.endMicroseconds - $0.startMicroseconds] } ?? [])
         return .init(followUps: followUps.count, lapses: followUps.filter { !$0.configured }.count,
                      endChecked: closing?.configured ?? false, maximumGapMicroseconds: closing == nil ? nil : gaps.max(), sequential: true)
+    }
+
+    /// Measurement 17's readiness result: `grade` on the readiness boundary,
+    /// and quiet also needs a measured probe start between the passes and
+    /// one just after readiness. Exposure stands without them.
+    public static func gradeReadiness(_ facts: NetworkSpikeBoundaryFacts, report: NetworkSpikeReadinessReport)
+        -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+        let graded = grade(facts, boundary: facts.readiness.boundary)
+        return graded.0 == .configuredQuiet && !report.earlyCovered ? (.configuredInconclusive, .inconclusive) : graded
     }
 
     public static func window(after boundary: Int64?, facts: NetworkSpikeBoundaryFacts) -> NetworkSpikeBoundaryWindow {
@@ -273,6 +360,69 @@ public struct NetworkSpikeBoundaryReport: Codable, Equatable, Sendable {
     }
 }
 
+/// Measurement 17's separately reported, never graded, observations around readiness.
+public struct NetworkSpikeReadinessReport: Codable, Equatable, Sendable {
+    /// The confirmed run's anchor end, the readiness boundary and the runs broken before it.
+    public let readiness: NetworkSpikeReadiness
+    /// Readiness minus the add's return, the anchor and the primary boundary.
+    public let addToReadiness: Int64?
+    public let anchorToReadiness: Int64?
+    public let primaryToReadiness: Int64?
+    /// Probes with a measured start in (anchor, readiness], and how many of them were exposed.
+    public let probesBetween: Int
+    public let exposedBetween: Int
+    /// Probes with a measured start in (readiness, readiness + `NetworkSpikeBoundary.followUpSpacing`], and how many were exposed.
+    public let probesJustAfter: Int
+    public let exposedJustAfter: Int
+    /// Both intervals had a measured probe start; without it a quiet readiness verdict is inconclusive.
+    public let earlyCovered: Bool
+    /// Matching physical questions by destination, over probes with a
+    /// measured start at or before the primary boundary, in (primary,
+    /// readiness], and after readiness; probes without a measured start are
+    /// totalled apart. Without a boundary its later groups are empty.
+    public let destinationsBeforePrimary: NetworkSpikeBoundaryDestinationTotals
+    public let destinationsPrimaryToReadiness: NetworkSpikeBoundaryDestinationTotals
+    public let destinationsAfterReadiness: NetworkSpikeBoundaryDestinationTotals
+    public let destinationsUnplaced: NetworkSpikeBoundaryDestinationTotals
+    /// Measurement 15's exposure report with readiness as its marker: late
+    /// UDP packets from probes started at or before readiness, apart from
+    /// exposure on probes started after it, and observed exposure times.
+    public let exposure: NetworkSpikeMarkerReport
+
+    public static func compute(_ facts: NetworkSpikeBoundaryFacts, destinations: [NetworkSpikeBoundaryDestinations], udpTimes: [[Int64]],
+                               lastUDPTimes: [Int64?] = [], timesPartial: Bool, tcpMatched: Bool) -> Self {
+        let readiness = facts.readiness
+        let ready = readiness.boundary, primary = facts.primaryBoundary
+        let measured = facts.probes.filter(\.startMeasured)
+        func starts(after lower: Int64?, through upper: Int64?) -> [NetworkSpikeReplacementProbe] {
+            guard let lower, let upper else { return [] }
+            return measured.filter { $0.startMicroseconds > lower && $0.startMicroseconds <= upper }
+        }
+        let between = starts(after: readiness.anchor, through: ready)
+        let justAfter = starts(after: ready, through: ready.map { $0 + NetworkSpikeBoundary.followUpSpacing })
+        var before: [NetworkSpikeBoundaryDestinations] = [], middle: [NetworkSpikeBoundaryDestinations] = []
+        var after: [NetworkSpikeBoundaryDestinations] = [], unplaced: [NetworkSpikeBoundaryDestinations] = []
+        for (probe, row) in zip(facts.probes, destinations) {
+            let start = probe.startMicroseconds
+            if !probe.startMeasured { unplaced.append(row) }
+            else if primary.map({ start <= $0 }) ?? true { before.append(row) }
+            else if ready.map({ start <= $0 }) ?? true { middle.append(row) }
+            else { after.append(row) }
+        }
+        let added = facts.addReturnedMicroseconds
+        return .init(readiness: readiness, addToReadiness: ready.flatMap { r in added.map { r - $0 } },
+                     anchorToReadiness: ready.flatMap { r in readiness.anchor.map { r - $0 } },
+                     primaryToReadiness: ready.flatMap { r in primary.map { r - $0 } },
+                     probesBetween: between.count, exposedBetween: between.filter(\.exposed).count,
+                     probesJustAfter: justAfter.count, exposedJustAfter: justAfter.filter(\.exposed).count,
+                     earlyCovered: !between.isEmpty && !justAfter.isEmpty,
+                     destinationsBeforePrimary: .sum(before), destinationsPrimaryToReadiness: .sum(middle),
+                     destinationsAfterReadiness: .sum(after), destinationsUnplaced: .sum(unplaced),
+                     exposure: .compute(facts.probeFacts, marker: ready, addBeganMicroseconds: facts.addBeganMicroseconds, udpTimes: udpTimes,
+                                        lastUDPTimes: lastUDPTimes, timesPartial: timesPartial, tcpMatched: tcpMatched))
+    }
+}
+
 /// Measurement 16's bounds: measurement 15's probe, responder and capture
 /// bounds, plus the poll trace. Before the boundary at most one poll per
 /// 50 ms for 10 s (200); after it one per 250 ms through the secondary
@@ -310,13 +460,16 @@ public struct NetworkSpikeBoundaryContextHeader: Codable, Equatable, Sendable {
 
 /// One frame-sized chunk of a boundary case's context. Probe-row chunks
 /// come first, then poll chunks; each holds one kind only, every chunk of a
-/// kind but its last is full, and the header rides on chunk 0.
+/// kind but its last is full, and the header rides on chunk 0. Each probe
+/// row has its destination counts beside it, in the same order.
 public struct NetworkSpikeBoundaryContext: Codable, Equatable, Sendable {
-    public static let maximumRows = NetworkSpikeMarkerContext.maximumRows
+    /// Fewer rows than measurement 15's chunks: each carries its destination counts too.
+    public static let maximumRows = 20
     public static let maximumPolls = 64
     public let chunk: Int
     public let chunks: Int
     public let rows: [NetworkSpikeMarkerProbeRow]
+    public let destinations: [NetworkSpikeBoundaryDestinations]
     public let polls: [NetworkSpikeBoundaryPoll]
     public let header: NetworkSpikeBoundaryContextHeader?
 
@@ -324,30 +477,33 @@ public struct NetworkSpikeBoundaryContext: Codable, Equatable, Sendable {
     static func pollChunks(_ polls: Int) -> Int { (polls + maximumPolls - 1) / maximumPolls }
     public static func chunkCount(probes: Int, polls: Int) -> Int { max(1, rowChunks(probes) + pollChunks(polls)) }
 
-    public init(chunk: Int, chunks: Int, rows: [NetworkSpikeMarkerProbeRow], polls: [NetworkSpikeBoundaryPoll],
-                header: NetworkSpikeBoundaryContextHeader?) throws {
+    public init(chunk: Int, chunks: Int, rows: [NetworkSpikeMarkerProbeRow], destinations: [NetworkSpikeBoundaryDestinations],
+                polls: [NetworkSpikeBoundaryPoll], header: NetworkSpikeBoundaryContextHeader?) throws {
         let limit = Self.chunkCount(probes: NetworkSpikeBoundaryLimits.probes, polls: NetworkSpikeBoundaryLimits.polls)
         guard (1...limit).contains(chunks), (0..<chunks).contains(chunk), rows.count <= Self.maximumRows, polls.count <= Self.maximumPolls,
-              rows.isEmpty || polls.isEmpty, (header != nil) == (chunk == 0) else {
+              destinations.count == rows.count, rows.isEmpty || polls.isEmpty, (header != nil) == (chunk == 0) else {
             throw NetworkSpikeValidationError.count
         }
-        self.chunk = chunk; self.chunks = chunks; self.rows = rows; self.polls = polls; self.header = header
+        self.chunk = chunk; self.chunks = chunks; self.rows = rows; self.destinations = destinations; self.polls = polls; self.header = header
     }
 
-    private enum CodingKeys: String, CodingKey { case chunk, chunks, rows, polls, header }
+    private enum CodingKeys: String, CodingKey { case chunk, chunks, rows, destinations, polls, header }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(chunk: c.decode(Int.self, forKey: .chunk), chunks: c.decode(Int.self, forKey: .chunks),
-                      rows: c.decode([NetworkSpikeMarkerProbeRow].self, forKey: .rows), polls: c.decode([NetworkSpikeBoundaryPoll].self, forKey: .polls),
+                      rows: c.decode([NetworkSpikeMarkerProbeRow].self, forKey: .rows),
+                      destinations: c.decode([NetworkSpikeBoundaryDestinations].self, forKey: .destinations),
+                      polls: c.decode([NetworkSpikeBoundaryPoll].self, forKey: .polls),
                       header: c.decodeIfPresent(NetworkSpikeBoundaryContextHeader.self, forKey: .header))
     }
 
-    /// Splits a case's facts, per-probe times and poll trace into chunks.
-    /// `udpTimes[i]` holds probe i's times; a probe with more than
+    /// Splits a case's facts, per-probe times and destinations, and poll trace into chunks.
+    /// `udpTimes[i]` and `destinations[i]` belong to probe i; a probe with more than
     /// `NetworkSpikeMarkerProbeRow.maximumTimes` keeps its earliest and its
     /// latest, and marks the context partial.
-    public static func chunked(_ facts: NetworkSpikeBoundaryFacts, udpTimes: [[Int64]], timesPartial: Bool, tcpMatched: Bool) throws -> [Self] {
-        guard udpTimes.count == facts.probes.count else { throw NetworkSpikeValidationError.count }
+    public static func chunked(_ facts: NetworkSpikeBoundaryFacts, udpTimes: [[Int64]], destinations: [NetworkSpikeBoundaryDestinations],
+                               timesPartial: Bool, tcpMatched: Bool) throws -> [Self] {
+        guard udpTimes.count == facts.probes.count, destinations.count == facts.probes.count else { throw NetworkSpikeValidationError.count }
         var partial = timesPartial
         let rows = try zip(facts.probes, udpTimes).map { probe, times in
             let sorted = times.sorted()
@@ -362,11 +518,12 @@ public struct NetworkSpikeBoundaryContext: Codable, Equatable, Sendable {
                                                            pollCount: facts.polls.count)
         let rowChunks = rowChunks(rows.count), count = chunkCount(probes: rows.count, polls: facts.polls.count)
         return try (0..<count).map { index in
-            let rowSlice = index < rowChunks ? Array(rows[(index * maximumRows)..<min((index + 1) * maximumRows, rows.count)]) : []
+            let range = index < rowChunks ? (index * maximumRows)..<min((index + 1) * maximumRows, rows.count) : 0..<0
             let p = index - rowChunks
             let pollSlice = p >= 0 && p * maximumPolls < facts.polls.count
                 ? Array(facts.polls[(p * maximumPolls)..<min((p + 1) * maximumPolls, facts.polls.count)]) : []
-            return try .init(chunk: index, chunks: count, rows: rowSlice, polls: pollSlice, header: index == 0 ? header : nil)
+            return try .init(chunk: index, chunks: count, rows: Array(rows[range]), destinations: Array(destinations[range]), polls: pollSlice,
+                             header: index == 0 ? header : nil)
         }
     }
 }
@@ -379,11 +536,13 @@ public struct NetworkSpikeBoundaryAssembly: Equatable, Sendable {
         public let facts: NetworkSpikeBoundaryFacts
         public let udpTimes: [[Int64]]
         public let lastUDPTimes: [Int64?]
+        public let destinations: [NetworkSpikeBoundaryDestinations]
         public let timesPartial: Bool
         public let tcpMatched: Bool
     }
     private var header: NetworkSpikeBoundaryContextHeader?
     private var rows: [NetworkSpikeMarkerProbeRow] = []
+    private var destinations: [NetworkSpikeBoundaryDestinations] = []
     private var polls: [NetworkSpikeBoundaryPoll] = []
     private var next = 0
     public private(set) var result: Result?
@@ -400,6 +559,7 @@ public struct NetworkSpikeBoundaryAssembly: Equatable, Sendable {
         let expectedPolls = context.chunk < rowChunks ? 0 : min(NetworkSpikeBoundaryContext.maximumPolls, header.pollCount - polls.count)
         guard context.rows.count == expectedRows, context.polls.count == expectedPolls else { throw NetworkSpikeValidationError.count }
         rows += context.rows
+        destinations += context.destinations
         polls += context.polls
         next += 1
         guard next == context.chunks else { return }
@@ -408,13 +568,15 @@ public struct NetworkSpikeBoundaryAssembly: Equatable, Sendable {
                                         addBeganMicroseconds: f.addBeganMicroseconds, addReturnedMicroseconds: f.addReturnedMicroseconds,
                                         keyVerifiedMicroseconds: f.keyVerifiedMicroseconds, probingEndedMicroseconds: f.probingEndedMicroseconds,
                                         polls: polls, probes: rows.map(\.probe)),
-                       udpTimes: rows.map(\.udpTimes), lastUDPTimes: rows.map(\.lastUDPTime), timesPartial: header.timesPartial,
+                       udpTimes: rows.map(\.udpTimes), lastUDPTimes: rows.map(\.lastUDPTime), destinations: destinations,
+                       timesPartial: header.timesPartial,
                        tcpMatched: header.tcpMatched)
     }
 }
 
-/// One case's graded result for both boundaries, with the ungraded report,
-/// computed only after supervisor cleanup's outcome is known.
+/// One case's graded results, with the ungraded reports, computed only
+/// after supervisor cleanup's outcome is known: the primary boundary always,
+/// then measurement 16's secondary or measurement 17's readiness boundary.
 public struct NetworkSpikeBoundarySummary: Codable, Equatable, Sendable {
     public struct Graded: Codable, Equatable, Sendable {
         public let observation: NetworkSpikeObservation
@@ -423,13 +585,15 @@ public struct NetworkSpikeBoundarySummary: Codable, Equatable, Sendable {
         public let window: NetworkSpikeBoundaryWindow
     }
     public let primary: Graded
-    public let secondary: Graded
+    public let secondary: Graded?
+    public let readiness: Graded?
     public let report: NetworkSpikeBoundaryReport
+    public let readinessReport: NetworkSpikeReadinessReport?
     public let probeGaps: NetworkSpikeMarkerGaps
     public let probeCount: Int
     public let pollCount: Int
 
-    public static func compute(_ result: NetworkSpikeBoundaryAssembly.Result, cleanupVerified: Bool) -> Self {
+    public static func compute(_ result: NetworkSpikeBoundaryAssembly.Result, cleanupVerified: Bool, rule: NetworkSpikeBoundaryRule) -> Self {
         let facts = result.facts.withCleanup(cleanupVerified)
         func graded(_ boundary: Int64?) -> Graded {
             let (observation, disposition) = NetworkSpikeBoundary.grade(facts, boundary: boundary)
@@ -438,7 +602,18 @@ public struct NetworkSpikeBoundarySummary: Codable, Equatable, Sendable {
         }
         let report = NetworkSpikeBoundaryReport.compute(facts, udpTimes: result.udpTimes, lastUDPTimes: result.lastUDPTimes,
                                                         timesPartial: result.timesPartial, tcpMatched: result.tcpMatched)
-        return .init(primary: graded(facts.primaryBoundary), secondary: graded(facts.secondaryBoundary), report: report,
+        let separated = rule == .separated
+        let readinessReport = separated ? NetworkSpikeReadinessReport.compute(facts, destinations: result.destinations, udpTimes: result.udpTimes,
+                                                                              lastUDPTimes: result.lastUDPTimes, timesPartial: result.timesPartial,
+                                                                              tcpMatched: result.tcpMatched) : nil
+        let readiness = readinessReport.map { report -> Graded in
+            let boundary = facts.readiness.boundary
+            let (observation, disposition) = NetworkSpikeBoundary.gradeReadiness(facts, report: report)
+            return .init(observation: observation, disposition: disposition, boundaryMicroseconds: boundary,
+                         window: NetworkSpikeBoundary.window(after: boundary, facts: facts))
+        }
+        return .init(primary: graded(facts.primaryBoundary), secondary: separated ? nil : graded(facts.secondaryBoundary),
+                     readiness: readiness, report: report, readinessReport: readinessReport,
                      probeGaps: .compute(facts.probes), probeCount: facts.probes.count, pollCount: facts.polls.count)
     }
 }

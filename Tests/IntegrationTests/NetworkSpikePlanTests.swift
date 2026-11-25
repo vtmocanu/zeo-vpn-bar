@@ -98,6 +98,7 @@ struct NetworkSpikePlanTests {
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),
             (.publicationMarker, [.publicationMarker1, .publicationMarker2, .publicationMarker3]),
             (.configuredBoundary, [.configuredBoundary1, .configuredBoundary2, .configuredBoundary3]),
+            (.readinessBoundary, [.readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)

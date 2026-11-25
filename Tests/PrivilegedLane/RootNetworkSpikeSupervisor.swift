@@ -163,7 +163,7 @@ final class RootNetworkSpikeSupervisor {
                 do { try markerAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportMarkerContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .boundaryContext(let context) = message {
-                guard request.caseID.measurement == .configuredBoundary else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard [.configuredBoundary, .readinessBoundary].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 boundaryStarted = true
                 do { try boundaryAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportBoundaryContext(.init(caseID: request.caseID, method: request.method, context: context))

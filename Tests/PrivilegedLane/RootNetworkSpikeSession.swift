@@ -271,12 +271,16 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                                            variant: variant))
                         }
                     }
-                    // Measurement 16: both boundaries graded, with the ungraded report beside them.
+                    // Measurements 16 and 17: the primary boundary and the rule's later one graded, with the ungraded reports beside them.
                     if let result = supervisor.boundaryResult {
-                        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: cleanupVerified)
+                        let rule: NetworkSpikeBoundaryRule = caseID.measurement == .readinessBoundary ? .separated : .consecutive
+                        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: cleanupVerified, rule: rule)
                         networkSpikeReportBoundarySummary(.init(caseID: caseID, method: method, cleanupVerified: cleanupVerified, summary: summary))
-                        for (graded, variant) in [(summary.primary, NetworkSpikeVariant.boundaryPrimaryVerdict),
-                                                  (summary.secondary, .boundarySecondaryVerdict)] {
+                        // The summary grades exactly the rule's later boundary.
+                        var verdicts = [(summary.primary, NetworkSpikeVariant.boundaryPrimaryVerdict)]
+                        if rule == .separated, let readiness = summary.readiness { verdicts.append((readiness, .boundaryReadinessVerdict)) }
+                        if rule == .consecutive, let secondary = summary.secondary { verdicts.append((secondary, .boundarySecondaryVerdict)) }
+                        for (graded, variant) in verdicts {
                             try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: graded.disposition,
                                            observation: graded.observation, macOSBuild: build, elapsedMilliseconds: 0, capture: .init(),
                                            variant: variant))

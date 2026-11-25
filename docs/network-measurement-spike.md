@@ -2060,9 +2060,9 @@ from the boundary to measurement 15's marker, and measurement 15's exposure
 report around the boundary (pre-boundary exposure, late emissions and
 observed packet times).
 
-**Transport and verdicts.** The worker sends the facts, probe rows (24 per
-chunk) and polls (64 per chunk) as `boundaryContext` chunks; the supervisor
-reassembles them in strict order. After supervisor cleanup the session
+**Transport and verdicts.** The worker sends the facts, probe rows (20 per
+chunk, each with its destination counts since measurement 17) and polls
+(64 per chunk) as `boundaryContext` chunks; the supervisor reassembles them in strict order. After supervisor cleanup the session
 prints a `boundarySummary` record, then `boundaryPrimaryVerdict` and
 `boundarySecondaryVerdict`. A failed cleanup still emits them, never as
 quiet.
@@ -2113,6 +2113,68 @@ Times are from the add's return.
   carry measurement 14's fixture-versus-other destination counters into the
   probe rows. A fixed delay after the first pass can be compared separately.
   Repeat the candidate before proposing a deadline.
+
+### Measurement 17: a separated two-pass rule as the readiness boundary (design)
+
+Status: implemented as the `readiness-boundary` batch; not yet run.
+Measurement 16 found that a single passing checkpoint is not a sufficient
+readiness boundary: matching physical questions overlapped it by up to
+17.8 ms, while the second consecutive pass was quiet. Measurement 17 tests
+one prespecified candidate rule. The 100 ms separation is a hypothesis
+under test, not a validated safety margin.
+
+**Scope.** Measurement 16's lane, fixture, guard, probe cadence, controls,
+polls and grading, with five cases (`readinessBoundary1` to
+`readinessBoundary5`), each with a fresh key, case nonce and query nonces.
+
+**Readiness rule.** Over the polls after the add, a run starts at a
+configured poll, its anchor. A poll that is not configured (not configured
+or failed) breaks the run, and so does a gap above 250 ms between
+consecutive poll starts; a configured poll that breaks a run on a gap
+anchors the next one. Readiness is the end of the first configured poll in
+an unbroken run that starts at least 100 ms after the anchor ended, and
+that ends within 10 s of the add; a later confirmation is no readiness. Polls
+start at least 50 ms apart until readiness, or until the 10 s deadline
+without it, and 250 ms apart after.
+
+**Fresh probes.** Measurement 16's 250 ms cadence stays the baseline. The
+worker also reserves one fresh probe while a run's anchor is open and one
+in the 250 ms after readiness, retrying while each interval is open and
+both lookup slots are busy. A denser burst would change resolver load during the interval being
+measured, so it is left to a separate variant.
+
+**Destinations.** Each probe row carries its matching physical UDP and TCP
+question counts by destination: one of the fixture's server addresses, or
+any other address. The second class does not identify the system resolver.
+
+**Grading.** The primary boundary (the first pass) and readiness are each
+graded with measurement 16's rules on their own 10 s window, as
+`boundaryPrimaryVerdict` and `boundaryReadinessVerdict`, using the
+configured observations. Without readiness the readiness verdict is
+inconclusive and the primary one stands. A quiet readiness verdict also
+needs a measured probe start between the anchor and readiness and one in
+the 250 ms after readiness; without both it is inconclusive, while exposure
+in its window still stands.
+
+**Reported, never graded.** Measurement 16's report, plus the anchor, the
+runs broken before readiness, the add-to-readiness, anchor-to-readiness and
+primary-to-readiness times, the probes with a measured start between the
+anchor and readiness and in the 250 ms after readiness (with how many were
+exposed, and whether both intervals were covered), destination totals for probes started up to the primary boundary,
+between it and readiness, after readiness and without a measured start,
+and measurement 15's exposure report around readiness. That report keeps
+late packets from probes started before readiness apart from exposure on
+probes started after it, and gives the first and last observed exposure
+times.
+
+**Transport.** As measurement 16, with 20 probe rows per chunk so each
+row's destination counts fit the frame. The summary record carries the
+primary and readiness results and the readiness report; measurement 16's
+summary carries its secondary result instead.
+
+**What it can show.** Five quiet readiness windows would support the
+candidate under the tested conditions on this host. A production deadline
+needs broader evidence.
 
 ## Root-session handoff checklist
 

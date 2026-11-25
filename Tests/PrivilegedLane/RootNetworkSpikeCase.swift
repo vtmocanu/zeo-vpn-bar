@@ -325,7 +325,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
     if id.measurement == .guardReplacement { try rootNetworkSpikeReplacement(c); return }
     if id.measurement == .publicationMarker { try rootNetworkSpikeMarker(c); return }
-    if id.measurement == .configuredBoundary { try rootNetworkSpikeBoundary(c); return }
+    if id.measurement == .configuredBoundary { try rootNetworkSpikeBoundary(c, rule: .consecutive); return }
+    if id.measurement == .readinessBoundary { try rootNetworkSpikeBoundary(c, rule: .separated); return }
     // Stage 2 shares measurement value 13; dispatch it before stage 1.
     if id == .guardNeighbour { try rootNetworkSpikeNeighbour(c); return }
     if id.measurement == .guardCoexistence { try rootNetworkSpikeCoexistence(c); return }

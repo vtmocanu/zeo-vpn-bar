@@ -23,17 +23,21 @@ private func rootNetworkSpikeBackground<T: Sendable>(_ slot: NetworkSpikePollSlo
     return true
 }
 
-/// Measurement 16: the DNS configured checkpoint as the readiness boundary.
+/// Measurements 16 and 17: the DNS configured checkpoint as the readiness
+/// boundary, under the consecutive (16) or separated two-pass (17) rule.
 /// Measurement 15's fixture: one tunnel with the first server's owned /32,
 /// its /31 guard installed before the add, the replacement responder with
 /// per-nonce receipts and one continuous capture. Probing starts before the
 /// add, with one probe reserved just before it so its interval may bracket
 /// the add. The checkpoint is evaluated one poll at a time, at least 50 ms
-/// apart until it first passes and 250 ms apart after, through the
-/// secondary window's end check. The worker reports facts, the poll trace
+/// apart until the rule's boundary is sought (the first pass for 16;
+/// readiness, within the deadline, for 17) and 250 ms apart after, through
+/// the later boundary's window and end check. Measurement 17 also reserves a
+/// fresh probe while a run's anchor is open and in the 250 ms after readiness,
+/// retried while each interval is open, within the two-lookup limit. The worker reports facts, the poll trace
 /// and per-probe packet times on every path; the session grades only after
 /// supervisor cleanup.
-func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
+func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext, rule: NetworkSpikeBoundaryRule) throws {
     let channel = c.channel
     let pair = rootNetworkSpikeClock()
     let origin = pair.monotonic
@@ -87,7 +91,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
     guard let serverAddress = IPAddressLiteral(rawValue: first), let matchDomain = DNSDomain(rawValue: domain),
           let guardPrefix = IPPrefix(rawValue: prefix.destination + "/31"),
           let guardRoute = GuardRoute(prefix: guardPrefix, loopbackIndex: guardA.loopbackIndex),
-          let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000016"),
+          let attempt = AttemptID(rawValue: rule == .separated ? "0000feed-0000-4000-8000-000000000017" : "0000feed-0000-4000-8000-000000000016"),
           let resolverKey = ResolverKey(token: String(repeating: String(channel.nonce.label.dropFirst()), count: 2))
     else { throw RootNetworkSpikeFailure.worker }
     let expected = try ResolverEntry(servers: [serverAddress], matchDomains: [matchDomain], interfaceName: nil)
@@ -109,6 +113,12 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
     /// No poll may block past this: the primary deadline, then the follow-up cap.
     var phaseDeadline: Int64 = 0
     var pollsRefused = false
+    /// Measurement 17: readiness once confirmed, the current run's anchor, and
+    /// the anchor and readiness a fresh probe was reserved for.
+    var ready: Int64?
+    var anchor: Int64?
+    var probedAnchor: Int64?
+    var probedReady = false
 
     /// One checkpoint evaluation; runs on the poll thread with its own store session.
     func evaluation(identity: NetworkSpikeStoreIdentity, deadline: Int64) -> @Sendable () -> RootNetworkSpikeBoundaryEvaluation {
@@ -196,17 +206,44 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
         }
     }
     func primary() -> Int64? { polls.first(where: \.configured)?.endMicroseconds }
+    /// The poll trace so far, for the rules' boundaries.
+    func traced() -> NetworkSpikeBoundaryFacts? {
+        try? .init(captureValid: true, controlsValid: true, cleanupClean: true, addBeganMicroseconds: addBegan, addReturnedMicroseconds: addReturned,
+                   probingEndedMicroseconds: nil, polls: polls, probes: [])
+    }
+    /// A fresh probe outside the cadence, when a lookup slot is free; false when none was.
+    func reserveProbe() throws -> Bool {
+        guard let index = scheduler.reserve(now: now()) else { return false }
+        try startLookup(index)
+        return true
+    }
     /// Collects a finished poll and starts the next one when due; one poll in flight.
-    func servicePolls() {
+    func servicePolls() throws {
         if let result = poller.take() {
             if polls.count < NetworkSpikeBoundaryLimits.polls { polls.append(result.poll) } else { pollsRefused = true }
             if result.markerVerified, keyVerified == nil { keyVerified = result.poll.endMicroseconds }
+            if rule == .separated, ready == nil, let state = traced()?.readiness { ready = state.boundary; anchor = state.anchor }
+        }
+        // Measurement 17: one fresh probe in each open interval, between a run's anchor and readiness and just after
+        // readiness, retried on every pump while the interval is open and both lookup slots are busy.
+        if rule == .separated {
+            if let ready {
+                if !probedReady, now() <= ready + NetworkSpikeBoundary.followUpSpacing { probedReady = try reserveProbe() }
+            } else if let anchor, anchor != probedAnchor, try reserveProbe() {
+                probedAnchor = anchor
+            }
         }
         // The slot stays claimed until its result is taken above, so a pending completion is never overwritten.
-        guard polling, let a = entryA, now() >= nextPoll, now() < phaseDeadline, polls.count < NetworkSpikeBoundaryLimits.polls else { return }
+        guard polling, let a = entryA, let added = addReturned, now() >= nextPoll, now() < phaseDeadline,
+              polls.count < NetworkSpikeBoundaryLimits.polls else { return }
         let start = now()
         guard rootNetworkSpikeBackground(poller, evaluation(identity: a.1, deadline: min(start + 5_000_000, phaseDeadline))) else { return }
-        nextPoll = start + (primary() == nil ? NetworkSpikeBoundary.pollSpacing : NetworkSpikeBoundary.followUpSpacing)
+        // Readiness is sought only within the deadline, so a late or missing one cannot exhaust the poll bound.
+        let seeking = switch rule {
+        case .consecutive: primary() == nil
+        case .separated: ready == nil && start < added + NetworkSpikeBoundary.deadline
+        }
+        nextPoll = start + (seeking ? NetworkSpikeBoundary.pollSpacing : NetworkSpikeBoundary.followUpSpacing)
     }
     func startLookup(_ index: Int) throws {
         let nonce = try networkSpikeNonce()
@@ -218,7 +255,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
     }
     func pump() throws {
         try monitor()
-        servicePolls()
+        try servicePolls()
         for action in scheduler.tick(now: now()) {
             switch action {
             case .start(let index): try startLookup(index)
@@ -266,6 +303,14 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
                          exposed: isExposed)
         }
     }
+    /// Each probe's matching physical questions by destination, in slot order.
+    func destinations() -> [NetworkSpikeBoundaryDestinations] {
+        scheduler.slots.map { slot in
+            guard let label = nonces[slot.index]?.label else { return .init() }
+            let udp = capture.udpByLabel[label], tcp = capture.tcpByLabel[label]
+            return .init(udpFixture: udp?.fixture ?? 0, udpOther: udp?.other ?? 0, tcpFixture: tcp?.fixture ?? 0, tcpOther: tcp?.other ?? 0)
+        }
+    }
     func packetTimes() -> [[Int64]] {
         scheduler.slots.map { slot in
             guard let label = nonces[slot.index]?.label else { return [] }
@@ -286,7 +331,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
         scheduler.stop()
         let limit = now() + 10_000_000
         try pump(while: { (!poller.idle || !stability.idle || !scheduler.drained) && now() < limit })
-        servicePolls()
+        try servicePolls()
         if let stable = stability.take(), !stable { baselineStable = false }
         // A poll or stability check that never finished fails cleanup; an unfinished stability check also leaves capture unverified.
         if !poller.idle { harnessFailed = true }
@@ -328,8 +373,8 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
             addBeganMicroseconds: addBegan, addReturnedMicroseconds: addReturned, keyVerifiedMicroseconds: keyVerified,
             probingEndedMicroseconds: probingEnded, polls: polls, probes: probes())
         let tcpMatched = nonces.values.contains { nonce in (capture.tcpByLabel[nonce.label].map { $0.fixture + $0.other } ?? 0) > 0 }
-        for chunk in try NetworkSpikeBoundaryContext.chunked(facts, udpTimes: packetTimes(), timesPartial: capture.udpStampsPartial,
-                                                             tcpMatched: tcpMatched) {
+        for chunk in try NetworkSpikeBoundaryContext.chunked(facts, udpTimes: packetTimes(), destinations: destinations(),
+                                                             timesPartial: capture.udpStampsPartial, tcpMatched: tcpMatched) {
             try channel.note(chunk)
         }
     }
@@ -365,16 +410,20 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext) throws {
         nextPoll = added
         phaseDeadline = added + NetworkSpikeBoundary.deadline
 
-        // Until the checkpoint first passes or the deadline; then through the secondary window and its end check.
+        // Until the checkpoint first passes or the deadline; then through the later boundary's window and its end check.
         try pump(while: { primary() == nil && now() < added + NetworkSpikeBoundary.deadline })
         // A poll that ended past the deadline cannot be an in-budget boundary.
         if let boundary = primary(), boundary - added <= NetworkSpikeBoundary.deadline {
-            let cap = boundary + NetworkSpikeBoundary.window + 2_000_000
+            // Readiness may come up to the deadline after the add, so its window ends no later than this.
+            let cap = (rule == .separated ? added + NetworkSpikeBoundary.deadline : boundary) + NetworkSpikeBoundary.window + 2_000_000
             phaseDeadline = cap
             try pump(while: {
-                let facts = try? NetworkSpikeBoundaryFacts(captureValid: true, controlsValid: true, cleanupClean: true, addBeganMicroseconds: addBegan,
-                                                           addReturnedMicroseconds: addReturned, probingEndedMicroseconds: nil, polls: polls, probes: [])
-                let last = facts?.secondaryBoundary ?? boundary
+                let later: Int64? = switch rule {
+                case .consecutive: traced()?.secondaryBoundary ?? boundary
+                // Readiness, or the primary once readiness can no longer come within the deadline.
+                case .separated: ready ?? (now() >= added + NetworkSpikeBoundary.deadline ? boundary : nil)
+                }
+                guard let last = later else { return now() < cap }
                 // Past the window's end with an end check in, plus one cadence so the window's probes all start.
                 let endChecked = polls.contains { $0.startMicroseconds >= last + NetworkSpikeBoundary.window }
                 return now() < cap && !(endChecked && now() >= last + NetworkSpikeBoundary.window + 250_000)
