@@ -1604,7 +1604,8 @@ with its own host route, and a neighbour on the physical path.
 
 Status: implemented as the `guard-replacement` batch (`replacementChangedServer`
 and `replacementReadinessFails`, measurement value 14, `getaddrinfo` only);
-run twice (below); neither run produced a conclusive replacement verdict. Measurement 9's identical-key
+run three times (below); the third run was `replacementSeamless` for the
+sampled transitions and `readinessFailureExposed`. Measurement 9's identical-key
 overlap held for sampled lookups, but it does not validate a swap to a
 different server. A reconnect can push a new DNS server, so the publisher
 needs a measured transition from key A (old server) to key B (new server)
@@ -1842,6 +1843,34 @@ aggregate counters as a cross-check. Whether a straddling probe may be
 graded by its outcome plus a receipt from the reported server is decided
 only once those diagnostics can tell a successful two-server lookup from a
 failed or ambiguous one.
+
+**Third run (2026-11-25, at `38f915a`, with per-lookup diagnostics, macOS
+build `26B131`).** The batch, both case cleanup verifies and the independent
+overall verify passed, and both diagnostics headers reported complete
+observations with no drops, uninspectable packets or unattributable TCP.
+
+- `replacementChangedServer`: `replacementSeamless`, for the sampled
+  transitions only. Both held probes, around B's add and A's removal, were
+  answered through A (receipts at `first` only, outcome `firstAnswer`), a
+  fresh receipt-backed B answer followed A's verified absence, and the
+  capture recorded no matching physical exposure.
+- `replacementReadinessFails`: `readinessFailureExposed`. The capture
+  recorded one UDP question for cadence probe 0 to a non-fixture
+  destination, about 40 ms after A was published and before B's route
+  withdrawal (exposure phase: shortly after initial publication, not the
+  readiness step). The same lookup later reached A and returned
+  `firstAnswer`. The case verdict stays exposed; it does not imply that B's
+  withdrawal caused the exposure.
+
+Interpretation, scoped to this run: an exposure was observed shortly after
+the initial publication of A. The destination class does not identify the
+system default resolver, and one packet does not establish the duration or
+cause of the window; the second run's exposure remains unattributed. The
+next measurement tests whether fresh names still reach a physical
+destination after the first receipt-backed fixture answer, to assess whether
+that answer is a useful readiness marker. Waiting for it cannot protect
+lookups issued earlier, since this run shows a lookup reaching both paths
+and still answering through A.
 
 **Cleanup.** Every key, guard and owned route is journaled in the case
 manifest before it is created. Cleanup removes keys first, verifies each

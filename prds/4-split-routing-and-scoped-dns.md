@@ -2135,6 +2135,18 @@ matching physical DNS question was captured but cannot be attributed from
 the record. A diagnostic slice comes before any rerun, with grading
 unchanged.
 
+A third run at `38f915a`, with per-lookup diagnostics, was
+`replacementSeamless` for the sampled transitions: both held probes answered
+through A, a receipt-backed B answer followed A's verified absence, and no
+matching physical exposure was recorded. The readiness-failure variant was
+`readinessFailureExposed`: the physical capture saw one UDP question for the
+first probe addressed to a non-fixture destination about 40 ms after A's
+initial publication, before
+B's withdrawal, and the same lookup still answered through A. That is an
+observed exposure shortly after initial publication; its duration and cause
+are not established. The next measurement asks whether fresh names still
+reach a physical destination after the first receipt-backed fixture answer.
+
 ### Separate production exhaustion risk
 
 Production's `TunnelInterfaceName.unitRange` is `256...1023`
