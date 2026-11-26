@@ -2632,6 +2632,31 @@ unchanged: an exposed probe whose possible start straddles a boundary
 prevents a quiet verdict. The batch is rerun under all three APIs so they
 share one verified interception state.
 
+**API extension rerun (2026-11-26, run at 451a7e6).** The run covered all
+fifteen case-method pairs and passed cleanup verification. Over the whole
+run window, the socket-filter extension's log recorded no accepted flow.
+
+| API | Readiness | Primary | Primary to readiness |
+|---|---|---|---|
+| `getaddrinfo` | quiet 5/5 | quiet 1, exposed 4 | 139 to 153 ms |
+| `dscacheutil` | quiet 5/5 | inconclusive 5/5 | 143 to 149 ms |
+| `multiResolver` | quiet 5/5 | exposed 5/5 | 133 to 152 ms |
+
+- **Readiness.** Every quiet readiness verdict had early coverage, 40 or
+  41 successful probes and all three thirds. No probe placed after
+  readiness was exposed, no matching physical question followed
+  readiness, no late UDP emission was counted, and no run was reset.
+- **`dscacheutil`.** All 245 probes completed with bounded starts, with
+  bounds 32 to 113 ms wide (median 45 ms). Its primary verdicts are
+  inconclusive because, in each case, two exposed probes had possible
+  starts straddling the primary boundary. Those probes certainly started
+  before readiness, and their physical questions are counted as unplaced.
+- **What it establishes.** Under the tested conditions on this host, the
+  separated two-pass rule is a candidate readiness boundary for all three
+  system APIs. As before, the timings describe this host and poll schedule
+  and set no minimum or production wait. Established-stream confinement
+  remains open.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
