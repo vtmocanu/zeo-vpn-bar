@@ -356,7 +356,7 @@ struct NetworkSpikeBoundaryTests {
         #expect(summary.primary.observation == .configuredQuiet)
     }
 
-    @Test("a quiet readiness verdict needs a measured probe start between the passes and just after readiness; exposure stands without")
+    @Test("a quiet readiness verdict needs a placed probe start between the passes and just after readiness; exposure stands without")
     func earlyCoverage() {
         func verdict(_ probes: [NetworkSpikeReplacementProbe]) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
             let f = facts(probes, polls: separated())
@@ -370,10 +370,19 @@ struct NetworkSpikeBoundaryTests {
         #expect(verdict(later) == (.configuredInconclusive, .inconclusive))
         #expect(verdict([probe(1_150_000, 1_160_000, .first)] + later) == (.configuredInconclusive, .inconclusive))
         #expect(verdict([probe(1_300_000, 1_310_000, .first)] + later) == (.configuredInconclusive, .inconclusive))
-        // A reserved probe whose start was not measured does not cover its interval.
-        let unmeasured = NetworkSpikeReplacementProbe(startMicroseconds: 1_300_000, endMicroseconds: nil, succeeded: false, answeredBy: nil,
-                                                      exposed: false, startMeasured: false, latestStartMicroseconds: 1_310_000)
-        #expect(verdict([probe(1_150_000, 1_160_000, .first), unmeasured] + later) == (.configuredInconclusive, .inconclusive))
+        // An unmeasured start covers its interval only with a receipt-backed answer whose whole bounded range lies in it.
+        func unmeasured(_ lower: Int64, _ upper: Int64?, _ server: NetworkSpikeDNSServer? = .first) -> NetworkSpikeReplacementProbe {
+            .init(startMicroseconds: lower, endMicroseconds: nil, succeeded: server != nil, answeredBy: server, exposed: false,
+                  startMeasured: false, latestStartMicroseconds: upper)
+        }
+        let first = probe(1_150_000, 1_160_000, .first)
+        #expect(verdict([first, unmeasured(1_300_000, 1_310_000)] + later) == (.configuredQuiet, .observed))
+        // A child bounded only by its stop may never have looked up: the interval stays unsampled.
+        #expect(verdict([first, unmeasured(1_300_000, 1_310_000, nil)] + later) == (.configuredInconclusive, .inconclusive))
+        // Readiness is at 1.27 s and the interval ends at 1.52 s.
+        for straddling in [unmeasured(1_260_000, 1_310_000), unmeasured(1_300_000, 1_530_000), unmeasured(1_300_000, nil)] {
+            #expect(verdict([first, straddling] + later) == (.configuredInconclusive, .inconclusive))
+        }
         // Exposure in the readiness window stands even without that coverage.
         #expect(verdict(later.map { $0.startMicroseconds == 3_000_000 ? probe(3_000_000, 3_010_000, .first, exposed: true) : $0 })
             == (.configuredExposed, .observed))
@@ -411,7 +420,40 @@ struct NetworkSpikeBoundaryTests {
         let open = facts(probes, polls: [poll(added), poll(added + 50_000)])
         let o = NetworkSpikeReadinessReport.compute(open, destinations: destinations, udpTimes: times, timesPartial: false, tcpMatched: false)
         #expect(o.readiness.boundary == nil && o.addToReadiness == nil && o.probesBetween == 0 && o.probesJustAfter == 0)
-        #expect(o.destinationsAfterReadiness.probes == 0 && o.destinationsPrimaryToReadiness.probes == 2 + steady().count)
+        // The bounded probe from 1.2 s to 1.4 s now lies wholly after the primary.
+        #expect(o.destinationsAfterReadiness.probes == 0 && o.destinationsPrimaryToReadiness.probes == 3 + steady().count)
+        #expect(o.destinationsUnplaced.probes == 0)
+    }
+
+    @Test("bounded dscacheutil answers give readiness coverage but never a first answer; exposure they cannot place blocks quiet")
+    func boundedStarts() {
+        // A spawn-time lower bound and a completion-time upper bound 50 ms later.
+        func bounded(_ lower: Int64, exposed: Bool = false, answered: Bool = true) -> NetworkSpikeReplacementProbe {
+            .init(startMicroseconds: lower, endMicroseconds: nil, succeeded: answered, answeredBy: answered ? .first : nil, exposed: exposed,
+                  startMeasured: false, latestStartMicroseconds: lower + 50_000)
+        }
+        func outcome(_ probes: [NetworkSpikeReplacementProbe]) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
+            let f = facts(probes, polls: separated())
+            let report = NetworkSpikeReadinessReport.compute(f, destinations: probes.map { _ in .init() }, udpTimes: probes.map { _ in [] },
+                                                             timesPartial: false, tcpMatched: false)
+            return Boundary.gradeReadiness(f, report: report)
+        }
+        let steadyBounded = (0..<22).map { bounded(1_500_000 + Int64($0) * 1_000_000) }
+        let all = [bounded(1_150_000), bounded(1_300_000)] + steadyBounded
+        #expect(outcome(all) == (.configuredQuiet, .observed))
+        let f = facts(all, polls: separated())
+        let window = Boundary.window(after: f.readiness.boundary, facts: f).probes
+        #expect(window.successfulProbes == 11 && window.thirdsCovered == 3)
+        // No bounded answer is a measured first answer.
+        #expect(f.probeFacts.primaryMarker == nil)
+        #expect(NetworkSpikeBoundaryReport.compute(f, udpTimes: all.map { _ in [] }, timesPartial: false, tcpMatched: false)
+            .boundaryToFirstAnswer == nil)
+        // Unanswered bounded probes sample exposure but are not successful.
+        let unanswered = [bounded(1_150_000), bounded(1_300_000)] + steadyBounded.map { bounded($0.startMicroseconds, answered: false) }
+        #expect(outcome(unanswered) == (.configuredInconclusive, .inconclusive))
+        // Exposed and wholly after readiness: exposure. Exposed and straddling readiness: unplaced, so not quiet.
+        #expect(outcome(all + [bounded(2_000_000, exposed: true)]) == (.configuredExposed, .observed))
+        #expect(outcome(all + [bounded(1_240_000, exposed: true)]) == (.configuredInconclusive, .inconclusive))
     }
 
     @Test("the separated summary grades the primary and readiness boundaries, with the readiness report")

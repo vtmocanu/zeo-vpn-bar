@@ -338,4 +338,32 @@ struct NetworkSpikeMarkerTests {
         #expect(NetworkSpikeReplacementProbe(startMicroseconds: 1, endMicroseconds: 2, succeeded: true, answeredBy: .first, exposed: false,
                                              startMeasured: false).answer == nil)
     }
+
+    @Test("a bounded answer counts toward coverage only where its whole start range fits, and never sets a marker")
+    func boundedAnswers() {
+        func bounded(_ lower: Int64, _ upper: Int64?) -> NetworkSpikeReplacementProbe {
+            .init(startMicroseconds: lower, endMicroseconds: nil, succeeded: true, answeredBy: .first, exposed: false, startMeasured: false,
+                  latestStartMicroseconds: upper)
+        }
+        #expect(bounded(1, 2).boundedAnswer == .first && bounded(1, 2).answer == nil && bounded(1, nil).boundedAnswer == nil)
+        #expect(probe(1, 2, .first).boundedAnswer == nil)
+        // Bounded answers alone never establish the marker.
+        let only = facts((0..<22).map { bounded(1_500_000 + Int64($0) * 1_000_000, 1_550_000 + Int64($0) * 1_000_000) })
+        #expect(only.primaryMarker == nil && only.secondaryMarker == nil)
+        // One measured answer sets the marker at 1.51 s; bounded answers then cover the window and its thirds.
+        let marker: Int64 = 1_510_000, third = NetworkSpikeMarker.window / 3
+        let lead = probe(1_500_000, marker, .first)
+        let spread = (0..<9).map { bounded(marker + 100_000 + Int64($0) * 1_100_000, marker + 150_000 + Int64($0) * 1_100_000) }
+        let f = facts([lead] + spread)
+        #expect(f.primaryMarker == marker)
+        let w = NetworkSpikeMarker.window(after: marker, facts: f)
+        #expect(w.successfulProbes == 9 && w.thirdsCovered == 3)
+        #expect(NetworkSpikeMarker.grade(f, marker: marker) == (.markerQuiet, .observed))
+        // A range straddling the marker or the window end does not count; one straddling a third's end covers neither third.
+        let straddling = facts([lead, bounded(marker - 10_000, marker + 40_000), bounded(marker + NetworkSpikeMarker.window - 10_000, nil)])
+        #expect(NetworkSpikeMarker.window(after: marker, facts: straddling).successfulProbes == 0)
+        let across = facts([lead, bounded(marker + third - 10_000, marker + third + 40_000)])
+        let a = NetworkSpikeMarker.window(after: marker, facts: across)
+        #expect(a.successfulProbes == 1 && a.thirdsCovered == 0)
+    }
 }

@@ -294,11 +294,22 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext, rule: NetworkSpi
         return scheduler.slots.map { slot -> NetworkSpikeReplacementProbe in
             let isExposed = exposed(nonces[slot.index])
             guard !slot.expired, slot.endMicroseconds != nil,
-                  let (outcome, interval) = finished[slot.index], let interval, let nonce = nonces[slot.index] else {
+                  let (outcome, interval) = finished[slot.index], let nonce = nonces[slot.index] else {
                 return .init(startMicroseconds: slot.startMicroseconds, endMicroseconds: nil, succeeded: false, answeredBy: nil, exposed: isExposed,
                              startMeasured: false, latestStartMicroseconds: stoppedAt[slot.index])
             }
             let server = answer(outcome, nonce: nonce, state: state)
+            // Dscacheutil reports no child interval: its start lies between the
+            // scheduler's start and the observed completion. A missing interval
+            // from any other API stays missing evidence.
+            guard let interval else {
+                guard c.request.method == .dscacheutil else {
+                    return .init(startMicroseconds: slot.startMicroseconds, endMicroseconds: nil, succeeded: false, answeredBy: nil,
+                                 exposed: isExposed, startMeasured: false, latestStartMicroseconds: stoppedAt[slot.index])
+                }
+                return .init(startMicroseconds: slot.startMicroseconds, endMicroseconds: nil, succeeded: server != nil, answeredBy: server,
+                             exposed: isExposed, startMeasured: false, latestStartMicroseconds: slot.endMicroseconds)
+            }
             return .init(startMicroseconds: interval.start, endMicroseconds: interval.end, succeeded: server != nil, answeredBy: server,
                          exposed: isExposed)
         }

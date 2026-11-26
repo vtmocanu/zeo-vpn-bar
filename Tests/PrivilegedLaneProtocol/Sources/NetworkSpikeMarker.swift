@@ -112,12 +112,16 @@ public enum NetworkSpikeMarker {
             let upper = probe.latestStartMicroseconds
             if lower > marker, let upper, upper <= end { placed += 1 } else if lower <= end && (upper ?? .max) > marker { unplaced += 1 }
         }
-        // Only receipt-backed answers from the first server count in this first-server-only case.
-        let successful = inside.filter { $0.answer == .first }
+        // Only receipt-backed answers from the first server count in this
+        // first-server-only case; an unmeasured start counts only where its
+        // whole bounded range lies in the window, or in the third.
+        let successful = facts.probes.filter { probe in
+            (probe.startMeasured ? probe.answer : probe.boundedAnswer) == .first && probe.started(after: marker, through: end)
+        }
         let third = window / 3
         let thirds = (0..<3).filter { k in
             let low = marker + Int64(k) * third, high = k == 2 ? end : marker + Int64(k + 1) * third
-            return successful.contains { $0.startMicroseconds > low && $0.startMicroseconds <= high }
+            return successful.contains { $0.started(after: low, through: high) }
         }.count
         let covered = (facts.probingEndedMicroseconds ?? .min) >= end
         return .init(markerMicroseconds: marker, windowCovered: covered, successfulProbes: successful.count, thirdsCovered: thirds,

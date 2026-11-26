@@ -368,17 +368,17 @@ public struct NetworkSpikeReadinessReport: Codable, Equatable, Sendable {
     public let addToReadiness: Int64?
     public let anchorToReadiness: Int64?
     public let primaryToReadiness: Int64?
-    /// Probes with a measured start in (anchor, readiness], and how many of them were exposed.
+    /// Lookups that certainly began in (anchor, readiness], and how many of them were exposed.
     public let probesBetween: Int
     public let exposedBetween: Int
-    /// Probes with a measured start in (readiness, readiness + `NetworkSpikeBoundary.followUpSpacing`], and how many were exposed.
+    /// Lookups that certainly began in (readiness, readiness + `NetworkSpikeBoundary.followUpSpacing`], and how many were exposed.
     public let probesJustAfter: Int
     public let exposedJustAfter: Int
-    /// Both intervals had a measured probe start; without it a quiet readiness verdict is inconclusive.
+    /// Both intervals had such a lookup; without it a quiet readiness verdict is inconclusive.
     public let earlyCovered: Bool
-    /// Matching physical questions by destination, over probes with a
-    /// measured start at or before the primary boundary, in (primary,
-    /// readiness], and after readiness; probes without a measured start are
+    /// Matching physical questions by destination, over probes whose start
+    /// certainly lies at or before the primary boundary, in (primary,
+    /// readiness], and after readiness; probes whose possible start straddles a boundary, or is unbounded, are
     /// totalled apart. Without a boundary its later groups are empty.
     public let destinationsBeforePrimary: NetworkSpikeBoundaryDestinationTotals
     public let destinationsPrimaryToReadiness: NetworkSpikeBoundaryDestinationTotals
@@ -393,20 +393,24 @@ public struct NetworkSpikeReadinessReport: Codable, Equatable, Sendable {
                                lastUDPTimes: [Int64?] = [], timesPartial: Bool, tcpMatched: Bool) -> Self {
         let readiness = facts.readiness
         let ready = readiness.boundary, primary = facts.primaryBoundary
-        let measured = facts.probes.filter(\.startMeasured)
+        // A lookup certainly began in the interval: a measured start, or a bounded,
+        // receipt-backed answer. A child bounded only by its stop may never have looked up.
         func starts(after lower: Int64?, through upper: Int64?) -> [NetworkSpikeReplacementProbe] {
             guard let lower, let upper else { return [] }
-            return measured.filter { $0.startMicroseconds > lower && $0.startMicroseconds <= upper }
+            return facts.probes.filter { ($0.startMeasured || $0.boundedAnswer != nil) && $0.started(after: lower, through: upper) }
         }
         let between = starts(after: readiness.anchor, through: ready)
         let justAfter = starts(after: ready, through: ready.map { $0 + NetworkSpikeBoundary.followUpSpacing })
         var before: [NetworkSpikeBoundaryDestinations] = [], middle: [NetworkSpikeBoundaryDestinations] = []
         var after: [NetworkSpikeBoundaryDestinations] = [], unplaced: [NetworkSpikeBoundaryDestinations] = []
         for (probe, row) in zip(facts.probes, destinations) {
+            // A start's latest possible time: itself when measured, else its observed bound.
             let start = probe.startMicroseconds
-            if !probe.startMeasured { unplaced.append(row) }
-            else if primary.map({ start <= $0 }) ?? true { before.append(row) }
-            else if ready.map({ start <= $0 }) ?? true { middle.append(row) }
+            guard let latest = probe.startMeasured ? start : probe.latestStartMicroseconds else { unplaced.append(row); continue }
+            if primary.map({ latest <= $0 }) ?? true { before.append(row) }
+            else if primary.map({ start <= $0 }) ?? true { unplaced.append(row) }
+            else if ready.map({ latest <= $0 }) ?? true { middle.append(row) }
+            else if ready.map({ start <= $0 }) ?? true { unplaced.append(row) }
             else { after.append(row) }
         }
         let added = facts.addReturnedMicroseconds

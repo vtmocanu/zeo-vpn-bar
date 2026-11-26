@@ -2595,6 +2595,43 @@ the first run; `getaddrinfo` is rerun beside the other two so all three
 share one verified interception state. Measurement 16 stays on
 `getaddrinfo`.
 
+**API extension result (2026-11-26, run at 0835169).** The run covered all
+fifteen case-method pairs and passed cleanup verification. Over the whole
+run window, the socket-filter extension's log recorded no accepted flow.
+
+| API | Readiness | Primary | Primary to readiness |
+|---|---|---|---|
+| `getaddrinfo` | quiet 5/5 | quiet 1, exposed 4 | 126 to 151 ms |
+| `multiResolver` | quiet 5/5 | quiet 1, exposed 4 | 139 to 151 ms |
+| `dscacheutil` | inconclusive 5/5 | inconclusive 5/5 | 148 to 164 ms |
+
+For `getaddrinfo` and `multiResolver`, every quiet readiness verdict had
+early coverage. No probe that started after readiness was exposed, no
+matching physical question followed readiness, and no run was reset. The
+`dscacheutil` results are invalid because of a harness defect, not a
+resolver observation. The lane takes a probe's interval from the lookup
+client's reply, and `dscacheutil`, spawned directly, sends none. Every
+completed `dscacheutil` probe was therefore recorded as failed with an
+unmeasured start, so no window could count a successful probe. Its 29
+exposed probes all certainly started at or before readiness; nine of them
+straddled the primary boundary, so their side of it is unknown. This run leaves `dscacheutil`
+readiness undetermined.
+
+**Bounded `dscacheutil` starts (design, 2026-11-26).** A completed
+`dscacheutil` probe now keeps its outcome. Its start lies between the
+scheduler's pre-spawn time and the observed completion, and the
+nonce-matched fixture receipt still decides its answer. The completion is
+kept as the upper bound on the start, not as the probe's end, so a bounded
+answer never sets a marker. A bounded probe counts toward the window, a
+third, or the early-coverage intervals only when its whole range lies
+inside it; a destination group gets it only on the same terms. Early
+coverage needs a lookup that certainly began: a measured start or a
+bounded answer, never a child bounded only by its stop. A missing
+interval from any other API remains missing evidence. The exposure rule is
+unchanged: an exposed probe whose possible start straddles a boundary
+prevents a quiet verdict. The batch is rerun under all three APIs so they
+share one verified interception state.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that
