@@ -1543,6 +1543,51 @@ source-dependent SYN path says nothing about how an already-established
 resolver flow behaves after the withdrawal, and the established-stream
 acceptance criterion is unchanged.
 
+### Host confound: a transparent proxy for port 53 (2026-11-26)
+
+**Rerun of 12g step 1 (at `bd82104`).** The probe ran to completion and was
+`sourceProbeIncomplete`; cleanup and verification passed. All three sockets
+had the requested source class and reported `established` (writable with no
+pending error, which does not establish an end-to-end handshake), both
+captures were intact, and neither capture matched a SYN on any probe's
+tuple. The fixture recorded one handshake for the tunnel-source probe, none
+for the physical-source probe and one for the unbound probe.
+
+**Log evidence.** The test host runs a VPN client's socket-filter system
+extension. Its unified-log entries in the run window show, for each of the
+three probes and at their times, a new stream flow attributed to the lane
+binary with the probe's source and the server's address and port, followed
+by the provider accepting the flow. In the measurement 12f window the same
+extension accepted the TCP flows for that run's probe names, which the
+resolver made on behalf of the lane's lookup client, then started its own
+upstream connection, and accepted the lane's port-53 UDP flows as well. A
+proxy provider can carry an accepted flow over a separate upstream
+connection. The 12f logs show the extension starting such a connection.
+
+**What follows, and what does not.** The 12g probe tuples never reaching a
+capture is consistent with the provider handling them. For measurements
+12d, 12e and 12f, proxy involvement is credible: the sweep below finds
+accepted flows in the 12e and 12f windows, and the 12f logs also show a
+separate upstream connection starting. The held flow those
+measurements anchored and sampled may therefore be the provider's upstream
+connection rather than the resolver's, which has not been shown either way,
+because correlating the pinned PCB with that connection needs evidence
+these runs did not record. A read-only sweep of every retained run window
+found acceptance events only on 2026-11-26 (12e, 12f and both 12g runs).
+The extension's process had run since 2026-11-16, and its retained log
+entries begin late on 2026-11-25, so for every earlier run missing log
+entries cannot establish a proxy-free path. The measured counts stand as
+observations of this host configuration. Conclusions that depend on which
+process owned a flow are qualified accordingly. Established-stream
+confinement stays open.
+
+**Next.** One bundled A/B rerun of 12g step 1 and the 12f retry case at the
+same build, with that extension disabled only if the user authorises it,
+the flows' proxy status checked during the run, and the original
+configuration restored and verified afterwards. Each future record should
+also carry an inventory of enabled network extensions as context; an
+inventory alone does not show that a probe flow was handled.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
