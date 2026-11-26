@@ -1669,6 +1669,23 @@ The feature settings changed for the run are verified restored afterwards,
 as well as the lane cleanup. Neighbour cost is out of scope here
 (measurement 13).
 
+**First run (2026-11-26, at `323e93e`): confounded.** Supervisor cleanup and
+the separate verification passed, and the client's agent was stopped and
+restarted as planned, but the port-53 interception stayed active: the
+extension logged accepted flows throughout the run window, about one
+hundred of them attributed to the lane across every case, and no stop of
+its proxy session was logged before the run. Why the feature change did not
+take effect is open. The verdicts are recorded only as observations of an
+intercepted run and count toward no acceptance result: the new-attempt
+pairs were `tcpConfined` for `getaddrinfo`, `dscacheutil` and
+`multiResolver` after both withdrawal and detach (`bindBypass` did not
+trigger), and the UDP pairs were `udpConfined` for `getaddrinfo` and
+`multiResolver` and `confinementUndetermined` for `dscacheutil` and
+`bindBypass` after both faults. A rerun needs positive evidence, before the
+lane starts, that the proxy session stopped and the settings took effect,
+then a check of the whole run window for restarts or accepted lane flows,
+and a check of the restored settings afterwards.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
