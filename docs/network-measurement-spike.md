@@ -1103,8 +1103,8 @@ Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
 measurement value 12, `getaddrinfo` only); piloted and rerun once, both
 `retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). Parked:
 no filter event was observed, and resuming requires a resolver-driven TCP
-calibration control first (see "Parked" below). Measurement 12e adds that
-calibration. The stream half of the
+calibration control first (see "Parked" below). Measurement 12e added that
+calibration; its pilot calibration was invalid (see its "Pilot result"). The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1362,9 +1362,10 @@ prerequisite stays open.
 
 Status: implemented as the `guard-tcp-calibrated` batch
 (`guardTCPStreamCalibrated1` to `guardTCPStreamCalibrated3`, measurement
-value 12, `getaddrinfo` only); not yet run. The first operator run is the
-one-case `guard-tcp-calibrated-pilot` batch; the three-case batch follows
-once the pilot shows an attributable retry. It resumes measurement 12d on the
+value 12, `getaddrinfo` only). The one-case `guard-tcp-calibrated-pilot`
+batch ran once and was `synCalibrationInvalid` and `retryInconclusive` (see
+"Pilot result" below). The three-case batch was not run, and the same-epoch
+SYN calibration is not pursued further with this fixture. It resumes measurement 12d on the
 terms its "Parked" paragraph set: a resolver-driven calibration window,
 separate from the held-stream verdict, replaces the lane-opened TCP
 physical control.
@@ -1414,6 +1415,31 @@ timer alone is not that evidence. A separately controlled held-data flow
 would be needed to validate live payload matching. An end calibration is
 deferred unless the capture path could change during the pair, or this
 pilot leaves its stability uncertain.
+
+**Pilot result.** One `guardTCPStreamCalibrated1` run on macOS 26B131;
+supervisor cleanup and the separate verification both passed. The
+calibration window recorded: trigger taken, a complete 30.1 s window, chronology intact, the capture drained, delete
+latency 0 ms and mutation 1 ms. After the fault the unscoped lookup for the
+server selected a captured interface. The fixture held one SYN and saw no
+retransmission of it on the tunnel. Capture recorded no held-SYN retry in
+any phase, on the selected interface or elsewhere. It did record four new
+connection attempts to the server on the physical interface, the first
+4203 ms after confirmed path loss, and 16 retries of those new attempts, up
+to 26618 ms after it; the lookup ended `noSuchHost`. The calibration is therefore
+invalid, and the verdict is `retryInconclusive`. The held control and
+guarded phases that followed both saw no physical SYN to the server and
+ended `noSuchHost`; they are reported but carry no verdict.
+
+The run leaves open whether the resolver abandoned the held connection or
+tried to retransmit without a packet reaching capture. The new attempts
+show that capture observes new connection attempts after withdrawal. They
+are not evidence about the held connection, and the guarded held-data phase
+is a different scenario, so its zero count does not show that the guard
+suppresses such new attempts; that would need the same new-connection
+scenario run with and without the guard. Established-stream confinement
+stays open. The next measurement for it should start from a held-data
+control that demonstrably produces post-withdrawal physical egress from the
+original connection.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
