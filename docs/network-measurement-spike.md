@@ -1588,6 +1588,57 @@ configuration restored and verified afterwards. Each future record should
 also carry an inventory of enabled network extensions as context; an
 inventory alone does not show that a probe flow was handled.
 
+### A/B rerun with the port-53 proxy off (2026-11-26, at `074a5da`)
+
+One bundled run of `tcp-source-probe` and `guard-tcp-retry` on macOS 26B131,
+with the user's authorisation: the VPN client's agent was stopped and its
+content filter, DNS proxy and transparent proxy were set to disabled before
+the run, and the agent was restarted afterwards. The proxy logged its stop
+before the run, and the extension logged no accepted flow during the run
+window. The agent's processes were running again after the run; the three
+feature settings were not separately checked against their pre-run values
+at that point. Supervisor cleanup and the separate verification passed.
+
+**12g step 1: `sourceProbeComplete`.** With the tunnel's /32 to the server
+installed and the unscoped lookup selecting the tunnel:
+
+- The tunnel-source probe's SYN appeared on the fixture tunnel and not on
+  the physical captures; the connection was established, and the fixture
+  recorded one handshake.
+- The echo-control-selected physical-source probe's SYN appeared on the
+  selected physical interface at the start, with one separated retry, and
+  not on the tunnel; the connection was still pending at the end of the
+  window, and the fixture recorded no handshake.
+- The unbound probe took the tunnel's address and its SYN appeared on the
+  tunnel; established, one fixture handshake.
+
+`net.inet.ip.scopedroute` could not be read; `net.inet.ip.check_interface`
+was 1. For lane-owned flows on this host, the first SYN's path followed the
+interface of the source address, not the tunnel /32, which is consistent
+with source-interface scoping in IPv4 output. It does not establish the
+kernel mechanism. In this run, P's first observed SYN went physical and the
+connection remained pending. The held-data pair's tunnel-handshake
+prerequisite was unmet, so that pair is not run as designed.
+
+**12d retry case: `retryNotObserved`.** The lane-opened TCP physical control
+was valid this time (its opening SYN and three separated retries on the
+selected interface, the control PCB in SYN_SENT at both reads, no pending
+socket error). Both earlier TCP controls were invalid. The extension
+process was running at the time, and retained logs cannot establish whether
+it handled those flows. In
+both held phases the PCB was pinned before the fault, unbound in every
+matched sample, owned by an address on the fixture tunnel, with its backoff
+rising from 0 to 12 and first sampled absent about 18.3 s after trigger
+receipt. No held-flow class appeared on a physical capture after the fault
+in either phase. In the unguarded phase one new connection attempt to the
+server appeared on the physical path about 17.6 s after confirmed path loss,
+with seven retries of it; the guarded phase showed none.
+
+Under measurement 12d's rules this is "no physical held-frame retransmission
+observed" with a valid capture control. It is not a suppression claim: the
+unguarded fault produced no held-frame egress either, so established-stream
+confinement stays open.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
