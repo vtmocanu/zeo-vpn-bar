@@ -250,7 +250,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext, rule: NetworkSpi
         service.armReplacement(nonce, kind: .probe)
         try capture.track(nonce)
         running[index] = Lookup(session: try RootNetworkSpikeLookupSession(
-            request: .init(owner: channel.nonce, query: nonce, name: .base, method: .getaddrinfo), identity: identity), nonce: nonce)
+            request: .init(owner: channel.nonce, query: nonce, name: .base, method: c.request.method), identity: identity), nonce: nonce)
         nonces[index] = nonce
     }
     func pump() throws {
@@ -384,7 +384,8 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext, rule: NetworkSpi
         func control(_ name: NetworkSpikeLookupName) throws {
             let nonce = try networkSpikeNonce()
             if name == .base { try capture.trackControl(nonce) } else { try capture.track(nonce) }
-            let session = try RootNetworkSpikeLookupSession(request: .init(owner: channel.nonce, query: nonce, name: name, method: .getaddrinfo),
+            // Measurement 17 runs each API; its controls use the same API as its probes.
+            let session = try RootNetworkSpikeLookupSession(request: .init(owner: channel.nonce, query: nonce, name: name, method: c.request.method),
                                                             identity: identity)
             var outcome: NetworkSpikeLookupOutcome?
             let limit = now() + 5_000_000

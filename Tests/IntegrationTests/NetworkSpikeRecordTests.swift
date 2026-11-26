@@ -22,6 +22,9 @@ struct NetworkSpikeRecordTests {
         #expect(NetworkSpikeMeasurement.publicationMarker.rawValue == 15 && NetworkSpikeCase.publicationMarker2.measurement == .publicationMarker)
         #expect(NetworkSpikeMeasurement.configuredBoundary.rawValue == 16 && NetworkSpikeCase.configuredBoundary2.measurement == .configuredBoundary)
         #expect(NetworkSpikeMeasurement.readinessBoundary.rawValue == 17 && NetworkSpikeCase.readinessBoundary5.measurement == .readinessBoundary)
+        // Measurement 17 covers every system API; measurement 16 stays on getaddrinfo.
+        #expect(NetworkSpikeBatch.readinessBoundary.cases.allSatisfy { NetworkSpikePlan.methods(for: $0) == [.getaddrinfo, .dscacheutil, .multiResolver] })
+        #expect(NetworkSpikeBatch.configuredBoundary.cases.allSatisfy { NetworkSpikePlan.methods(for: $0) == [.getaddrinfo] })
         #expect(NetworkSpikeMeasurement.guardCoexistence.rawValue == 13 && NetworkSpikeCase.guardCoexistence.measurement == .guardCoexistence)
         #expect(NetworkSpikeMeasurement.workingTCP.rawValue == 11 && NetworkSpikeCase.tcpWorking.measurement == .workingTCP)
         #expect(NetworkSpikeMeasurement.guardTCP.rawValue == 12 && NetworkSpikeCase.guardTCPStream.measurement == .guardTCP)

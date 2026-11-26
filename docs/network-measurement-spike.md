@@ -2579,6 +2579,22 @@ Times are from the add's return.
   schedule; they establish neither a minimum safe wait nor a production
   upper bound. Established-stream confinement remains open.
 
+**API extension (design, 2026-11-26).** The narrower **New lookups
+protected** label needs this rule quiet for every system API it covers, on
+one host. The `readiness-boundary` batch now runs each of its five cases
+under `getaddrinfo`, `dscacheutil` and `multiResolver` (`bindBypass` does
+not use the system resolver). Within a case, the probes and both
+pre-publication controls use that case's API; the controls are graded from
+the capture as before (the unmatched control's physical query and the
+unpublished control's physical match), so a missing control prevents a
+quiet verdict, while valid observed exposure still counts. Each probe's query carries its own
+nonce, so its answer, its fixture receipt and any physical copy are tied to
+it whatever the API. The two-pass rule, the early probe coverage and the
+full observation window are unchanged, so the results stay comparable with
+the first run; `getaddrinfo` is rerun beside the other two so all three
+share one verified interception state. Measurement 16 stays on
+`getaddrinfo`.
+
 ## Root-session handoff checklist
 
 1. Review and commit the candidate, then rebuild the desktop test lane at that

@@ -60,7 +60,9 @@ public enum NetworkSpikePlan {
         case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
         case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
-        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5: [.getaddrinfo]
+        // Measurement 17: every system API the narrower label covers; `bindBypass` does not use the system resolver.
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5:
+            [.getaddrinfo, .dscacheutil, .multiResolver]
         default: APIs
         }
     }
