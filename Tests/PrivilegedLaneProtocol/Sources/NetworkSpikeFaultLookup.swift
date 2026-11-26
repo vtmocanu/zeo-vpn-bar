@@ -174,7 +174,15 @@ public enum NetworkSpikeFaultLookupDriver {
     /// With `checkpointGate`, the fault is applied only after the engine has
     /// observed a checkpoint retransmission of the held flow, at most
     /// `checkpointWait` after the trigger was taken; otherwise none is applied.
-    public static func run<E: NetworkSpikeFaultEffects>(_ e: inout E, checkpointGate: Bool = false) throws -> NetworkSpikeFaultLookupResult {
+    /// Measurement 12i: `dscacheutil`'s withdrawal pair, where the fixed window
+    /// ended before the client's later physical activity. Both phases use it.
+    public static let extendedWindow: Int64 = 90_000_000
+    /// Measurement 12i: the guarded-confinement UDP fault lookup's deadline for `dscacheutil`, in seconds; everything else keeps 60.
+    public static let extendedLookupSeconds = 120
+
+    /// `window` is the interval sampled after confirmed path loss; both phases of a pair use the same one.
+    public static func run<E: NetworkSpikeFaultEffects>(_ e: inout E, checkpointGate: Bool = false,
+                                                        window: Int64 = window) throws -> NetworkSpikeFaultLookupResult {
         let healthy = try e.snapshot(.beforeLookup)
         defer { e.abandonClient() }
         let start = e.now()

@@ -25,6 +25,8 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case lanContext(NetworkSpikeLANContext)
     case serverCoverContext(NetworkSpikeServerCoverContext)
     case guardContext(NetworkSpikeGuardContext)
+    /// Measurement 12i: one dscacheutil fault lookup's question timeline. Diagnostics only.
+    case queryTimeline(NetworkSpikeQueryTimeline)
     case faultContext(NetworkSpikeFaultContext)
     case heldFlowContext(NetworkSpikeHeldFlowContext)
     /// Measurement 12d: one phase's retry evidence, and the TCP physical control. Diagnostics only.
@@ -127,7 +129,7 @@ public struct NetworkSpikeSupervisorProtocol {
             guard verifyPurged(route) else { return .settlementRefused(sequence: sequence) }
             try ledger.settlePurged(sequence: sequence, resource: resource, save: save)
             return .acknowledged(sequence: sequence)
-        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
+        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext), (.ready, .queryTimeline),
              (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext),
              (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .sourceProbeContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
              (.ready, .replacementDiagnostics), (.ready, .markerContext), (.ready, .boundaryContext):

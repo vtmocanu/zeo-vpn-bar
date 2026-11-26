@@ -28,59 +28,69 @@ public enum NetworkSpikeCapturedPacket {
     public static func classifyAttributed(_ frame: Data, link: NetworkSpikeCaptureLink, nonces: [NetworkSpikeNonce],
                                           matchDomains: [String] = ["a.test"])
         -> (observation: NetworkSpikeCaptureObservation, nonce: NetworkSpikeNonce?) {
-        guard frame.count <= 2_048 else { return (.uninspectable, nil) }
+        let result = classifyQuestion(frame, link: link, nonces: nonces, matchDomains: matchDomains)
+        return (result.observation, result.nonce)
+    }
+
+    /// As above, also the question's QTYPE whenever the whole question was
+    /// read (nil for an unreadable or rejected header).
+    public static func classifyQuestion(_ frame: Data, link: NetworkSpikeCaptureLink, nonces: [NetworkSpikeNonce],
+                                        matchDomains: [String] = ["a.test"])
+        -> (observation: NetworkSpikeCaptureObservation, nonce: NetworkSpikeNonce?, questionType: UInt16?) {
+        guard frame.count <= 2_048 else { return (.uninspectable, nil, nil) }
         let b = Array(frame)
         let version: UInt8
         var offset: Int
         switch network(b, link: link) {
-        case .unrelated: return (.unrelated, nil)
-        case .uninspectable: return (.uninspectable, nil)
+        case .unrelated: return (.unrelated, nil, nil)
+        case .uninspectable: return (.uninspectable, nil, nil)
         case .ip(let start, let ipVersion): offset = start; version = ipVersion
         }
         var proto: UInt8
         var destination: [UInt8] = []
         let declaredEnd: Int
         if version == 4 {
-            guard b.count - offset >= 20 else { return (.uninspectable, nil) }
+            guard b.count - offset >= 20 else { return (.uninspectable, nil, nil) }
             let length = Int(b[offset] & 15) * 4
             let total = Int(NetworkSpikeDNS.word(b, offset + 2))
-            guard length >= 20, total >= length, length <= b.count - offset else { return (.uninspectable, nil) }
-            guard NetworkSpikeDNS.word(b, offset + 6) & 0x3fff == 0 else { return (.uninspectable, nil) }
+            guard length >= 20, total >= length, length <= b.count - offset else { return (.uninspectable, nil, nil) }
+            guard NetworkSpikeDNS.word(b, offset + 6) & 0x3fff == 0 else { return (.uninspectable, nil, nil) }
             proto = b[offset + 9]; declaredEnd = offset + total
             destination = Array(b[(offset + 16)..<(offset + 20)]); offset += length
         } else if version == 6 {
-            guard b.count - offset >= 40 else { return (.uninspectable, nil) }
+            guard b.count - offset >= 40 else { return (.uninspectable, nil, nil) }
             declaredEnd = offset + 40 + Int(NetworkSpikeDNS.word(b, offset + 4))
             proto = b[offset + 6]; destination = Array(b[(offset + 24)..<(offset + 40)]); offset += 40
             var headers = 0
             while [UInt8(0), 43, 44, 60].contains(proto) {
-                guard headers < 4, b.count - offset >= 8, declaredEnd - offset >= 8 else { return (.uninspectable, nil) }
+                guard headers < 4, b.count - offset >= 8, declaredEnd - offset >= 8 else { return (.uninspectable, nil, nil) }
                 let length: Int
                 if proto == 44 {
-                    guard NetworkSpikeDNS.word(b, offset + 2) & 0xfff9 == 0 else { return (.uninspectable, nil) }
+                    guard NetworkSpikeDNS.word(b, offset + 2) & 0xfff9 == 0 else { return (.uninspectable, nil, nil) }
                     length = 8
                 } else { length = (Int(b[offset + 1]) + 1) * 8 }
-                guard length <= b.count - offset, length <= declaredEnd - offset else { return (.uninspectable, nil) }
+                guard length <= b.count - offset, length <= declaredEnd - offset else { return (.uninspectable, nil, nil) }
                 proto = b[offset]; offset += length; headers += 1
             }
-        } else { return (.uninspectable, nil) }
-        guard proto == 6 || proto == 17 else { return (.unrelated, nil) }
+        } else { return (.uninspectable, nil, nil) }
+        guard proto == 6 || proto == 17 else { return (.unrelated, nil, nil) }
         let availableEnd = min(b.count, declaredEnd)
-        guard availableEnd - offset >= 4 else { return (.uninspectable, nil) }
-        guard NetworkSpikeDNS.word(b, offset + 2) == 53 else { return (.unrelated, nil) }
+        guard availableEnd - offset >= 4 else { return (.uninspectable, nil, nil) }
+        guard NetworkSpikeDNS.word(b, offset + 2) == 53 else { return (.unrelated, nil, nil) }
         if proto == 6 {
-            guard availableEnd - offset >= 20, b[offset + 12] >> 4 >= 5 else { return (.uninspectable, nil) }
-            return (b[offset + 13] & 2 != 0 ? .tcpSYN : .unrelated, nil)
+            guard availableEnd - offset >= 20, b[offset + 12] >> 4 >= 5 else { return (.uninspectable, nil, nil) }
+            return (b[offset + 13] & 2 != 0 ? .tcpSYN : .unrelated, nil, nil)
         }
-        guard availableEnd - offset >= 8 else { return (.uninspectable, nil) }
+        guard availableEnd - offset >= 8 else { return (.uninspectable, nil, nil) }
         let udpLength = Int(NetworkSpikeDNS.word(b, offset + 4))
-        guard udpLength >= 8 + 12, udpLength <= declaredEnd - offset else { return (.uninspectable, nil) }
+        guard udpLength >= 8 + 12, udpLength <= declaredEnd - offset else { return (.uninspectable, nil, nil) }
         offset += 8
         let dnsEnd = min(availableEnd, offset + udpLength - 8)
         var matched: NetworkSpikeNonce?
+        var questionType: UInt16?
         let observation = messageAttributed(b, start: offset, end: dnsEnd, nonces: nonces, matchDomains: matchDomains,
-                                            destination: destination, matched: &matched)
-        return (observation, matched)
+                                            destination: destination, matched: &matched, questionType: &questionType)
+        return (observation, matched, questionType)
     }
 
     enum Network: Equatable { case ip(offset: Int, version: UInt8), unrelated, uninspectable }
@@ -136,6 +146,15 @@ public enum NetworkSpikeCapturedPacket {
     /// `matched` names the nonce for a matched or control result.
     static func messageAttributed(_ b: [UInt8], start: Int, end dnsEnd: Int, nonces: [NetworkSpikeNonce], matchDomains: [String],
                                   destination: [UInt8], matched: inout NetworkSpikeNonce?) -> NetworkSpikeCaptureObservation {
+        var questionType: UInt16?
+        return messageAttributed(b, start: start, end: dnsEnd, nonces: nonces, matchDomains: matchDomains, destination: destination,
+                                 matched: &matched, questionType: &questionType)
+    }
+
+    /// As above; `questionType` is the QTYPE once the whole question was read.
+    static func messageAttributed(_ b: [UInt8], start: Int, end dnsEnd: Int, nonces: [NetworkSpikeNonce], matchDomains: [String],
+                                  destination: [UInt8], matched: inout NetworkSpikeNonce?,
+                                  questionType: inout UInt16?) -> NetworkSpikeCaptureObservation {
         let offset = start
         guard dnsEnd - offset >= 12 else { return .uninspectable }
         guard NetworkSpikeDNS.word(b, offset + 2) & 0xf800 == 0,
@@ -156,6 +175,7 @@ public enum NetworkSpikeCapturedPacket {
             labels.append(String(decoding: label, as: UTF8.self)); cursor += length
         }
         guard cursor + 4 <= dnsEnd else { return .uninspectable }
+        questionType = NetworkSpikeDNS.word(b, cursor)
         guard let first = labels.first, let nonce = nonces.first(where: { $0.label == first }) else { return .otherUDP }
         // Compare wire labels, never joined text: a dot octet within a
         // label must not forge a DNS domain boundary.

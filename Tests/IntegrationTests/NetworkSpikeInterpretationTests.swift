@@ -403,6 +403,50 @@ struct NetworkSpikeInterpretationTests {
         #expect(try NetworkSpikeWorkerMessage.decode(frame) == .guardContext(value))
     }
 
+    @Test("a query timeline refuses too many rows, negative or decreasing offsets, and a partial flag below the bound")
+    func queryTimelineValidation() throws {
+        typealias Row = NetworkSpikeQueryTimeline.Row
+        func timeline(_ rows: [Row], partial: Bool = false) throws -> NetworkSpikeQueryTimeline {
+            try .init(variant: .guardedWithdrawn, lookupElapsedMilliseconds: 61_000, rows: rows, partial: partial)
+        }
+        let rows = [Row(offsetMicroseconds: 0, questionType: 1, fixture: false), .init(offsetMicroseconds: 0, questionType: 28, fixture: false),
+                    .init(offsetMicroseconds: 30_000_000, questionType: 28, fixture: true)]
+        let value = try timeline(rows)
+        #expect(try JSONDecoder().decode(NetworkSpikeQueryTimeline.self, from: JSONEncoder().encode(value)) == value)
+        let full = Array(repeating: Row(offsetMicroseconds: 5, questionType: 1, fixture: true), count: NetworkSpikeQueryTimeline.maximumRows)
+        #expect(try timeline(full, partial: true).partial)
+        #expect(throws: NetworkSpikeValidationError.count) { try timeline(full + [full[0]]) }
+        #expect(throws: NetworkSpikeValidationError.count) { try timeline(rows, partial: true) }
+        #expect(throws: NetworkSpikeValidationError.duration) { try timeline([.init(offsetMicroseconds: -1, questionType: 1, fixture: true)]) }
+        #expect(throws: NetworkSpikeValidationError.duration) { try timeline(rows.reversed()) }
+        // Decoding applies the same validation.
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        object["rows"] = [["offsetMicroseconds": 2, "questionType": 1, "fixture": true], ["offsetMicroseconds": 1, "questionType": 1, "fixture": true]]
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(NetworkSpikeQueryTimeline.self, from: JSONSerialization.data(withJSONObject: object)) }
+        let record = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            NetworkSpikeQueryTimelineRecord(caseID: .guardServerWithdrawn, method: .dscacheutil, timeline: value))) as? [String: Any]
+        #expect(record?["scope"] as? String == "queryTimeline" && record?["timeline"] != nil)
+    }
+
+    @Test("a full query timeline frames within the setup bound, round trips, and is accepted while ready without ledger changes")
+    func queryTimelineMessage() throws {
+        let rows = (0..<NetworkSpikeQueryTimeline.maximumRows).map {
+            NetworkSpikeQueryTimeline.Row(offsetMicroseconds: Int64($0) * 3_999_999_999, questionType: 28, fixture: $0 % 2 == 0)
+        }
+        let value = try NetworkSpikeQueryTimeline(variant: .unscopedWithdrawn, lookupElapsedMilliseconds: .max, rows: rows, partial: true)
+        let frame = try NetworkSpikeWorkerMessage.queryTimeline(value).frame()
+        #expect(frame.body.count <= LaneMessageKind.setup.maximumBytes)
+        #expect(try NetworkSpikeWorkerMessage.decode(frame) == .queryTimeline(value))
+        let digest = { (c: Character) in try NetworkSpikeDigest(String(repeating: String(c), count: 64)) }
+        let manifest = try NetworkSpikeManifest(nonce: try NetworkSpikeNonce(hex: "0123456789abcdef"),
+            baseline: .init(markedRoutes: digest("a"), defaultRoutes: digest("b"), primaryIdentity: digest("c"),
+                            physicalInterfaces: digest("d"), ownedStoreKeyCount: 0))
+        var p = NetworkSpikeSupervisorProtocol(manifest: manifest)
+        #expect(throws: (any Error).self) { try p.receive(.queryTimeline(value), save: { _ in }) }
+        _ = try p.receive(.hello(manifest.nonce), save: { _ in })
+        #expect(try p.receive(.queryTimeline(value), save: { _ in Issue.record("no save") }) == nil && p.phase == .ready)
+    }
+
     @Test("guard selection needs the exact guard identity in a valid reply; errors and other routes never count")
     func guardSelection() throws {
         let identity = try NetworkSpikeGuardIdentity(prefix: .secondServerPair, loopbackIndex: 1)

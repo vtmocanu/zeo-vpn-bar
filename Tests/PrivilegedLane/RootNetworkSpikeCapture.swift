@@ -51,6 +51,11 @@ final class RootNetworkSpikeCapture {
     /// Each label's latest matched physical UDP capture stamp, kept even once the earliest are partial.
     private(set) var udpLastStampByLabel: [String: Int64] = [:]
     private(set) var udpStampsPartial = false
+    /// Measurement 12i: the primary nonce's earliest matched physical UDP
+    /// questions (capture stamp, QTYPE, fixture destination), at most
+    /// `NetworkSpikeQueryTimeline.maximumRows`; a further one sets `questionsPartial`.
+    private(set) var questions: [(stamp: Int64, questionType: UInt16, fixture: Bool)] = []
+    private(set) var questionsPartial = false
     /// Matched reassembled TCP questions per nonce label, after `counts`.
     var tcpByLabel: [String: (fixture: UInt32, other: UInt32)] { tcp?.matchedByLabel ?? sealedTCPByLabel }
     private var sealedTCPByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
@@ -120,9 +125,15 @@ final class RootNetworkSpikeCapture {
                     try increment(&unpublishedControlMatches)
                     continue
                 }
-                let attributed = NetworkSpikeCapturedPacket.classifyAttributed(frame, link: link, nonces: [nonce] + trackedNonces,
-                                                                              matchDomains: matchDomains)
+                let attributed = NetworkSpikeCapturedPacket.classifyQuestion(frame, link: link, nonces: [nonce] + trackedNonces,
+                                                                            matchDomains: matchDomains)
                 let classified = attributed.observation
+                if attributed.nonce == nonce, let questionType = attributed.questionType,
+                   classified == .matchedUDP || classified == .matchedUDPElsewhere {
+                    questions.append((stamp, questionType, classified == .matchedUDP))
+                    questions.sort { $0.stamp < $1.stamp }
+                    if questions.count > NetworkSpikeQueryTimeline.maximumRows { questions.removeLast(); questionsPartial = true }
+                }
                 if let label = attributed.nonce?.label, classified == .matchedUDP || classified == .matchedUDPElsewhere {
                     var entry = udpByLabel[label] ?? (0, 0, stamp)
                     if classified == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }

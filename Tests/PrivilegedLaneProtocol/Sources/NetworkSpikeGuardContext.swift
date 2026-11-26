@@ -84,3 +84,54 @@ extension NetworkSpikeInterpretation {
         return confinement(scoped: guarded, unscoped: control, captureCovered: captureCovered, controlSeparated: true)
     }
 }
+
+/// Measurement 12i: one `dscacheutil` fault lookup's matched physical UDP
+/// questions for its own query nonce, earliest first. Descriptive only; no
+/// verdict reads it. Offsets are capture stamps in microseconds after a
+/// clock reading taken just before the lookup's client started; a stamp
+/// before that reading reads 0. `partial` marks questions beyond `maximumRows`.
+public struct NetworkSpikeQueryTimeline: Codable, Equatable, Sendable {
+    public struct Row: Codable, Equatable, Sendable {
+        public let offsetMicroseconds: Int64
+        /// The question's QTYPE (A is 1, AAAA is 28).
+        public let questionType: UInt16
+        /// The destination was one of the fixture's server addresses.
+        public let fixture: Bool
+        public init(offsetMicroseconds: Int64, questionType: UInt16, fixture: Bool) {
+            self.offsetMicroseconds = offsetMicroseconds; self.questionType = questionType; self.fixture = fixture
+        }
+    }
+    public static let maximumRows = 32
+    public let variant: NetworkSpikeVariant
+    public let lookupElapsedMilliseconds: UInt32
+    public let rows: [Row]
+    public let partial: Bool
+
+    public init(variant: NetworkSpikeVariant, lookupElapsedMilliseconds: UInt32, rows: [Row], partial: Bool) throws {
+        guard rows.count <= Self.maximumRows, !partial || rows.count == Self.maximumRows else { throw NetworkSpikeValidationError.count }
+        guard rows.allSatisfy({ $0.offsetMicroseconds >= 0 }),
+              zip(rows, rows.dropFirst()).allSatisfy({ $0.offsetMicroseconds <= $1.offsetMicroseconds }) else {
+            throw NetworkSpikeValidationError.duration
+        }
+        self.variant = variant; self.lookupElapsedMilliseconds = lookupElapsedMilliseconds; self.rows = rows; self.partial = partial
+    }
+    private enum CodingKeys: String, CodingKey { case variant, lookupElapsedMilliseconds, rows, partial }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(variant: c.decode(NetworkSpikeVariant.self, forKey: .variant),
+            lookupElapsedMilliseconds: c.decode(UInt32.self, forKey: .lookupElapsedMilliseconds),
+            rows: c.decode([Row].self, forKey: .rows), partial: c.decode(Bool.self, forKey: .partial))
+    }
+}
+
+/// The parent's stdout form of a query timeline.
+public struct NetworkSpikeQueryTimelineRecord: Encodable, Equatable, Sendable {
+    public let schemaVersion = 1
+    public let scope = "queryTimeline"
+    public let caseID: NetworkSpikeCase
+    public let method: NetworkSpikeMethod
+    public let timeline: NetworkSpikeQueryTimeline
+    public init(caseID: NetworkSpikeCase, method: NetworkSpikeMethod, timeline: NetworkSpikeQueryTimeline) {
+        self.caseID = caseID; self.method = method; self.timeline = timeline
+    }
+}

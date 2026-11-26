@@ -131,6 +131,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .guardContext(let context) = message {
                 guard [.guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportGuardContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .queryTimeline(let timeline) = message {
+                guard request.caseID.measurement == .guardConfinement, request.method == .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportQueryTimeline(.init(caseID: request.caseID, method: request.method, timeline: timeline))
             } else if case .faultContext(let context) = message {
                 guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))

@@ -1713,8 +1713,48 @@ control showed no physical SYN after the fault, so it did not qualify. In
 its UDP withdrawal pair the unguarded phase showed 11 matching physical
 queries and the guarded phase none, but both lookups reached their
 deadline, so these counts stay descriptive. `bindBypass` does not use the
-fixture resolver. Result (a), readiness across the required API and
-environment matrix, remains unmet, so the label stays off.
+fixture resolver. Result (a) was later met on this host by measurement
+17's rerun across all three APIs; the label stays off while the
+`dscacheutil` pairs above remain incomplete (measurement 12i).
+
+### Measurement 12i: longer `dscacheutil` fault windows (design)
+
+Measurement 12h left three `dscacheutil` pairs incomplete. Every
+`dscacheutil` UDP fault lookup, guarded and unguarded, after both
+withdrawal and detach, reached the lookup session's 60 s deadline, where
+`getaddrinfo` gave up at about 30 s; `udpConfined` needs the guarded
+lookup to complete. In the TCP withdrawal pair the unguarded control
+showed no new physical attempt in the 30 s window: its only physical
+egress after the fault was one matching UDP query, captured after the
+window closed, and no TCP SYN, in or after the window.
+
+- **UDP.** In the guarded-confinement cases (`guardServerWithdrawn`,
+  `guardTunnelDetached`), the fault lookup for `dscacheutil` runs to a
+  120 s deadline; other APIs and the earlier confinement cases keep 60 s.
+  Capture runs through the lookup's completion, and the publication
+  reads and route evidence bracket it as before. The rule is unchanged:
+  the guarded lookup must complete, while a quality-valid unguarded phase
+  supplies its packet evidence even if its lookup reaches the deadline.
+  For 12i's acceptance, a deadline in either phase leaves the pair
+  incomplete.
+- **TCP withdrawal.** `dscacheutil`'s `guardTCPAttempt` pair samples
+  90 s after confirmed path loss in both phases, in place of 30 s. The
+  client and capture stay alive to that cutoff. Other pairs keep 30 s.
+  Physical UDP fallback is reported apart from new physical TCP/53
+  attempts. If the unguarded phase still shows no qualifying new TCP
+  attempt, the observation is recorded and result (b) stays
+  inconclusive for this pair; that gives no basis for a further
+  extension or for a claim that `dscacheutil` never retries over TCP.
+- **Diagnostic.** Each of those `dscacheutil` UDP fault lookups reports
+  the earliest 32 matched physical questions for its nonce, flagging any
+  beyond, with each one's time after the lookup start, its question type
+  and whether it went to a fixture server. It is descriptive and feeds no
+  verdict.
+
+The rerun is the `guard-confinement` and `guard-tcp-new-attempts` batches
+with port-53 interception verified absent, as in measurement 12h. The
+`dscacheutil` detach TCP pair already qualifies and is rerun only because
+it shares the batch.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 

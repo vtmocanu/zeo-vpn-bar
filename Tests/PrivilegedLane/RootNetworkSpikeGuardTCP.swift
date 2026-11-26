@@ -449,7 +449,10 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
                              tunnelPathSurvives: cover.tunnelPathSurvives, keyMatches: key == .matches, rendered: rendered, guardIntact: intact)
             },
             finish: { service.finishObservation() })
-        let result = try NetworkSpikeFaultLookupDriver.run(&effects, checkpointGate: checkpointGate)
+        // Measurement 12i: dscacheutil's withdrawal pair samples longer, the same in both phases.
+        let extended = id == .guardTCPAttempt && c.request.method == .dscacheutil
+        let result = try NetworkSpikeFaultLookupDriver.run(&effects, checkpointGate: checkpointGate,
+            window: extended ? NetworkSpikeFaultLookupDriver.extendedWindow : NetworkSpikeFaultLookupDriver.window)
         effects.pcbEnd()
         let pcbSummary = effects.pcbSummary
         let observation = service.heldObservation()

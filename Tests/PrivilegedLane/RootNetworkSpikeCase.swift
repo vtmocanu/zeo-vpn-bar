@@ -204,9 +204,11 @@ final class RootNetworkSpikeCaseContext {
         }
         return count
     }
+    /// `queryTimeline` also sends measurement 12i's descriptive question timeline after the record.
     @discardableResult
     func lookup(_ name: NetworkSpikeLookupName = .base, variant: NetworkSpikeVariant = .primary,
-                query: NetworkSpikeNonce? = nil, domains: [String]? = nil, seconds: Int = 60) throws -> NetworkSpikeLookupEvidence {
+                query: NetworkSpikeNonce? = nil, domains: [String]? = nil, seconds: Int = 60,
+                queryTimeline: Bool = false) throws -> NetworkSpikeLookupEvidence {
         let query = try query ?? networkSpikeNonce()
         services.forEach { $0.setQuery(query) }
         let before = try services.map { try $0.snapshot() }
@@ -216,6 +218,8 @@ final class RootNetworkSpikeCaseContext {
         defer { capture.close() }
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
+        // Capture stamps are wall-clock microseconds, read against this pair as `fromWall` does.
+        let started = rootNetworkSpikeClock()
         let (outcome, elapsed) = try rootNetworkSpikeLookup(request: lookup,
             identity: .init(uid: request.uid, gid: request.gid), capture: capture, seconds: seconds, monitor: {
                 let current = try RootNetworkSpikeBaseline.capture(nonce: self.channel.nonce)
@@ -249,6 +253,13 @@ final class RootNetworkSpikeCaseContext {
         lastLookupValid = record.disposition == .observed
         lastOutcome = outcome; lastElapsed = elapsed; lastFixture = fixture; lastCapture = counts
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
+        if queryTimeline {
+            let rows = capture.questions.map {
+                NetworkSpikeQueryTimeline.Row(offsetMicroseconds: max(0, $0.stamp - started.wall), questionType: $0.questionType, fixture: $0.fixture)
+            }
+            try channel.note(NetworkSpikeQueryTimeline(variant: variant, lookupElapsedMilliseconds: elapsed, rows: rows,
+                                                       partial: capture.questionsPartial))
+        }
         // bindBypass stays descriptive: res_query does not use the fixture resolver.
         if request.caseID == .tcpWorking, variant == .primary, request.method != .bindBypass {
             let (tcpObservation, tcpDisposition) = NetworkSpikeInterpretation.tcpWorking(outcome: outcome, fixture: fixture, capture: counts,
@@ -600,6 +611,10 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     func phase(_ identity: NetworkSpikeStoreIdentity, _ configuration: NetworkSpikeDNSConfiguration, seed seedVariant: NetworkSpikeVariant,
                fault variant: NetworkSpikeVariant,
                around: ((NetworkSpikeGuardContext.Point) throws -> Void)? = nil) throws -> NetworkSpikeConfinementPhase {
+        // Measurement 12i: in the guarded-confinement cases dscacheutil's fault
+        // lookups outlasted the 60 s deadline; there it gets 120 s and reports its timeline.
+        let extended = guarded && c.request.method == .dscacheutil
+        let lookupSeconds = extended ? NetworkSpikeFaultLookupDriver.extendedLookupSeconds : 60
         let seeded = try seed(seedVariant)
         let rendered = try rendering(configuration, variant: seedVariant)
         _ = try paths(.afterSeed, variant: seedVariant)
@@ -629,7 +644,7 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         if !observed { c.prerequisitesMet = false }
         try around?(.beforeLookup)
         let before = try read(identity, configuration, variant: variant)
-        let lookup = try c.lookup(variant: variant)
+        let lookup = try c.lookup(variant: variant, seconds: lookupSeconds, queryTimeline: extended)
         let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid
         let after = try read(identity, configuration, variant: variant)
         try around?(.afterLookup)

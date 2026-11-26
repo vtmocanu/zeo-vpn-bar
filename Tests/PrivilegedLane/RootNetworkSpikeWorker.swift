@@ -105,6 +105,11 @@ final class RootNetworkSpikeWorkerChannel {
     }
 
     /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ timeline: NetworkSpikeQueryTimeline) throws {
+        try NetworkSpikeWorkerMessage.queryTimeline(timeline).frame().write(to: 3)
+    }
+
+    /// Diagnostics only; needs no grant and changes no ledger state.
     func note(_ context: NetworkSpikeFaultContext) throws {
         try NetworkSpikeWorkerMessage.faultContext(context).frame().write(to: 3)
     }
