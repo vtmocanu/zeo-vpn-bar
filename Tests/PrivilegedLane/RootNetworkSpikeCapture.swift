@@ -11,6 +11,8 @@ final class RootNetworkSpikeCapture {
     private let matchDomains: [String]
     private let excluded: Set<String>
     private let interfaces: Set<String>
+    /// Measurement 12g: a capture of exactly these (owned) interfaces, not the physical set.
+    private let fixedInterfaces: Bool
     private var handles: [OpaquePointer] = []
     /// Each handle's interface name and index, recorded when it opened.
     private var handleInterfaces: [(name: String, index: UInt32)] = []
@@ -68,12 +70,13 @@ final class RootNetworkSpikeCapture {
     var indexChanged: Bool { handleInterfaces.contains { if_nametoindex($0.name) != $0.index } }
 
     init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = [], reduceTCP: Bool = false,
-         faultServer: NetworkSpikeDNSServer? = nil) throws {
+         faultServer: NetworkSpikeDNSServer? = nil, only: Set<String>? = nil) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         self.nonce = nonce; self.matchDomains = matchDomains; excluded = ownedInterfaces
         if reduceTCP { tcp = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: matchDomains) }
         if let faultServer { fault = NetworkSpikeTCPFaultReducer(server: faultServer, nonce: nonce, matchDomains: matchDomains) }
-        interfaces = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
+        fixedInterfaces = only != nil
+        interfaces = try only ?? RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
         do {
             for interface in interfaces.sorted() {
                 guard let handle = zeovpn_lane_capture_open(interface) else { throw RootNetworkSpikeFailure.worker }
@@ -162,7 +165,7 @@ final class RootNetworkSpikeCapture {
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {
             throw RootNetworkSpikeFailure.worker
         }
-        let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
+        let current = fixedInterfaces ? interfaces : try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
         return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, matchedElsewherePhysicalUDPQueries: elsewhere, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
             ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
             uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces, tcp: streams, tcpFault: faultCounts)

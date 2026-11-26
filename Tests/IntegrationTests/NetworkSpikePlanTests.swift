@@ -95,6 +95,7 @@ struct NetworkSpikePlanTests {
             (.guardTCPRetry, [.guardTCPStreamRetry]),
             (.guardTCPCalibrated, [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]),
             (.guardTCPCalibratedPilot, [.guardTCPStreamCalibrated1]),
+            (.tcpSourceProbe, [.tcpSourceProbe]),
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),

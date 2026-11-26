@@ -1491,6 +1491,51 @@ The sampled PCB showed no `INP_BOUND_IF` binding before, during or after the
 fault. The missing held-frame egress remains unexplained. Established-stream
 confinement stays open.
 
+### Measurement 12g, step 1: SYN path by source address (design)
+
+Status: implemented as the `tcp-source-probe` batch (`tcpSourceProbe`,
+measurement value 12, `getaddrinfo` slot only); not yet run.
+
+The planned 12g held-data pair needs a lane-owned control flow (P) that is
+sourced from the physical interface's address, established through the
+fixture tunnel, and retransmits its held bytes on the physical path after
+the route withdrawal. Apple's published IPv4 TCP output requests
+source-interface selection even without `IP_BOUND_IF`, and IPv4 output can
+then take its scope from the source address's interface, so P may never
+traverse the tunnel. Which branch this build takes for this fixture is not
+established by the source, so this step measures it first.
+
+With the tunnel's unscoped /32 to the second server installed and nothing
+published, the worker opens three fresh TCP connections to that server on
+port 53, one at a time, none with `IP_BOUND_IF`: bound to the tunnel's own
+address, bound to the first address of the interface that the route lookup
+for the echo-control address selects (the echo-control-selected physical
+source), and unbound. Each is watched for 1.5 s on its own captures of the
+physical handles and of the fixture tunnel, both matching only the probe's
+own tuple, then closed. Each probe records the source after connect as an
+owner class (the fixture tunnel, the echo-control-selected physical
+interface, another interface, unknown or unavailable), the connect outcome
+(established, pending or failed, with errno), plain SYNs on its tuple on the
+tunnel and on the physical handles, the time of the first such SYN on each
+path from the connect call, the fixture engine's handshake delta, and
+whether both captures were intact. Its path is where a SYN on its tuple was
+observed during the window (tunnel, physical, both or unobserved); the
+earlier first SYN gives the initial path. The record also keeps whether the unscoped
+route lookup selected the tunnel before the probes, and the read-only values
+of `net.inet.ip.scopedroute` and `net.inet.ip.check_interface` when they can
+be read. These are context, not evidence of which path a packet took.
+
+**What it can show.** The probe is complete only when all three ran, one
+of each kind, with the requested source class (a known one for the unbound
+probe), intact captures and an observed SYN; a missing SYN is inconclusive
+(`sourceProbeIncomplete`). If the physical-source SYNs appear only on the
+physical path, P cannot
+meet the held-data pair's prerequisite on this build. If it establishes
+through the tunnel, the held-data pair goes ahead. Either way, a
+source-dependent SYN path says nothing about how an already-established
+resolver flow behaves after the withdrawal, and the established-stream
+acceptance criterion is unchanged.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation

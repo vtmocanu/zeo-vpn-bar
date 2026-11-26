@@ -146,6 +146,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .tcpControlContext(let control) = message {
                 guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportTCPControl(.init(caseID: request.caseID, method: request.method, control: control))
+            } else if case .sourceProbeContext(let context) = message {
+                guard request.caseID == .tcpSourceProbe else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportSourceProbe(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .replacementContext(let facts) = message {
                 guard request.caseID == .replacementChangedServer, replacementFacts == nil else { throw RootNetworkSpikeFailure.protocolViolation }
                 replacementFacts = facts

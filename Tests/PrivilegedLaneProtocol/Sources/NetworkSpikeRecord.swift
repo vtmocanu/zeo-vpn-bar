@@ -33,6 +33,8 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// Measurement 12e: 12d's held-stream pair after a resolver-driven SYN
     /// calibration window, three repetitions. Shares measurement value 12.
     case guardTCPStreamCalibrated1, guardTCPStreamCalibrated2, guardTCPStreamCalibrated3
+    /// Measurement 12g step 1: the source-address SYN-path probe. Shares measurement value 12.
+    case tcpSourceProbe
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
@@ -62,7 +64,7 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
              .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry,
-             .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3: .guardTCP
+             .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3, .tcpSourceProbe: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
@@ -108,6 +110,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
     /// Measurement 12e's SYN calibration window.
     case synCalibrationValid, synCalibrationInvalid
+    /// Measurement 12g step 1: the probe's paths were all read, or not.
+    case sourceProbeComplete, sourceProbeIncomplete
     case replacementSeamless, replacementExposed, replacementInconclusive
     case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
     case markerQuiet, markerExposed, markerInconclusive

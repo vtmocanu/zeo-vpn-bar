@@ -30,6 +30,8 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     /// Measurement 12d: one phase's retry evidence, and the TCP physical control. Diagnostics only.
     case retryContext(NetworkSpikeRetryContext)
     case tcpControlContext(NetworkSpikeTCPControl)
+    /// Measurement 12g step 1: the source-address SYN-path probe. Diagnostics only.
+    case sourceProbeContext(NetworkSpikeSourceProbeContext)
     /// Measurement 13 stage 2: one phase's evidence. Diagnostics only.
     case neighbourContext(NetworkSpikeNeighbourPhase)
     /// Measurement 14: each variant's grading facts. Diagnostics only.
@@ -127,7 +129,7 @@ public struct NetworkSpikeSupervisorProtocol {
             return .acknowledged(sequence: sequence)
         case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
              (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext),
-             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
+             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .sourceProbeContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
              (.ready, .replacementDiagnostics), (.ready, .markerContext), (.ready, .boundaryContext):
             return nil
         case (.ready, .willRemove(let sequence, let resource)):

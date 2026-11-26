@@ -124,6 +124,11 @@ final class RootNetworkSpikeWorkerChannel {
         try NetworkSpikeWorkerMessage.tcpControlContext(control).frame().write(to: 3)
     }
 
+    /// Diagnostics only; needs no grant and changes no ledger state.
+    func note(_ context: NetworkSpikeSourceProbeContext) throws {
+        try NetworkSpikeWorkerMessage.sourceProbeContext(context).frame().write(to: 3)
+    }
+
     /// Measurement 14 grading facts; diagnostics only, no grant, no ledger state.
     /// Diagnostics only; needs no grant and changes no ledger state.
     func note(_ context: NetworkSpikeMarkerContext) throws {

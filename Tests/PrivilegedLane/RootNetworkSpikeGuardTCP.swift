@@ -100,6 +100,139 @@ func networkSpikeAddressOwner(_ address: [UInt8]) -> String? {
     return owners.count == 1 ? owners.first : nil
 }
 
+/// The first IPv4 address assigned to interface `index`, in network byte order.
+func networkSpikeInterfaceIPv4(index: UInt32) -> [UInt8]? {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return nil }
+    defer { freeifaddrs(head) }
+    var cursor: UnsafeMutablePointer<ifaddrs>? = first
+    while let entry = cursor {
+        if let a = entry.pointee.ifa_addr, a.pointee.sa_family == sa_family_t(AF_INET), let name = entry.pointee.ifa_name,
+           if_nametoindex(name) == index {
+            return a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { p in withUnsafeBytes(of: p.pointee.sin_addr.s_addr) { Array($0) } }
+        }
+        cursor = entry.pointee.ifa_next
+    }
+    return nil
+}
+
+func networkSpikeSysctlInt(_ name: String) -> Int32? {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    return sysctlbyname(name, &value, &size, nil, 0) == 0 && size == MemoryLayout<Int32>.size ? value : nil
+}
+
+/// Measurement 12g step 1: one fresh, unbound-interface TCP connection per
+/// requested source to the server on port 53, each watched for 1.5 s on its
+/// own physical capture, with the fixture engine's TCP counters read before
+/// and after. Sockets are closed before the next probe starts.
+func networkSpikeSourceProbe(server: [UInt8], tunnel: NetworkSpikeInterfaceIdentity, owned: Set<String>, nonce: NetworkSpikeNonce,
+                             routeSelectsTunnel: Bool, tunnelCounts: () throws -> NetworkSpikeTCPCounts) throws -> NetworkSpikeSourceProbeContext {
+    // The physical source's interface: the route lookup for the echo-control address.
+    var physicalIndex: UInt32 = 0
+    let physical = zeovpn_lane_echo_control_route_get(&physicalIndex) == 0 ? networkSpikeInterfaceIPv4(index: physicalIndex) : nil
+    let tunnelAddress = networkSpikeInterfaceIPv4(index: tunnel.index)
+    func classify(_ address: [UInt8]) -> NetworkSpikeSourceProbe.Source {
+        guard address != [0, 0, 0, 0] else { return .unavailable }
+        switch networkSpikeAddressOwner(address) {
+        case .some(tunnel.name): return .fixtureTunnel
+        case .some(let name) where physicalIndex != 0 && if_nametoindex(name) == physicalIndex: return .selectedPhysical
+        case .some: return .otherInterface
+        case nil: return .unknown
+        }
+    }
+    var probes: [NetworkSpikeSourceProbe] = []
+    for requested in NetworkSpikeSourceProbe.Requested.allCases {
+        let bindAddress: [UInt8]? = switch requested {
+            case .tunnelSource: tunnelAddress
+            case .physicalSource: physical
+            case .unspecifiedSource: [0, 0, 0, 0]
+        }
+        // One capture on the physical handles and one on the fixture tunnel, both matching only this probe's tuple.
+        let capture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], excluding: owned)
+        defer { capture.close() }
+        let tunnelCapture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], only: [tunnel.name])
+        defer { tunnelCapture.close() }
+        func sampleBoth() throws { try capture.sample(); try tunnelCapture.sample() }
+        let before = try tunnelCounts()
+        var connect = NetworkSpikeSourceProbe.Connect.notAttempted
+        var failure: Int32?
+        var source = NetworkSpikeSourceProbe.Source.unavailable
+        var started: Int64?
+        if let bindAddress {
+            connect = .failed
+            let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+            if fd >= 0 {
+                defer { Darwin.close(fd) }
+                func sockaddrIn(_ a: [UInt8], port: UInt16) -> sockaddr_in {
+                    var s = sockaddr_in(); s.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); s.sin_family = sa_family_t(AF_INET)
+                    s.sin_port = port.bigEndian
+                    withUnsafeMutableBytes(of: &s.sin_addr.s_addr) { $0.copyBytes(from: a) }
+                    return s
+                }
+                var local = sockaddrIn(bindAddress, port: 0), length = socklen_t(MemoryLayout<sockaddr_in>.size)
+                var remote = sockaddrIn(server, port: 53)
+                // Bind first so the tuple is known, and both matchers are armed, before the SYN leaves.
+                let prepared = fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0
+                    && withUnsafeMutablePointer(to: &local) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) == 0 } }
+                var named = sockaddr_in()
+                let bound = prepared && withUnsafeMutablePointer(to: &named) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) == 0 }
+                }
+                if !bound { failure = errno } else {
+                    let port = UInt16(bigEndian: named.sin_port)
+                    let boundAddress = withUnsafeBytes(of: named.sin_addr.s_addr) { Array($0) }
+                    // An unbound source is chosen at connect, so its matchers are armed right after it.
+                    func arm(_ address: [UInt8]) {
+                        capture.tcpControl = NetworkSpikeTCPControlMatcher(source: address, sourcePort: port, destination: server,
+                                                                           selectedIndex: physicalIndex)
+                        tunnelCapture.tcpControl = NetworkSpikeTCPControlMatcher(source: address, sourcePort: port, destination: server,
+                                                                                 selectedIndex: tunnel.index)
+                    }
+                    if boundAddress != [0, 0, 0, 0] { arm(boundAddress) }
+                    started = rootNetworkSpikeClock().wall
+                    let result = withUnsafePointer(to: &remote) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, length) } }
+                    if result != 0 && errno != EINPROGRESS { failure = errno } else {
+                        var after = sockaddr_in()
+                        if withUnsafeMutablePointer(to: &after, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) == 0 } }) {
+                            let address = withUnsafeBytes(of: after.sin_addr.s_addr) { Array($0) }
+                            source = classify(address)
+                            if boundAddress == [0, 0, 0, 0] { arm(address) }
+                        }
+                        connect = .pending
+                        for _ in 0..<15 {
+                            Thread.sleep(forTimeInterval: 0.1)
+                            try sampleBoth()
+                            var waiter = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                            if connect == .pending, Darwin.poll(&waiter, 1, 0) == 1 {
+                                var pending: Int32 = 0; var pendingLength = socklen_t(MemoryLayout<Int32>.size)
+                                if getsockopt(fd, SOL_SOCKET, SO_ERROR, &pending, &pendingLength) == 0, pending == 0 { connect = .established }
+                                else { connect = .failed; failure = pending }
+                            }
+                        }
+                    }
+                }
+            } else { failure = errno }
+        }
+        let counts = try capture.counts()
+        let tunnelSeen = try tunnelCapture.counts()
+        let after = try tunnelCounts()
+        func intact(_ c: NetworkSpikeCaptureCounts, _ capture: RootNetworkSpikeCapture) -> Bool {
+            c.droppedPackets == 0 && c.uninspectablePackets == 0 && !c.interfaceSetChanged && !capture.indexChanged && capture.finalDrained
+        }
+        func offset(_ at: Int64?) -> Int64? { at.flatMap { at in started.map { (at - $0) / 1_000 } } }
+        let physicalFirst = [capture.tcpControl?.firstSelectedSYNAt, capture.tcpControl?.firstOtherInterfaceSYNAt].compactMap { $0 }.min()
+        probes.append(.init(requested: requested, source: source, connect: connect, errno: failure,
+                            tunnel: tunnelCapture.tcpControl?.counts ?? .init(), physical: capture.tcpControl?.counts ?? .init(),
+                            tunnelFirstMilliseconds: offset(tunnelCapture.tcpControl?.firstSelectedSYNAt),
+                            physicalFirstMilliseconds: offset(physicalFirst),
+                            tunnelHandshakes: after.handshakes &- before.handshakes,
+                            intact: intact(counts, capture) && intact(tunnelSeen, tunnelCapture)))
+    }
+    return try .init(probes: probes, scopedRoute: networkSpikeSysctlInt("net.inet.ip.scopedroute"),
+                     checkInterface: networkSpikeSysctlInt("net.inet.ip.check_interface"), routeSelectsTunnel: routeSelectsTunnel)
+}
+
 /// Wall time (the capture timestamp clock) and the monotonic clock, in microseconds.
 func rootNetworkSpikeClock() -> NetworkSpikeClockPair {
     var wall = timespec()
@@ -192,6 +325,18 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
         try c.emit(control.valid ? .tcpPhysicalControlValid : .tcpPhysicalControlInvalid, variant: .tcpPhysicalControl,
                    disposition: control.valid ? .observed : .inconclusive)
         tcpControl = control
+    }
+    // 12g step 1: SYN paths by source address, with the tunnel /32 in place and nothing published.
+    if id == .tcpSourceProbe {
+        guard let service = c.services.last else { throw RootNetworkSpikeFailure.worker }
+        let context = try networkSpikeSourceProbe(server: NetworkSpikeDNSServer.second.ipv4, tunnel: interface,
+                                                  owned: Set(c.tunnels.map { $0.1.name }), nonce: channel.nonce,
+                                                  routeSelectsTunnel: try paths(.beforePublication, variant: .sourceProbe).unscoped == .fixtureTunnel,
+                                                  tunnelCounts: { try service.snapshot().tcp ?? .init() })
+        try channel.note(context)
+        try c.emit(context.complete ? .sourceProbeComplete : .sourceProbeIncomplete, variant: .sourceProbe,
+                   disposition: context.complete ? .observed : .inconclusive)
+        return
     }
     // The plain product entry: DNS entity only, unscoped, no trust marker.
     let config = try NetworkSpikeDNSConfiguration(server: .second, family: .ipv4, productShape: true)
