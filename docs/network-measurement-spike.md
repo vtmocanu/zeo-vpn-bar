@@ -1494,7 +1494,14 @@ confinement stays open.
 ### Measurement 12g, step 1: SYN path by source address (design)
 
 Status: implemented as the `tcp-source-probe` batch (`tcpSourceProbe`,
-measurement value 12, `getaddrinfo` slot only); not yet run.
+measurement value 12, `getaddrinfo` slot only). The first run (2026-11-26,
+at `7b36ae6`) failed before any probe: the capture helper refuses
+point-to-point interfaces, so the fixture tunnel capture could not open;
+supervisor cleanup and the separate verification passed. The tunnel capture
+now uses a dedicated open path that requires a point-to-point interface and
+is used only for a capture of the lane's own fixture tunnel (loopback stays
+refused), and
+the probe is ready to rerun.
 
 The planned 12g held-data pair needs a lane-owned control flow (P) that is
 sourced from the physical interface's address, established through the

@@ -151,7 +151,8 @@ func networkSpikeSourceProbe(server: [UInt8], tunnel: NetworkSpikeInterfaceIdent
         // One capture on the physical handles and one on the fixture tunnel, both matching only this probe's tuple.
         let capture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], excluding: owned)
         defer { capture.close() }
-        let tunnelCapture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], only: [tunnel.name])
+        guard owned.contains(tunnel.name) else { throw RootNetworkSpikeFailure.worker }
+        let tunnelCapture = try RootNetworkSpikeCapture(nonce: nonce, matchDomains: [], excluding: owned, only: [tunnel.name])
         defer { tunnelCapture.close() }
         func sampleBoth() throws { try capture.sample(); try tunnelCapture.sample() }
         let before = try tunnelCounts()

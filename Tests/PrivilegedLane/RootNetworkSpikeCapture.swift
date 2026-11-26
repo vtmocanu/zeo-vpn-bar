@@ -11,7 +11,7 @@ final class RootNetworkSpikeCapture {
     private let matchDomains: [String]
     private let excluded: Set<String>
     private let interfaces: Set<String>
-    /// Measurement 12g: a capture of exactly these (owned) interfaces, not the physical set.
+    /// Measurement 12g: a capture of exactly these lane-owned fixture tunnels, not the physical set.
     private let fixedInterfaces: Bool
     private var handles: [OpaquePointer] = []
     /// Each handle's interface name and index, recorded when it opened.
@@ -76,10 +76,13 @@ final class RootNetworkSpikeCapture {
         if reduceTCP { tcp = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: matchDomains) }
         if let faultServer { fault = NetworkSpikeTCPFaultReducer(server: faultServer, nonce: nonce, matchDomains: matchDomains) }
         fixedInterfaces = only != nil
+        // A fixed capture names only interfaces the caller declared as its own.
+        if let only { guard !only.isEmpty, only.isSubset(of: ownedInterfaces) else { throw RootNetworkSpikeFailure.worker } }
         interfaces = try only ?? RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
         do {
             for interface in interfaces.sorted() {
-                guard let handle = zeovpn_lane_capture_open(interface) else { throw RootNetworkSpikeFailure.worker }
+                let opened = fixedInterfaces ? zeovpn_lane_capture_open_owned_tunnel(interface) : zeovpn_lane_capture_open(interface)
+                guard let handle = opened else { throw RootNetworkSpikeFailure.worker }
                 handles.append(handle)
                 handleInterfaces.append((interface, if_nametoindex(interface)))
             }

@@ -192,6 +192,9 @@ int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
+/* Measurement 12g: as zeovpn_lane_capture_open, but requires a
+ * point-to-point interface: only the lane's own fixture tunnel. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_owned_tunnel(const char *name);
 /* Filter 0 is "port 53" (as zeovpn_lane_capture_open); filter 1 is the
  * measurement 13 stage 2 echo network "dst net 203.0.113.48/28". Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id);

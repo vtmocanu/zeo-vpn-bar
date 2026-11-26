@@ -12,11 +12,22 @@
 
 struct zeovpn_lane_capture { pcap_t *handle; };
 
-struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name) { return zeovpn_lane_capture_open_filtered(name, 0); }
+static struct zeovpn_lane_capture *capture_open(const char *name, int filter_id, int allow_point_to_point);
+
+struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name) { return capture_open(name, 0, 0); }
+
+/* Measurement 12g: the lane's own fixture tunnel. The interface must be
+ * point-to-point; loopback stays refused. Same DNS filter and outbound
+ * direction. The caller passes only an interface it created. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_owned_tunnel(const char *name) { return capture_open(name, 0, 1); }
 
 /* Closed filters: 0 is DNS ("port 53"), 1 is the measurement 13 stage 2 echo
  * network ("dst net 203.0.113.48/28"). Any other id is EINVAL. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id) {
+    return capture_open(name, filter_id, 0);
+}
+
+static struct zeovpn_lane_capture *capture_open(const char *name, int filter_id, int allow_point_to_point) {
     if (filter_id != 0 && filter_id != 1) { errno = EINVAL; return 0; }
     const char *expression = filter_id ? "dst net 203.0.113.48/28" : "port 53";
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return 0; }
@@ -26,7 +37,10 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, 
     struct ifreq request = {0}; strlcpy(request.ifr_name, name, sizeof(request.ifr_name));
     int code = ioctl(fd, SIOCGIFFLAGS, &request) ? errno : 0;
     close(fd);
-    if (code || (request.ifr_flags & (IFF_LOOPBACK | IFF_POINTOPOINT))
+    /* The physical openers refuse point-to-point; the owned-tunnel opener requires it. */
+    int refused = IFF_LOOPBACK | (allow_point_to_point ? 0 : IFF_POINTOPOINT);
+    int required = allow_point_to_point ? IFF_POINTOPOINT : 0;
+    if (code || (request.ifr_flags & refused) || (request.ifr_flags & required) != required
         || (request.ifr_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) {
         errno = code ? code : EINVAL; return 0;
     }
