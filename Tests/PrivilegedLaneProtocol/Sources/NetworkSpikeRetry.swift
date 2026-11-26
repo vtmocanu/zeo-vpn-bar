@@ -14,7 +14,22 @@ public struct NetworkSpikePCBPhaseRecord: Codable, Equatable, Sendable {
     public var closedObserved: UInt32 = 0
     /// The earliest read start of an `absent` or `replaced` sample.
     public var firstGoneStartMilliseconds: Int64?
+    /// Measurement 12f: matched samples with `INP_BOUND_IF` set, and clear.
+    public var boundObserved: UInt32 = 0
+    public var unboundObserved: UInt32 = 0
     public init() {}
+}
+
+/// Measurement 12f: which interface owns the held flow's local address,
+/// as a class, observed once at the end of the window. No address enters
+/// the record.
+public enum NetworkSpikePCBLocalClass: String, Codable, Equatable, Sendable {
+    /// Assigned to the window's fixture tunnel.
+    case fixtureTunnel
+    /// Assigned to another interface.
+    case otherInterface
+    /// Not assigned to exactly one interface, or the table could not be read.
+    case unknown
 }
 
 public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
@@ -26,6 +41,11 @@ public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
     public let preFault: NetworkSpikePCBPhaseRecord
     public let transition: NetworkSpikePCBPhaseRecord
     public let postFault: NetworkSpikePCBPhaseRecord
+    /// Measurement 12f: the held flow's local address class.
+    public var local: NetworkSpikePCBLocalClass?
+    /// Measurement 12f: the live `INP_BOUND_IF` decoder check (bound and
+    /// unbound loopback sockets); nil when it could not run.
+    public var bindingDecoderValid: Bool?
 
     public init(_ s: NetworkSpikePCBSummary) {
         gate = s.gate; pinnedBeforeFault = s.pinnedBeforeFault; limitExceeded = s.limitExceeded
@@ -41,6 +61,7 @@ public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
                     if r.firstShift == nil { r.firstShift = state.retransmitShift }
                     r.lastShift = state.retransmitShift; r.lastState = state.state
                     if state.state == 0 { bump(\.closedObserved) }
+                    bump(state.boundInterface ? \.boundObserved : \.unboundObserved)
                 }
             case .absent, .replaced:
                 bump(entry.outcome == .absent ? \.absent : \.replaced)

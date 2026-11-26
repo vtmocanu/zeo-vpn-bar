@@ -15,6 +15,20 @@ struct NetworkSpikeRetryTests {
         return .init(gate: pinned ? .pinned : .flowNotFound, pinnedBeforeFault: pinned, timeline: t)
     }
 
+    @Test("The compact record counts bound and unbound matched samples per phase; local class and decoder check default to absent")
+    func pcbBinding() throws {
+        var bound = state(1); bound.boundInterface = true
+        var r = NetworkSpikePCBRecord(summary([(.matched(bound), 0, 10_000), (.matched(state(1)), 500_000, 510_000),
+                                               (.matched(bound), 2_000_000, 2_010_000), (.absent, 3_000_000, 3_010_000)]))
+        #expect(r.preFault.boundObserved == 1 && r.preFault.unboundObserved == 1)
+        #expect(r.postFault.boundObserved == 1 && r.postFault.unboundObserved == 0 && r.postFault.absent == 1)
+        #expect(r.local == nil && r.bindingDecoderValid == nil)
+        r.local = .fixtureTunnel; r.bindingDecoderValid = true
+        let json = try #require(String(data: JSONEncoder().encode(r), encoding: .utf8))
+        #expect(json.contains("\"local\":\"fixtureTunnel\"") && json.contains("\"bindingDecoderValid\":true"))
+        #expect(json.contains("\"boundObserved\":1"))
+    }
+
     @Test("The compact record splits outcomes by phase and keeps first and last backoff; timer advance needs a rise with no gone or closed sample")
     func pcbRecord() {
         let r = NetworkSpikePCBRecord(summary([(.matched(state(1)), 0, 10_000), (.matched(state(2)), 500_000, 510_000),
@@ -123,11 +137,13 @@ struct NetworkSpikeRetryTests {
         var t = NetworkSpikePCBTimeline()
         t.marked(.faultRequest, at: 10_000_000); t.marked(.faultComplete, at: 10_100_000)
         for i in 0..<NetworkSpikePCBTimeline.maximumSamples {
-            let s: NetworkSpikePCBSample = i % 3 == 0 ? .matched(.init(state: 4, retransmitShift: Int32.max, inFlight: .max, nextBehindMaximum: .max))
+            let s: NetworkSpikePCBSample = i % 3 == 0 ? .matched(.init(state: 4, retransmitShift: Int32.max, inFlight: .max, nextBehindMaximum: .max,
+                                                                       boundInterface: i % 2 == 0))
                 : i % 3 == 1 ? .absent : .replaced
             t.append(s, start: Int64(i) * 300_000, end: Int64(i) * 300_000 + 1)
         }
-        let pcb = NetworkSpikePCBRecord(.init(gate: .pinned, pinnedBeforeFault: true, timeline: t))
+        var pcb = NetworkSpikePCBRecord(.init(gate: .pinned, pinnedBeforeFault: true, timeline: t))
+        pcb.local = .otherInterface; pcb.bindingDecoderValid = false
         let result = timedResult(latency: 600_000_000, mutation: 600_000_000)
         let widest = NetworkSpikeRetryPhase(base: base(), checkpointNotObserved: false, drained: true, held: h, pcb: pcb)
         let context = NetworkSpikeRetryContext(variant: .tcpRetryCalibration, result: result, phase: widest,

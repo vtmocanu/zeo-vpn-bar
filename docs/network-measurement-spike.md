@@ -1441,6 +1441,42 @@ stays open. The next measurement for it should start from a held-data
 control that demonstrably produces post-withdrawal physical egress from the
 original connection.
 
+### Measurement 12f: interface binding of the held resolver flow (design)
+
+Status: implemented as additional PCB facts in measurement 12d's
+`guard-tcp-retry` batch (`guardTCPStreamRetry`); not yet run. It is a
+diagnostic, not an acceptance test.
+
+Both measurement 12d runs saw the held resolver PCB stay ESTABLISHED while
+its backoff rose, with no held-frame packet on any captured interface, and
+measurement 12e found no route for the server in the tunnel's scope after
+the fault. One explanation that fits is a resolver socket bound to the
+tunnel interface (`IP_BOUND_IF`), whose retransmissions find no route and
+never reach the physical path. Measurement 12f records, for every matched
+PCB sample, whether `INP_BOUND_IF` is set in `inp_flags` (counted per fault
+phase as bound and unbound samples), and the class of the interface that
+owns the held flow's local address, observed once at the end of the window
+(the fixture tunnel, another interface, or unknown, which includes an
+address on more than one interface), so no address enters the record. A
+phase with both bound and unbound samples is reported as mixed, and its
+timer advance is not attributed to either state from the counts alone. The export does not carry the
+bound or last outgoing interface, so neither is observed. Each record also
+carries a live decoder check on the running build: one loopback connection
+bound to `lo0` with `IP_BOUND_IF` and one unbound must read bound and clear.
+Each connect is bounded (500 ms); a check that cannot complete is recorded
+as unavailable and does not delay the run.
+
+**What it can show.** A set bit, the scoped route loss and no captured
+held-frame egress would support interface binding as an explanation for
+this resolver flow. A clear bit rules out that flag as the explanation and
+leaves the absence of egress unresolved. It says nothing about how later
+connections were configured. Neither outcome satisfies the established-stream
+acceptance item: that still needs a relevant unguarded held-data flow with
+post-withdrawal physical egress and a comparable guarded send attempt with
+none. A lane-owned unbound held-data flow, which needs an observed tunnel
+SYN and an established connection before the fault, is a separate follow-up
+that would validate live capture and matching of held-data retransmission.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation

@@ -75,6 +75,31 @@ struct RetryExtras {
     let selectedCaptured: Bool
 }
 
+/// The name of the one interface an IPv4 address is assigned to, read now;
+/// nil when it is unassigned, assigned to more than one interface, or the
+/// table cannot be read.
+func networkSpikeAddressOwner(_ address: [UInt8]) -> String? {
+    guard address.count == 4 else { return nil }
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return nil }
+    defer { freeifaddrs(head) }
+    var owners: Set<String> = []
+    var cursor: UnsafeMutablePointer<ifaddrs>? = first
+    while let entry = cursor {
+        if let a = entry.pointee.ifa_addr, a.pointee.sa_family == sa_family_t(AF_INET) {
+            let bytes = a.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { p in
+                withUnsafeBytes(of: p.pointee.sin_addr.s_addr) { Array($0) }
+            }
+            if bytes == address, let name = entry.pointee.ifa_name {
+                let length = strnlen(name, Int(IFNAMSIZ))
+                owners.insert(String(decoding: UnsafeRawBufferPointer(start: name, count: length), as: UTF8.self))
+            }
+        }
+        cursor = entry.pointee.ifa_next
+    }
+    return owners.count == 1 ? owners.first : nil
+}
+
 /// Wall time (the capture timestamp clock) and the monotonic clock, in microseconds.
 func rootNetworkSpikeClock() -> NetworkSpikeClockPair {
     var wall = timespec()
@@ -302,8 +327,20 @@ func rootNetworkSpikeGuardTCP(_ c: RootNetworkSpikeCaseContext) throws {
             macOSBuild: c.build, elapsedMilliseconds: UInt32(min(600_000, max(0, result.elapsedMicroseconds / 1_000))), capture: counts,
             fixture: fixture, lookup: evidence, variant: variant)).frame().write(to: 3)
         if !healthy { try channel.note(NetworkSpikeFaultContext(variant: variant, result: result)) }
+        // 12f: the binding facts are read at the end of the window, while its tunnel still holds its address.
+        var pcbRecord = pcbSummary.map(NetworkSpikePCBRecord.init)
+        if pcbRecord != nil {
+            pcbRecord?.local = result.trigger.map { trigger in
+                switch networkSpikeAddressOwner(trigger.client) {
+                case .some(interface.name): .fixtureTunnel
+                case .some: .otherInterface
+                case nil: .unknown
+                }
+            } ?? .unknown
+            pcbRecord?.bindingDecoderValid = NetworkSpikePCBSnapshot.bindingDecoderCheck()
+        }
         let extras = RetryExtras(held: capture.heldPhysical ?? .init(), drained: capture.finalDrained && !capture.indexChanged,
-                                 pcb: pcbSummary.map(NetworkSpikePCBRecord.init), selectedCaptured: selectedCaptured)
+                                 pcb: pcbRecord, selectedCaptured: selectedCaptured)
         return (result, faultCounts, NetworkSpikeTCPFaultPhase.captureQuality(capture: counts, fixture: fixture), faultConfirmed,
                 observation, extras)
     }

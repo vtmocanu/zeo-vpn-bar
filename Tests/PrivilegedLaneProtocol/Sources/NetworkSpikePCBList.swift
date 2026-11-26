@@ -24,6 +24,23 @@ public struct NetworkSpikePCBSnapshot: Equatable, Sendable {
         public let sendNext: UInt32
         /// `t_rxtshift`: retransmission backoff exponent.
         public let retransmitShift: Int32
+        /// `inp_flags`. Only `INP_BOUND_IF` is read: the socket is bound to
+        /// an interface. The export carries no bound or last outgoing
+        /// interface index, so neither is observed here.
+        public let flags: UInt32
+
+        public init(localAddress: [UInt8], localPort: UInt16, foreignAddress: [UInt8], foreignPort: UInt16, generation: UInt64,
+                    uid: UInt32, state: Int32, iss: UInt32, sendUnacknowledged: UInt32, sendMaximum: UInt32, sendNext: UInt32,
+                    retransmitShift: Int32, flags: UInt32 = 0) {
+            self.localAddress = localAddress; self.localPort = localPort; self.foreignAddress = foreignAddress
+            self.foreignPort = foreignPort; self.generation = generation; self.uid = uid; self.state = state; self.iss = iss
+            self.sendUnacknowledged = sendUnacknowledged; self.sendMaximum = sendMaximum; self.sendNext = sendNext
+            self.retransmitShift = retransmitShift; self.flags = flags
+        }
+
+        /// `INP_BOUND_IF` (0x4000 in XNU's `in_pcb.h`).
+        public static let boundInterfaceFlag: UInt32 = 0x0000_4000
+        public var boundInterface: Bool { flags & Self.boundInterfaceFlag != 0 }
     }
 
     public enum Failure: Error, Equatable, Sendable {
@@ -93,7 +110,7 @@ public struct NetworkSpikePCBSnapshot: Equatable, Sendable {
                              foreignAddress: Array(data[(i + 60)..<(i + 64)]), foreignPort: be16(i + 16),
                              generation: u64(i + 28), uid: u32(s + 64), state: Int32(bitPattern: u32(t + 36)),
                              iss: u32(t + 72), sendUnacknowledged: u32(t + 48), sendMaximum: u32(t + 52),
-                             sendNext: u32(t + 56), retransmitShift: Int32(bitPattern: u32(t + 144))))
+                             sendNext: u32(t + 56), retransmitShift: Int32(bitPattern: u32(t + 144)), flags: u32(i + 36)))
         }
         pcbs = found
     }
@@ -144,6 +161,68 @@ public struct NetworkSpikePCBSnapshot: Equatable, Sendable {
         return .failure(last)
     }
 
+    /// Measurement 12f decoder check on the running build: one loopback
+    /// connection bound to `lo0` with `IP_BOUND_IF` and one unbound. True
+    /// only when the live export shows exactly one PCB for each with the
+    /// expected `INP_BOUND_IF` value; nil when the sockets could not be set
+    /// up within `timeoutMilliseconds` per connect or the export could not
+    /// be read, so nothing is concluded and the caller never stalls.
+    public static func bindingDecoderCheck(timeoutMilliseconds: Int32 = 500) -> Bool? {
+        let loopback = if_nametoindex("lo0")
+        guard loopback != 0 else { return nil }
+        let listener = socket(AF_INET, SOCK_STREAM, 0)
+        guard listener >= 0 else { return nil }
+        defer { close(listener) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET); address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let listening = withUnsafeMutablePointer(to: &address) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(listener, sa, length) == 0 && listen(listener, 2) == 0 && getsockname(listener, sa, &length) == 0
+            }
+        }
+        guard listening else { return nil }
+        func connected(bound: Bool) -> (Int32, UInt16)? {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return nil }
+            var index = loopback
+            let ready = !bound || setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0
+            // A non-blocking connect bounded by poll, then the socket's own error.
+            let flags = fcntl(fd, F_GETFL)
+            var ok = ready && flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0
+            if ok {
+                let started = withUnsafePointer(to: &address) { p in
+                    p.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) }
+                }
+                if started != 0 {
+                    var waiter = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    var error: Int32 = 0; var errorLength = socklen_t(MemoryLayout<Int32>.size)
+                    ok = errno == EINPROGRESS && poll(&waiter, 1, timeoutMilliseconds) == 1
+                        && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &errorLength) == 0 && error == 0
+                }
+            }
+            var mine = sockaddr_in(); var mineLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let named = ok && withUnsafeMutablePointer(to: &mine) { p in
+                p.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &mineLength) == 0 }
+            }
+            guard named else { close(fd); return nil }
+            return (fd, UInt16(bigEndian: mine.sin_port))
+        }
+        guard let boundSocket = connected(bound: true) else { return nil }
+        defer { close(boundSocket.0) }
+        guard let unboundSocket = connected(bound: false) else { return nil }
+        defer { close(unboundSocket.0) }
+        guard case .success(let snapshot) = read() else { return nil }
+        let server = UInt16(bigEndian: address.sin_port)
+        func flag(_ port: UInt16) -> Bool? {
+            let own = snapshot.pcbs.filter { $0.localPort == port && $0.foreignPort == server && $0.localAddress == [127, 0, 0, 1] }
+            return own.count == 1 ? own[0].boundInterface : nil
+        }
+        guard let b = flag(boundSocket.1), let u = flag(unboundSocket.1) else { return false }
+        return b && !u
+    }
+
     /// Whether this snapshot shows a PCB owned by a UID other than `own`
     /// (the export crossed the UID boundary). Not evidence about any flow.
     public func crossesUID(own: UInt32) -> Bool { pcbs.contains { $0.uid != own } }
@@ -183,6 +262,8 @@ public enum NetworkSpikePCBSample: Equatable, Sendable {
         /// only, not evidence that any bytes were sent.
         public let inFlight: UInt32
         public let nextBehindMaximum: UInt32
+        /// Measurement 12f: `INP_BOUND_IF` was set at the sample.
+        public var boundInterface: Bool = false
     }
 
     /// The pinned PCB: same tuple, initial sequence and generation.
@@ -273,7 +354,7 @@ public struct NetworkSpikePCBTracker: Equatable, Sendable {
 
     static func state(_ p: NetworkSpikePCBSnapshot.PCB) -> NetworkSpikePCBSample.State {
         .init(state: p.state, retransmitShift: p.retransmitShift, inFlight: p.sendMaximum &- p.sendUnacknowledged,
-              nextBehindMaximum: p.sendMaximum &- p.sendNext)
+              nextBehindMaximum: p.sendMaximum &- p.sendNext, boundInterface: p.boundInterface)
     }
 }
 
