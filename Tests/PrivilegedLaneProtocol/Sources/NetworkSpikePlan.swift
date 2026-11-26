@@ -100,6 +100,8 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     /// The first operator run: one calibrated case, before the three-case batch.
     case guardTCPCalibratedPilot = "guard-tcp-calibrated-pilot"
     case tcpSourceProbe = "tcp-source-probe"
+    /// Measurement 12h: only the new-attempt cases of `guard-tcp` and `guard-tcp-detach`.
+    case guardTCPNewAttempts = "guard-tcp-new-attempts"
     case guardCoexistence = "guard-coexistence"
     case guardNeighbour = "guard-neighbour"
     case guardReplacement = "guard-replacement"
@@ -111,7 +113,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
 
     /// Selectors for a subset of another batch's cases. Selection dedupes
     /// through a set, so a case still runs once.
-    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal, .guardTCPCalibratedPilot]
+    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal, .guardTCPCalibratedPilot, .guardTCPNewAttempts]
 
     public var cases: [NetworkSpikeCase] {
         switch self {
@@ -142,6 +144,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCPCalibrated: [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]
         case .guardTCPCalibratedPilot: [.guardTCPStreamCalibrated1]
         case .tcpSourceProbe: [.tcpSourceProbe]
+        case .guardTCPNewAttempts: [.guardTCPAttempt, .guardTCPAttemptDetached]
         case .guardCoexistence: [.guardCoexistence]
         case .guardNeighbour: [.guardNeighbour]
         case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]

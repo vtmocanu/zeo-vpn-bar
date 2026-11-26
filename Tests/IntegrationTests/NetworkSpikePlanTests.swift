@@ -58,10 +58,12 @@ struct NetworkSpikePlanTests {
         #expect(full.offline == NetworkSpikePlan.offline)
         #expect(full.defaults == NetworkSpikePlan.defaults)
         #expect(full.record.inferredCases == [.overridePrimary])
-        // Primary batches partition the cases; subset selectors only repeat members of one primary batch.
+        // Primary batches partition the cases; subset selectors only repeat members of primary batches.
         let members = NetworkSpikeBatch.allCases.filter { !NetworkSpikeBatch.subsets.contains($0) }.flatMap(\.cases)
         #expect(members.count == Set(members).count)
-        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal, .guardTCPCalibratedPilot])
+        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal, .guardTCPCalibratedPilot, .guardTCPNewAttempts])
+        #expect(Set(NetworkSpikeBatch.guardTCPNewAttempts.cases)
+            .isSubset(of: Set(NetworkSpikeBatch.guardTCP.cases + NetworkSpikeBatch.guardTCPDetach.cases)))
         #expect(Set(NetworkSpikeBatch.guardWithdrawal.cases).isSubset(of: Set(NetworkSpikeBatch.guardConfinement.cases)))
         #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
         let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
@@ -96,6 +98,7 @@ struct NetworkSpikePlanTests {
             (.guardTCPCalibrated, [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]),
             (.guardTCPCalibratedPilot, [.guardTCPStreamCalibrated1]),
             (.tcpSourceProbe, [.tcpSourceProbe]),
+            (.guardTCPNewAttempts, [.guardTCPAttempt, .guardTCPAttemptDetached]),
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),

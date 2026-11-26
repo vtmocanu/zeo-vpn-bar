@@ -1639,6 +1639,36 @@ observed" with a valid capture control. It is not a suppression claim: the
 unguarded fault produced no held-frame egress either, so established-stream
 confinement stays open.
 
+### Measurement 12h: new attempts and new UDP lookups with interception verified absent (design)
+
+Status: the `guard-tcp-new-attempts` subset batch selects the new-attempt
+cases of measurement 12 and 12b (`guardTCPAttempt`, `guardTCPAttemptDetached`);
+with `guard-confinement` (`guardServerWithdrawn`, `guardTunnelDetached`) it
+forms one bundled run. Not yet run. No case changes: each runs its existing
+guarded and unguarded pair on the measurement 10 guard shape (a /31 reject
+covering the server and its neighbour), its own capture controls and its
+own verdicts.
+
+It collects the acceptance results for the narrower **New lookups
+protected** label in PRD #4: after route withdrawal and after tunnel
+detach, new TCP connection attempts and new UDP queries for a covered
+domain, guarded and unguarded. Each pair counts only when its capture
+control is valid, the host's port-53 interception is verified absent for
+the run window (the user's authorised configuration change, as in the A/B
+rerun, with the extension's stop logged; an absence of accepted-flow log
+entries alone does not verify it), and the unguarded phase shows positive
+physical egress. Then, in the guarded window:
+
+- TCP: zero new attempts to the tunnel's resolver and zero unresolved
+  TCP/53 traffic to any other destination. A SYN cannot identify the
+  queried domain, so unresolved TCP/53 traffic leaves the pair
+  inconclusive unless it can be attributed.
+- UDP: zero matching physical queries to any resolver.
+
+The feature settings changed for the run are verified restored afterwards,
+as well as the lane cleanup. Neighbour cost is out of scope here
+(measurement 13).
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
