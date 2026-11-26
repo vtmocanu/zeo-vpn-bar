@@ -1444,8 +1444,8 @@ original connection.
 ### Measurement 12f: interface binding of the held resolver flow (design)
 
 Status: implemented as additional PCB facts in measurement 12d's
-`guard-tcp-retry` batch (`guardTCPStreamRetry`); not yet run. It is a
-diagnostic, not an acceptance test.
+`guard-tcp-retry` batch (`guardTCPStreamRetry`); run once (see "Result"
+below). It is a diagnostic, not an acceptance test.
 
 Both measurement 12d runs saw the held resolver PCB stay ESTABLISHED while
 its backoff rose, with no held-frame packet on any captured interface, and
@@ -1476,6 +1476,20 @@ post-withdrawal physical egress and a comparable guarded send attempt with
 none. A lane-owned unbound held-data flow, which needs an observed tunnel
 SYN and an established connection before the fault, is a separate follow-up
 that would validate live capture and matching of held-data retransmission.
+
+**Result (2026-11-26, at `5026720`, macOS 26B131, one case).** Supervisor
+cleanup and the separate verification both passed; the verdict is again
+`retryInconclusive`. In both held phases (control and guarded) the PCB was
+pinned before the fault, the decoder check was valid, and the flow's local
+address was owned by the fixture tunnel at the end of the window. Every
+matched sample had `INP_BOUND_IF` clear: 1 before the fault, 2 in
+transition and 34 after it, none bound. The backoff rose from 0 to 12, the
+PCB was first sampled absent about 18.2 s after trigger receipt, and every
+held-flow physical class after the fault was zero.
+
+The sampled PCB showed no `INP_BOUND_IF` binding before, during or after the
+fault. The missing held-frame egress remains unexplained. Established-stream
+confinement stays open.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
