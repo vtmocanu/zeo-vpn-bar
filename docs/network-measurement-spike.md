@@ -1644,7 +1644,7 @@ confinement stays open.
 Status: the `guard-tcp-new-attempts` subset batch selects the new-attempt
 cases of measurement 12 and 12b (`guardTCPAttempt`, `guardTCPAttemptDetached`);
 with `guard-confinement` (`guardServerWithdrawn`, `guardTunnelDetached`) it
-forms one bundled run. Not yet run. No case changes: each runs its existing
+forms one bundled run. Run twice (see below). No case changes: each runs its existing
 guarded and unguarded pair on the measurement 10 guard shape (a /31 reject
 covering the server and its neighbour), its own capture controls and its
 own verdicts.
@@ -1685,6 +1685,36 @@ trigger), and the UDP pairs were `udpConfined` for `getaddrinfo` and
 lane starts, that the proxy session stopped and the settings took effect,
 then a check of the whole run window for restarts or accepted lane flows,
 and a check of the restored settings afterwards.
+
+**Rerun (2026-11-26, at `e3bfa6e`): interception verified inactive.** At the
+user's request the VPN client's agent service was disabled persistently and
+its helpers stopped, and the client stays off after the run by choice.
+Before the lane started, all three of the client's network-extension
+sessions logged a disconnect: the content filter and the DNS proxy with
+"Configuration was disabled" and the transparent proxy with "Stop command
+received". No reconnect was logged through the end of the run. A
+preflight cross-check (a deliberate lookup, then ten seconds) and the whole
+run window showed no accepted flow. The exact feature-setting values in the
+settings interface were not separately verified. Supervisor cleanup and the
+separate verification passed.
+
+| Case | `getaddrinfo` | `dscacheutil` | `multiResolver` | `bindBypass` |
+|---|---|---|---|---|
+| New attempts, route withdrawn (`guardTCPAttempt`) | `tcpConfined` | `tcpConfinementUndetermined` | `tcpConfined` | not triggered |
+| New attempts, tunnel detached (`guardTCPAttemptDetached`) | `tcpConfined` | `tcpConfined` | `tcpConfined` | not triggered |
+| UDP, route withdrawn (`guardServerWithdrawn`) | `udpConfined` | `confinementUndetermined` | `udpConfined` | `confinementUndetermined` |
+| UDP, tunnel detached (`guardTunnelDetached`) | `udpConfined` | `confinementUndetermined` | `udpConfined` | `confinementUndetermined` |
+
+`tcpConfined` and `udpConfined` each require a quality-valid unguarded phase
+with physical egress after the fault and a guarded phase with none, so these
+pairs meet the narrower label's results (b) and (c) for `getaddrinfo` and
+`multiResolver` on this host and build. The `dscacheutil` withdrawal TCP
+control showed no physical SYN after the fault, so it did not qualify. In
+its UDP withdrawal pair the unguarded phase showed 11 matching physical
+queries and the guarded phase none, but both lookups reached their
+deadline, so these counts stay descriptive. `bindBypass` does not use the
+fixture resolver. Result (a), readiness across the required API and
+environment matrix, remains unmet, so the label stays off.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
