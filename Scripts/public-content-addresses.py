@@ -19,6 +19,15 @@ ALLOWED = {
     "Tests/ZeoVPNHelperCoreTests/RouteSlicePlanTests.swift": frozenset({
         "fe80::1", "127.0.0.0/8",
     }),
+    "Tests/ZeoVPNHelperCoreTests/RouteSliceCrossLeasePlanTests.swift": frozenset({
+        "fe80::1",
+    }),
+    "Tests/ZeoVPNHelperCoreTests/RouteReleasePlanTests.swift": frozenset({
+        "fe80::2",
+    }),
+    "Tests/ZeoVPNHelperCoreTests/Support/CrossLeaseFixture.swift": frozenset({
+        "fe80::1",
+    }),
     "Tests/ZeoVPNHelperCoreTests/RouteSliceJournalTests.swift": frozenset({
         "fe80::1", "fe80::ffff:ffff:ffff:ffff",
     }),

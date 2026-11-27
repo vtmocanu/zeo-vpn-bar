@@ -59,6 +59,9 @@ enum RouteSlicePlan {
         /// matching one is excluded from the underlying table; that is a
         /// conservative exclusion, never an ownership claim.
         let journaledProtections: [LeaseJournalSnapshot.ProtectionRoute]
+        /// The other live leases and what they hold (M2). Nil plans this
+        /// lease alone, exactly as the single-lease slice does.
+        var crossLease: CrossLeaseContext? = nil
     }
 
     struct Plan: Equatable, Sendable {
@@ -80,10 +83,16 @@ enum RouteSlicePlan {
         let skipped: [Skipped]
         let dnsServersNotApplied: Int
         let dnsDomainsNotApplied: Int
+        /// Present when the input carried a cross-lease context and split
+        /// includes (a `noSplitRoutes` plan has none).
+        var crossLease: CrossLeasePlan? = nil
     }
 
+    /// `helperRouteLimit` applies only with a cross-lease context: a connect
+    /// beyond the helper-wide bound is refused; a takeover skips instead.
     static func make(_ input: Input, maximumTunnelRoutes cap: Int = maximumTunnelRoutes,
-                     operationLimit: Int = operationLimit) throws(Refusal) -> Plan {
+                     operationLimit: Int = operationLimit,
+                     helperRouteLimit: HelperRouteLimit = .refuse) throws(Refusal) -> Plan {
         guard (0...maximumTunnelRoutes).contains(cap), operationLimit >= 0 else { throw .invalidInput }
         let metadata = input.metadata
         guard !metadata.overflow else { throw .metadataOverflow }
@@ -104,14 +113,8 @@ enum RouteSlicePlan {
         guard validIndex.contains(input.tunnelIndex), input.helperTunnelInterfaces.allSatisfy(validIndex.contains),
               input.helperTunnelInterfaces.contains(input.tunnelIndex),
               ownHosts.allSatisfy(input.helperTunnelHosts.contains) else { throw .invalidInput }
-        var requests: [RouteRequest] = []
-        for protection in input.journaledProtections {
-            // Each record as the journal would validate it (one record at a
-            // time, so one engine's bound is not applied to the whole list).
-            guard (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: [protection]))) != nil,
-                  let request = protection.request else { throw .invalidInput }
-            requests.append(request)
-        }
+        if let context = input.crossLease { try context.validate(for: input) }
+        let requests = try journaledRequests(input.journaledProtections)
 
         // 1. Preprocessing: families, broad, special, excludes, tunnel hosts, LAN.
         let decisions: [RoutePreprocessing.Decision]
@@ -135,12 +138,12 @@ enum RouteSlicePlan {
         // Matching and both evaluations share one operation budget.
         var budget: ProtectedRouteModel.OperationBudget
         do { budget = try .init(limit: operationLimit) } catch { throw .invalidInput }
-        var owned: Set<UInt64> = []
-        for (index, row) in kernelRoutes.enumerated() {
-            for request in requests {
-                do { try budget.consume() } catch { throw .limitExceeded }
-                if ProtectionRouteMatcher.observe(request, in: [row]) == .matching { owned.insert(rows[index].id); break }
-            }
+        let owned = try helperOwnedRowIDs(kernelRoutes, rows: rows, requests: requests, budget: &budget)
+        if let context = input.crossLease {
+            return try crossLeasePlan(
+                input, context: context, candidates: candidates, skipped: skipped,
+                facts: .init(kernelRoutes: kernelRoutes, rows: rows, owned: owned, resolvers: resolvers),
+                cap: cap, helperRouteLimit: helperRouteLimit, budget: &budget)
         }
         let snapshot = ProtectedRouteModel.Snapshot(
             routes: rows, helperOwnedRouteIDs: owned, helperTunnelInterfaces: input.helperTunnelInterfaces,
@@ -175,6 +178,32 @@ enum RouteSlicePlan {
                     dnsServersNotApplied: dnsServers, dnsDomainsNotApplied: dnsDomains)
     }
 
+    /// Each journaled record as the journal would validate it (one record at
+    /// a time, so one engine's bound is not applied to the whole list).
+    static func journaledRequests(_ journaled: [LeaseJournalSnapshot.ProtectionRoute]) throws(Refusal) -> [RouteRequest] {
+        var requests: [RouteRequest] = []
+        for protection in journaled {
+            guard (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: [protection]))) != nil,
+                  let request = protection.request else { throw .invalidInput }
+            requests.append(request)
+        }
+        return requests
+    }
+
+    /// Snapshot IDs of kernel rows matching a journaled protection, charged
+    /// one operation per row and record compared.
+    static func helperOwnedRowIDs(_ kernelRoutes: [KernelRoute], rows: [ProtectedRouteModel.Route], requests: [RouteRequest],
+                                  budget: inout ProtectedRouteModel.OperationBudget) throws(Refusal) -> Set<UInt64> {
+        var owned: Set<UInt64> = []
+        for (index, row) in kernelRoutes.enumerated() {
+            for request in requests {
+                do { try budget.consume() } catch { throw .limitExceeded }
+                if ProtectionRouteMatcher.observe(request, in: [row]) == .matching { owned.insert(rows[index].id); break }
+            }
+        }
+        return owned
+    }
+
     /// The pushed DNS values this slice does not apply: servers, and split
     /// domains plus the default domain.
     static func dnsNotApplied(_ metadata: EngineNetworkMetadata) -> (servers: Int, domains: Int) {
@@ -183,7 +212,7 @@ enum RouteSlicePlan {
 
     /// An unscoped host route to the protected address over its selected
     /// underlying route, so it wins over the tunnel's routes globally.
-    private static func record(_ protection: ProtectedRouteModel.Protection) throws(Refusal) -> LeaseJournalSnapshot.ProtectionRoute {
+    static func record(_ protection: ProtectedRouteModel.Protection) throws(Refusal) -> LeaseJournalSnapshot.ProtectionRoute {
         let underlying = protection.underlying
         guard let interface = underlying.interfaceIndex, interface != 0 else { throw .invalidInput }
         let host = "\(protection.address.rawValue)/\(protection.address.bitWidth)"

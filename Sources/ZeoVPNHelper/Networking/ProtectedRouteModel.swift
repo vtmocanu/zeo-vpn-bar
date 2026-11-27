@@ -86,6 +86,21 @@ enum ProtectedRouteModel {
         /// Every omitted candidate is unprotectable. Input order is retained.
         let unprotectable: [Candidate]
         let protections: [Protection]
+        /// Installed routes (never filtered) that cover a target no
+        /// protection can be installed for, in input order. Empty when no
+        /// installed routes were supplied.
+        var unprotectedInstalled: [Candidate] = []
+        /// Targets an installed route still covers although no protection
+        /// can be selected for them (no usable or an ambiguous underlying
+        /// route, a resolver beyond the eighth slot, or a blocked key). Need
+        /// is decided by coverage, so a caller keeps an existing record for
+        /// these rather than deleting it. Surviving candidates never cover one.
+        var unresolvedCovered: [UnresolvedTarget] = []
+    }
+
+    struct UnresolvedTarget: Equatable, Sendable {
+        let address: IPAddressLiteral
+        let references: [LeaseID]
     }
 
     struct OperationBudget {
@@ -115,13 +130,20 @@ enum ProtectedRouteModel {
         return try evaluate(candidates, snapshot: snapshot, inputLimit: inputLimit, budget: &budget, scope: scope)
     }
 
+    /// `installed` are routes other leases already hold: they always cover
+    /// their targets (so a protection they need is still emitted) and are
+    /// never filtered; one covering a target that cannot be protected is
+    /// listed in `unprotectedInstalled`. An installed exact host route for a
+    /// target occupies the protection's key, so that target is treated as
+    /// unprotectable for every candidate. With no installed routes the
+    /// result and the operation cost equal the plain evaluation.
     static func evaluate(
-        _ candidates: [Candidate], snapshot: Snapshot, inputLimit: Int,
+        _ candidates: [Candidate], installed: [Candidate] = [], snapshot: Snapshot, inputLimit: Int,
         budget: inout OperationBudget, scope: LookupScope = .unscoped
     ) throws -> Result {
         guard inputLimit >= 0 else { throw Failure.invalidLimit }
         var remaining = inputLimit
-        for count in [candidates.count, snapshot.routes.count, snapshot.helperOwnedRouteIDs.count,
+        for count in [candidates.count, installed.count, snapshot.routes.count, snapshot.helperOwnedRouteIDs.count,
                       snapshot.helperTunnelInterfaces.count, snapshot.gateways.count, snapshot.systemResolvers.count] {
             guard count <= remaining else { throw Failure.inputLimitExceeded }
             remaining -= count
@@ -164,6 +186,13 @@ enum ProtectedRouteModel {
         for target in targets {
             resolved.append(target.beyondResolverLimit ? nil : try lookup(target.address, routes: underlying, budget: &budget))
         }
+        // An installed exact host route holds the key a protection needs.
+        for route in installed where route.prefix.length == route.prefix.address.bitWidth {
+            for (index, target) in targets.enumerated() {
+                try budget.consume()
+                if route.prefix.address == target.address { resolved[index] = nil }
+            }
+        }
         var survivors: [Candidate] = []
         var skipped: [Candidate] = []
         for candidate in candidates {
@@ -179,11 +208,23 @@ enum ProtectedRouteModel {
             if protectable { survivors.append(candidate) }
             else { skipped.append(candidate) }
         }
+        var unprotectedInstalled: [Candidate] = []
+        for route in installed {
+            for (index, target) in targets.enumerated() {
+                try budget.consume()
+                if RoutePrefixArithmetic.contains(route.prefix, address: target.address),
+                   target.beyondResolverLimit || resolved[index] == nil {
+                    unprotectedInstalled.append(route)
+                    break
+                }
+            }
+        }
         var protections: [Protection] = []
+        var unresolvedCovered: [UnresolvedTarget] = []
         for (index, target) in targets.enumerated() {
             var covered = false
             var references = target.gatewayOwners
-            for candidate in survivors {
+            for candidate in installed + survivors {
                 try budget.consume()
                 if RoutePrefixArithmetic.contains(candidate.prefix, address: target.address) {
                     covered = true
@@ -196,9 +237,12 @@ enum ProtectedRouteModel {
             if covered, let route = resolved[index] {
                 protections.append(Protection(address: target.address, underlying: route,
                     reusesForeignHost: route.prefix.length == target.address.bitWidth, references: references))
+            } else if covered {
+                unresolvedCovered.append(UnresolvedTarget(address: target.address, references: references))
             }
         }
-        return Result(routes: survivors, unprotectable: skipped, protections: protections)
+        return Result(routes: survivors, unprotectable: skipped, protections: protections,
+                      unprotectedInstalled: unprotectedInstalled, unresolvedCovered: unresolvedCovered)
     }
 
     private struct Target {
