@@ -111,6 +111,10 @@ final class AppModel {
     /// The removal phase laid over every helper status read. An incomplete
     /// removal carries the profile IDs whose lease records remain.
     var helperRemovalPhase: HelperRemovalPhase?
+    /// Numbers each helper status read, and records the newest one applied:
+    /// a reply applies only if no newer read has already been applied.
+    @ObservationIgnored var helperStatusReadGeneration: UInt64 = 0
+    @ObservationIgnored var helperStatusAppliedGeneration: UInt64 = 0
 
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
@@ -220,6 +224,9 @@ final class AppModel {
         case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
             await refreshCredentialStates(profileID)
             await reloadCleanupLists()
+            // A settled attempt takes or releases a helper lease, so the
+            // status line's lease count is read again here.
+            await refreshHelperStatus()
         case .connecting, .waitingForAuthentication, .waitingForCredentialAccess, .finalizingCredentials,
              .disconnecting:
             break

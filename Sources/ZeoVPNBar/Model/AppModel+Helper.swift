@@ -4,10 +4,18 @@ import VPNRuntime
 
 extension AppModel {
     /// Reads the helper status. Called on start, on app activation, after a
-    /// registration request, and from Check again; never on a timer. A removal
-    /// phase is laid over what the helper reports.
+    /// registration request, from Check again, and when a connection attempt
+    /// settles (connected, failed, disconnected or cleanup pending); never on
+    /// a timer. A removal phase is laid over what the helper reports. Reads
+    /// can overlap; a reply is dropped when a newer read's reply has already
+    /// been applied, so an older lease count never replaces a newer one,
+    /// and otherwise the caller's own reply is applied before it returns.
     func refreshHelperStatus() async {
+        helperStatusReadGeneration &+= 1
+        let generation = helperStatusReadGeneration
         let observation = await dependencies.helperStatusSource.observe()
+        guard generation > helperStatusAppliedGeneration else { return }
+        helperStatusAppliedGeneration = generation
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
         // Manual recovery ends when the helper is ready or explicitly not
         // registered. A transient notFound or unreachable read preserves the

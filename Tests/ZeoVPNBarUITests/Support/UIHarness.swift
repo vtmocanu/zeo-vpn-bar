@@ -57,11 +57,51 @@ final class FixedHelperStatusSource: HelperStatusSource, @unchecked Sendable {
     var openSettingsCount: Int { lock.withLock { settingsOpens } }
     var observeCount: Int { lock.withLock { observations } }
 
+    private var armedHolds = 0
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    /// The next read captures the current observation, then waits for a
+    /// release before replying. Each call arms one more read.
+    func holdNextReply() {
+        lock.withLock { armedHolds += 1 }
+    }
+
+    var heldReads: Int { lock.withLock { held.count } }
+    var hasHeldRead: Bool { heldReads > 0 }
+
+    /// Releases the oldest held read.
+    func releaseOldestHeldRead() {
+        let continuation = lock.withLock { held.isEmpty ? nil : held.removeFirst() }
+        continuation?.resume()
+    }
+
+    /// Releases every held read and disarms holds no read has taken yet.
+    func releaseHeldRead() {
+        let continuations = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { held = []; armedHolds = 0 }
+            return held
+        }
+        continuations.forEach { $0.resume() }
+    }
+
     func observe() async -> HelperObservation {
-        lock.withLock {
+        let reply = lock.withLock { () -> HelperObservation in
             observations += 1
             return observation
         }
+        // Claiming the hold and storing the continuation is one locked step,
+        // so a concurrent release either finds the continuation or disarms
+        // the hold before this read claims it.
+        await withCheckedContinuation { continuation in
+            let wait = lock.withLock { () -> Bool in
+                guard armedHolds > 0 else { return false }
+                armedHolds -= 1
+                held.append(continuation)
+                return true
+            }
+            if !wait { continuation.resume() }
+        }
+        return reply
     }
 
     func register() async -> HelperRegistrationResult {
