@@ -56,7 +56,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 |---|---|
 | Authority | The helper computes, applies and reconciles the plan. The app sends policy with `engine.start` and reads results through `engine.status`; no separate apply operation |
 | Compatibility | `engine.start` requires operation protocol v3; the app refuses to start an engine against a v2 helper, so a policy is never silently dropped |
-| Default policy | Pushed include routes and pushed domains (split domains plus the default domain) through pushed servers; no search domains |
+| Default policy | Pushed include routes and pushed domains (split domains plus the default domain) through pushed servers; the app omits `SearchDomains` and adds no pushed search list (in measurement 3's tested configuration macOS still searched the match domain) |
 | Policy location | The engine-neutral `networkPolicyExtension` slot, with its own extension schema version. The profile schema stays 1: an older app already refuses a non-null extension (`ProfilesCodec`), and never rewrites the primary file |
 | Tunnel routes | Unscoped interface routes: gateway is the tunnel's link-level address, flags `RTF_UP`, `RTF_STATIC`, `RTF_PROTO1`; no `RTF_GATEWAY`, no `RTF_IFSCOPE`; installed only after host addresses |
 | Tunnel route ownership | Not journaled: they are removed with the interface when the helper and runner release its descriptors (measured by M1a measurement 6: `routePurged` after normal detach and after helper kill, IPv4 and IPv6, host and network routes). Live ownership is held in memory |
@@ -114,6 +114,8 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-11-26 | Let a receipt-backed answer with a bounded start stand in for a measured probe start in result (a) | `dscacheutil` runs as its own lookup process and reports no start time, so its start is known only between the spawn and the observed completion. A process bounded only by its stop is never counted, because it may not have looked anything up | Result (a) is met on this host: the separated two-pass rule was quiet in all five cases under each of `getaddrinfo`, `dscacheutil` and `multiResolver` at 451a7e6, with valid controls and a clean full window. Port-53 interception was inactive: the extension's content filter, DNS proxy and transparent proxy sessions logged their disconnects at 15:54:57, 15:55:00 and 15:55:03 that day, with no reconnect logged through the end of the run; as corroboration, its agent was disabled, its process was not running, the preflight logged no accepted flow, and neither did the run. The label stays off until results (b) and (c) cover `dscacheutil` | Lead and peer reviewer, under the user's delegation |
 | 2026-11-27 | Count only a new TCP connection attempt as the unguarded positive control for result (b); a UDP-only control leaves the pair incomplete, with no further window extension | Measurement 12i extended `dscacheutil`'s withdrawal window to 90 s: its unguarded phase sent six matching physical UDP queries after the fault but no new TCP segment or SYN, and the generic grader still emitted `tcpConfined`. Relaxing (b) after seeing that result would weaken the claim on the data that failed it | Result (c) is met on this host and build for `getaddrinfo`, `dscacheutil` and `multiResolver` after both faults: both `dscacheutil` pairs completed within the extended deadline with matching unguarded physical egress and none guarded. Result (b) is met except for `dscacheutil` after route withdrawal, so the label stays off. Port-53 interception stayed inactive for the run: the extension's agent stayed disabled with no process running, and the preflight and the whole run window logged no accepted flow; the stop evidence is the disconnect recorded on 2026-11-26 | Lead and peer reviewer, under the user's delegation |
 | 2026-11-27 | Widen the route-only slice to M2's routing parts before M1a closes | The open M1a results (offline publication, default-resolver shape) concern DNS publication, not routes; the single-profile slice passed live and lane checks; the user wants long build stretches with rare combined test sessions | Cross-lease route ownership and takeover, protection routes shared by reference count with `RTM_CHANGE`, pushed excludes by subtraction and foreign-route skips may be built behind the route-slice flag. DNS publication, M1b's DNS contracts, M3 and every DNS label stay held. Live and lane checks are queued for one combined session | User |
+| 2026-11-27 | Amend "User-specified search domains only" to what the app controls: it omits `SearchDomains` and adds no pushed search list | Measurement 3: in the tested configuration, with `SearchDomains` omitted or empty, macOS still searched the match domain and short names resolved through it. The pushed long search lists behind the original decision stay unused | Short names under a profile's own match domains may resolve through that profile. The default policy no longer promises "no search domains". A lane-only measurement of the undocumented `SupplementalMatchDomainsNoSearch` key is queued; that key is not part of the product contract | Lead and peer reviewer, under the user's delegation |
+| 2026-11-27 | Record measurement 2's observed result in place of its expectation, and reword M3's acceptance around the disclosed initial-publication interval | Run 2: the tested unguarded route withdrawal let matching queries onto the physical path. M3's "no query leaves while the resolver is installed" conflicted with the accepted initial-publication interval (2026-11-25) | The lifetime path-confinement and loopback-guard decisions are the response to measurement 2. M3 keeps post-readiness confinement and names the interval; the 10 s deadline starts failure handling and bounds neither exposure nor withdrawal. Measurement 7's prevention and recovery design waits for a queued measurement 7b (assign-first and tunnel-first order; equal, covering and more specific tunnel prefixes; route selection and LAN reachability before the collision, after withdrawal and through a settle window); production address reassignment stays out of the design until that evidence supports it | Lead and peer reviewer, under the user's delegation |
 
 ## Modules and seams
 
@@ -203,7 +205,7 @@ Resolved:
 Measured in M1a's spike (a full root-lane run or independently restored selected batches), results recorded here before M1b's contracts freeze:
 
 1. Whether a `DNS` entity alone produces a supplemental resolver, or a minimal `IPv4` entity is required. If required, it carries no `Router` and no `OverridePrimary`, is journaled and removed with the DNS entity, and the spike confirms IPMonitor adds no route for it and never makes it primary, including with no physical network.
-2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected: no query leaves through the physical interface.
+2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected before measuring: no query leaves through the physical interface. Observed (Run 2): the tested unguarded route withdrawal let matching queries onto the physical path; the lifetime path-confinement and loopback-guard decisions in the decision log are the response.
 3. Whether supplemental match domains enter the search list when `SearchDomains` is absent; whether `InterfaceName` in the DNS entity scopes queries (default: omit it); which resolver wins for nested domains and how `SupplementalMatchOrders` breaks ties.
 4. Whether a cached "no such host" for a matched name survives installing the resolver entry.
 5. Whether a root daemon needs any entitlement to write `State:` keys, and whether a same-session `SetValue` keeps a temporary key temporary (fallback: remove then add).
@@ -260,7 +262,7 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M1a | [ ] **Measurement spike.** A root-lane spike harness (documentation prefixes, `.test` domains, marker-filtered baselines) runs measurements 1-8; results recorded under External facts; every contradicted decision amended in the decision table and log before M1b | none | Results 1-8 recorded with method and macOS version; routes and `scutil --dns` back to baseline after the session; `task gate` passes |
 | M1b | [ ] **Contracts and one profile's routes.** Contracts frozen (full `NetworkPolicy` value and grammar, plan and skip reasons, `engine.status.network`, failure causes, health detail, journal v3, protocol v3, source-scan rule); network actor; routing-socket client; single-profile plan (pushed includes, broad and special-range rules, LAN precedence, family checks, protection routes for its own gateway and every covered system resolver, with underlying-route selection); journal and startup recovery; details view shows applied and skipped routes; docs | M1a | One profile's routes apply and are removed on disconnect and helper kill (`network-apply-remove`, `network-crash-recovery`); maximal wire goldens; v2 helper refused; `task gate` passes |
 | M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1b | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
-| M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep and configd-restart re-add; match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains); `scutil --dns` returns to baseline after disconnect and helper kill; no query for a matched name leaves the physical interface while the resolver is installed |
+| M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep and configd-restart re-add; match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains); `scutil --dns` returns to baseline after disconnect and helper kill; after the production readiness criterion is met, no query for a matched name leaves the physical interface while the resolver is installed; before it, the disclosed initial-publication interval (decision log, 2026-11-25) applies. The fixed 10 s starts failure handling when readiness is missed; it neither bounds physical exposure nor guarantees a confirmed withdrawal by then, so withdrawal stays verified and guards stay installed until it is confirmed |
 | M4 | [ ] **Editable network policy.** Persistence, validation, editor section, import and export carry the policy; downgrade refusal for unknown extension versions | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
@@ -292,7 +294,7 @@ measurements 1 (offline) and 2-4 with any contradiction resolved; M5's LAN
 recovery and roam acceptance also wait for measurement 7; PRD #5's default
 resolver waits for measurement 8. Run 1 contradicts the "no search domains by
 default" decision (omitted and empty `SearchDomains` both produced
-`searchDomainPresent`); that decision is reopened for M3, not settled here.
+`searchDomainPresent`); that decision was reopened for M3 and amended on 2026-11-27.
 App tests with an installed helper and root spike runs need separate windows,
 since spike preflight refuses a registered or live helper; frozen spike
 products stay separate from app builds. M1a, M1b and every later milestone
@@ -869,13 +871,15 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 on 2026-11-20 and 2026-11-27 (connect, disconnect and helper-crash recovery,
 IPv4, one profile). Next, in order:
 
-1. Amend the decisions listed under Open questions that the measurements
-   already contradicted, and design measurement 7's prevention and recovery
-   before M5.
+1. Done 2026-11-27: the decisions the measurements contradicted are amended
+   (search domains, measurement 2, M3 acceptance); measurement 7's recovery
+   design waits for measurement 7b.
 2. Build M2's routing parts under the 2026-11-27 exception (no user runs).
 3. Then one combined user session: the remaining M1a batches
    (`offline-publication`, `empty-default`, `unmatched-default`; script
-   reviewed and parked), M2's lane cases and a live two-profile check.
+   reviewed and parked), measurement 7b, a lane-only
+   `SupplementalMatchDomainsNoSearch` case, M2's lane cases and a live
+   two-profile check.
    Record the results, amend any contradicted decision, and close M1a once
    `task gate` passes at that head.
 
@@ -2302,15 +2306,11 @@ fixture. Still open:
   never run; both are interactive user-run batches. Measurement 7's
   prevention and recovery design is open, with IPv6, the assign-first order
   and real interfaces unmeasured.
-- **Decisions contradicted by measurements and not yet amended.** "User-specified
-  search domains only" (measurement 3: omitted and empty `SearchDomains`
-  both leave the match domain searched), reopened for M3. Measurement 2's
-  expectation that no query leaves the physical interface (Run 2: a
-  withdrawn route sends queries out the physical path), answered by the
-  lifetime path-confinement and guard decisions; M3's acceptance wording
-  ("no query for a matched name leaves the physical interface while the
-  resolver is installed") also needs reconciling with the accepted
-  initial-publication interval.
+- **Queued measurements.** Measurement 7b (equal-prefix LAN collisions in
+  both orders and with covering and more specific tunnel prefixes) before
+  measurement 7's recovery design, and a lane-only
+  `SupplementalMatchDomainsNoSearch` case. The search-domain, measurement 2
+  and M3 acceptance contradictions were amended on 2026-11-27.
 - **Publisher activation.** Established-stream confinement (measurements
   12d-12g: no unguarded held-data control has shown egress), production
   readiness acceptance, the measurement 14 publisher gate and rollback
