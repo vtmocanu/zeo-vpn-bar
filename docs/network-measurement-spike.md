@@ -1756,6 +1756,52 @@ with port-53 interception verified absent, as in measurement 12h. The
 `dscacheutil` detach TCP pair already qualifies and is rerun only because
 it shares the batch.
 
+**Result (2026-11-27, at `25165e2`).** Supervisor cleanup and the separate
+verification passed. Port-53 interception: the VPN client's agent service
+stayed disabled and none of its processes ran, the run script's preflight
+(a deliberate lookup, then ten seconds) passed, and the whole run window
+showed no accepted flow. The previously recorded disconnect of the
+client's network-extension sessions (measurement 12h rerun) is the stop
+evidence; the logs for this run add no lifecycle entries for those
+sessions. Another vendor's content-filter session tried to start every
+two minutes during the run and failed each time before connecting.
+
+| Case | `getaddrinfo` | `dscacheutil` | `multiResolver` | `bindBypass` |
+|---|---|---|---|---|
+| New attempts, route withdrawn (`guardTCPAttempt`) | `tcpConfinementUndetermined` | `tcpConfined`; (b) incomplete: UDP-only positive control | `tcpConfinementUndetermined` | not triggered |
+| New attempts, tunnel detached (`guardTCPAttemptDetached`) | `tcpConfined` | `tcpConfined` | `tcpConfined` | not triggered |
+| UDP, route withdrawn (`guardServerWithdrawn`) | `udpConfined` | `udpConfined` | `udpConfined` | `confinementUndetermined` |
+| UDP, tunnel detached (`guardTunnelDetached`) | `udpConfined` | `udpConfined` | `udpConfined` | `confinementUndetermined` |
+
+- **UDP.** Both `dscacheutil` fault pairs completed within the extended
+  deadline: each lookup ended with no answer after about 60 s, in both
+  phases. The unguarded phases showed 11 matching physical queries after
+  each fault, the guarded phases none, so `dscacheutil` now meets result
+  (c) after both faults, as `getaddrinfo` and `multiResolver` did in 12h.
+  The diagnostic timeline of each unguarded lookup showed the same
+  pattern: AAAA queries at about 0, 1, 3, 7 and 15 s, then A queries at
+  about 30, 31, 33, 37 and 46 s with one more AAAA near 32 s, all to
+  fixture servers. This is an observed timing pattern, not a verdict
+  input. The guarded timelines were empty.
+- **TCP withdrawal.** In the 90 s window the `dscacheutil` unguarded phase
+  showed six matching physical UDP queries after the fault, zero new TCP
+  segments and zero server SYNs; the guarded phase showed none. The
+  grader counts any physical exposure after the fault as a positive
+  control, so it emitted `tcpConfined`, but result (b) needs a new
+  connection attempt, so this pair stays incomplete. As designed, this
+  gives no basis for a further extension or for a claim that
+  `dscacheutil` never retries over TCP. The grader is unchanged; an
+  automated (b) check would need its own requirement of a qualifying new
+  TCP SYN.
+- **Other pairs.** This run's `getaddrinfo` and `multiResolver`
+  withdrawal controls showed no physical egress in their 30 s windows, so
+  those pairs came out undetermined; their qualifying 12h pairs stand.
+  Every detach pair repeated `tcpConfined`.
+
+Result (c) is met on this host and build for all three covered APIs after
+both faults. Result (b) is met except for `dscacheutil` after route
+withdrawal, so the **New lookups protected** label stays off.
+
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
 The measurement 10 guard is a /31 that also covers the documentation
