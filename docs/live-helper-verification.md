@@ -187,6 +187,35 @@ local-network precedence, DNS, sleep, wake and roaming. The privileged-lane
 cases are recorded in the next section. The route-slice helper stayed installed
 after the run; the replace and restore procedure below restores a normal helper.
 
+### Recheck at `76493c4` (2026-11-27)
+
+On macOS 27.2.1 the user reran the slice at reviewed commit `76493c4` as run
+`route-slice-20261127-0835`, after renewing the app profile. Both build steps
+reported route-slice mode, and the installed app's CDHash matched the frozen
+bundle. It replaced the `f5ec8e5` route-slice app from the run above: that
+helper was already removed and the journal read schema 2 with 0 leases and 0
+engine records. The new helper started paused and was resumed under the same
+condition. Port-53 interception and other VPN clients were off; IPv4 only.
+
+- **Failed sign-in.** A password profile whose sign-in the server rejected
+  left no tunnel interface, no runner and no route change.
+- **Connect.** The same client-certificate profile installed its six includes
+  and the tunnel peer route on one interface numbered 256 or above, and the
+  connection details read as above. The journal read schema 3 with 1 lease and
+  1 engine record. The default route, LAN routes and resolvers were unchanged.
+- **Disconnect.** The runner, interface and routes were removed; the IPv4
+  table matched the baseline apart from ARP entries, the journal read schema 2
+  with 0 leases and 0 engine records, and the app showed no cleanup warning.
+  The helper line still read "1 active lease" until the window was reopened,
+  when it read 0: a stale display, not a remaining lease.
+- **Helper crash.** With the tunnel up, the helper was killed with SIGKILL.
+  Within 7 s launchd had relaunched it, the runner and interface were gone,
+  the IPv4 table matched the baseline apart from ARP entries, and the journal
+  read schema 2 with 0 leases and 0 engine records.
+
+The rerun establishes nothing beyond the run above. By the user's choice the
+route-slice helper stays installed for later PRD #4 live tests.
+
 ## Route-slice lane cases (2026-11-23)
 
 On macOS 27.2.1 (arm64), the user ran the standalone route-slice test lane as
