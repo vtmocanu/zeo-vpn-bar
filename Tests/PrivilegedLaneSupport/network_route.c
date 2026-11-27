@@ -18,19 +18,21 @@ static size_t padded(size_t n) { return n ? (n + 3) & ~(size_t)3 : 4; }
 struct target { int family, width, offset, bits; unsigned char address[16], mask[16]; };
 
 /* Closed tunnel-route ids 0-7, plus 10: 203.0.113.52/30, the covering route
- * that alone reaches the guard's neighbour (measurement 13 stage 2). Guard ids
- * 8 and 9 are not tunnel routes and are refused here. */
+ * that alone reaches the guard's neighbour (measurement 13 stage 2), and 12:
+ * 192.0.2.0/25, the more specific LAN collision route (measurement 7b). Guard
+ * ids 8, 9 and 11 are not tunnel routes and are refused here. */
 static int target_for(int id, struct target *t) {
     static const char *const addresses[] = {"198.51.100.53", "203.0.113.53", "198.51.100.0", "203.0.113.0", "192.0.2.0", "2001:db8::53", "2001:db8::", "2001:db8::54"};
     static const int lengths[] = {32, 32, 24, 24, 24, 128, 64, 128};
-    if ((id < 0 || id > 7) && id != 10) { errno = EINVAL; return -1; }
-    const int ipv4 = id < 5 || id == 10;
+    if ((id < 0 || id > 7) && id != 10 && id != 12) { errno = EINVAL; return -1; }
+    const int ipv4 = id < 5 || id == 10 || id == 12;
     memset(t, 0, sizeof(*t));
     t->family = ipv4 ? AF_INET : AF_INET6;
     t->width = ipv4 ? 4 : 16;
     t->offset = ipv4 ? (int)offsetof(struct sockaddr_in, sin_addr) : (int)offsetof(struct sockaddr_in6, sin6_addr);
-    t->bits = id == 10 ? 30 : lengths[id];
-    if (inet_pton(t->family, id == 10 ? "203.0.113.52" : addresses[id], t->address) != 1) { errno = EINVAL; return -1; }
+    t->bits = id == 10 ? 30 : id == 12 ? 25 : lengths[id];
+    const char *address = id == 10 ? "203.0.113.52" : id == 12 ? "192.0.2.0" : addresses[id];
+    if (inet_pton(t->family, address, t->address) != 1) { errno = EINVAL; return -1; }
     for (int i = 0; i < t->bits; ++i) t->mask[i / 8] |= (unsigned char)(0x80 >> (i % 8));
     return 0;
 }
@@ -252,6 +254,20 @@ static int route_reply(int fd, const struct rt_msghdr *request, long long starte
     return EOVERFLOW;
 }
 
+static int route_send(const char *name, unsigned index, const struct target *t_in, int add, int *kernel);
+
+/* The result of a write that did not take the whole request. errno is read
+ * only for a failed write: XNU refuses some RTM_ADDs in the write itself
+ * (EEXIST for an occupied key), the kernel's own answer for this request. A
+ * short write is EIO with the request's fate unknown, never a refusal. */
+static int route_write_outcome(ssize_t written, size_t expected, int error, int *kernel) {
+    if (kernel) *kernel = 0;
+    if (written >= 0) return written == (ssize_t)expected ? 0 : EIO;
+    int code = error ? error : EIO;
+    if (kernel && code == EEXIST) *kernel = 1;
+    return code;
+}
+
 int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int add) {
     struct target t;
     if (root_target(name, index, id, &t)) return -1;
@@ -259,6 +275,47 @@ int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int 
     int state = zeovpn_lane_spike_route_state(name, index, id);
     if (state < 0) return -1;
     if ((add && state != 0) || (!add && state != 1)) { errno = add ? EEXIST : (state == 0 ? ESRCH : EACCES); return -1; }
+    return route_send(name, index, &t, add, NULL);
+}
+
+/* A fixture fake-Ethernet interface by name and unit range only; never a
+ * physical interface. */
+static int fixture_lan(unsigned lan_index, unsigned tunnel_index) {
+    char name[IFNAMSIZ] = {0};
+    if (!lan_index || lan_index > USHRT_MAX || lan_index == tunnel_index || !if_indextoname(lan_index, name)) return -1;
+    if (strncmp(name, "feth", 4) || strlen(name) != 8) return -1;
+    unsigned unit = 0;
+    for (const char *p = name + 4; *p; ++p) {
+        if (*p < '0' || *p > '9') return -1;
+        unit = unit * 10 + (unsigned)(*p - '0');
+    }
+    return unit < 4096 || unit > 4223 ? -1 : 0;
+}
+
+int zeovpn_lane_spike_lan_collision_route_add(const char *name, unsigned index, int id, unsigned lan_index, int *kernel) {
+    if (kernel) *kernel = 0;
+    struct target t;
+    if (!kernel) { errno = EINVAL; return -1; }
+    if (root_target(name, index, id, &t)) return -1;
+    if (id != 4 && id != 12) { errno = EINVAL; return -1; }
+    if (fixture_lan(lan_index, index)) { errno = EACCES; return -1; }
+    struct zeovpn_lane_spike_route_report report;
+    int state = zeovpn_lane_spike_route_inspect(name, index, id, &report);
+    if (state < 0) return -1;
+    if (state == 1) { errno = EEXIST; return -1; }
+    /* Every row in the key must be seen, and each must be on the fixture LAN. */
+    if (state == 2) {
+        if (report.matching != report.recorded) { errno = EACCES; return -1; }
+        for (unsigned i = 0; i < report.recorded; ++i) {
+            if (report.rows[i].index != lan_index) { errno = EACCES; return -1; }
+        }
+    }
+    return route_send(name, index, &t, 1, kernel);
+}
+
+static int route_send(const char *name, unsigned index, const struct target *t_in, int add, int *kernel) {
+    if (kernel) *kernel = 0;
+    const struct target t = *t_in;
     if (add && if_nametoindex(name) != index) { errno = EACCES; return -1; }
     unsigned char packet[512] = {0};
     struct rt_msghdr h = {0};
@@ -285,8 +342,12 @@ int zeovpn_lane_spike_route_write(const char *name, unsigned index, int id, int 
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
     long long started = milliseconds();
     if (started < 0) { code = errno; goto close_fd; }
-    if (write(fd, packet, offset) != (ssize_t)offset) { code = errno ? errno : EIO; goto close_fd; }
-    code = route_reply(fd, &h, started, NULL);
+    ssize_t written = write(fd, packet, offset);
+    if (written != (ssize_t)offset) {
+        code = route_write_outcome(written, offset, errno, kernel);
+        goto close_fd;
+    }
+    code = route_reply(fd, &h, started, kernel);
 close_fd:
     close(fd); errno = code; return code ? -1 : 0;
 }
@@ -321,9 +382,11 @@ int zeovpn_lane_lan_route_await(int fd, pid_t pid, int seq, int deadline_ms, uns
     return -1;
 }
 
-int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index) {
+int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index) { return zeovpn_lane_lan_host_route_get(0, scope, index); }
+
+int zeovpn_lane_lan_host_route_get(int host_id, unsigned scope, unsigned *index) {
     if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
-    if (!index || scope > 0xffff) { errno = EINVAL; return -1; }
+    if (!index || scope > 0xffff || (host_id != 0 && host_id != 1)) { errno = EINVAL; return -1; }
     unsigned char packet[256] = {0};
     struct rt_msghdr h = {0};
     h.rtm_version = RTM_VERSION; h.rtm_type = RTM_GET;
@@ -332,7 +395,7 @@ int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index) {
     h.rtm_addrs = RTA_DST;
     h.rtm_pid = getpid(); h.rtm_seq = 1;
     struct sockaddr_in dst = { .sin_len = sizeof(dst), .sin_family = AF_INET };
-    const unsigned char host[] = {192, 0, 2, 30};
+    const unsigned char host[] = {192, 0, 2, host_id ? 130 : 30};
     memcpy(&dst.sin_addr, host, 4);
     size_t offset = sizeof(h);
     memcpy(packet + offset, &dst, sizeof(dst)); offset += padded(sizeof(dst));

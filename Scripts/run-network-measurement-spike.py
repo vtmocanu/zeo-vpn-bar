@@ -14,7 +14,7 @@ import tempfile
 import threading
 
 
-ONLINE = frozenset("publication positive silent failure negative unreachable truncation resolver-options resolver-selection negative-cache store-lifetime detach helper-kill lan-prefix confinement trusted-confinement guard-confinement guard-withdrawal tcp-working guard-tcp guard-tcp-detach tcp-hold-healthy guard-tcp-retry guard-tcp-calibrated guard-tcp-calibrated-pilot tcp-source-probe guard-tcp-new-attempts guard-coexistence guard-neighbour guard-replacement publication-marker configured-boundary readiness-boundary".split())
+ONLINE = frozenset("publication positive silent failure negative unreachable truncation resolver-options match-domains-nosearch resolver-selection negative-cache store-lifetime detach helper-kill lan-prefix lan-prefix-7b confinement trusted-confinement guard-confinement guard-withdrawal tcp-working guard-tcp guard-tcp-detach tcp-hold-healthy guard-tcp-retry guard-tcp-calibrated guard-tcp-calibrated-pilot tcp-source-probe guard-tcp-new-attempts guard-coexistence guard-neighbour guard-replacement publication-marker configured-boundary readiness-boundary".split())
 HELPER = "io.github.vtmocanu.zeo-vpn-bar.helper"
 FOREIGN_VPN_CLIENTS = {"openconnect", "openvpn"}
 CONSOLE_LOCK = threading.Lock()

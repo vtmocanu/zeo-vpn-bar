@@ -51,6 +51,8 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
     case firstServer, secondServer, firstNetwork, secondNetwork, lanNetwork, ipv6Server, ipv6Network, ipv6SecondServer
     /// 203.0.113.52/30: the only route to the /31 guard's neighbour (measurement 13 stage 2).
     case neighbourCover
+    /// 192.0.2.0/25: a tunnel route more specific than the fixture LAN's /24 (measurement 7b).
+    case lanLowerHalf
     public var destination: String {
         switch self {
         case .firstServer: "198.51.100.53"
@@ -62,6 +64,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6Network: "2001:db8::"
         case .ipv6SecondServer: "2001:db8::54"
         case .neighbourCover: "203.0.113.52"
+        case .lanLowerHalf: "192.0.2.0"
         }
     }
     public var prefixLength: UInt8 {
@@ -71,6 +74,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6Server, .ipv6SecondServer: 128
         case .ipv6Network: 64
         case .neighbourCover: 30
+        case .lanLowerHalf: 25
         }
     }
     public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network || self == .ipv6SecondServer }
@@ -79,6 +83,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .firstServer: 0; case .secondServer: 1; case .firstNetwork: 2; case .secondNetwork: 3
         case .lanNetwork: 4; case .ipv6Server: 5; case .ipv6Network: 6; case .ipv6SecondServer: 7
         case .neighbourCover: 10
+        case .lanLowerHalf: 12
         }
     }
 }
@@ -468,6 +473,15 @@ public struct NetworkSpikeMutationLedger {
     public mutating func settlePurged(sequence: UInt32, resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws {
         guard case .route = resource, let entry = manifest.entries.first(where: { $0.sequence == sequence }),
               entry.phase == .applied, entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
+        try replace(sequence: sequence, resource: resource, phase: .removed, save: save)
+    }
+
+    /// A granted route add the kernel refused (measurement 7b): the caller has
+    /// independently verified that no owned row exists. Only a route intent
+    /// with exactly this identity is settled.
+    public mutating func notApplied(sequence: UInt32, resource: NetworkSpikeResource, save: (NetworkSpikeManifest) throws -> Void) throws {
+        guard case .route = resource, let entry = manifest.entries.first(where: { $0.sequence == sequence }),
+              entry.phase == .intent, entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
         try replace(sequence: sequence, resource: resource, phase: .removed, save: save)
     }
 

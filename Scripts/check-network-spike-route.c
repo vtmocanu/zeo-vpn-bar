@@ -25,10 +25,10 @@ static void kernel_delivery(void) {
         CHECK(request.rtm_type == RTM_GET && request.rtm_addrs == 0);
         CHECK(write(fd, &request, sizeof(request)) == -1 && errno == EINVAL);
         if (!protocols[i]) {
-            CHECK(route_reply(fd, &request, milliseconds()) == EINVAL);
+            CHECK(route_reply(fd, &request, milliseconds(), NULL) == EINVAL);
         } else {
             /* Ignore unrelated traffic, but never accept a matching echo. */
-            CHECK(route_reply(fd, &request, milliseconds() - 850) == ETIMEDOUT);
+            CHECK(route_reply(fd, &request, milliseconds() - 850, NULL) == ETIMEDOUT);
         }
         CHECK(close(fd) == 0);
     }
@@ -52,26 +52,26 @@ static void reply_fixtures(void) {
         reply.rtm_pid++; send_header(fds[0], reply);
         reply = request; reply.rtm_seq++; reply.rtm_errno = EPERM; send_header(fds[0], reply);
         reply = request; reply.rtm_errno = EEXIST; send_header(fds[0], reply);
-        CHECK(route_reply(fds[1], &request, milliseconds()) == EEXIST);
+        CHECK(route_reply(fds[1], &request, milliseconds(), NULL) == EEXIST);
         send_header(fds[0], request);
-        CHECK(route_reply(fds[1], &request, milliseconds()) == 0);
+        CHECK(route_reply(fds[1], &request, milliseconds(), NULL) == 0);
         for (int field = 0; field < 3; ++field) {
             reply = request;
             if (field == 0) reply.rtm_version++;
             if (field == 1) reply.rtm_msglen--;
             if (field == 2) reply.rtm_type = RTM_GET;
             send_header(fds[0], reply);
-            CHECK(route_reply(fds[1], &request, milliseconds()) == EPROTO);
+            CHECK(route_reply(fds[1], &request, milliseconds(), NULL) == EPROTO);
         }
         CHECK(write(fds[0], &request, sizeof(request) - 1) == sizeof(request) - 1);
-        CHECK(route_reply(fds[1], &request, milliseconds()) == EPROTO);
+        CHECK(route_reply(fds[1], &request, milliseconds(), NULL) == EPROTO);
         long long before = milliseconds();
-        CHECK(route_reply(fds[1], &request, milliseconds() - 990) == ETIMEDOUT);
+        CHECK(route_reply(fds[1], &request, milliseconds() - 990, NULL) == ETIMEDOUT);
         CHECK(milliseconds() - before < 200);
-        CHECK(route_reply(fds[1], &request, milliseconds() - 1000) == ETIMEDOUT);
+        CHECK(route_reply(fds[1], &request, milliseconds() - 1000, NULL) == ETIMEDOUT);
         reply = request; reply.rtm_seq++;
         for (unsigned n = 0; n < 64; ++n) send_header(fds[0], reply);
-        CHECK(route_reply(fds[1], &request, milliseconds()) == EOVERFLOW);
+        CHECK(route_reply(fds[1], &request, milliseconds(), NULL) == EOVERFLOW);
         CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
     }
     puts("PASS ADD/DELETE fixtures: PID/sequence, errno, success, framing, deadline, reply bound");
@@ -139,11 +139,37 @@ static void tunnel_names(void) {
     puts("PASS tunnel names: production unit bounds, no leading zero, closed syntax");
 }
 
+/* Measurement 7b: tunnel route id 12 is 192.0.2.0/25; guard ids stay refused. */
+static void lan_targets(void) {
+    struct target t;
+    const unsigned char half[16] = {192, 0, 2, 0}, half_mask[16] = {255, 255, 255, 128};
+    CHECK(target_for(12, &t) == 0 && t.family == AF_INET && t.bits == 25);
+    CHECK(!memcmp(t.address, half, 16) && !memcmp(t.mask, half_mask, 16));
+    const unsigned char whole_mask[16] = {255, 255, 255, 0};
+    CHECK(target_for(4, &t) == 0 && t.bits == 24 && !memcmp(t.address, half, 16) && !memcmp(t.mask, whole_mask, 16));
+    const int refused[] = {-1, 8, 9, 11, 13};
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) CHECK(target_for(refused[i], &t) == -1 && errno == EINVAL);
+    int kernel = 1;
+    CHECK(zeovpn_lane_spike_lan_collision_route_add("utun800", 7, 12, 8, &kernel) == -1 && errno == EPERM && kernel == 0);
+    /* Only a failed write's EEXIST is the kernel's refusal; a short write
+     * never reads errno, so a stale EEXIST cannot classify it. */
+    kernel = 1; CHECK(route_write_outcome(-1, 96, EEXIST, &kernel) == EEXIST && kernel == 1);
+    kernel = 1; CHECK(route_write_outcome(-1, 96, ENOBUFS, &kernel) == ENOBUFS && kernel == 0);
+    kernel = 1; CHECK(route_write_outcome(-1, 96, 0, &kernel) == EIO && kernel == 0);
+    for (ssize_t written = 0; written < 96; written += 32) {
+        kernel = 1; CHECK(route_write_outcome(written, 96, EEXIST, &kernel) == EIO && kernel == 0);
+    }
+    kernel = 1; CHECK(route_write_outcome(96, 96, EEXIST, &kernel) == 0 && kernel == 0);
+    CHECK(route_write_outcome(-1, 96, EEXIST, NULL) == EEXIST);
+    puts("PASS LAN collision targets: /24 and /25 only, guard ids refused, root required; only a failed write's EEXIST is a refusal");
+}
+
 int main(void) {
     CHECK(getuid() != 0 && geteuid() != 0);
     /* Root guard must still precede even malformed mutation inputs. */
     CHECK(zeovpn_lane_spike_route_write(NULL, 0, -1, 1) == -1 && errno == EPERM);
     tunnel_names();
+    lan_targets();
     kernel_delivery();
     reply_fixtures();
     dump_retries();

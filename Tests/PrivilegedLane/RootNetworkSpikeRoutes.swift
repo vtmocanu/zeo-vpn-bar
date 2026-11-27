@@ -73,6 +73,57 @@ enum RootNetworkSpikeRoutes {
         }
     }
 
+    /// Measurement 7b: the collision tunnel route, added the way the product
+    /// adds a route, with the kernel's refusal (`EEXIST` for an occupied key)
+    /// recorded instead of stopping the case. Before any intent the key may
+    /// hold rows only on the fixture LAN interface; any other row refuses.
+    /// Returns the manifest sequence when applied, and the add's errno (0 for success).
+    static func addCollision(_ identity: NetworkSpikeRouteIdentity, lan: NetworkSpikeInterfaceIdentity,
+                             channel: RootNetworkSpikeWorkerChannel) throws -> (UInt32?, Int32) {
+        guard identity.scope == .unscoped, identity.prefix == .lanNetwork || identity.prefix == .lanLowerHalf,
+              lan.kind == .fakeEthernet, lan.index != 0 else { throw RootNetworkSpikeFailure.protocolViolation }
+        var report = zeovpn_lane_spike_route_report()
+        let state = zeovpn_lane_spike_route_inspect(identity.interface.name, identity.interface.index, identity.prefix.nativeID, &report)
+        let rows = withUnsafeBytes(of: report.rows) { Array($0.bindMemory(to: zeovpn_lane_spike_route_row.self)) }
+            .prefix(Int(min(report.recorded, UInt32(ZEOVPN_LANE_ROUTE_REPORT_ROWS))))
+        let onlyLAN = state == 2 && report.matching == report.recorded && rows.allSatisfy { $0.index == lan.index }
+        guard state == 0 || onlyLAN else {
+            let (_, conflict, _) = inspect(identity)
+            guard let conflict else { throw RootNetworkSpikeFailure.baseline }
+            throw RootNetworkSpikeRouteRefusal(conflict: conflict)
+        }
+        var status: Int32 = 0
+        let sequence = try channel.mutateRouteAllowingRefusal(.route(identity)) {
+            var kernel: Int32 = 0
+            let result = zeovpn_lane_spike_lan_collision_route_add(identity.interface.name, identity.interface.index,
+                                                                   identity.prefix.nativeID, lan.index, &kernel)
+            let code = errno
+            if result == 0 {
+                guard observe(identity) == .matches else { throw RootNetworkSpikeFailure.worker }
+                return .route(identity)
+            }
+            // Only the kernel's own answer is a refusal; any other failure leaves the add's fate unknown.
+            guard kernel == 1, code > 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+            status = code
+            return nil
+        }
+        return (sequence, status)
+    }
+
+    /// Measurement 7b's key check, from one complete dump: no owned row in the
+    /// key, and no row of the key on the tunnel at all. The supervisor's own
+    /// check after a refused add, and the worker's after withdrawing the route.
+    static func keyHoldsNoTunnelRow(_ identity: NetworkSpikeRouteIdentity) -> Bool {
+        guard identity.scope == .unscoped, identity.prefix == .lanNetwork || identity.prefix == .lanLowerHalf else { return false }
+        var report = zeovpn_lane_spike_route_report()
+        let result = zeovpn_lane_spike_route_inspect(identity.interface.name, identity.interface.index, identity.prefix.nativeID, &report)
+        let state: NetworkSpikeResourceState = switch result { case 0: .absent; case 1: .matches; case 2: .changed; default: .unavailable }
+        let rows = withUnsafeBytes(of: report.rows) { Array($0.bindMemory(to: zeovpn_lane_spike_route_row.self)) }
+            .prefix(Int(min(report.recorded, UInt32(ZEOVPN_LANE_ROUTE_REPORT_ROWS))))
+        return NetworkSpikeLANCollisionPlan.keyHoldsNoTunnelRow(state: state, matching: report.matching, recorded: report.recorded,
+                                                                     rowIndexes: rows.map(\.index), tunnelIndex: identity.interface.index)
+    }
+
     static func remove(_ identity: NetworkSpikeRouteIdentity) -> Bool {
         guard observe(identity) == .matches else { return false }
         if identity.scope == .interfaceScoped {

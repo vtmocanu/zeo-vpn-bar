@@ -26,7 +26,7 @@ struct NetworkSpikeLANContextTests {
             """))
         #expect(summary.count == 4 && summary.connected)
         #expect(summary.rows == [
-            .init(host: false, interface: .tunnel, flags: "UCS1"), .init(host: false, interface: .lan, flags: "UCS"),
+            .init(host: false, interface: .tunnel, flags: "UCS1", prefixLength: 24), .init(host: false, interface: .lan, flags: "UCS", prefixLength: 24),
             .init(host: true, interface: .lan, flags: "UHLWIi"), .init(host: true, interface: .peer, flags: "UHS"),
         ])
         // The spike's own marked route on the LAN interface is not a connected route.

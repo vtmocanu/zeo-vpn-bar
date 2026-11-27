@@ -332,6 +332,7 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         return
     }
     if id == .equalLANPrefix { try rootNetworkSpikeLAN(c); return }
+    if NetworkSpikeLANCollisionPlan(id) != nil { try rootNetworkSpikeLANCollision(c); return }
     if [.resolverConfinement, .guardConfinement].contains(id.measurement) { try rootNetworkSpikeConfinement(c); return }
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
     if id.measurement == .guardReplacement { try rootNetworkSpikeReplacement(c); return }
@@ -354,7 +355,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     }
     let match: NetworkSpikeDNSMatch = id == .emptyMatchDefault ? .emptyDefault : id == .unmatchedDefault ? .omitted : .base
     let config = try NetworkSpikeDNSConfiguration(server: id == .serverUnreachable ? .second : .first,
-        match: match, order: match == .base ? 20_000 : 1, search: id == .emptySearch ? .empty : .omitted)
+        match: match, order: match == .base ? 20_000 : 1,
+        search: id == .emptySearch ? .empty : id == .matchDomainsNoSearch ? .noSearch : .omitted)
     var unreachableRoutes: [(UInt32, NetworkSpikeRouteIdentity)] = []
     if id == .serverUnreachable {
         let v4 = try NetworkSpikeRouteIdentity(prefix: .secondServer, interface: interface)
@@ -411,6 +413,11 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
         }
     } else if id == .implicitSearch || id == .emptySearch {
         _ = try c.lookup(.short)
+    } else if id == .matchDomainsNoSearch {
+        // Lane only: whether the no-search key stops the short name's search
+        // expansion; the absolute name afterwards shows the resolver answers.
+        _ = try c.lookup(.short)
+        _ = try c.lookup(variant: .matchControl)
     } else if id == .emptyMatchDefault || id == .unmatchedDefault {
         _ = try c.lookup(.unmatched, domains: [""], seconds: 5)
     } else {

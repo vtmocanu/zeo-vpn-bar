@@ -46,16 +46,24 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case configuredBoundary1, configuredBoundary2, configuredBoundary3
     /// Measurement 17: five repetitions, each with a fresh key, case nonce and query nonces.
     case readinessBoundary1, readinessBoundary2, readinessBoundary3, readinessBoundary4, readinessBoundary5
+    /// Measurement 7b: a LAN prefix collision by overlap and order, on the
+    /// measurement 7 fixture. Shares measurement value 7.
+    case lanEqualAssignFirst, lanEqualTunnelFirst, lanCoveringAssignFirst, lanCoveringTunnelFirst,
+         lanSpecificAssignFirst, lanSpecificTunnelFirst
+    /// Lane only: measurement 3's search-domain case with the undocumented
+    /// `SupplementalMatchDomainsNoSearch` key. Not a product contract. Shares measurement value 3.
+    case matchDomainsNoSearch
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
         case .dnsOnlyOnline, .dnsWithIPv4Online, .dnsOnlyOffline, .dnsWithIPv4Offline: .resolverEntities
         case .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation: .unreachableServers
-        case .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder: .resolverSelection
+        case .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .matchDomainsNoSearch: .resolverSelection
         case .cachedNegative: .negativeCache
         case .sameSessionReplacement, .otherSessionReplacement: .temporaryStoreLifetime
         case .normalDetach, .helperKill: .interfaceRoutePurge
-        case .equalLANPrefix: .equalLANPrefix
+        case .equalLANPrefix, .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
+             .lanSpecificAssignFirst, .lanSpecificTunnelFirst: .equalLANPrefix
         case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
         case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
              .scopedPublisherClosed, .scopedReplacementHandover,
@@ -96,6 +104,8 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case resolverPresent, resolverAbsent, searchDomainPresent, searchDomainAbsent
     case firstResolver, secondResolver, keyRemoved, keyPersisted
     case addressAssigned, addressRejected
+    /// Measurement 7b: the kernel's answer to the collision window's tunnel route add.
+    case tunnelRouteInstalled, tunnelRouteRefused
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
     case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged

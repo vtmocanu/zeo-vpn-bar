@@ -149,6 +149,9 @@ int zeovpn_lane_feth_address(unsigned unit, unsigned index);
 /* Address id 0: 192.0.2.20/24 (as zeovpn_lane_feth_address); id 1:
  * 198.51.100.20/24. Any other id is EINVAL. Root only. */
 int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id);
+/* Measurement 7b: 192.0.2.20 with prefix length 24 or 25 only (EINVAL for
+ * any other). Root only. */
+int zeovpn_lane_feth_lan_address(unsigned unit, unsigned index, int prefix_length);
 /* Removes exactly the fixture LAN address (192.0.2.20) from the feth unit. */
 int zeovpn_lane_feth_remove_address(unsigned unit, unsigned index);
 /* Reads the unit's interface flags and the prefix length of its primary IPv4
@@ -158,6 +161,18 @@ int zeovpn_lane_feth_state(unsigned unit, unsigned index, int *flags, int *mask_
  * interface's scope (0 for none). On success *index is the reply's interface
  * index; ESRCH in errno means the kernel reported no route. */
 int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
+/* As zeovpn_lane_lan_route_get for host id 0 (192.0.2.30, in both halves'
+ * lower /25) or 1 (192.0.2.130, outside the lower /25). Any other id is EINVAL. */
+int zeovpn_lane_lan_host_route_get(int host_id, unsigned scope, unsigned *index);
+/* Measurement 7b: RTM_ADD of LAN collision tunnel route id 4 (192.0.2.0/24)
+ * or 12 (192.0.2.0/25) while rows in its key may exist on the fixture LAN
+ * interface `lan_index` (a feth unit in 4096-4223, never the tunnel). EEXIST
+ * without sending when the owned row is present; EACCES when any row in the
+ * key is on another interface or not every row was seen. *kernel is set to 1
+ * only when the result is the kernel's own answer to the sent request (0 for
+ * success); otherwise the request's fate is unknown or it was never sent.
+ * Root only. */
+int zeovpn_lane_spike_lan_collision_route_add(const char *name, unsigned index, int id, unsigned lan_index, int *kernel);
 /* RTM_GET for one fixture server host (route ids 0, 1, 5 or 7 only), unscoped
  * when scope is 0, else within that interface's scope. On success *index is
  * the selected route's interface index; ESRCH in errno means the kernel

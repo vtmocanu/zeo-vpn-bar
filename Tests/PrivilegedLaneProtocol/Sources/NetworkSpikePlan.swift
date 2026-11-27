@@ -26,6 +26,10 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     /// Measurement 16 and 17 steps and verdicts; the readiness verdict is measurement 17's only.
     case boundaryPreflight, boundaryPublished, boundaryRemoved, boundaryPrimaryVerdict, boundarySecondaryVerdict,
          boundaryReadinessVerdict
+    /// Measurement 7b windows, each with its LAN-scoped lookup variant.
+    case beforeCollision, afterCollision, afterWithdrawal, beforeCollisionScoped, afterCollisionScoped, afterWithdrawalScoped
+    /// The no-search case's absolute-name lookup after its short-name lookup.
+    case matchControl
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -51,7 +55,8 @@ public enum NetworkSpikePlan {
         case .sameSessionReplacement, .otherSessionReplacement: [.dynamicStore]
         case .normalDetach: [.routingSocket]
         case .helperKill: [.helperKill]
-        case .equalLANPrefix: [.fakeLAN]
+        case .equalLANPrefix, .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
+             .lanSpecificAssignFirst, .lanSpecificTunnelFirst: [.fakeLAN]
         case .overridePrimary: [.sourceInspection]
         case .guardNeighbour: [.udpEcho]
         // The pilot runs one API.
@@ -68,8 +73,10 @@ public enum NetworkSpikePlan {
     }
     public static let online: [NetworkSpikeCase] = [.dnsOnlyOnline, .dnsWithIPv4Online,
         .serverPositive, .serverSilent, .serverFailure, .serverNegative, .serverUnreachable, .udpTruncation,
-        .implicitSearch, .emptySearch, .dnsInterfaceScope, .nestedDomains, .equalDomainOrder, .cachedNegative,
+        .implicitSearch, .emptySearch, .dnsInterfaceScope, .matchDomainsNoSearch, .nestedDomains, .equalDomainOrder, .cachedNegative,
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
+        .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
+        .lanSpecificAssignFirst, .lanSpecificTunnelFirst,
         .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
         .scopedPublisherClosed, .scopedReplacementHandover,
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
@@ -87,9 +94,15 @@ public enum NetworkSpikePlan {
 public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case publication
     case positive, silent, failure, negative, unreachable, truncation
-    case resolverOptions = "resolver-options", resolverSelection = "resolver-selection"
+    case resolverOptions = "resolver-options"
+    /// Lane only: the undocumented no-search key beside the match domains.
+    case matchDomainsNoSearch = "match-domains-nosearch"
+    case resolverSelection = "resolver-selection"
     case negativeCache = "negative-cache", storeLifetime = "store-lifetime"
-    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix", confinement
+    case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
+    /// Measurement 7b: both orders, equal, covering and more specific tunnel prefixes.
+    case lanPrefix7b = "lan-prefix-7b"
+    case confinement
     case trustedConfinement = "trusted-confinement"
     case guardConfinement = "guard-confinement"
     case guardWithdrawal = "guard-withdrawal"
@@ -127,12 +140,14 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .unreachable: [.serverUnreachable]
         case .truncation: [.udpTruncation]
         case .resolverOptions: [.implicitSearch, .emptySearch, .dnsInterfaceScope]
+        case .matchDomainsNoSearch: [.matchDomainsNoSearch]
         case .resolverSelection: [.nestedDomains, .equalDomainOrder]
         case .negativeCache: [.cachedNegative]
         case .storeLifetime: [.sameSessionReplacement, .otherSessionReplacement]
         case .detach: [.normalDetach]
         case .helperKill: [.helperKill]
         case .lanPrefix: [.equalLANPrefix]
+        case .lanPrefix7b: NetworkSpikeLANCollisionPlan.cases
         case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]
         case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]

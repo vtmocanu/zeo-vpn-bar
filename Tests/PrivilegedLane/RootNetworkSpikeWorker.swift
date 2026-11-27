@@ -55,6 +55,36 @@ final class RootNetworkSpikeWorkerChannel {
         return next
     }
 
+    /// Measurement 7b: a route add the kernel itself may refuse. `operation`
+    /// returns nil only for the kernel's own refusal; the supervisor then
+    /// verifies that no owned row exists before settling the intent. A nil
+    /// result means the route was not applied; any throw stops the case with
+    /// the intent left for guarded cleanup.
+    func mutateRouteAllowingRefusal(_ resource: NetworkSpikeResource, operation: () throws -> NetworkSpikeResource?) throws -> UInt32? {
+        guard case .route = resource, sequence < NetworkSpikeManifest.maximumEntries else { throw RootNetworkSpikeFailure.protocolViolation }
+        let next = sequence + 1
+        try NetworkSpikeWorkerMessage.willMutate(sequence: next, resource: resource).frame().write(to: 3)
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .grant(sequence: next) else {
+            throw RootNetworkSpikeFailure.protocolViolation
+        }
+        guard let applied = try operation() else {
+            try NetworkSpikeWorkerMessage.notApplied(sequence: next, resource: resource).frame().write(to: 3)
+            guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: next) else {
+                throw RootNetworkSpikeFailure.protocolViolation
+            }
+            sequence = next
+            return nil
+        }
+        guard applied == resource else { throw RootNetworkSpikeFailure.protocolViolation }
+        try NetworkSpikeWorkerMessage.applied(sequence: next, resource: applied).frame().write(to: 3)
+        guard try Self.permission(deadline: .now.advanced(by: .seconds(15))) == .acknowledged(sequence: next) else {
+            throw RootNetworkSpikeFailure.protocolViolation
+        }
+        sequence = next
+        if case .route(let route) = applied { liveRoutes[next] = route }
+        return next
+    }
+
     /// Settles every live route of a retired tunnel: the supervisor verifies
     /// the tunnel gone and each route absent before recording it removed. Any
     /// refusal stops the case with the entry intact.

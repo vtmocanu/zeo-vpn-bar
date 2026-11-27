@@ -50,18 +50,26 @@ enum RootNetworkSpikeFeth {
             guard outcome.exitStatus == 0, !outcome.forced else { throw RootNetworkSpikeFailure.worker }
     }
 
-    static func address(_ identity: NetworkSpikeInterfaceIdentity, sequence: UInt32, channel: RootNetworkSpikeWorkerChannel) throws -> Int32 {
+    /// 192.0.2.20 under a /24 (measurement 7) or, for measurement 7b, a /25 mask.
+    static func address(_ identity: NetworkSpikeInterfaceIdentity, sequence: UInt32, channel: RootNetworkSpikeWorkerChannel,
+                        prefixLength: UInt8 = 24) throws -> Int32 {
+        guard prefixLength == 24 || prefixLength == 25 else { throw RootNetworkSpikeFailure.protocolViolation }
         var outcome: Int32 = 0
         try channel.configure(sequence: sequence, resource: .interface(identity)) {
             guard identity.kind == .fakeEthernet, if_nametoindex(identity.name) == identity.index else { throw RootNetworkSpikeFailure.worker }
-            if zeovpn_lane_feth_address(UInt32(identity.unit), identity.index) != 0 { outcome = errno }
+            let status = prefixLength == 24 ? zeovpn_lane_feth_address(UInt32(identity.unit), identity.index)
+                : zeovpn_lane_feth_lan_address(UInt32(identity.unit), identity.index, Int32(prefixLength))
+            if status != 0 { outcome = errno }
         }
         // EEXIST may describe the exact kernel collision measurement, even
         // if the address was added. The case checks addresses and routes next.
         return outcome
     }
 
-    static func hasLANAddress(_ identity: NetworkSpikeInterfaceIdentity) throws -> Bool {
+    /// The four netmask octets of a /24 or /25 fixture LAN prefix.
+    static func maskBytes(_ prefixLength: UInt8) -> [UInt8] { [255, 255, 255, prefixLength == 25 ? 128 : 0] }
+
+    static func hasLANAddress(_ identity: NetworkSpikeInterfaceIdentity, prefixLength: UInt8 = 24) throws -> Bool {
         guard identity.kind == .fakeEthernet, if_nametoindex(identity.name) == identity.index else { throw RootNetworkSpikeFailure.worker }
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { throw RootNetworkSpikeFailure.worker }
@@ -75,13 +83,13 @@ enum RootNetworkSpikeFeth {
             let value = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             let netmask = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             if withUnsafeBytes(of: value, { Array($0) }) == [192, 0, 2, 20],
-               withUnsafeBytes(of: netmask, { Array($0) }) == [255, 255, 255, 0] { return true }
+               withUnsafeBytes(of: netmask, { Array($0) }) == maskBytes(prefixLength) { return true }
         }
         return false
     }
 
-    /// Whether 192.0.2.20 is on the interface, and under which mask.
-    static func lanAddressState(_ identity: NetworkSpikeInterfaceIdentity) -> NetworkSpikeLANContext.AddressState {
+    /// Whether 192.0.2.20 is on the interface, and whether under the expected mask.
+    static func lanAddressState(_ identity: NetworkSpikeInterfaceIdentity, prefixLength: UInt8 = 24) -> NetworkSpikeLANContext.AddressState {
         guard identity.kind == .fakeEthernet, if_nametoindex(identity.name) == identity.index else { return .unreadable }
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0 else { return .unreadable }
@@ -99,7 +107,7 @@ enum RootNetworkSpikeFeth {
             let offset = MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!, length = Int(mask.pointee.sa_len)
             let raw = UnsafeRawPointer(mask)
             let bytes = (0..<4).map { offset + $0 < length ? raw.load(fromByteOffset: offset + $0, as: UInt8.self) : 0 }
-            state = bytes == [255, 255, 255, 0] ? .expected : .changed
+            state = bytes == maskBytes(prefixLength) ? .expected : .changed
         }
         return state
     }

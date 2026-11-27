@@ -1,7 +1,9 @@
 import Foundation
 
 public enum NetworkSpikeDNSMatch: Sendable { case base, nested, emptyDefault, omitted }
-public enum NetworkSpikeSearch: Sendable { case omitted, empty }
+/// `noSearch`: `SearchDomains` omitted, with the undocumented
+/// `SupplementalMatchDomainsNoSearch` key set to 1 (lane only, never the product shape).
+public enum NetworkSpikeSearch: Sendable { case omitted, empty, noSearch }
 public enum NetworkSpikeDNSFamily: Sendable { case ipv4, ipv6 }
 public enum NetworkSpikeHost: Sendable {
     case first, second
@@ -31,7 +33,7 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
                 confirmedService: Bool = false) throws {
         let matchOrder = productShape ? 100_000 : matchOrder ?? order
         guard matchOrder > 0, matchOrder <= 1_000_000, order > 0, order <= 1_000_000, interface == nil || (interface?.kind == .tunnel && interface?.index != 0),
-              !productShape || (match == .base && search == .omitted),
+              !productShape || (match == .base && search == .omitted), search != .noSearch || match == .base,
               !confirmedService || (productShape && interface != nil) else {
             throw NetworkSpikeOwnershipError.bounds
         }
@@ -59,6 +61,7 @@ public struct NetworkSpikeDNSConfiguration: Sendable {
         switch search {
         case .omitted: break
         case .empty: value["SearchDomains"] = [String]()
+        case .noSearch: value["SupplementalMatchDomainsNoSearch"] = 1
         }
         if let interface { value["InterfaceName"] = interface.name }
         return value

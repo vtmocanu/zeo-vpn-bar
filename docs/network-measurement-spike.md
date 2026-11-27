@@ -259,12 +259,14 @@ after Task's `--` separator are rejected before printer execution.
 | unreachable | serverUnreachable | 13 min |
 | truncation | udpTruncation | 9 min |
 | resolver-options | implicitSearch, emptySearch, dnsInterfaceScope | 16 min |
+| match-domains-nosearch | matchDomainsNoSearch (lane only) | 8 min |
 | resolver-selection | nestedDomains, equalDomainOrder | 12 min |
 | negative-cache | cachedNegative | 12 min |
 | store-lifetime | sameSessionReplacement, otherSessionReplacement | No API lookups |
 | detach | normalDetach | No API lookups |
 | helper-kill | helperKill | No API lookups |
 | lan-prefix | equalLANPrefix | No API lookups |
+| lan-prefix-7b | lanEqualAssignFirst, lanEqualTunnelFirst, lanCoveringAssignFirst, lanCoveringTunnelFirst, lanSpecificAssignFirst, lanSpecificTunnelFirst | No API lookups; about 25 s of settle windows per case |
 | confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
 | trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
 | guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
@@ -2742,6 +2744,110 @@ run window, the socket-filter extension's log recorded no accepted flow.
   system APIs. As before, the timings describe this host and poll schedule
   and set no minimum or production wait. Established-stream confinement
   remains open.
+
+## LAN prefix collisions (measurement 7b, design, not yet run)
+
+Measurement 7 ran one order (tunnel route first) and one overlap (equal
+/24 prefixes). The `lan-prefix-7b` batch repeats its fixture for both
+orders and three overlaps, and samples each window several times. It is
+IPv4 only and records observations; apart from fixture health, nothing in
+it is graded.
+
+The fixture is measurement 7's: one fixture tunnel with its host address
+192.0.2.10, and two paired fake-Ethernet interfaces, the first of which
+(the LAN) gets 192.0.2.20. The tunnel route is an owned, unscoped route on
+the tunnel.
+
+| Case | LAN address | Tunnel route | Order |
+|---|---|---|---|
+| `lanEqualAssignFirst` | 192.0.2.20/24 | 192.0.2.0/24 | address, then route |
+| `lanEqualTunnelFirst` | 192.0.2.20/24 | 192.0.2.0/24 | route, then address (measurement 7) |
+| `lanCoveringAssignFirst` | 192.0.2.20/25 | 192.0.2.0/24 | address, then route |
+| `lanCoveringTunnelFirst` | 192.0.2.20/25 | 192.0.2.0/24 | route, then address |
+| `lanSpecificAssignFirst` | 192.0.2.20/24 | 192.0.2.0/25 | address, then route |
+| `lanSpecificTunnelFirst` | 192.0.2.20/24 | 192.0.2.0/25 | route, then address |
+
+Each case runs these windows in order:
+
+1. `beforeCollision`: one sample after the first resource exists.
+2. `afterCollision`: samples after the second resource is added.
+3. `afterWithdrawal`: samples after the owned tunnel route is removed.
+4. `afterReassign`: measurement 7's final control. The LAN address is
+   removed only while it is exactly the fixture address with the case's
+   mask, its absence is verified, and it is re-added with the same mask.
+   No other recovery is attempted.
+
+The settle windows (2 and 3) take one sample at each offset in
+`NetworkSpikeLANCollisionPlan.settleMilliseconds`, measured from the
+window's transition on a monotonic clock: 0, 1, 3 and 10 s by default. To
+sample another schedule, change that list and rebuild; it must be
+nonempty, strictly increasing, end by 30 s and have at most eight
+entries.
+
+Each sample records, as in measurement 7, whether the LAN address is
+present with the case's mask (only in windows where it should be), whether
+the LAN's connected route is present, and an unscoped lookup and a lookup
+scoped to the LAN interface for 192.0.2.30 (inside every tested prefix).
+The record's elapsed time is the sample's measured offset. Its LAN context
+adds the same two lookups for 192.0.2.130 (inside the /24, outside the
+/25), the source address a UDP socket connected to each host would use
+(the LAN address, the tunnel address, another address, or a failure; a
+UDP connect sends no packet), each matching table row's prefix length
+(24 or 25), and the scheduled and measured offsets. The evidence is route
+and source selection only: no packet is sent to the LAN, so delivery stays
+unmeasured. It may guide the M5 design, but it does not establish that the
+LAN is reachable.
+
+In the assign-first order the tunnel route is added the way the product
+adds a route, and the kernel may refuse it, for example with `EEXIST`
+when the LAN's connected route already holds the same key. A refusal is
+recorded (`tunnelRouteRefused`, with its errno in the context) instead of
+stopping the case. Only the kernel's own answer counts as a refusal: an
+errno from a failed write of the request, or the error in its matching
+reply. A short write or any other failure leaves the add's fate unknown,
+stops the case and keeps the intent. Before the add, the key may hold rows only on the
+fixture LAN interface; any other row refuses the add before an intent is
+written. After a refusal the supervisor itself reads the key, and settles
+the intent only when no row in it is on the tunnel and every row was
+seen; otherwise the intent stays for guarded cleanup. The supervisor
+accepts this settlement only in the `lan-prefix-7b` cases and only for
+their two tunnel prefixes; in any other case it is a protocol violation.
+A refused route is not withdrawn, but the withdrawal window still samples.
+After an applied route is withdrawn, the same complete-dump check (no row
+of the key on the tunnel) must pass before the removal is acknowledged and
+the withdrawal window samples; otherwise the case stops.
+
+Cleanup and verification are those of the other cases: owned routes and
+both fake interfaces are removed after the worker is reaped, and the
+baseline is verified afterwards. Not covered: IPv6, real Wi-Fi or Ethernet
+interfaces, DHCP-driven assignment, and any recovery other than the final
+control.
+
+## Search suppression key (lane only, design, not yet run)
+
+Measurement 3 (`implicitSearch`, `emptySearch`) found that with
+`SearchDomains` omitted or empty, macOS still searched the match domain
+and short names resolved through it. The `match-domains-nosearch` batch
+runs `matchDomainsNoSearch`, the same shape as `implicitSearch` with one
+addition: the published DNS entity also carries the undocumented
+`SupplementalMatchDomainsNoSearch` key with value 1, beside
+`SupplementalMatchDomains`. `SearchDomains` stays omitted. The key is not
+part of the product contract and is used only in this lane.
+
+The case publishes the entry, records whether the resolver is present and
+whether `scutil --dns` lists the match domain as a search domain, then
+looks up a short name (one label, the query nonce) with each of the four
+methods. A positive answer from the fixture means the short name was still
+expanded through the match domain. A final absolute-name lookup under the
+same match domain (`matchControl`) shows whether the resolver itself
+answers, so a failed short lookup is not read as suppression on its own.
+All names are under `.test`; the server is a documentation address.
+
+As with every DNS case, the host must have no other VPN, no encrypted DNS
+and no port-53 proxy active. The user-operated launcher refuses a running
+standalone VPN client or an active system VPN. Neither it nor the lane
+detects or disables a third-party port-53 proxy, so the operator must check
+that before the run.
 
 ## Root-session handoff checklist
 
