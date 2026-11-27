@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-19): measurements 5 and 6 recorded on macOS build `26B131`, measurement 1 recorded online. Run 1 of the online batches completed at `8b78527` after three harness fixes; three further harness issues (`multiResolver` QR handling, unexplained critical `dnsQuestion` rejects, LAN `route get` classification) block reading measurements 2-4 and 7. See "Run 1 on the current build (2026-11-19)". Run 1c (2026-11-20) at `3b3a8a1` records measurements 3, 4 and the answered half of 2 after counting DNS-SD enumeration queries as non-critical; Run 2 (2026-11-20) records the failure matrix and shows that withdrawing a published resolver's route sends its queries out the physical path. Measurement 7 (2026-11-20, at `e75ec4b`) records no connected LAN route after address assignment in the tunnel-first equal-prefix fixture, and no restoration in the observed window after tunnel-route withdrawal. Measurement 8 and the offline part of 1 remain. Measurement 9 (2026-11-21, at `b60bc73`) shows, for the three system APIs over UDP, that `InterfaceName` does not confine IPv4 match-domain queries after server-route withdrawal or tunnel detach; its IPv6 half is undetermined, and a reject or blackhole route is a separate candidate to measure. Measurement 9b (2026-11-21, at `1a341bb`) adds the `ConfirmedServiceID` trust marker that published configd source requires before it keeps `InterfaceName`: IPv4 `getaddrinfo` is `udpConfined` after server-route withdrawal, but the three system APIs leak IPv4 UDP queries after tunnel detach, so a guard that outlives the tunnel routes is still needed; the key is research evidence, not an approved product dependency. Measurement 10 (2026-11-21, at `7e44f43`) shows a loopback `RTF_REJECT` guard with the plain entry keeping IPv4 UDP queries from all three system APIs off the physical path after tunnel detach (`udpConfined`); the server-withdrawal half was undetermined because its guarded seed timed out. Measurement 10b (2026-11-22, at `bc1eb44`) reruns withdrawal on a fresh tunnel: the guarded seeds answer and `getaddrinfo` and `multiResolver` are `udpConfined`; `dscacheutil` had zero matched physical queries but stays undetermined because its guarded lookup hit the deadline. Measurement 11 (2026-11-22, at `8e6fdbc`) shows `getaddrinfo`, `dscacheutil` and `multiResolver` completing DNS over TCP through the tunnel after a truncated UDP answer (`tcpAnswered`, observed), with no physical TCP or matched UDP traffic. Measurement 12 (2026-11-22, at `d29d2eb`) shows, with the DNS-only entry and the loopback guard, that a tunnel-route withdrawal during DNS over TCP did not reach the physical path within 30 seconds: `tcpConfined` for all three system APIs when the first SYN was held (the guard suppressed the new physical SYN attempts their no-guard controls sent), and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is not established. Measurement 12b (2026-11-23, at `3f7ba0f`) repeats that after tunnel detach: `tcpConfined` for all three system APIs when the first SYN was held, and for `dscacheutil` when the question was held, through its suppressed UDP fallback; `getaddrinfo` and `multiResolver` stayed undetermined there, and no stream control showed physical TCP, so established-stream TCP confinement is still not established and the 12b prerequisite is not closed by this run alone. Measurement 12c (2026-11-23, at `f1a21dd`) holds the same flows on a healthy tunnel with no fault: all three system APIs sent 12 held-flow segments whose overlap matched the held question (first 231 ms after the hold), each with one RST observed (first near 18 s), and retransmitted the held SYN before opening a new connection near 5 s, so these APIs can retransmit held flows under the healthy conditions tested; whether they did after the M12/12b faults, and where any such traffic went, is not shown, and the stream prerequisite stays open. Measurement 13 stage 1 (2026-11-23, at `97a7cbc`) tests a host reject guard beside a tunnel-scoped host route: the two rows coexist as kernel keys, but the scoped route alone did not carry the DNS-only lookups (their queries went to the physical path) and with the guard the lookups were inconclusive, so the tested shape has no healthy-path admission and the measurement 10 /31 pilot remains the measured guard. Measurement 13 stage 2 (2026-11-24, at `7e261c9`) measures that /31's neighbour cost with a UDP echo neighbour reached only through a covering /30: it answered 3/3 before installation and after removal, and 0/3 with the guard installed and selected (`ENETUNREACH`), while the server's health control answered 3/3, so `neighbourDisrupted` for the tested IPv4 UDP fixture. In that fixture the /31 cut an in-use neighbour reached through a covering route, and the skip rule stands. Connection reuse remains; IPv6 is deferred by user decision. The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed. Offline routing/DNS helpers and the whole-batch apply simulation are committed and gated (2026-10-29); that is not live route/DNS integration or milestone acceptance.
+- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; the offline half of 1 and all of 8 have not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -225,15 +225,21 @@ entitlement-free root writes answer the privilege question for this build only.
 `normalDetach` failed in the parent with `LaneMessageError.truncated` before a
 measurement result. Per-case cleanup passed, as did independent overall
 verification (`manifest-resources-absent-and-baseline-restored`). No measurement 6
-result is established; tunnel-route purge remains unconfirmed. Measurements
-1-4 and 6-8 remain unresolved.
+result was established in that run; tunnel-route purge stayed unconfirmed
+until the runs below.
 
 **Measurement 6, 2026-10-30 and 2026-11-19:** `normalDetach` at `5b59f90`
 (build `25G229`) and `helperKill` at `894069a` (build `26B131`) each observed
 `routePurged` for IPv4 and IPv6 host and network routes, with an unchanged
 resolver baseline and passing independent verification. This confirms the
-tunnel-route ownership decision; a `detach` rerun on the current build is
-planned. Measurements 1-4, 7 and 8 remain unresolved.
+tunnel-route ownership decision. Run 1 repeated `normalDetach` on `26B131`
+at `8b78527`.
+
+**Measurements 1-5 and 7, 2026-11-19 to 2026-11-20:** recorded in the run
+sections "Run 1 on the current build", "Run 1c", "Run 2" and "Measurement 7"
+below, at `8b78527`, `3b3a8a1` and `e75ec4b` on build `26B131`. The offline
+half of measurement 1 and all of measurement 8 have not run. Measurements
+9-17 are recorded in `docs/network-measurement-spike.md`.
 
 If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
 
@@ -843,7 +849,27 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
+**Current (2026-11-27).** Work continues on `feature/prd-4-split-routing-and-scoped-dns`
+(worktree `../zeo-vpn-bar-prd-4`), which now includes the route-only slice
+(merged from `feature/prd-4-route-slice`). Measurement results 9-17 are in
+`docs/network-measurement-spike.md`; live app checks are in
+`docs/live-helper-verification.md`. The route-only slice passed live checks
+on 2026-11-20 and 2026-11-27 (connect, disconnect and helper-crash recovery,
+IPv4, one profile). Next, in order:
+
+1. Run the remaining M1a batches with the user: `offline-publication`,
+   `empty-default` and `unmatched-default`, with port-53 interception
+   verified absent. Record the results under External facts and amend any
+   contradicted decision.
+2. Amend the decisions listed under Open questions that the measurements
+   already contradicted, then close M1a once `task gate` passes at that head.
+3. Design measurement 7's prevention and recovery before M5.
+
+Open items beyond M1a are listed under Open questions. The dated checkpoints
+below are history: their "next" steps and their lists of unresolved
+measurements are superseded.
+
+**Historical (2026-10-15).** M1a on `feature/prd-4-split-routing-and-scoped-dns` (worktree `../zeo-vpn-bar-prd-4`). The spike harness is implemented in the privileged test lane (`docs/network-measurement-spike.md`) and approved at `4514819`: `task gate` passed, independent review and security audit approved. Steer-and-execute record: `.claude/agent-briefs/prd-4-m1a.md`.
 
 Non-root preparation on 2026-10-15 addressed the two deferred nits: genuine settle expiry followed by an unchanged guarded baseline is restored, while observation errors propagate; routed `serverUnreachable` is documented as the silent-endpoint control. Independent corrected-source review found no remaining correctness findings. The corrected full gate passed with 1,295 tests / 153 suites normally and under ThreadSanitizer; harness self-tests, desktop lane controls, build/signature checks and command printing passed. This is preparation evidence, not root measurement or production route/DNS acceptance.
 
@@ -2222,7 +2248,7 @@ and unexpected read errors still fail the audit. No production runtime behavior,
 deadlines, gate selections or failure assertions have been weakened. Current host load is only current context, not evidence of
 resource contention during the earlier failures.
 
-**User-requested deferral (2026-10-27):** reboot and privileged measurements are
+**User-requested deferral (2026-10-27, superseded):** root runs resumed on 2026-10-30, measurement 6 including `helperKill` is recorded, and the 2026-11-19 route-only slice exception applies; this block is history. At the time, reboot and privileged measurements were
 postponed because downtime is not available. The passing desktop gate and named
 lane checkpoint above are retained; no milestone is marked complete by this
 deferral. The user subsequently kept OpenVPN work parked and selected routing
@@ -2250,8 +2276,37 @@ host `::/128`. The table, offline code and regression controls are updated;
 focused normal/TSan tests and the full gate passed for this final rule. No
 default route or general IPv6 exclusion was added.
 
-Measurements 1-4, 7 and 8 remain unresolved. Measurement 6 is recorded
-(normal detach at `5b59f90` on build `25G229`, helper kill at `894069a` on build
-`26B131`); a `detach` rerun on the current build is planned with the next root
-session. A root run needs fresh explicit downtime/prerequisite approval; it is
-not authorized automatically. M1b contracts remain unfrozen pending M1a evidence and review.
+Status on 2026-11-27. Measurements 2-6 are recorded (Runs 1, 1c and 2, and
+the helper-kill run), measurement 1 online and measurement 7 for its tunnel-first
+fixture. Still open:
+
+- **M1a results.** The offline half of measurement 1 (`offline-publication`
+  batch) and measurement 8 (`empty-default` and `unmatched-default`) have
+  never run; both are interactive user-run batches. Measurement 7's
+  prevention and recovery design is open, with IPv6, the assign-first order
+  and real interfaces unmeasured.
+- **Decisions contradicted by measurements and not yet amended.** "User-specified
+  search domains only" (measurement 3: omitted and empty `SearchDomains`
+  both leave the match domain searched), reopened for M3. Measurement 2's
+  expectation that no query leaves the physical interface (Run 2: a
+  withdrawn route sends queries out the physical path), answered by the
+  lifetime path-confinement and guard decisions; M3's acceptance wording
+  ("no query for a matched name leaves the physical interface while the
+  resolver is installed") also needs reconciling with the accepted
+  initial-publication interval.
+- **Publisher activation.** Established-stream confinement (measurements
+  12d-12g: no unguarded held-data control has shown egress), production
+  readiness acceptance, the measurement 14 publisher gate and rollback
+  after a failed add, and the `ResolverOwnership.recover` wiring.
+- **Labels.** **DNS protected** needs cross-environment evidence and the
+  established-stream result. **New lookups protected** lacks only result (b)
+  for `dscacheutil` after route withdrawal (measurement 12i).
+- **Route-only slice.** Protection-route install and recovery are untested
+  live, because no tested profile's includes cover its gateway or a system
+  resolver. IPv6 apply, removal and crash recovery passed in the privileged
+  route-slice lane (2026-11-24 and 2026-11-25), but no live app session has
+  used a real IPv6 profile; two concurrent profiles, sleep, wake and roaming
+  are untested.
+
+A root run needs the user's explicit approval each time. M1b contracts remain
+unfrozen pending M1a evidence and review.
