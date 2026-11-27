@@ -91,10 +91,21 @@ struct AuthAgentSetup: Codable {
     let pin: String
     let identityFile: String?
     var certificateMode: SyntheticCertificateMode? = nil
+    /// Which fixed lane profile the agent connects: absent or 1 is "Profile
+    /// A", 2 is "Profile B" (the M2 two-profile cases run one agent each).
+    var profileSlot: Int? = nil
+
+    /// The fixed lane profiles by slot: ID and display name.
+    static let profiles: [Int: (id: ProfileID, name: String)] = [
+        1: (ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!, "Profile A"),
+        2: (ProfileID(rawValue: "00000000-0000-4000-8000-00000000000a")!, "Profile B"),
+    ]
+    var profile: (id: ProfileID, name: String) { Self.profiles[profileSlot ?? 1]! }
 
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile", "certificateMode"])
+              Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
+                                             "certificateMode", "profileSlot"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -107,7 +118,8 @@ struct AuthAgentSetup: Codable {
               RunnerCodeDirectoryHash(hex: setup.x86Hash) != nil,
               ServerPin(rawValue: setup.pin) != nil,
               setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12",
-              setup.certificateMode == nil || setup.identityFile != nil
+              setup.certificateMode == nil || setup.identityFile != nil,
+              setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true
         else { throw LaneMessageError.malformedHeader }
         return setup
     }
@@ -144,8 +156,12 @@ struct AuthAgentSetup: Codable {
             do { _ = try decode(JSONSerialization.data(withJSONObject: certificate)); throw LaneMessageError.ioFailure }
             catch LaneMessageError.malformedHeader {}
         }
+        var slotted = fields
+        slotted["profileSlot"] = 2
+        guard try decode(JSONSerialization.data(withJSONObject: slotted)).profile.id == profiles[2]!.id,
+              try decode(bytes).profile.id == profiles[1]!.id else { throw LaneMessageError.ioFailure }
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
-                             ("host", valid.host + "\0vpn.example.com"),
+                             ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 3), ("profileSlot", 0),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
                              ("unexpected", true)] {
             var invalid = fields
@@ -213,12 +229,12 @@ func runAuthAgent() async throws {
         identity = try await store.importClientIdentity(from: URL(fileURLWithPath: file),
             passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
     }
-    let id = ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!
+    let id = setup.profile.id
     let endpoint = try VPNEndpoint(host: setup.host, port: Int(setup.port))
     guard let pin = ServerPin(rawValue: setup.pin) else { throw LaneMessageError.malformedHeader }
     let settings = try OpenConnectSettings(engineProtocol: .anyConnect, gpEntry: nil, authGroup: nil,
         username: VPNUsername(rawValue: "fixture-user"), serverPins: [pin], clientIdentityID: identity)
-    let profile = try VPNProfile(id: id, displayName: "Profile A", backend: .openConnect,
+    let profile = try VPNProfile(id: id, displayName: setup.profile.name, backend: .openConnect,
         endpoints: [endpoint], backendExtension: .openConnect(settings))
     try await store.upsert(profile)
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())

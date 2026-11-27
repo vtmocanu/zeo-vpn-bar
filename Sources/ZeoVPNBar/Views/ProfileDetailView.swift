@@ -11,6 +11,9 @@ struct ProfileDetailView: View {
 
     private var state: ProfileRuntimeState { model.runtimeStates[profile.id] ?? .disconnected }
 
+    /// Display names by profile, for a route another profile holds.
+    private var profileNames: [ProfileID: String] { RouteOwnerNames.of(model.profiles) }
+
     var body: some View {
         let name = DisplayText.sanitize(profile.displayName)
         ScrollView {
@@ -28,13 +31,13 @@ struct ProfileDetailView: View {
                 }
                 AttemptSection(model: model, profileID: profile.id, state: state)
                 if let details = model.connectionDetails[profile.id], details.attemptID != nil {
-                    let display = ConnectionDetailsDisplay(details)
+                    let display = ConnectionDetailsDisplay(details, profileNames: profileNames)
                     ConnectionDetailsView(details: display)
                     DiagnosticsView(lines: display.diagnostics)
                 }
                 #if ZEOVPN_ROUTE_SLICE
                 if let details = model.connectionDetails[profile.id], details.attemptID == nil, let ended = details.endedNetwork {
-                    EndedRouteView(ended: EndedRouteDisplay(ended))
+                    EndedRouteView(ended: EndedRouteDisplay(ended, profileNames: profileNames))
                 }
                 #endif
                 LeaseCleanupSection(model: model, profileID: profile.id, state: state)

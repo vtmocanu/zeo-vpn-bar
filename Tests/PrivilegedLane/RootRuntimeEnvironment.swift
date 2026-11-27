@@ -2,6 +2,7 @@
 import Darwin
 import Foundation
 import RunnerTrust
+import VPNCore
 @testable import ZeoVPNHelperCore
 
 /// Observe the production operations without substituting kernel identities,
@@ -109,6 +110,17 @@ struct RootRuntimeInterfaces: TunnelInterfaceProvider {
     }
 }
 
+#if ZEOVPN_ROUTE_SLICE
+/// The production snapshot, with lane-chosen resolvers first. Empty extras
+/// read exactly as the production reader.
+struct LaneResolverSnapshot: NetworkSnapshotReader {
+    let extra: [IPAddressLiteral]
+    private let system = SystemNetworkSnapshotReader()
+    func localNetworks() -> [IPPrefix]? { system.localNetworks() }
+    func systemResolvers() -> [IPAddressLiteral]? { system.systemResolvers().map { extra + $0.filter { !extra.contains($0) } } }
+}
+#endif
+
 struct RootRuntimeEnvironment {
     let environment: EngineEnvironment
     let processes: RootRuntimeProcesses
@@ -118,7 +130,10 @@ struct RootRuntimeEnvironment {
     }
     /// `routeSlice` gives the S7 cases the production route seams. Only a
     /// route-slice build has them; elsewhere the request is refused.
-    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false) {
+    /// `extraResolvers` (M2 cases only) are documentation addresses the plan
+    /// treats as system resolvers ahead of the real ones, so a protection
+    /// route can be exercised without touching the machine's DNS.
+    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = []) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
@@ -132,10 +147,10 @@ struct RootRuntimeEnvironment {
         if routeSlice {
             environment.routes = POSIXRouteTable()
             environment.interfacePresence = POSIXInterfacePresenceObserver()
-            environment.networkSnapshot = SystemNetworkSnapshotReader()
+            environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
         }
 #else
-        precondition(!routeSlice, "route seams exist only in a route-slice lane build")
+        precondition(!routeSlice && extraResolvers.isEmpty, "route seams exist only in a route-slice lane build")
 #endif
         self.environment = environment
     }

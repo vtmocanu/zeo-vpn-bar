@@ -42,6 +42,27 @@ struct RouteReportDisplayTests {
         #expect(quiet.skipped.isEmpty && quiet.dnsNotApplied == nil && quiet.failure == nil)
     }
 
+    @Test("an owner skip names the owner from the app's profile store, sanitized and capped; an unknown owner reads as another profile")
+    func ownerNames() throws {
+        let owner = ProfileID(), unknown = ProfileID()
+        let skipped: [EngineNetworkReport.Skipped] = [.owned(IPPrefix(rawValue: "198.51.100.0/24")!, by: owner),
+                                                      .owned(IPPrefix(rawValue: "203.0.113.0/24")!, by: unknown),
+                                                      .init(prefix: IPPrefix(rawValue: "198.51.100.128/25")!, reason: .takeoverFailed)]
+        let display = RouteReportDisplay(try report(skipped: skipped, failure: .takeoverFailed), ended: false,
+                                         profileNames: [owner: "Work VPN"])
+        #expect(display.skipped == ["198.51.100.0/24: used by Work VPN", "203.0.113.0/24: used by another profile",
+                                    "198.51.100.128/25: could not take over"])
+        #expect(display.failure == "Route plan failed: a route another profile released could not be taken over")
+        // A stored name cannot break the line, and is capped.
+        let long = RouteReportDisplay(try report(skipped: [skipped[0]]), ended: true, profileNames: [owner: "Profile\u{2028}A" + String(repeating: "x", count: 100)])
+        #expect(long.skipped.first == "198.51.100.0/24: used by " + String(("Profile\u{FFFD}A" + String(repeating: "x", count: 100)).prefix(64)))
+        // The ended attempt's report names the owner the same way.
+        let ended = EndedRouteDisplay(EndedNetworkSummary(attemptID: AttemptID(), report: try report(skipped: [skipped[0]]), cleanupConfirmed: true),
+                                      profileNames: [owner: "Work VPN"])
+        #expect(ended.report?.skipped == ["198.51.100.0/24: used by Work VPN"])
+        #expect(RouteOwnerNames.of([]).isEmpty)
+    }
+
     @Test("cleanup warning: none once confirmed; last-seen count only when observed")
     func cleanupWarning() throws {
         let attempt = AttemptID()
@@ -55,7 +76,8 @@ struct RouteReportDisplayTests {
     @Test("the route failure cause and the busy refusal have their own text")
     func causes() {
         #expect(RuntimeText.failure(.networkApplyFailed) == "the route plan failed")
-        #expect(RuntimeText.failure(RuntimeFailureCause(EngineFailureReason.routeSliceBusy)) == "helper refused: another routed connection is active")
+        #expect(RuntimeText.failure(RuntimeFailureCause(EngineFailureReason.routeSliceBusy))
+            == "Disconnect incompatible connections or let helper recovery finish, then try again.")
         // The persisted cleanup code stays conflict.
         #expect(CleanupFailureCode(HelperFailure.protocolError(.routeSliceBusy)) == .conflict)
     }

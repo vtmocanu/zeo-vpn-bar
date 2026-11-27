@@ -73,6 +73,16 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
         }
     }
 
+    /// Replaces one row in place, as a foreign writer changing it would.
+    func replace(_ row: KernelRoute, with replacement: KernelRoute) {
+        lock.withLock { if let index = rows.firstIndex(of: row) { rows[index] = replacement } }
+    }
+
+    /// The kernel's purge when an interface goes away: every row on it.
+    func purge(interfaceIndex: UInt32) {
+        lock.withLock { rows.removeAll { $0.interfaceIndex == interfaceIndex } }
+    }
+
     static func row(for request: RouteRequest) -> KernelRoute {
         let host = request.prefix.length == request.prefix.address.bitWidth
         var flags = UInt32(RTF_UP | RTF_STATIC | RTF_PROTO1)

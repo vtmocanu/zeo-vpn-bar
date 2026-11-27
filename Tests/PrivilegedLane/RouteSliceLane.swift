@@ -549,8 +549,20 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
                     runner: runner, identity: identity, cancellation: cancellation, routes: routes)
             }
         }
+        // PRD #4 M2: two profiles through one helper, then the re-point readback.
+        func multi(_ members: [RootRouteSliceMember], resolvers: [IPAddressLiteral] = [],
+                   _ body: (RootRouteSliceMulti) throws -> Void) throws {
+            try rootRouteSliceMultiJourney(invoking: invoking, source: source, owner: resources, fixture: fixture, runner: runner,
+                identity: identity, cancellation: cancellation, members: members, extraResolvers: resolvers, body: body)
+        }
+        try run("network-two-profiles") { try multi(RootRouteSliceMultiCases.twoProfiles, rootRouteSliceTwoProfiles) }
+        try run("network-takeover") { try multi(RootRouteSliceMultiCases.takeover, rootRouteSliceTakeover) }
+        try run("network-protection-routes") {
+            try multi(RootRouteSliceMultiCases.protection, resolvers: [RootRouteSliceMultiEvidence.resolver], rootRouteSliceProtectionRoutes)
+        }
+        try run("network-repoint-readback") { try rootRouteSliceRepointReadback(invoking: invoking) }
         try cleanup()
-        report("route-slice-cases", "pass", "s7-cases-and-owned-resource-cleanup")
+        report("route-slice-cases", "pass", "s7-and-m2-cases-and-owned-resource-cleanup")
     } catch {
         let failure = error
         do { try cleanup() }

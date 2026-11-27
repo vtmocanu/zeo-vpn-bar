@@ -91,42 +91,12 @@ func rootSyntheticJourney(
     var fixtureChild: LaneChild?
 
     func spawn(agent: Bool) throws -> (LaneChild, Int32) {
-        let executable = agent ? files.probePath : fixture
-        if agent { try files.verifyProbe(source: source, invokingUID: invoking.uid) }
-        let executableFD = try LaneFiles.openExecutable(executable, invokingUID: invoking.uid)
-        Darwin.close(executableFD)
-        var pair: [Int32] = [-1, -1]
-        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
-        var transferred = false
-        defer {
-            Darwin.close(pair[1])
-            if !transferred { Darwin.close(pair[0]) }
-        }
-        try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
-        let pid = executable.withCString {
-            agent ? zeovpn_lane_spawn_desktop_auth_agent($0, invoking.uid, invoking.gid, pair[1])
-                : zeovpn_lane_spawn_desktop_fixture($0, invoking.uid, invoking.gid, pair[1])
-        }
-        guard pid > 0 else { throw LaneMessageError.ioFailure }
-        let child = LaneChild(pid: pid)
-        do { try resources.record(child, uid: nil) }
-        catch { _ = try? child.killAndReap(); throw error }
-        resources.record(descriptor: pair[0])
-        transferred = true
-        return (child, pair[0])
+        try spawnLaneDesktopChild(agent: agent, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
     }
 
     func stopFixture() throws {
         guard let fixtureChild, let fixtureChannel else { return }
-        if try fixtureChild.poll() == nil {
-            try LaneMessage(kind: .stop).write(to: fixtureChannel)
-            guard shutdown(fixtureChannel, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while try fixtureChild.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
-        }
-        guard try fixtureChild.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
-            throw RootJourneyFailure.childExit
-        }
+        try stopLaneFixture(fixtureChild, channel: fixtureChannel)
     }
 
     func cleanup() throws {
@@ -324,6 +294,49 @@ func rootSyntheticJourney(
         throw failure
     }
 }
+/// Spawns the desktop auth agent (the copied probe, verified first) or the
+/// gateway fixture as the invoking user, over a fresh socket pair whose
+/// parent end `resources` owns. Shared by the single and the M2 journeys.
+func spawnLaneDesktopChild(agent: Bool, files: RootLaneFiles, resources: RootResources, invoking: InvokingIdentity,
+                           source: String, fixture: String) throws -> (child: LaneChild, channel: Int32) {
+    let executable = agent ? files.probePath : fixture
+    if agent { try files.verifyProbe(source: source, invokingUID: invoking.uid) }
+    let executableFD = try LaneFiles.openExecutable(executable, invokingUID: invoking.uid)
+    Darwin.close(executableFD)
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
+    var transferred = false
+    defer {
+        Darwin.close(pair[1])
+        if !transferred { Darwin.close(pair[0]) }
+    }
+    try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 15) }
+    let pid = executable.withCString {
+        agent ? zeovpn_lane_spawn_desktop_auth_agent($0, invoking.uid, invoking.gid, pair[1])
+            : zeovpn_lane_spawn_desktop_fixture($0, invoking.uid, invoking.gid, pair[1])
+    }
+    guard pid > 0 else { throw LaneMessageError.ioFailure }
+    let child = LaneChild(pid: pid)
+    do { try resources.record(child, uid: nil) }
+    catch { _ = try? child.killAndReap(); throw error }
+    resources.record(descriptor: pair[0])
+    transferred = true
+    return (child, pair[0])
+}
+
+/// Stops a gateway fixture cooperatively; it must exit 0 unforced.
+func stopLaneFixture(_ child: LaneChild, channel: Int32) throws {
+    if try child.poll() == nil {
+        try LaneMessage(kind: .stop).write(to: channel)
+        guard shutdown(channel, SHUT_WR) == 0 else { throw LaneMessageError.ioFailure }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    }
+    guard try child.poll() == LaneChildOutcome(forced: false, exitStatus: 0, signal: nil) else {
+        throw RootJourneyFailure.childExit
+    }
+}
+
 /// Names the failing journey step and the relay's fixed state before throwing.
 func journeyFailure(_ step: String, _ reader: RootAgentRelay?, as failure: RootJourneyFailure = .connection) -> RootJourneyFailure {
     report("journey-step", "fail", step + (reader.map { ":" + $0.stateLabel } ?? ""))

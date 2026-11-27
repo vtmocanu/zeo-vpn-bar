@@ -50,16 +50,77 @@ final class SupervisedEngine: @unchecked Sendable {
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
     private var networkReportValue: RouteSliceApplier.Report?
-    /// What the route plan installed in this attempt. Kept once applying
-    /// succeeded, even if publication or a later reconnect then failed.
+    /// What the route plan installed in this attempt, refreshed by every
+    /// takeover. Kept once applying succeeded, even if publication or a
+    /// later reconnect then failed.
     var networkReport: RouteSliceApplier.Report? { lock.withLock { networkReportValue } }
     private var networkMetadataValue: EngineNetworkMetadata?
     private var networkFailureValue: RouteSliceApplier.Failure?
+    /// The profile of each lease the current plan names as an owner, taken
+    /// while that lease was live (when the plan was made).
+    private var networkOwnersValue: [LeaseID: ProfileID] = [:]
+    /// The latest takeover for this attempt failed or did not run; cleared
+    /// by the next one that succeeds.
+    private var takeoverFailedValue = false
+    /// Prefixes the kept plan skips as owned by a lease that has since been
+    /// released, whose takeover failed or did not run: reported as
+    /// `takeoverFailed`, never as still used by that profile.
+    private var takeoverFailedPrefixesValue: Set<IPPrefix> = []
 
-    /// The report facts, read together: the historical apply report, the
-    /// first network failure, and the latest metadata pushed to the plan.
-    var networkFacts: (report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?, metadata: EngineNetworkMetadata?) {
-        lock.withLock { (networkReportValue, networkFailureValue, networkMetadataValue) }
+    /// The report facts, read together: the current report, the first
+    /// network failure, the latest metadata pushed to the plan, the owners'
+    /// profiles, whether the latest takeover failed, and the prefixes it
+    /// left unrouted.
+    var networkFacts: (report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?, metadata: EngineNetworkMetadata?,
+                       owners: [LeaseID: ProfileID], takeoverFailed: Bool, takeoverFailedPrefixes: Set<IPPrefix>) {
+        lock.withLock {
+            (networkReportValue, networkFailureValue, networkMetadataValue, networkOwnersValue, takeoverFailedValue, takeoverFailedPrefixesValue)
+        }
+    }
+
+    /// The owners' profiles for the report the connect apply is about to
+    /// publish (recorded inside the network section, before `markRoutedUp`).
+    func recordNetworkOwners(_ owners: [LeaseID: ProfileID]) {
+        lock.withLock { networkOwnersValue = owners }
+    }
+
+    /// M2: a takeover's result for this attempt after `released` left,
+    /// inside the network section. A planned takeover that succeeded
+    /// replaces the report with its plan and adds what it installed. One
+    /// that failed or did not run keeps the current plan, adds what it
+    /// verified, marks the takeover failed, and reports every prefix the
+    /// plan skips as owned by `released` as `takeoverFailed`. The report is
+    /// published (or the attempt failed with one) inside the section before
+    /// the lease can take anything over, so no takeover is ever dropped.
+    func refreshNetworkReport(_ takeover: NetworkOwnership.TakeoverReport, owners: [LeaseID: ProfileID], released: LeaseID) {
+        lock.withLock {
+            guard let current = networkReportValue, stage != .exited else { return }
+            let installed = current.installed + takeover.added.filter { !current.installed.contains($0) }
+            let protections = current.installedProtectionCount + takeover.protections
+            if !takeover.failed, let plan = takeover.plan {
+                networkReportValue = .init(plan: plan, installed: installed, foreignRoutes: takeover.foreign,
+                                           installedProtectionCount: protections)
+                networkOwnersValue = owners
+                takeoverFailedValue = false
+                takeoverFailedPrefixesValue = []
+            } else {
+                let foreign = current.foreignRoutes + takeover.foreign.filter { !current.foreignRoutes.contains($0) }
+                networkReportValue = .init(plan: current.plan, installed: installed, foreignRoutes: foreign,
+                                           installedProtectionCount: protections)
+                networkOwnersValue.merge(owners) { kept, _ in kept }
+                takeoverFailedValue = true
+                for skip in current.plan.crossLease?.skipped ?? [] where skip.reason == .ownedByOtherProfile(released) {
+                    takeoverFailedPrefixesValue.insert(skip.prefix)
+                }
+            }
+        }
+    }
+
+    /// Whether the current plan skips a prefix because `owner` holds it.
+    func reportNames(owner: LeaseID) -> Bool {
+        lock.withLock {
+            networkReportValue?.plan.crossLease?.skipped.contains { $0.reason == .ownedByOtherProfile(owner) } ?? false
+        }
     }
 
     /// The latest metadata the server pushed (at up or reconnect), recorded
@@ -209,15 +270,18 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// Publishes a route-slice engine as up with its report, atomically with
     /// the stop, outcome and deadline checks: refused (false) once a stop was
-    /// requested, an outcome decided, or `deadline` (when given) passed.
-    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report,
+    /// requested, an outcome decided, or `deadline` (when given) passed. A
+    /// nil report (a reconnect) keeps the current one, which a takeover may
+    /// have refreshed: it is never written back from an older read.
+    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report?,
                       deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
         lock.withLock {
             guard !stopRequested, decided == nil, stage != .exited else { return false }
+            guard report != nil || networkReportValue != nil else { return false }
             if let deadline, now() >= deadline { return false }
             self.metadata = metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
-            networkReportValue = report
+            if let report { networkReportValue = report }
             stage = .up
             return true
         }

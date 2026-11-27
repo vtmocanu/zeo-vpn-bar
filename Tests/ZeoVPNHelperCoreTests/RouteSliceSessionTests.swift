@@ -6,7 +6,8 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 // Route slice S4a: the provisional "v2 plus route slice" protocol version,
-// engine mode capture, single-slot admission across both modes, and
+// engine mode capture, slice admission across both modes (M2: slice
+// engines beside each other, never beside another kind), and
 // cross-session status. Doubles only.
 
 private let requestIDString = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -57,7 +58,7 @@ struct RouteSliceSessionTests {
         #expect(try negotiate(HelperRequestRouter(), [1, 2]) == 2)
     }
 
-    @Test("a route-slice start refuses beside any live engine; nothing starts while a slice engine holds the slot")
+    @Test("a route-slice start refuses beside a live engine of the other kind; slice engines start beside each other, nothing else beside them")
     func admission() async throws {
         let fixture = try EngineFixture()
         let ordinary = try fixture.lease(profileA, 1)
@@ -67,18 +68,24 @@ struct RouteSliceSessionTests {
                                                      connection: fixture.connection, routeSlice: true)) == .routeSliceBusy)
         _ = fixture.stop(ordinary, profileA, attempt(1))
         #expect(await eventually { fixture.state(ordinary, profileA, attempt(1)) == .exited })
-        // The ordinary engine is gone: the slice engine starts and holds the slot.
+        // The ordinary engine is gone: the slice engine starts.
         guard case .success = fixture.supervisor.start(try startRequest(slice, profile: profileB, attempt: attempt(2)),
                                                        connection: fixture.connection, routeSlice: true) else {
             Issue.record("slice start refused"); return
         }
+        // An ordinary engine is refused beside it; another slice engine starts.
         let third = try fixture.lease(profileC, 3)
         #expect(failureCode(try fixture.start(third, profileC, attempt(3))) == .conflict)
-        #expect(failureCode(fixture.supervisor.start(try startRequest(third, profile: profileC, attempt: attempt(3)),
-                                                     connection: fixture.connection, routeSlice: true)) == .routeSliceBusy)
+        guard case .success = fixture.supervisor.start(try startRequest(third, profile: profileC, attempt: attempt(3)),
+                                                       connection: fixture.connection, routeSlice: true) else {
+            Issue.record("second slice start refused"); return
+        }
+        // Still one engine per profile and per lease.
+        #expect(failureCode(fixture.supervisor.start(try startRequest(third, profile: profileC, attempt: attempt(4)),
+                                                     connection: fixture.connection, routeSlice: true)) == .conflict)
     }
 
-    @Test("the slot is held until the slice engine's record is cleared, and released then")
+    @Test("a slice engine keeps other engines out until its record is cleared, and lets them in then")
     func slotLifetime() async throws {
         let fixture = try EngineFixture()
         let slice = try fixture.lease(profileA, 1)
@@ -91,7 +98,7 @@ struct RouteSliceSessionTests {
         runner.push(.tlsConnected)
         runner.push(.up(try metadata()))
         #expect(await eventually { sliceState(fixture, slice, profileA, attempt(1)) == .up })
-        // A failed final clear keeps the record and so the slot.
+        // A failed final clear keeps the record and so the refusal.
         fixture.sandbox.fileSystem.inject(.rename, times: 1)
         _ = fixture.stop(slice, profileA, attempt(1))
         #expect(await eventually { sliceState(fixture, slice, profileA, attempt(1)) == .exited })
@@ -103,7 +110,7 @@ struct RouteSliceSessionTests {
         #expect(await eventually { if case .success = (try? fixture.start(other, profileB, attempt(2))) { true } else { false } })
     }
 
-    @Test("simultaneous slice starts admit exactly one")
+    @Test("simultaneous slice starts are all admitted")
     func simultaneousStarts() throws {
         let fixture = try EngineFixture()
         let leases = try (1...6).map { (n: $0, lease: try fixture.lease(profile($0), $0)) }
@@ -117,7 +124,7 @@ struct RouteSliceSessionTests {
                case .success = supervisor.start(request, connection: connection, routeSlice: true) { ok = true }
             admitted.withLock { results.append(ok) }
         }
-        #expect(results.filter { $0 }.count == 1)
+        #expect(results.count == leases.count && results.allSatisfy { $0 })
     }
 
     @Test("a slice engine's status is refused on a v2 session, and a slice-only exit reason never reaches one")
@@ -166,7 +173,7 @@ struct RouteSliceSessionTests {
         #expect(await eventually { sliceState(fixture, lease, profileA, attempt(1)) == .exited })
     }
 
-    @Test("simultaneous mixed v2 and slice starts never admit a slice engine beside another engine")
+    @Test("simultaneous mixed v2 and slice starts never admit a slice engine beside an engine of the other kind")
     func mixedSimultaneousStarts() throws {
         let fixture = try EngineFixture()
         let leases = try (1...8).map { (n: $0, lease: try fixture.lease(profile($0), $0)) }
@@ -181,8 +188,8 @@ struct RouteSliceSessionTests {
             }
         }
         #expect(!admitted.isEmpty)
-        // Either exactly one slice engine alone, or only ordinary engines.
-        #expect(admitted == [true] || !admitted.contains(true))
+        // Either only slice engines, or only ordinary engines.
+        #expect(admitted.allSatisfy { $0 } || !admitted.contains(true))
     }
 #endif
 }

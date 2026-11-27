@@ -6,8 +6,10 @@ public enum PrivilegedIPCWireContract {
     /// Provisional "v2 plus route slice" (PRD #4 route-only slice). Reserved
     /// identifier: its numeric value implies no later protocol's features;
     /// `operationProfile(of:)` maps it to the v2 operation set. Offered only by
-    /// route-slice builds.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F01
+    /// route-slice builds. Bumped from 0x7F01 when the network report gained
+    /// the owner skip and the takeover failure (M2), so mismatched slice
+    /// builds refuse at negotiation instead of at a status decode.
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F02
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else
@@ -159,8 +161,9 @@ public enum PrivilegedIPCErrorCode: String, CaseIterable, Sendable {
     case quiescing
     case internalFailure
     #if ZEOVPN_ROUTE_SLICE
-    /// A route-slice start while another engine or its cleanup holds the
-    /// single slot. Route-slice sessions only.
+    /// A route-slice start beside an engine of the other kind, one being
+    /// recovered, or a journaled engine not admitted as a slice engine.
+    /// Route-slice sessions only.
     case routeSliceBusy
     #endif
 

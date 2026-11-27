@@ -6,8 +6,9 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 // M2 step 3a: the serial network section, the single-lease path through it,
-// the release executor (exercised with extra table entries; no second engine
-// is admitted) and two-phase startup recovery. Doubles only; documentation
+// the release executor (exercised with extra table entries) and two-phase
+// startup recovery. Several engines through the supervisor are in
+// `RouteSliceMultiLeaseTests`. Doubles only; documentation
 // addresses; the physical interface is index 4.
 
 private typealias F = CrossLeaseFixture
@@ -642,16 +643,18 @@ private final class ReleaseRig {
                 },
                 deadline: ContinuousClock.now.advanced(by: .seconds(10)), now: { ContinuousClock.now }, stopRequested: { false })
             applier.crossLease = table.context(planning: lease.id, gateway: lease.gateway)
-            // As the supervisor wires it: holders' attempts, and verified re-points kept on failure.
+            // As the supervisor wires it: holders' attempts, and verified re-points and protections kept on failure.
             applier.repointsEnabled = network.repointsEnabled
             applier.holderAttempts = Dictionary(table.attempts.map { ($0.leaseID, $0.attemptID) }, uniquingKeysWith: { first, _ in first })
             var repointed: [RouteSliceApplier.Repoint] = []
+            var protected: [RouteSlicePlan.CrossLeasePlan.PlannedProtection] = []
             do throws(RouteSliceApplier.Failure) {
-                let report = try applier.apply(repointed: &repointed)
+                let report = try applier.apply(repointed: &repointed, protected: &protected)
                 table.commitConnect(leaseID: lease.id, attemptID: attemptID, tunnelIndex: lease.tunnel, metadata: metadata, report: report)
                 return .success(report)
             } catch {
                 table.adopt(repointed: repointed, planned: false)
+                table.adopt(shared: [], new: protected)
                 return .failure(error)
             }
         }!

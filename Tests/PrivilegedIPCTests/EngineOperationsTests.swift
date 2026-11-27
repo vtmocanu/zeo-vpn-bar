@@ -65,7 +65,7 @@ func engineStateAndExitAllowlistsAreExact() {
         "runnerUntrusted", "interfaceUnavailable", "identityUnavailable", "identityFileFailed", "launchFailed",
         "pinMismatch", "gatewayUnreachable", "gatewayRouteUnusable", "sessionRejected",
         "invalidMetadata", "ipChangedOnReconnect", "engineCrashed", "engineExited", "helperStopped",
-    ])
+    ] + routeSliceOnlyExitReasons)
     #expect(EngineWireLimits.cookieMaximumBytes == 4_096)
     #expect(EngineWireLimits.certificatePassphraseMaximumBytes == 1_024)
     #expect(EngineWireLimits.pkcs12MaximumBytes == 30_720)
@@ -73,6 +73,13 @@ func engineStateAndExitAllowlistsAreExact() {
     #expect(EngineWireLimits.pkcs12MaximumChunks == 10)
     #expect(EngineWireLimits.diagnosticsMaximumLines == 16)
 }
+
+/// Exit reasons a route-slice build adds after the frozen set.
+#if ZEOVPN_ROUTE_SLICE
+private let routeSliceOnlyExitReasons = ["networkApplyFailed"]
+#else
+private let routeSliceOnlyExitReasons: [String] = []
+#endif
 
 @Test
 func tunnelInterfaceNameGrammar() {

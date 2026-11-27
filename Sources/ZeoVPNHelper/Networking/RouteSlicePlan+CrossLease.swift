@@ -4,9 +4,9 @@ import VPNCore
 /// M2 step 2: planning one lease against the other live leases. Pure, like
 /// the single-lease plan: the serial network section (`NetworkOwnership`)
 /// supplies the ownership view from its table and the journal, and the
-/// connect path plans through it. The reasons below are internal: a planned
-/// foreign key is reported as the existing foreign-route skip, and the owner
-/// skip is not reported until the owner goes on the wire.
+/// connect path plans through it. On the wire a planned foreign key is the
+/// existing foreign-route skip, and an owner skip names the owner's profile
+/// (`EngineSupervisor.networkReport`).
 extension RouteSlicePlan {
     /// Installed helper routes of every kind across all leases.
     static let maximumHelperRoutes = 2_048
@@ -62,7 +62,7 @@ extension RouteSlicePlan {
     }
 
     struct CrossLeasePlan: Equatable, Sendable {
-        /// Internal until the route-slice protocol carries the owner.
+        /// The wire carries the owner as its profile ID, never the lease.
         enum SkipReason: Equatable, Sendable {
             /// The exact key is installed by another live lease.
             case ownedByOtherProfile(LeaseID)
@@ -109,7 +109,7 @@ extension RouteSlicePlan {
         let sharedProtections: [PlannedProtection]
         let repoints: [Repoint]
         /// Other leases' installed routes covering a target that cannot be
-        /// protected. Never withdrawn here; admission decides (a later step).
+        /// protected. Never withdrawn here; admission decides (`RouteSliceAdmission`).
         let unprotectedOtherRoutes: [OwnedTunnelRoute]
         /// Live gateways and system resolvers inside an unscoped row on a
         /// helper tunnel that is not an owned, matching route (a stale or

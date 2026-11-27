@@ -11,6 +11,14 @@ struct GatewayDisplayText: Equatable, Sendable {
     }
 }
 
+/// The store's profile names by ID, sanitized, for naming the profile whose
+/// route holds a skipped prefix.
+enum RouteOwnerNames {
+    static func of(_ profiles: [VPNProfile]) -> [ProfileID: String] {
+        Dictionary(profiles.map { ($0.id, DisplayText.sanitize($0.displayName)) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
 struct ConnectionDisplayRow: Equatable, Sendable {
     let id: String
     let title: String
@@ -29,9 +37,11 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
     let network: RouteReportDisplay?
     #endif
 
-    init(_ details: RuntimeConnectionDetails) {
+    /// `profileNames` (the store's display names by ID) names the owner of a
+    /// route another profile holds.
+    init(_ details: RuntimeConnectionDetails, profileNames: [ProfileID: String] = [:]) {
         #if ZEOVPN_ROUTE_SLICE
-        network = details.network.map { RouteReportDisplay($0, ended: false) }
+        network = details.network.map { RouteReportDisplay($0, ended: false, profileNames: profileNames) }
         #endif
         interface = details.interfaceName.map { GatewayDisplayText($0.rawValue, maximumCharacters: 32) }
         isReconnecting = details.isReconnecting

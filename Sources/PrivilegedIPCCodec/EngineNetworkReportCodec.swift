@@ -19,7 +19,7 @@ public enum EngineNetworkReportCodec {
             "protectionRouteCount": CodecScalars.numberToken(report.protectionRouteCount),
             "retainedProtectionCount": CodecScalars.numberToken(report.retainedProtectionCount),
             "reusedHostRouteCount": CodecScalars.numberToken(report.reusedHostRouteCount),
-            "skipped": .array(report.skipped.map { .object(["prefix": .string($0.prefix.rawValue), "reason": .string($0.reason.rawValue)]) }),
+            "skipped": .array(report.skipped.map(skippedPayload)),
             "skippedOverflow": CodecScalars.numberToken(report.skippedOverflow),
         ])
     }
@@ -42,16 +42,31 @@ public enum EngineNetworkReportCodec {
         }
         var skipped: [EngineNetworkReport.Skipped] = []
         for raw in rawSkipped {
-            guard raw.objectKeys == ["prefix", "reason"],
-                  let prefixText = raw.member("prefix").flatMap(CodecScalars.string(from:)),
-                  let prefix = IPPrefix(rawValue: prefixText), prefix.rawValue == prefixText,
-                  let reason = raw.member("reason").flatMap(CodecScalars.string(from:)).flatMap(EngineNetworkReport.SkipReason.init(rawValue:))
-            else { return nil }
-            skipped.append(.init(prefix: prefix, reason: reason))
+            guard let entry = skippedEntry(raw) else { return nil }
+            skipped.append(entry)
         }
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure)
+    }
+
+    /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical
+    /// profile ID.
+    private static func skippedPayload(_ skipped: EngineNetworkReport.Skipped) -> JSONValue {
+        var members: [String: JSONValue] = ["prefix": .string(skipped.prefix.rawValue), "reason": .string(skipped.reason.rawValue)]
+        if let owner = skipped.owner { members["owner"] = .string(owner.rawValue) }
+        return .object(members)
+    }
+
+    private static func skippedEntry(_ raw: JSONValue) -> EngineNetworkReport.Skipped? {
+        guard let prefixText = raw.member("prefix").flatMap(CodecScalars.string(from:)),
+              let prefix = IPPrefix(rawValue: prefixText), prefix.rawValue == prefixText,
+              let reason = raw.member("reason").flatMap(CodecScalars.string(from:)).flatMap(EngineNetworkReport.SkipReason.init(rawValue:))
+        else { return nil }
+        guard reason == .ownedByOtherProfile else { return raw.objectKeys == ["prefix", "reason"] ? .init(prefix: prefix, reason: reason) : nil }
+        guard raw.objectKeys == ["owner", "prefix", "reason"], let ownerText = raw.member("owner").flatMap(CodecScalars.string(from:)),
+              let owner = ProfileID(rawValue: ownerText), owner.rawValue == ownerText else { return nil }
+        return .owned(prefix, by: owner)
     }
 
     private static func overflow(_ value: JSONValue) -> Int? {

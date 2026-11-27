@@ -10,7 +10,14 @@ private let canonicalUUID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 func wireContractFreezesEnvelopeAndLimits() {
     #expect(PrivilegedIPCWireContract.wireEnvelopeVersion == 1)
     #expect(PrivilegedIPCWireContract.negotiationProtocolVersion == 0)
+    // A route-slice build also offers the provisional slice version (0x7F02
+    // since M2); a normal build offers exactly v1 and v2.
+    #if ZEOVPN_ROUTE_SLICE
+    #expect(PrivilegedIPCWireContract.routeSliceProtocolVersion == 0x7F02)
+    #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2, 0x7F02])
+    #else
     #expect(PrivilegedIPCWireContract.supportedProtocolVersions == [1, 2])
+    #endif
     #expect(PrivilegedIPCWireContract.maximumFrameBytes == 65_536)
     #expect(PrivilegedIPCWireContract.maximumNestingDepth == 8)
     #expect(PrivilegedIPCWireContract.maximumObjectMembers == 32)
@@ -92,8 +99,15 @@ func operationAndErrorAllowlistsAreExact() {
         "notFound",
         "quiescing",
         "internalFailure",
-    ])
+    ] + routeSliceOnlyErrorCodes)
 }
+
+/// Codes a route-slice build adds after the frozen set.
+#if ZEOVPN_ROUTE_SLICE
+private let routeSliceOnlyErrorCodes = ["routeSliceBusy"]
+#else
+private let routeSliceOnlyErrorCodes: [String] = []
+#endif
 
 @Test
 func transportErrorsUseFixedDomainCodesAndEmptyMetadata() {

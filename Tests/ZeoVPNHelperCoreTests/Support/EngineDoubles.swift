@@ -116,8 +116,11 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
         set { lock.withLock { applyFailsValue = newValue } }
     }
 
-    init(unit: Int, name: String? = nil) {
+    private let onClose: (@Sendable (String) -> Void)?
+
+    init(unit: Int, name: String? = nil, onClose: (@Sendable (String) -> Void)? = nil) {
         self.name = TunnelInterfaceName(rawValue: name ?? "utun\(unit)")!
+        self.onClose = onClose
     }
 
     var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?, mtu: UInt16)? { lock.withLock { appliedValue } }
@@ -140,7 +143,11 @@ final class FakeInterface: TunnelInterface, @unchecked Sendable {
     }
 
     func close() {
-        lock.withLock { closedValue = true }
+        let first = lock.withLock {
+            defer { closedValue = true }
+            return !closedValue
+        }
+        if first { onClose?(name.rawValue) }
     }
 }
 
@@ -170,13 +177,26 @@ final class FakeInterfaces: TunnelInterfaceProvider, @unchecked Sendable {
 
     var attemptedUnits: [Int] { lock.withLock { attempts } }
     var openedInterfaces: [FakeInterface] { lock.withLock { opened } }
+    private var closeHook: (@Sendable (String) -> Void)?
+
+    /// Runs once when an interface opened after it was set first closes,
+    /// with the interface's name (a test can purge its routes there).
+    var onClose: (@Sendable (String) -> Void)? {
+        get { lock.withLock { closeHook } }
+        set { lock.withLock { closeHook = newValue } }
+    }
+
+    /// Whether an interface with this name is open (opened, not closed).
+    func isOpen(_ name: String) -> Bool {
+        lock.withLock { opened.contains { $0.name.rawValue == name && !$0.isClosed } }
+    }
 
     func openInterface(unit: Int) throws -> any TunnelInterface {
         gate?.wait()
         return try lock.withLock {
             attempts.append(unit)
             if busy.contains(unit) { throw TunnelInterfaceError.unitBusy }
-            let interface = FakeInterface(unit: unit, name: names[unit])
+            let interface = FakeInterface(unit: unit, name: names[unit], onClose: closeHook)
             opened.append(interface)
             return interface
         }
@@ -655,8 +675,19 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
     /// Names whose index cannot be read.
     private var unreadable: Set<String> = []
     func unreadableIndex(_ names: Set<String>) { lock.withLock { unreadable = names } }
-    /// Every fake tunnel is interface index 9, unless it is unreadable.
-    func index(of name: String) -> UInt32? { lock.withLock { unreadable.contains(name) ? nil : 9 } }
+    private var distinct = false
+    /// Gives each tunnel its own index (`distinctIndex`) instead of 9.
+    func useDistinctIndices() { lock.withLock { distinct = true } }
+    /// `utunN` is index 1000 + N.
+    static func distinctIndex(_ name: String) -> UInt32? {
+        guard name.hasPrefix("utun"), let unit = UInt32(name.dropFirst(4)) else { return nil }
+        return 1_000 + unit
+    }
+    /// Every fake tunnel is interface index 9 (or its distinct index),
+    /// unless it is unreadable.
+    func index(of name: String) -> UInt32? {
+        lock.withLock { unreadable.contains(name) ? nil : distinct ? Self.distinctIndex(name) : 9 }
+    }
 }
 
 /// Known-empty local networks and resolvers unless a test says otherwise;

@@ -1,25 +1,52 @@
 import VPNCore
 
-/// What a route-slice engine's route plan did (PRD #4 route-only slice).
-/// Sent only on route-slice sessions, as `engine.status` `network`. Counts are
-/// the historical apply results of the attempt; `retainedProtectionCount` is
-/// the current journal state, so cleanup still pending is never hidden.
+/// What a route-slice engine's route plan does (PRD #4 route-only slice).
+/// Sent only on route-slice sessions, as `engine.status` `network`. It
+/// describes the attempt's current plan: its connect apply, refreshed when
+/// another profile's release lets it take over routes (M2). Tunnel and
+/// protection route counts are what this attempt installed so far (a
+/// takeover only adds); skips are the current plan's. `retainedProtectionCount`
+/// is the current journal state, so cleanup still pending is never hidden.
 public struct EngineNetworkReport: Equatable, Sendable {
     public enum SkipReason: String, CaseIterable, Sendable {
         case requiresFullTunnel, specialPurpose, excluded, localNetwork, familyUnavailable, unprotectable, overCap
-        /// A foreign route already held the key (`EEXIST`); never adopted.
+        /// A foreign route already held the key (`EEXIST`, or found in the
+        /// plan's dump); never adopted.
         case foreignRoute
+        /// Another connected profile's route holds the key; the skip names
+        /// that profile in `Skipped.owner`.
+        case ownedByOtherProfile
+        /// The profile that held the key disconnected, and this attempt's
+        /// takeover of it failed or did not run: the prefix stays unrouted.
+        case takeoverFailed
     }
 
     public struct Skipped: Equatable, Sendable {
         public let prefix: IPPrefix
         public let reason: SkipReason
-        public init(prefix: IPPrefix, reason: SkipReason) { self.prefix = prefix; self.reason = reason }
+        /// The profile holding the key; set exactly when `reason` is
+        /// `ownedByOtherProfile` (an ID, never a name).
+        public let owner: ProfileID?
+
+        /// A skip for any reason but `ownedByOtherProfile`, which needs its
+        /// owner (`owned(_:by:)`); a report refuses an owner skip without one.
+        public init(prefix: IPPrefix, reason: SkipReason) { self.prefix = prefix; self.reason = reason; owner = nil }
+
+        public static func owned(_ prefix: IPPrefix, by owner: ProfileID) -> Skipped { .init(prefix: prefix, owner: owner) }
+
+        private init(prefix: IPPrefix, owner: ProfileID) { self.prefix = prefix; reason = .ownedByOtherProfile; self.owner = owner }
+
+        var isConsistent: Bool { (reason == .ownedByOtherProfile) == (owner != nil) }
     }
 
     public enum Failure: String, CaseIterable, Sendable {
         case localNetworksUnknown, resolversUnknown, routesUnknown, metadataOverflow, invalidInput, tooManyProtections, limitExceeded
         case changed, deadline, stopped, journalWrite, routeWrite, unreadable
+        /// A connected attempt could not take over routes another profile
+        /// released (a route write failed or did not read back, the takeover
+        /// was refused, or the release left cleanup pending). The attempt
+        /// stays connected; the prefixes stay unrouted.
+        case takeoverFailed
     }
 
     public static let maximumSkipped = 32
@@ -30,10 +57,13 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public static let maximumSkippedOverflow: UInt32 = 200_000
 
     public let installedRouteCount: UInt16
+    /// Protection routes this attempt installed (its connect and every
+    /// takeover). The helper clamps it at `maximumCount`.
     public let protectionRouteCount: UInt16
     public let reusedHostRouteCount: UInt16
     public let retainedProtectionCount: UInt16
-    /// In plan order, then foreign-route skips; at most `maximumSkipped`.
+    /// In plan order, then owner and foreign-route skips; at most
+    /// `maximumSkipped`.
     public let skipped: [Skipped]
     /// Skipped entries omitted beyond `maximumSkipped`.
     public let skippedOverflow: UInt32
@@ -49,7 +79,8 @@ public struct EngineNetworkReport: Equatable, Sendable {
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
               (0...Int(Self.maximumSkippedOverflow)).contains(skippedOverflow),
-              skippedOverflow == 0 || skipped.count == Self.maximumSkipped
+              skippedOverflow == 0 || skipped.count == Self.maximumSkipped,
+              skipped.allSatisfy(\.isConsistent)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)

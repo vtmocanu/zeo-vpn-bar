@@ -3,8 +3,10 @@ import PrivilegedIPC
 import VPNCore
 import VPNRuntime
 
-/// Route-only slice: what the helper's route plan did, as fixed text. Every
-/// value comes from closed tokens, counts and canonical prefixes.
+/// Route-only slice: what the helper's route plan does, as fixed text. Every
+/// value comes from closed tokens, counts and canonical prefixes, except an
+/// owner skip's profile name, which comes from the app's own profile store
+/// (sanitized and capped), never from the helper.
 struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
@@ -12,12 +14,14 @@ struct RouteReportDisplay: Equatable, Sendable {
     let dnsNotApplied: String?
     let failure: String?
 
-    init(_ report: EngineNetworkReport, ended: Bool) {
+    /// `profileNames` maps profile IDs to the store's display names; an owner
+    /// skip whose profile is not there reads "used by another profile".
+    init(_ report: EngineNetworkReport, ended: Bool, profileNames: [ProfileID: String] = [:]) {
         let counts = Self.plural(Int(report.installedRouteCount), "tunnel route") + ", "
             + Self.plural(Int(report.protectionRouteCount), "protection route") + ", "
             + Self.plural(Int(report.reusedHostRouteCount), "reused host route")
         applied = (ended ? "Last attempt applied: " : "Routes applied: ") + counts
-        var skipped = report.skipped.map { $0.prefix.rawValue + ": " + Self.reason($0.reason) }
+        var skipped = report.skipped.map { $0.prefix.rawValue + ": " + Self.reason($0, profileNames: profileNames) }
         if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
         self.skipped = skipped
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
@@ -26,6 +30,16 @@ struct RouteReportDisplay: Equatable, Sendable {
                 + " (this build applies routes only)"
         // Neutral: the failure may follow a successful apply (a reconnect).
         failure = report.failure.map { "Route plan failed: " + Self.failure($0) }
+    }
+
+    static let maximumProfileNameCharacters = 64
+
+    static func reason(_ skipped: EngineNetworkReport.Skipped, profileNames: [ProfileID: String]) -> String {
+        guard skipped.reason == .ownedByOtherProfile, let owner = skipped.owner, let name = profileNames[owner] else {
+            return reason(skipped.reason)
+        }
+        let shown = String(DisplayText.sanitize(name).prefix(maximumProfileNameCharacters))
+        return shown.isEmpty ? reason(skipped.reason) : "used by " + shown
     }
 
     static func plural(_ count: Int, _ noun: String) -> String { "\(count) \(noun)" + (count == 1 ? "" : "s") }
@@ -40,6 +54,8 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .unprotectable: "would capture the gateway or a resolver"
         case .overCap: "over the route limit"
         case .foreignRoute: "another route already holds it"
+        case .ownedByOtherProfile: "used by another profile"
+        case .takeoverFailed: "could not take over"
         }
     }
 
@@ -58,6 +74,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .stopped: "stopped before finishing"
         case .journalWrite: "the helper could not record its routes"
         case .routeWrite: "the routing table refused a change"
+        case .takeoverFailed: "a route another profile released could not be taken over"
         }
     }
 }
@@ -69,8 +86,8 @@ struct EndedRouteDisplay: Equatable, Sendable {
     /// Nil once cleanup is confirmed.
     let cleanupWarning: String?
 
-    init(_ summary: EndedNetworkSummary) {
-        report = summary.report.map { RouteReportDisplay($0, ended: true) }
+    init(_ summary: EndedNetworkSummary, profileNames: [ProfileID: String] = [:]) {
+        report = summary.report.map { RouteReportDisplay($0, ended: true, profileNames: profileNames) }
         cleanupWarning = Self.cleanupWarning(summary)
     }
 

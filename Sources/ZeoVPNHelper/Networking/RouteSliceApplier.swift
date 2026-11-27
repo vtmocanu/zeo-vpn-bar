@@ -22,8 +22,10 @@ struct UnknownNetworkSnapshotReader: NetworkSnapshotReader {
 
 /// Route slice S4: applies one engine's route plan. M2 re-points first
 /// (each through `NetworkOwnership.repoint`, under its holder's record),
-/// then new protections, each journaled as `intent` before its add and
-/// `applied` after a fresh dump shows it matching; then the tunnel routes.
+/// then new protections, each journaled under its holder's record (this
+/// attempt's, or another lease's by the holder rule) as `intent` before its
+/// add and `applied` after a fresh dump shows it matching; then the tunnel
+/// routes.
 /// At every checkpoint (before each re-point and protection, before the
 /// tunnel routes, and before the engine is reported up) it requires: the
 /// deadline not passed and no stop requested; every shared protection's row
@@ -47,13 +49,25 @@ struct RouteSliceApplier {
         case unreadable
     }
 
+    /// The attempt's current routes: its connect apply, then each takeover.
     struct Report: Equatable, Sendable {
+        /// The latest plan: the connect plan, or a takeover's re-plan.
         let plan: RouteSlicePlan.Plan
-        /// Tunnel routes that were installed.
+        /// Tunnel routes this attempt installed (a takeover only adds).
         let installed: [RouteRequest]
         /// Planned tunnel routes not added because a foreign route holds the
         /// key: refused with EEXIST, or found foreign at a checkpoint first.
         let foreignRoutes: [RouteRequest]
+        /// Protection routes this attempt's writes installed, under any
+        /// holder (the connect plan's, then each takeover's).
+        let installedProtectionCount: Int
+
+        init(plan: RouteSlicePlan.Plan, installed: [RouteRequest], foreignRoutes: [RouteRequest], installedProtectionCount: Int? = nil) {
+            self.plan = plan
+            self.installed = installed
+            self.foreignRoutes = foreignRoutes
+            self.installedProtectionCount = installedProtectionCount ?? plan.protections.count
+        }
     }
 
     typealias Route = LeaseJournalSnapshot.ProtectionRoute
@@ -88,24 +102,30 @@ struct RouteSliceApplier {
 
     func apply() throws(Failure) -> Report {
         var repointed: [Repoint] = []
-        return try apply(repointed: &repointed)
+        var protected: [RouteSlicePlan.CrossLeasePlan.PlannedProtection] = []
+        return try apply(repointed: &repointed, protected: &protected)
     }
 
     /// `repointed` ends with the re-points that completed and verified, also
     /// when the apply fails after them, so the caller's table can name their
     /// targets. A re-point that fails marks its holder cleanup pending, and
-    /// the apply stops with no further write.
-    func apply(repointed: inout [Repoint]) throws(Failure) -> Report {
+    /// the apply stops with no further write. `protected` likewise ends with
+    /// the cross-lease plan's new protections journaled `applied` (under any
+    /// holder), so a failed apply's table still names each one and the
+    /// release decides it by need; a record left `intent` is not among them.
+    func apply(repointed: inout [Repoint], protected: inout [RouteSlicePlan.CrossLeasePlan.PlannedProtection]) throws(Failure) -> Report {
         try checkTime()
         let original: RouteSlicePlan.Plan
         var context = crossLease
         let firstInput = input(inFlight: [], context: context)
         do { original = try RouteSlicePlan.make(firstInput) } catch { throw .refused(error) }
-        // A new record under another lease is a later step. The plan never
-        // names a re-point that cannot run (disabled, or a gateway kind
-        // change); one that does is refused before any write all the same.
-        if let cross = original.crossLease, cross.newProtections.contains(where: { $0.holder != leaseID })
-            || cross.repoints.contains(where: { $0.changesKind || !repointsEnabled }) {
+        // A new record goes under its holder's engine record (the holder
+        // rule); a holder the table names no attempt for is refused before
+        // any write. The plan never names a re-point that cannot run
+        // (disabled, or a gateway kind change); one that does is refused
+        // before any write all the same.
+        let holders = try newHolders(original)
+        if let cross = original.crossLease, cross.repoints.contains(where: { $0.changesKind || !repointsEnabled }) {
             throw .refused(.invalidInput)
         }
         // No includes: nothing to install, nothing else to read.
@@ -144,21 +164,36 @@ struct RouteSliceApplier {
                 repointed.append(repoint)
                 context = context?.repointing(repoint)
             }
-            // Re-read: a re-point of this attempt's own record changed it.
-            var committed: [Route] = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
             for (index, protection) in original.protections.enumerated() {
                 try checkpoint(original, context: context, repointed: repoints, installed: Array(original.protections[..<index]),
                                pending: Array(original.protections[index...]), tunnelRoutes: [], foreign: &foreign, witnesses: witnesses)
+                // Read fresh: a re-point, or an earlier record, changed it.
+                let holder = holders[index]
+                var committed = ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
                 var intent = protection
                 intent.phase = .intent
-                guard ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: committed + [intent]) else { throw .journalWrite }
+                guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed + [intent]) else {
+                    throw .journalWrite
+                }
                 committed.append(intent)
-                guard let request = protection.request else { throw .changed }
-                try checkTime()
-                do { try table.add(request) } catch { throw .routeWrite(error as? RouteTableError ?? .malformed) }
-                guard try observe(request) == .matching else { throw .changed }
-                committed[committed.count - 1].phase = .applied
-                guard ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: committed) else { throw .journalWrite }
+                do throws(Failure) {
+                    guard let request = protection.request else { throw .changed }
+                    try checkTime()
+                    do { try table.add(request) } catch { throw .routeWrite(error as? RouteTableError ?? .malformed) }
+                    guard try observe(request) == .matching else { throw .changed }
+                    committed[committed.count - 1].phase = .applied
+                    guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed) else {
+                        throw .journalWrite
+                    }
+                } catch {
+                    // An `intent` left under another lease's record outlives
+                    // this attempt's teardown: that holder stays cleanup
+                    // pending (marked inside the section) until the guarded
+                    // cleanup behind the release barrier resolves it.
+                    if holder.leaseID != leaseID { ledger.markCleanupPending(leaseID: holder.leaseID, attemptID: holder.attemptID) }
+                    throw error
+                }
+                if let planned = original.crossLease?.newProtections[index] { protected.append(planned) }
             }
             try checkpoint(original, context: context, repointed: repoints, installed: original.protections, pending: [], tunnelRoutes: [],
                            foreign: &foreign, witnesses: witnesses)
@@ -180,6 +215,23 @@ struct RouteSliceApplier {
             rollBack(installed)
             throw error
         }
+    }
+
+    typealias Attempt = NetworkOwnership.Attempt
+
+    /// The engine record each new protection is journaled under, in plan
+    /// order: this attempt's own, or another holder's attempt as the table
+    /// names it. A missing holder refuses the plan before any write.
+    private func newHolders(_ plan: RouteSlicePlan.Plan) throws(Failure) -> [Attempt] {
+        guard let cross = plan.crossLease else { return plan.protections.map { _ in .init(leaseID: leaseID, attemptID: attemptID) } }
+        guard cross.newProtections.map(\.record) == plan.protections else { throw .refused(.invalidInput) }
+        var holders: [Attempt] = []
+        for planned in cross.newProtections {
+            if planned.holder == leaseID { holders.append(.init(leaseID: leaseID, attemptID: attemptID)); continue }
+            guard let attempt = holderAttempts[planned.holder] else { throw .refused(.invalidInput) }
+            holders.append(.init(leaseID: planned.holder, attemptID: attempt))
+        }
+        return holders
     }
 
     /// Removes the tunnel routes this attempt installed, each only while it

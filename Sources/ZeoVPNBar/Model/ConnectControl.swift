@@ -170,7 +170,7 @@ enum RuntimeText {
         case .invalidAuthResult: return "the sign-in result could not be used"
         #if ZEOVPN_ROUTE_SLICE
         case .networkApplyFailed: return "the route plan failed"
-        case .routeSliceBusy: return "helper refused: " + UIText.helperError(.routeSliceBusy)
+        case .routeSliceBusy: return "Disconnect incompatible connections or let helper recovery finish, then try again."
         #endif
         }
     }
