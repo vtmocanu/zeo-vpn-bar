@@ -321,7 +321,12 @@ struct RouteSliceApplyTests {
         runner.push(.reconnecting)
         runner.push(.metadata(try routedMetadata(dns: ["198.51.100.54", "198.51.100.55"])))
         // A DNS-only reconnect refreshes the DNS facts and keeps the apply counts.
-        #expect(await eventually { sliceStatus(fixture, lease)?.network?.dnsServersNotApplied == 2 })
+        // The facts are recorded before the engine is marked up again, so wait
+        // for both rather than reading the status in between.
+        #expect(await eventually {
+            let status = sliceStatus(fixture, lease)
+            return status?.network?.dnsServersNotApplied == 2 && status?.engineState == .up
+        })
         let kept = try #require(sliceStatus(fixture, lease))
         #expect(kept.engineState == .up && kept.network?.installedRouteCount == 2 && kept.network?.failure == nil)
         runner.push(.reconnecting)

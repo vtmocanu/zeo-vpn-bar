@@ -2,9 +2,10 @@
 # Read-only structural prerequisite check of the helper's lease journal, used
 # by the route-slice replace/restore procedure (docs/live-helper-verification.md).
 # Run it as root: sudo Scripts/helper-journal-check.sh
-# It is not a full journal validation. It requires an integer schema 2 or 3, a
-# `leases` array of at most 128 entries and a dictionary for each lease, then
-# counts the leases that carry an `engine` dictionary. It prints the schema and
+# It is not a full journal validation. It requires an integer schema 2, 3 or 5
+# (v3 written by route-slice builds before M2, v5 by later ones; no helper
+# writes v4), a `leases` array of at most 128 entries and a dictionary for each
+# lease, then counts the leases that carry an `engine` dictionary. It prints the schema and
 # that count, or `STOP:` with the reason and exits 1. A missing, unreadable or
 # malformed journal is a stop, never an acceptance. It never writes anything.
 set -uo pipefail
@@ -22,7 +23,7 @@ jtype() { /usr/bin/plutil -type "$1" "$journal" 2>&1; }
 
 kind="$(jtype schemaVersion)" && [[ "$kind" == integer ]] \
     && version="$(/usr/bin/plutil -extract schemaVersion raw -o - "$journal" 2>&1)" \
-    && [[ "$version" == 2 || "$version" == 3 ]] \
+    && [[ "$version" == 2 || "$version" == 3 || "$version" == 5 ]] \
     || stop "schemaVersion missing or invalid: ${kind:-} ${version:-}"
 kind="$(jtype leases)" && [[ "$kind" == array ]] \
     && count="$(/usr/bin/plutil -extract leases raw -o - "$journal" 2>&1)" \

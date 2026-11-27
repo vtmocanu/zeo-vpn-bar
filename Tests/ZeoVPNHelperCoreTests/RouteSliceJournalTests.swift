@@ -4,9 +4,10 @@ import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-// Journal schema v3 (provisional, route-only). Every build refuses the v3
-// engine key in a v1 or v2 file; only route-slice builds read and write v3,
-// and they write it only while an engine record exists.
+// Journal schemas v3 and v5 (provisional, route-only). Every build refuses
+// the network engine key in a v1 or v2 file; only route-slice builds read v3
+// and v5. A route-slice build writes v5 only while an engine record exists;
+// route-slice builds from before M2 wrote v3 and read only up to v3.
 // Values are synthetic documentation addresses.
 
 private let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000003")!
@@ -48,7 +49,7 @@ private func engineFreeSnapshot() -> LeaseJournalSnapshot {
                          tombstones: [.init(createOperationID: operationID(9), profileID: profileA)], quarantinedIdentities: [34_001])
 }
 
-@Suite("Route slice: lease journal schema v3")
+@Suite("Route slice: lease journal schemas v3 and v5")
 struct RouteSliceJournalTests {
     @Test("a v1 or v2 journal carrying the v3 engine key is invalid, whatever the key holds", arguments: [1, 2])
     func versionThreeKeyInOlderSchema(version: Int) {
@@ -117,7 +118,9 @@ struct RouteSliceJournalTests {
         let leases = (1...LeaseJournalSnapshot.maximumLeases).map { index in
             let routes = (1...LeaseJournalSnapshot.maximumProtectionRoutesPerEngine).map { slot in
                 LeaseJournalSnapshot.ProtectionRoute(
-                    destination: "2001:db8:ffff:ffff:ffff:ffff:ffff:\(String(slot, radix: 16))/128", gatewayKind: .address,
+                    // Keys are unique across the journal, so each engine's destinations differ.
+                    destination: "2001:db8:ffff:ffff:ffff:ffff:\(String(0xf000 + index, radix: 16)):\(String(0xffe0 + slot, radix: 16))/128",
+                    gatewayKind: .address,
                     gateway: "fe80::ffff:ffff:ffff:ffff", gatewayIndex: nil, gatewayScope: 65_535, interfaceIndex: 65_535,
                     scoped: true, phase: .removing)
             }
@@ -132,22 +135,23 @@ struct RouteSliceJournalTests {
         let tombstones = (1...LeaseJournalSnapshot.maximumTombstones).map {
             LeaseJournalSnapshot.Tombstone(createOperationID: operationID(1_000 + $0), profileID: profileA)
         }
-        let snapshot = LeaseJournalSnapshot(schemaVersion: 3, mode: .quiescing, leases: leases, tombstones: tombstones,
+        let snapshot = LeaseJournalSnapshot(schemaVersion: 5, mode: .quiescing, leases: leases, tombstones: tombstones,
                                             quarantinedIdentities: [])
         let data = try LeaseJournalCodec.encode(snapshot)
         #expect(data.count < LeaseJournalSnapshot.maximumByteCount)
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
     }
 
-    @Test("route-slice builds read v1, v2 and v3, write v3 while an engine exists, and keep protection routes")
+    @Test("route-slice builds read v1, v2, v3 and v5, write v5 while an engine exists, and keep protection routes")
     func versionThreeRoundTrip() throws {
-        #expect(LeaseJournalSnapshot.currentSchemaVersion == 3)
+        #expect(LeaseJournalSnapshot.currentSchemaVersion == 5)
         let snapshot = try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route()),\(route("2001:db8::9/128", gateway: "fe80::1", scope: 4, phase: "removing"))]}"))
         let routes = try #require(snapshot.leases.first?.engine?.network?.protectionRoutes)
         #expect(routes.map(\.phase) == [.applied, .removing] && snapshot.leases.first?.engine?.holdsNetworkState == true)
         let reread = try LeaseJournalCodec.decode(try LeaseJournalCodec.encode(snapshot))
-        #expect(reread == snapshot && reread.schemaVersion == 3)
-        #expect(try decode(journal(version: 2, network: nil)).schemaVersion == 3)
+        #expect(reread == snapshot && reread.schemaVersion == 5)
+        #expect(try decode(journal(version: 2, network: nil)).schemaVersion == 5)
+        #expect(try decode(journal(version: 5, network: "{\"protectionRoutes\":[\(route())]}")).schemaVersion == 5)
     }
 
     @Test("an engine-free journal is written as v2, readable by every build, with every other member kept")
@@ -155,7 +159,7 @@ struct RouteSliceJournalTests {
         let tombstones = [LeaseJournalSnapshot.Tombstone(createOperationID: operationID(9), profileID: profileA)]
         let leases = [LeaseJournalSnapshot.Lease(leaseID: syntheticLeaseID(1), profileID: profileA, createOperationID: operationID(1),
                                                  phase: .removing)]
-        let snapshot = LeaseJournalSnapshot(schemaVersion: 3, mode: .quiescing, leases: leases, tombstones: tombstones,
+        let snapshot = LeaseJournalSnapshot(schemaVersion: 5, mode: .quiescing, leases: leases, tombstones: tombstones,
                                             quarantinedIdentities: [34_001])
         let data = try LeaseJournalCodec.encode(snapshot)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -163,21 +167,23 @@ struct RouteSliceJournalTests {
         // The exact members an unflagged helper writes for the same contents.
         #expect(Set(object.keys) == ["leases", "mode", "quarantinedIdentities", "schemaVersion", "tombstones"])
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
-        let empty = LeaseJournalSnapshot(schemaVersion: 3, mode: .active, leases: [], tombstones: [], quarantinedIdentities: [])
+        let empty = LeaseJournalSnapshot(schemaVersion: 5, mode: .active, leases: [], tombstones: [], quarantinedIdentities: [])
         #expect(LeaseJournalCodec.writtenSchemaVersion(empty) == 2)
     }
 
-    @Test("any engine record keeps v3: without network state, and in every protection phase", arguments: [nil, "intent", "applied", "removing"])
-    func engineKeepsVersionThree(phase: String?) throws {
+    @Test("any engine record writes v5, read from v3 or v5: without network state, and in every protection phase",
+          arguments: [nil, "intent", "applied", "removing"], [3, 5])
+    func engineWritesVersionFive(phase: String?, version: Int) throws {
         let network = phase.map { "{\"protectionRoutes\":[\(route(phase: $0))]}" }
-        let snapshot = try decode(journal(version: 3, network: network))
+        let snapshot = try decode(journal(version: version, network: network))
+        #expect(snapshot.schemaVersion == 5)
         let data = try LeaseJournalCodec.encode(snapshot)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(object["schemaVersion"] as? Int == 3)
+        #expect(object["schemaVersion"] as? Int == 5)
         #expect(try LeaseJournalCodec.decode(data) == snapshot)
     }
 
-    @Test("repeated engine and engine-free writes move 2 → 3 → 2 → 3 without losing state")
+    @Test("repeated engine and engine-free writes move 2 → 5 → 2 → 5 without losing state")
     func repeatedTransitions() throws {
         let withEngine = try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route())]}"))
         var engineFree = withEngine
@@ -189,7 +195,7 @@ struct RouteSliceJournalTests {
             versions.append(try #require(object["schemaVersion"] as? Int))
             #expect(try LeaseJournalCodec.decode(data) == snapshot)
         }
-        #expect(versions == [2, 3, 2, 3])
+        #expect(versions == [2, 5, 2, 5])
     }
 
     @Test("protection routes must be valid host routes with consistent gateways and unique keys")
@@ -224,13 +230,165 @@ struct RouteSliceJournalTests {
         #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.encode(snapshot) }
     }
 
-    @Test("other builds refuse a v3 journal by its version, before interpreting it")
-    func versionThreeRefused() {
+    @Test("other builds refuse a v3 or v5 journal by its version, before interpreting it", arguments: [3, 5])
+    func versionThreeRefused(version: Int) {
         #expect(LeaseJournalSnapshot.currentSchemaVersion == 2)
         #expect(throws: LeaseJournalError.unsupportedSchemaVersion) {
-            try decode(journal(version: 3, network: "{\"protectionRoutes\":[\(route())]}"))
+            try decode(journal(version: version, network: "{\"protectionRoutes\":[\(route())]}"))
         }
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode("{\"schemaVersion\":3,\"anything\":true}") }
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode("{\"schemaVersion\":\(version),\"anything\":true}") }
     }
     #endif
+}
+
+// Schema v5, the route-slice writer version from M2 on, and the atomic
+// protection-route transfer. Every format is named explicitly, so these run
+// in both builds; `preM2RouteSlice` models the route-slice helper released
+// before M2.
+
+private func protection(_ destination: String = "203.0.113.9/32", interface: UInt32 = 4, scoped: Bool = true,
+                        phase: LeaseJournalSnapshot.ProtectionRoute.Phase = .applied) -> LeaseJournalSnapshot.ProtectionRoute {
+    .init(destination: destination, gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0,
+          interfaceIndex: interface, scoped: scoped, phase: phase)
+}
+
+private func engine(_ slot: Int, routes: [LeaseJournalSnapshot.ProtectionRoute]?) -> LeaseJournalSnapshot.Engine {
+    .init(attemptID: attempt, interfaceUnit: 256 + slot, engineUID: 34_000 + UInt32(slot), engineGID: 34_000 + UInt32(slot),
+          network: routes.map { .init(protectionRoutes: $0) })
+}
+
+/// One lease per entry, in order; `nil` is a lease with no engine record.
+private func engineSnapshot(_ engines: [LeaseJournalSnapshot.Engine?]) -> LeaseJournalSnapshot {
+    let leases = engines.enumerated().map { index, engine in
+        LeaseJournalSnapshot.Lease(leaseID: syntheticLeaseID(index + 1), profileID: index == 0 ? profileA : profileB,
+                                   createOperationID: operationID(index + 1), phase: .active, engine: engine)
+    }
+    return LeaseJournalSnapshot(schemaVersion: LeaseJournalFormat.routeSlice.current, mode: .active, leases: leases, tombstones: [])
+}
+
+private func writtenVersion(_ data: Data) throws -> Int? {
+    (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["schemaVersion"] as? Int
+}
+
+private let resolverMember = "{\"digest\":\"\(String(repeating: "0f", count: 32))\",\"phase\":\"published\",\"token\":\"\(String(repeating: "a1", count: 16))\"}"
+
+@Suite("Route slice: journal schema v5 and protection-route transfer")
+struct RouteSliceJournalVersionFiveTests {
+    @Test("the route-slice format writes v5 while an engine exists, in any phase and without network state, and v2 with none",
+          arguments: [nil, LeaseJournalSnapshot.ProtectionRoute.Phase.intent, .applied, .removing])
+    func writesVersionFive(phase: LeaseJournalSnapshot.ProtectionRoute.Phase?) throws {
+        let withEngine = engineSnapshot([engine(0, routes: phase.map { [protection(phase: $0)] })])
+        let data = try LeaseJournalCodec.encode(withEngine, format: .routeSlice)
+        #expect(try writtenVersion(data) == 5)
+        #expect(try LeaseJournalCodec.decode(data, format: .routeSlice) == withEngine)
+        let engineFree = engineSnapshot([nil])
+        let free = try LeaseJournalCodec.encode(engineFree, format: .routeSlice)
+        #expect(try writtenVersion(free) == 2)
+        // Engine-free, so every format reads it, the pre-M2 route slice included.
+        for format in [LeaseJournalFormat.normal, .routeSlice, .preM2RouteSlice, .v4Prototype] {
+            #expect(try LeaseJournalCodec.decode(free, format: format).leases == engineFree.leases)
+        }
+    }
+
+    @Test("the route-slice format reads a v3 journal and migrates it to v5 in memory")
+    func migratesVersionThree() throws {
+        let data = Data(journal(version: 3, network: "{\"protectionRoutes\":[\(route(phase: "removing"))]}").utf8)
+        let migrated = try LeaseJournalCodec.decode(data, format: .routeSlice)
+        #expect(migrated.schemaVersion == 5)
+        #expect(migrated.leases.first?.engine?.network?.protectionRoutes.map(\.phase) == [.removing])
+        #expect(try writtenVersion(LeaseJournalCodec.encode(migrated, format: .routeSlice)) == 5)
+    }
+
+    @Test("the pre-M2 route slice, the normal format and the v4 prototype refuse a v5 journal by its version, before interpreting it",
+          arguments: [LeaseJournalFormat.preM2RouteSlice, .normal, .v4Prototype])
+    func olderReadersRefuseVersionFive(format: LeaseJournalFormat) throws {
+        let ordinary = try LeaseJournalCodec.encode(engineSnapshot([engine(0, routes: [protection()])]), format: .routeSlice)
+        #expect(try writtenVersion(ordinary) == 5)
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try LeaseJournalCodec.decode(ordinary, format: format) }
+        let bare = try LeaseJournalCodec.encode(engineSnapshot([engine(0, routes: nil)]), format: .routeSlice)
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try LeaseJournalCodec.decode(bare, format: format) }
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) {
+            try LeaseJournalCodec.decode(Data("{\"schemaVersion\":5,\"anything\":true}".utf8), format: format)
+        }
+    }
+
+    @Test("the pre-M2 route slice still reads and writes v3")
+    func preM2ReadsVersionThree() throws {
+        let data = Data(journal(version: 3, network: "{\"protectionRoutes\":[\(route())]}").utf8)
+        let snapshot = try LeaseJournalCodec.decode(data, format: .preM2RouteSlice)
+        #expect(snapshot.schemaVersion == 3)
+        #expect(try writtenVersion(LeaseJournalCodec.encode(snapshot, format: .preM2RouteSlice)) == 3)
+    }
+
+    @Test("a v5 file carrying the resolver member is invalid, whatever it holds")
+    func resolversRefusedInVersionFive() {
+        for value in ["null", "[]", "[\(resolverMember)]"] {
+            let data = Data(journal(version: 5, network: "{\"protectionRoutes\":[],\"resolvers\":\(value)}").utf8)
+            #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(data, format: .routeSlice) }
+        }
+    }
+
+    @Test("a protection-route key is unique across the whole journal, not only within one engine")
+    func keysUniqueAcrossEngines() throws {
+        let duplicated = engineSnapshot([engine(0, routes: [protection()]), engine(1, routes: [protection(phase: .intent)])])
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.validate(duplicated) }
+        // The same contents arriving as bytes are refused by the decoder.
+        let bytes = try LeaseJournalCodec.encode(duplicated, format: .routeSlice)
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(bytes, format: .routeSlice) }
+        let unscoped = engineSnapshot([engine(0, routes: [protection(scoped: false)]), engine(1, routes: [protection(interface: 5, scoped: false)])])
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.validate(unscoped) }
+        // The same destination scoped to different interfaces is a different key.
+        let distinct = engineSnapshot([engine(0, routes: [protection()]), engine(1, routes: [protection(interface: 5)])])
+        #expect(protection().key != protection(interface: 5).key)
+        #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(distinct, format: .routeSlice), format: .routeSlice) == distinct)
+    }
+
+    @Test("a transfer moves the exact record to the other engine in one snapshot that round-trips",
+          arguments: [LeaseJournalSnapshot.ProtectionRoute.Phase.intent, .applied, .removing])
+    func transferMovesRecord(phase: LeaseJournalSnapshot.ProtectionRoute.Phase) throws {
+        let moving = protection("198.51.100.7/32", phase: phase)
+        let staying = protection()
+        let source = engineSnapshot([engine(0, routes: [staying, moving]), engine(1, routes: nil)])
+        let moved = try source.transferringProtectionRoute(key: moving.key, from: syntheticLeaseID(1), to: syntheticLeaseID(2))
+        #expect(moved.leases[0].engine?.network?.protectionRoutes == [staying])
+        #expect(moved.leases[1].engine?.network?.protectionRoutes == [moving])
+        #expect(moved.leases.map(\.leaseID) == source.leases.map(\.leaseID) && moved.tombstones == source.tombstones)
+        #expect(moved.leases[1].engine?.attemptID == source.leases[1].engine?.attemptID)
+        let data = try LeaseJournalCodec.encode(moved, format: .routeSlice)
+        #expect(try writtenVersion(data) == 5)
+        #expect(try LeaseJournalCodec.decode(data, format: .routeSlice) == moved)
+        // Moving the last route drops the source's network state and appends to an existing target list.
+        let back = try moved.transferringProtectionRoute(key: staying.key, from: syntheticLeaseID(1), to: syntheticLeaseID(2))
+        #expect(back.leases[0].engine?.network == nil && back.leases[0].engine?.holdsNetworkState == false)
+        #expect(back.leases[1].engine?.network?.protectionRoutes == [moving, staying])
+    }
+
+    @Test("a refused transfer throws its reason and leaves the snapshot unchanged")
+    func transferFailures() throws {
+        let full = (1...LeaseJournalSnapshot.maximumProtectionRoutesPerEngine).map { protection("192.0.2.\($0 + 100)/32") }
+        let source = engineSnapshot([engine(0, routes: [protection()]), engine(1, routes: nil), nil, engine(3, routes: full)])
+        let original = source
+        let key = protection().key
+        let cases: [(LeaseID, LeaseID, String, ProtectionRouteTransferError)] = [
+            (syntheticLeaseID(1), syntheticLeaseID(1), key, .sameLease),
+            (syntheticLeaseID(9), syntheticLeaseID(2), key, .engineMissing),
+            (syntheticLeaseID(1), syntheticLeaseID(9), key, .engineMissing),
+            (syntheticLeaseID(1), syntheticLeaseID(3), key, .engineMissing),
+            (syntheticLeaseID(3), syntheticLeaseID(1), key, .engineMissing),
+            (syntheticLeaseID(2), syntheticLeaseID(1), key, .routeMissing),
+            (syntheticLeaseID(1), syntheticLeaseID(2), protection(interface: 5).key, .routeMissing),
+            (syntheticLeaseID(1), syntheticLeaseID(4), key, .targetFull),
+        ]
+        for (from, to, key, reason) in cases {
+            #expect(throws: reason) { try source.transferringProtectionRoute(key: key, from: from, to: to) }
+        }
+        // A result the codec would refuse: here an invalid record elsewhere in the journal.
+        var invalid = source
+        invalid.leases[1].engine?.network = .init(protectionRoutes: [protection("203.0.113.0/24")])
+        let invalidOriginal = invalid
+        #expect(throws: LeaseJournalError.invalidContents) {
+            try invalid.transferringProtectionRoute(key: key, from: syntheticLeaseID(1), to: syntheticLeaseID(2))
+        }
+        #expect(source == original && invalid == invalidOriginal)
+    }
 }

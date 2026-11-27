@@ -14,14 +14,24 @@ import VPNCore
 /// read as v2 with neither, and the next write stores v2.
 ///
 /// Schema v3 is provisional and route-only: an engine may carry the
-/// protection routes it owns. Only route-slice builds read or write it; other
-/// builds refuse a v3 file before interpreting it. A route-slice build writes
-/// v3 only while an engine record exists (see `LeaseJournalCodec.encode`), so
-/// an engine-free journal stays readable by every build.
+/// protection routes it owns. Only route-slice builds read it; other builds
+/// refuse a v3 file before interpreting it. Route-slice builds before M2
+/// wrote v3 while an engine record existed.
 ///
 /// Schema v4 is an offline prototype only (`LeaseJournalFormat.v4Prototype`):
 /// an engine's network state may also carry its resolver ownership records.
-/// No production format reads or writes v4; the running helper stays on v3.
+/// No production format reads or writes v4.
+///
+/// Schema v5 is the route-slice writer version from M2 on, with the v3 body.
+/// From M2 on, validation of every version requires a protection-route key
+/// to be unique across the whole journal, not only within one engine, so a
+/// route moves between engines only by an atomic transfer
+/// (`transferringProtectionRoute`). A route-slice build writes v5 while any engine record exists (see
+/// `LeaseJournalCodec.encode`) and still reads v3, migrating it to v5 in
+/// memory. Route-slice builds from before M2 read only up to v3, so they
+/// refuse a v5 file by its version before interpreting it, and records added
+/// later in M2 can be gated on v5 alone. An engine-free journal is still
+/// written as v2 and stays readable by every build.
 struct LeaseJournalSnapshot: Codable, Equatable {
     static let currentSchemaVersion = LeaseJournalFormat.production.current
     static let readableSchemaVersions = LeaseJournalFormat.production.readable
@@ -240,6 +250,39 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         quarantinedIdentities = try container.decodeIfPresent([UInt32].self, forKey: .quarantinedIdentities) ?? []
     }
 
+    /// Moves one protection route, by its key, from the source lease's engine
+    /// to the target lease's engine, record unchanged (phase included), and
+    /// returns the new snapshot so the move is one journal write. The
+    /// receiver is never changed. The target engine's network state is
+    /// created when absent; the source's is dropped when the move leaves it
+    /// with no routes and no resolver records. The result must pass
+    /// `LeaseJournalCodec.validate`, which throws `invalidContents` otherwise.
+    func transferringProtectionRoute(key: String, from source: LeaseID, to target: LeaseID) throws -> LeaseJournalSnapshot {
+        guard source != target else { throw ProtectionRouteTransferError.sameLease }
+        guard let sourceIndex = leases.firstIndex(where: { $0.leaseID == source }),
+              let targetIndex = leases.firstIndex(where: { $0.leaseID == target }),
+              let sourceEngine = leases[sourceIndex].engine, let targetEngine = leases[targetIndex].engine
+        else { throw ProtectionRouteTransferError.engineMissing }
+        var sourceRoutes = sourceEngine.network?.protectionRoutes ?? []
+        guard let position = sourceRoutes.firstIndex(where: { $0.key == key }) else {
+            throw ProtectionRouteTransferError.routeMissing
+        }
+        var targetNetwork = targetEngine.network ?? Network(protectionRoutes: [])
+        guard targetNetwork.protectionRoutes.count < Self.maximumProtectionRoutesPerEngine else {
+            throw ProtectionRouteTransferError.targetFull
+        }
+        let moved = sourceRoutes.remove(at: position)
+        targetNetwork.protectionRoutes.append(moved)
+        var sourceNetwork = sourceEngine.network
+        sourceNetwork?.protectionRoutes = sourceRoutes
+        if sourceRoutes.isEmpty, sourceNetwork?.resolvers == nil { sourceNetwork = nil }
+        var result = self
+        result.leases[sourceIndex].engine?.network = sourceNetwork
+        result.leases[targetIndex].engine?.network = targetNetwork
+        try LeaseJournalCodec.validate(result)
+        return result
+    }
+
     static let empty = LeaseJournalSnapshot(
         schemaVersion: currentSchemaVersion,
         mode: .active,
@@ -248,7 +291,7 @@ struct LeaseJournalSnapshot: Codable, Equatable {
     )
 }
 
-/// Strict key sets for the provisional v3 structures; older structures keep
+/// Strict key sets for the provisional v3 and later structures; older structures keep
 /// their established tolerance of unknown keys.
 enum JournalKeys {
     private struct AnyKey: CodingKey {
@@ -281,11 +324,29 @@ enum LeaseJournalError: Error, Equatable {
     case invalidContents
 }
 
+/// Why an atomic protection-route transfer was refused. The snapshot it was
+/// asked of is unchanged; a result that fails validation throws
+/// `LeaseJournalError.invalidContents` instead.
+enum ProtectionRouteTransferError: Error, Equatable {
+    /// The source and target name the same lease.
+    case sameLease
+    /// Either lease is absent or has no engine record.
+    case engineMissing
+    /// The source engine holds no protection route with the key.
+    case routeMissing
+    /// The target engine already holds the per-engine maximum.
+    case targetFull
+}
+
 /// The closed set of journal formats a codec call may use. Production uses
 /// `production`, selected by the build exactly as before; `v4Prototype` is for
 /// offline tests of the resolver records and is never selected by a build.
+/// `preM2RouteSlice` models the route-slice helper released before M2
+/// (reads up to v3, writes v3) and exists only so compatibility tests can
+/// show what an older installed helper does with a newer journal; no build
+/// selects it.
 enum LeaseJournalFormat: Equatable, Sendable {
-    case normal, routeSlice, v4Prototype
+    case normal, routeSlice, v4Prototype, preM2RouteSlice
 
     static var production: LeaseJournalFormat {
         #if ZEOVPN_ROUTE_SLICE
@@ -298,16 +359,18 @@ enum LeaseJournalFormat: Equatable, Sendable {
     var readable: Set<Int> {
         switch self {
         case .normal: [1, 2]
-        case .routeSlice: [1, 2, 3]
+        case .routeSlice: [1, 2, 3, 5]
         case .v4Prototype: [1, 2, 3, 4]
+        case .preM2RouteSlice: [1, 2, 3]
         }
     }
 
     var current: Int {
         switch self {
         case .normal: 2
-        case .routeSlice: 3
+        case .routeSlice: 5
         case .v4Prototype: 4
+        case .preM2RouteSlice: 3
         }
     }
 
@@ -319,8 +382,9 @@ enum LeaseJournalCodec {
         let schemaVersion: Int
     }
 
-    /// Top-level and lease keys that only schema v2 may carry, and the engine
-    /// key only schema v3 may carry.
+    /// Top-level and lease keys that only schema v2 may carry, the engine key
+    /// only schema v3 and later may carry, and the resolver member only
+    /// schema v4 may carry.
     private struct VersionTwoKeyProbe: Decodable {
         struct EngineKeys: Decodable {
             let network: AnyPresence?
@@ -358,15 +422,18 @@ enum LeaseJournalCodec {
     }
 
     /// Writes the current schema version while any engine record exists, and
-    /// v2 otherwise. In a route-slice build any engine record, even one with no
-    /// network state, may stand for an unreaped process or an interface not yet
-    /// proven absent, which only this build's recovery guards; keeping it v3
-    /// makes an older helper refuse the file rather than recover it with its
-    /// own v2 rules. With no engine record the contents are exactly what a v2
-    /// helper writes (nil members are omitted), so restoring a normal helper
-    /// after a clean route-slice run needs no extra step. A build that cannot
-    /// write v3 refuses network state rather than writing a v2 journal its own
-    /// decoder would reject.
+    /// v2 otherwise; a route-slice build's current version is v5. In a
+    /// route-slice build any engine record, even one with no network state,
+    /// may stand for an unreaped process or an interface not yet proven
+    /// absent, which only this build's recovery guards; keeping it v5 makes a
+    /// normal helper (which reads up to v2) and a pre-M2 route-slice helper
+    /// (which reads up to v3) refuse the file rather than recover it with
+    /// their own rules. With no engine record, and so no cleanup obligation,
+    /// the contents are exactly what a v2 helper writes (nil members are
+    /// omitted), so restoring a normal helper after a clean route-slice run
+    /// needs no extra step. A build that cannot write v3 or later refuses
+    /// network state rather than writing a v2 journal its own decoder would
+    /// reject.
     /// Resolver records are refused, even in memory, by every format that
     /// cannot write v4.
     static func encode(_ snapshot: LeaseJournalSnapshot, format: LeaseJournalFormat = .production) throws -> Data {
@@ -412,7 +479,7 @@ enum LeaseJournalCodec {
             snapshot = try decoder.decode(LeaseJournalSnapshot.self, from: data)
             keys = try decoder.decode(VersionTwoKeyProbe.self, from: data)
         } catch let error as LeaseJournalError {
-            // A strict v3 structure refused its contents (an unknown key).
+            // A strict v3 or later structure refused its contents (an unknown key).
             throw error
         } catch {
             throw LeaseJournalError.malformed
@@ -425,8 +492,9 @@ enum LeaseJournalCodec {
         if probe.schemaVersion < 3 {
             guard keys.leases.allSatisfy({ $0.engine?.network == nil }) else { throw LeaseJournalError.invalidContents }
         }
-        // Gated by the file's own version, before migration.
-        if probe.schemaVersion < 4 {
+        // Gated by the file's own version, before migration: only the v4
+        // prototype carries resolver records, so neither v3 nor v5 may.
+        if probe.schemaVersion != 4 {
             guard keys.leases.allSatisfy({ !($0.engine?.hasResolvers ?? false) }) else { throw LeaseJournalError.invalidContents }
         }
         if probe.schemaVersion < format.current {
@@ -458,9 +526,9 @@ enum LeaseJournalCodec {
     }
 
     /// Every engine field in range, both process-identity phases present
-    /// together, and no interface unit, UID, GID or process ID shared by two
-    /// engines. A quarantined UID is in range, listed once, and held by no
-    /// engine.
+    /// together, and no interface unit, UID, GID, process ID or
+    /// protection-route key shared by two engines. A quarantined UID is in
+    /// range, listed once, and held by no engine.
     private static func validateEngines(_ snapshot: LeaseJournalSnapshot) throws {
         let engines = snapshot.leases.compactMap(\.engine)
         let identities = LeaseJournalSnapshot.engineIdentities
@@ -489,6 +557,9 @@ enum LeaseJournalCodec {
         // Resolver keys share one store namespace: unique across the journal.
         let tokens = engines.flatMap { $0.network?.resolvers ?? [] }.map(\.token)
         guard Set(tokens).count == tokens.count else { throw LeaseJournalError.invalidContents }
+        // A kernel route has one owner: protection keys are unique across the journal.
+        let keys = engines.flatMap { $0.network?.protectionRoutes ?? [] }.map(\.key)
+        guard Set(keys).count == keys.count else { throw LeaseJournalError.invalidContents }
         let processIDs = engines.compactMap(\.processID)
         guard Set(engines.map(\.interfaceUnit)).count == engines.count,
               Set(engines.map(\.engineUID)).count == engines.count,

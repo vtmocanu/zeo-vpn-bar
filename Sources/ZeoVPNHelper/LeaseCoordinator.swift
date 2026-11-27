@@ -730,14 +730,41 @@ extension LeaseCoordinator: EngineLeaseLedger {
         guard let store = operationalStore(),
               let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
               let previous = leases[index].engine,
-              previous.attemptID == attemptID,
-              (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: routes))) != nil
+              previous.attemptID == attemptID
         else {
             return false
         }
-        leases[index].engine?.network = routes.isEmpty ? nil : .init(protectionRoutes: routes)
+        // Production encoding does not validate, so the proposed journal is
+        // validated here exactly as the decoder will (per-engine bounds and
+        // keys, journal-wide key uniqueness) and never written otherwise.
+        let network: LeaseJournalSnapshot.Network? = routes.isEmpty ? nil : .init(protectionRoutes: routes)
+        var proposed = snapshot()
+        proposed.leases[index].engine?.network = network
+        guard (try? LeaseJournalCodec.validate(proposed)) != nil else { return false }
+        leases[index].engine?.network = network
         guard persist(store) else {
             leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
+    func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID,
+                                 to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              leases.first(where: { $0.leaseID == source })?.engine?.attemptID == sourceAttempt,
+              leases.first(where: { $0.leaseID == target })?.engine?.attemptID == targetAttempt,
+              let moved = try? snapshot().transferringProtectionRoute(key: key, from: source, to: target)
+        else {
+            return false
+        }
+        // `snapshot()` keeps the tracked order, so the engines map back by index.
+        let previous = leases.map(\.engine)
+        for index in leases.indices { leases[index].engine = moved.leases[index].engine }
+        guard persist(store) else {
+            for index in leases.indices { leases[index].engine = previous[index] }
             return false
         }
         return true

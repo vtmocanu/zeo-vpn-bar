@@ -43,14 +43,15 @@ private func snapshot(_ engines: [LeaseJournalSnapshot.Engine?]) -> LeaseJournal
 private let record = LeaseJournalSnapshot.Resolver(token: token, digest: digest, phase: .published)
 
 struct LeaseJournalV4PrototypeTests {
-    @Test("production formats are unchanged: normal reads {1,2} at 2, route slice {1,2,3} at 3; only the prototype allows resolvers")
+    @Test("formats: normal reads {1,2} at 2, route slice {1,2,3,5} at 5, the pre-M2 route slice {1,2,3} at 3; only the prototype allows resolvers")
     func formats() {
         #expect(LeaseJournalFormat.normal.readable == [1, 2] && LeaseJournalFormat.normal.current == 2)
-        #expect(LeaseJournalFormat.routeSlice.readable == [1, 2, 3] && LeaseJournalFormat.routeSlice.current == 3)
+        #expect(LeaseJournalFormat.routeSlice.readable == [1, 2, 3, 5] && LeaseJournalFormat.routeSlice.current == 5)
+        #expect(LeaseJournalFormat.preM2RouteSlice.readable == [1, 2, 3] && LeaseJournalFormat.preM2RouteSlice.current == 3)
         #expect(LeaseJournalFormat.v4Prototype.readable == [1, 2, 3, 4] && LeaseJournalFormat.v4Prototype.current == 4)
         #expect(LeaseJournalFormat.v4Prototype.allowsResolvers && !LeaseJournalFormat.normal.allowsResolvers
-                && !LeaseJournalFormat.routeSlice.allowsResolvers)
-        #expect(LeaseJournalFormat.production != .v4Prototype)
+                && !LeaseJournalFormat.routeSlice.allowsResolvers && !LeaseJournalFormat.preM2RouteSlice.allowsResolvers)
+        #expect(LeaseJournalFormat.production != .v4Prototype && LeaseJournalFormat.production != .preM2RouteSlice)
         #expect(LeaseJournalSnapshot.currentSchemaVersion == LeaseJournalFormat.production.current)
     }
 
@@ -75,14 +76,14 @@ struct LeaseJournalV4PrototypeTests {
         }
     }
 
-    @Test("v4 round-trips under the prototype; both production formats refuse a v4 file before interpreting it")
+    @Test("v4 round-trips under the prototype; the production and pre-M2 formats refuse a v4 file before interpreting it")
     func versionFour() throws {
         let data = journal(version: 4, network: "{\"protectionRoutes\":[],\"resolvers\":[\(resolver()),\(resolver(String(repeating: "b2", count: 16), phase: "removing"))]}")
         let decoded = try LeaseJournalCodec.decode(data, format: .v4Prototype)
         let resolvers = try #require(decoded.leases.first?.engine?.network?.resolvers)
         #expect(resolvers.map(\.phase) == [.published, .removing] && decoded.leases.first?.engine?.holdsNetworkState == true)
         #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(decoded, format: .v4Prototype), format: .v4Prototype) == decoded)
-        for format in [LeaseJournalFormat.normal, .routeSlice] {
+        for format in [LeaseJournalFormat.normal, .routeSlice, .preM2RouteSlice] {
             #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try LeaseJournalCodec.decode(data, format: format) }
         }
     }

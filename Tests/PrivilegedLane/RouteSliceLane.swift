@@ -61,7 +61,7 @@ enum RouteSliceLaneGate {
 
     /// The written schema version is read from the bytes, not the decoded
     /// snapshot: an engine-free journal from the production encoder reads as
-    /// written v2 in either build, though a route-slice build decodes it as v3.
+    /// written v2 in either build, though a route-slice build decodes it as v5.
     static func journalControls() throws {
         let engineFree = LeaseJournalSnapshot(schemaVersion: LeaseJournalSnapshot.currentSchemaVersion, mode: .active,
                                               leases: [], tombstones: [])
@@ -167,12 +167,12 @@ enum RootRouteSliceEvidence {
               let written = Int(exactly: number.doubleValue) else { throw RouteSliceCaseFailure.journal }
         return (written, try LeaseJournalCodec.decode(data))
     }
-    /// While up: schema v3 with exactly one lease, whose engine names this
+    /// While up: schema v5 with exactly one lease, whose engine names this
     /// runner (pid and UID) and this utun's unit.
     static func requireLiveEngine(_ root: String, interface: String, pid: Int32, uid: UInt32) throws {
         let (written, snapshot) = try journal(root)
         let engines = snapshot.leases.compactMap(\.engine)
-        guard written == 3, snapshot.leases.count == 1, engines.count == 1, let engine = engines.first,
+        guard written == 5, snapshot.leases.count == 1, engines.count == 1, let engine = engines.first,
               "utun\(engine.interfaceUnit)" == interface, engine.processID == pid, engine.engineUID == uid,
               snapshot.quarantinedIdentities.isEmpty else { throw RouteSliceCaseFailure.journal }
     }
@@ -187,7 +187,7 @@ enum RootRouteSliceEvidence {
 /// `network-apply-remove`: the fixture pushes both documentation includes;
 /// once the tunnel is up a fresh dump shows exactly one row per prefix, each
 /// the slice's tunnel route on the owned utun by the production matcher, and
-/// the v3 journal names this lease's engine with the live runner and utun.
+/// the v5 journal names this lease's engine with the live runner and utun.
 /// After a clean disconnect no row remains for either prefix and the journal
 /// is engine-free v2 without quarantine. The preservation check covers only
 /// default routes and marked rows outside the fixture prefixes; it makes no
@@ -218,7 +218,7 @@ func rootRouteSliceApplyRemove() throws -> RootRouteSliceJourney {
 /// no skips (so not familyUnavailable), and a fresh IPv6 dump shows exactly
 /// one row for the prefix, the slice's tunnel route on the owned utun by the
 /// production matcher, and no row for either IPv4 fixture prefix; the live
-/// journal is v3. A missing report, a skip of the IPv6 include (with its
+/// journal is v5. A missing report, a skip of the IPv6 include (with its
 /// reason) and unexpected counts are reported separately. After disconnect
 /// no row for the prefix or the IPv4 fixture prefixes remains, the utun is gone, the journal is engine-free v2
 /// without quarantine, and defaults and marked rows of both families are
@@ -321,7 +321,7 @@ struct RootRouteSliceCrash {
 
 /// `network-crash-recovery`: the tunnel comes up with both includes and the
 /// fixture holding it; before SIGKILL the two tunnel routes are verified on
-/// the live owned utun and the v3 journal names the live runner. After the
+/// the live owned utun and the v5 journal names the live runner. After the
 /// driver is reaped, the case records whether any row for either fixture
 /// prefix is still present, before a fresh coordinator with the production
 /// route seams runs startup recovery. Right after startup recovery, before
@@ -358,7 +358,7 @@ func rootRouteSliceCrashRecovery() throws -> RootRouteSliceCrash {
 /// SIGKILL the utun carries both host addresses (only the kernel's IPv6
 /// link-local address tolerated beside them), exactly one IPv6 row for the
 /// prefix is the slice's tunnel route on it, no IPv4 fixture row exists, and
-/// the v3 journal names the live runner. After the driver is reaped, whether
+/// the v5 journal names the live runner. After the driver is reaped, whether
 /// the IPv6 row survived the utun teardown is recorded, never attributed.
 /// Right after startup recovery: no row for the prefix or the IPv4 fixture
 /// prefixes, engine-free v2, no quarantine, and defaults and marked rows of

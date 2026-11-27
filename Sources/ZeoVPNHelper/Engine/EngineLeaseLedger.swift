@@ -59,9 +59,16 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     func removeEngineIdentityFile(leaseID: LeaseID) -> Bool
     /// Replaces the engine's protection routes in one journal write; an
     /// empty list removes its network state. `false` when the lease or
-    /// attempt does not match or the write did not commit (the previous
-    /// state is kept).
+    /// attempt does not match, a key is already held by another engine, or
+    /// the write did not commit (the previous state is kept).
     func updateProtectionRoutes(leaseID: LeaseID, attemptID: AttemptID, routes: [LeaseJournalSnapshot.ProtectionRoute]) -> Bool
+    /// Moves one protection route, by key and record unchanged, from the
+    /// source engine to the target engine in one journal write
+    /// (`LeaseJournalSnapshot.transferringProtectionRoute`). `false` when
+    /// either lease or attempt does not match, the transfer is refused, or
+    /// the write did not commit (the previous state is kept).
+    func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID,
+                                 to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool
     /// Clears the engine record. A UID whose sweep found survivors is
     /// quarantined in the same write. Refused while the record still holds
     /// network state.

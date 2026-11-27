@@ -193,8 +193,8 @@ struct RouteSliceTeardownTests {
         _ = fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { fixture.state(lease, profileA, attempt(1)) == .exited })
         #expect(try journalSnapshot(fixture.sandbox).leases.first?.engine != nil)
-        // The engine record stays, so the file stays v3 for an older helper to refuse.
-        #expect(try writtenVersion(fixture.sandbox) == 3)
+        // The engine record stays, so the file stays v5 for an older helper to refuse.
+        #expect(try writtenVersion(fixture.sandbox) == 5)
         #expect(fixture.coordinator.currentHealth().mode == .quiescing)
         let other = try fixture.lease(profileB, 2)
         #expect(fixture.coordinator.reserveEngine(intent(other)) == .leaseUnavailable)
@@ -209,6 +209,63 @@ struct RouteSliceTeardownTests {
         #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [protectionRoute()]))
         #expect(fixture.coordinator.reserveEngine(intent(lease, unit: 258, uid: 34_000)) == .leaseUnavailable)
         #expect(fixture.coordinator.protectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1)) == [protectionRoute()])
+    }
+
+    @Test("a protection key held by another engine is refused, never written into a journal the decoder would refuse")
+    func updateRefusesKeyHeldElsewhere() throws {
+        let fixture = try EngineFixture()
+        let first = try fixture.lease(profileA, 1)
+        let second = try fixture.lease(profileB, 2)
+        #expect(fixture.coordinator.reserveEngine(intent(first, unit: 256, uid: 34_000)) == .reserved)
+        #expect(fixture.coordinator.reserveEngine(intent(second)) == .reserved)
+        #expect(fixture.coordinator.updateProtectionRoutes(leaseID: first.leaseID, attemptID: attempt(1), routes: [protectionRoute()]))
+        #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: second.leaseID, attemptID: attempt(1), routes: [protectionRoute()]))
+        #expect(try fixture.journalEngine(second)?.network == nil)
+        #expect(try writtenVersion(fixture.sandbox) == 5)
+    }
+
+    @Test("a replacement list with a duplicate key is refused; the record and the journal on disk stay unchanged")
+    func updateRefusesDuplicateList() throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        #expect(fixture.coordinator.reserveEngine(intent(lease, unit: 256, uid: 34_000)) == .reserved)
+        let other = protectionRoute("198.51.100.7/32")
+        #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1), routes: [other]))
+        let before = try Data(contentsOf: URL(fileURLWithPath: fixture.sandbox.journalPath))
+        #expect(!fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1),
+                                                             routes: [protectionRoute(), protectionRoute()]))
+        #expect(fixture.coordinator.protectionRoutes(leaseID: lease.leaseID, attemptID: attempt(1)) == [other])
+        #expect(try Data(contentsOf: URL(fileURLWithPath: fixture.sandbox.journalPath)) == before)
+        #expect(try fixture.journalEngine(lease)?.network?.protectionRoutes == [other])
+    }
+
+    @Test("the ledger transfers one protection route between engines in one journal write")
+    func ledgerTransfersRoute() throws {
+        let fixture = try EngineFixture()
+        let first = try fixture.lease(profileA, 1)
+        let second = try fixture.lease(profileB, 2)
+        #expect(fixture.coordinator.reserveEngine(intent(first, unit: 256, uid: 34_000)) == .reserved)
+        #expect(fixture.coordinator.reserveEngine(intent(second)) == .reserved)
+        let other = protectionRoute("198.51.100.7/32")
+        #expect(fixture.coordinator.updateProtectionRoutes(leaseID: first.leaseID, attemptID: attempt(1), routes: [protectionRoute(), other]))
+        let key = protectionRoute().key
+        // A mismatched attempt, a missing key or an uncommitted write keep the previous state.
+        #expect(!fixture.coordinator.transferProtectionRoute(key: key, from: first.leaseID, attempt: attempt(2),
+                                                             to: second.leaseID, attempt: attempt(1)))
+        #expect(!fixture.coordinator.transferProtectionRoute(key: "192.0.2.99/32|4", from: first.leaseID, attempt: attempt(1),
+                                                             to: second.leaseID, attempt: attempt(1)))
+        fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        #expect(!fixture.coordinator.transferProtectionRoute(key: key, from: first.leaseID, attempt: attempt(1),
+                                                             to: second.leaseID, attempt: attempt(1)))
+        #expect(fixture.coordinator.protectionRoutes(leaseID: first.leaseID, attemptID: attempt(1)) == [protectionRoute(), other])
+        #expect(try fixture.journalEngine(first)?.network?.protectionRoutes == [protectionRoute(), other])
+        #expect(fixture.coordinator.transferProtectionRoute(key: key, from: first.leaseID, attempt: attempt(1),
+                                                            to: second.leaseID, attempt: attempt(1)))
+        #expect(fixture.coordinator.protectionRoutes(leaseID: first.leaseID, attemptID: attempt(1)) == [other])
+        #expect(fixture.coordinator.protectionRoutes(leaseID: second.leaseID, attemptID: attempt(1)) == [protectionRoute()])
+        #expect(try fixture.journalEngine(first)?.network?.protectionRoutes == [other])
+        #expect(try fixture.journalEngine(second)?.network?.protectionRoutes == [protectionRoute()])
+        #expect(try writtenVersion(fixture.sandbox) == 5)
     }
 
     @Test("an unregister that begins after a passing lease check still refuses the reservation")
@@ -227,10 +284,10 @@ struct RouteSliceTeardownTests {
         #expect(fixture.coordinator.reserveEngine(intent(lease, unit: 256, uid: 34_000)) == .leaseUnavailable)
     }
     #else
-    @Test("other builds keep a v3 journal's bytes, still sweep the reserved range, and touch no route")
-    func flagOffPreservesVersionThree() throws {
+    @Test("other builds keep a v3 or v5 journal's bytes, still sweep the reserved range, and touch no route", arguments: [3, 5])
+    func flagOffPreservesVersionThree(version: Int) throws {
         let harness = EngineHarness()
-        let text = journal(version: 3, routes: [route()])
+        let text = journal(version: version, routes: [route()])
         let (sandbox, coordinator) = try start(text, harness)
         #expect(try sandbox.journalBytes() == Data(text.utf8))
         #expect(harness.routes.operations.isEmpty && harness.presence.observed.isEmpty)

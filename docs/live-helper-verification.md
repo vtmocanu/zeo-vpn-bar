@@ -279,7 +279,8 @@ removal and crash recovery are now established for the route-only slice.
 `network-crash-recovery-ipv6`: as
 `network-crash-recovery`, with only the IPv6 include. Before the helper is
 killed the utun must carry both host addresses, exactly one IPv6 tunnel row
-for the prefix and no IPv4 fixture row, with the live v3 journal. After the
+for the prefix and no IPv4 fixture row, with the live engine journal (schema 5;
+schema 3 in runs before M2). After the
 driver is reaped the case records whether the IPv6 row survived the utun
 teardown, without attributing its removal. Right after startup recovery no
 fixture row of either family remains, the journal is engine-free v2, and
@@ -444,14 +445,18 @@ separate downtime windows. Record sanitized results only.
 
 The helper's journal is
 `/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper/journal.json`
-(root-owned). A route-slice helper writes schema 3 while any engine record
-exists, and schema 2 once none remains. A normal helper reads schema 2.
-It refuses schema 3 before interpreting it, keeps the bytes and stays quiescing.
-Never delete, edit or replace the journal by hand.
+(root-owned). A route-slice helper writes schema 5 while any engine record
+exists, and schema 2 once none remains; route-slice runs from before M2 wrote
+schema 3 instead. A current route-slice helper reads schema 3, and its next
+write is schema 5 (or schema 2 if no engine record remains). A route-slice
+helper from before M2 reads schema 3 but refuses schema 5. A normal helper
+reads schema 2. It refuses schema 3 and schema 5 before interpreting them,
+keeps the bytes and stays quiescing. Never delete, edit or replace the journal
+by hand.
 
 Read-only checks used below print nothing secret. `Scripts/helper-journal-check.sh`
 is a structural prerequisite check, not a full journal validation: run as root,
-it requires an integer schema 2 or 3, a `leases` array of at most 128 entries
+it requires an integer schema 2, 3 or 5, a `leases` array of at most 128 entries
 and a dictionary for each lease, then counts the leases that carry an `engine`
 dictionary. It prints the schema and that count, or `STOP:` with the reason. A
 missing, unreadable or malformed journal is a stop, never an acceptance. It
@@ -506,10 +511,11 @@ Any other output, including a permission error, is not absence.
 3. Use **Remove Helper**. It is refused while any engine record, and so any
    protection route, remains. Quit the app and confirm the service is absent.
 4. `helper-journal-check.sh` must print schema 2 with 0 engine records. On `STOP:`, stop
-   and diagnose. If it prints schema 3, the
+   and diagnose. If it prints schema 3 or 5, the
    route-slice helper still holds state: reinstall that same verified
    route-slice run, let it recover, and repeat from step 1. A normal helper must
-   never be installed over a schema 3 journal.
+   never be installed over a schema 3 or schema 5 journal, and a route-slice
+   run from before M2 must never be installed over a schema 5 journal.
 5. Build, verify and install a normal run. Pin normal mode explicitly, since an
    exported `ZEOVPN_ROUTE_SLICE=1` would otherwise be inherited:
 

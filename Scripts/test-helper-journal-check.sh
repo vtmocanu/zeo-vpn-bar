@@ -18,6 +18,7 @@ expect() {
 }
 
 expect v3-engine '{"leases":[{"leaseID":"a"},{"leaseID":"b","engine":{"x":1}}],"schemaVersion":3}' 'schema 3, leases 2, engine records 1'
+expect v5-engine '{"leases":[{"leaseID":"a","engine":{"x":1}}],"schemaVersion":5}' 'schema 5, leases 1, engine records 1'
 expect v2-empty '{"leases":[],"schemaVersion":2}' 'schema 2, leases 0, engine records 0'
 expect engine-integer '{"leases":[{"engine":5}],"schemaVersion":3}' 'STOP: lease 0 engine is not a dictionary: integer'
 expect engine-array '{"leases":[{"engine":[]}],"schemaVersion":3}' 'STOP: lease 0 engine is not a dictionary: array'
@@ -27,6 +28,7 @@ expect leases-number '{"leases":0,"schemaVersion":2}' 'STOP: leases missing or i
 expect version-string '{"leases":[],"schemaVersion":"2"}' 'STOP: schemaVersion missing or invalid: string'
 expect lease-string '{"leases":["x"],"schemaVersion":2}' 'STOP: lease 0 is not a dictionary: string'
 expect version-four '{"leases":[],"schemaVersion":4}' 'STOP: schemaVersion missing or invalid: integer 4'
+expect version-six '{"leases":[],"schemaVersion":6}' 'STOP: schemaVersion missing or invalid: integer 6'
 expect garbage 'garbage' 'STOP: schemaVersion missing or invalid'
 leases="$(printf '{},%.0s' $(seq 1 129))"
 expect too-many "{\"leases\":[${leases%,}],\"schemaVersion\":2}" 'STOP: leases missing or invalid: array 129'
