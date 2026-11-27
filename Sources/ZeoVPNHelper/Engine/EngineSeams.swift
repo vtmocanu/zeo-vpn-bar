@@ -147,6 +147,53 @@ protocol EngineScheduler: Sendable {
 }
 
 /// Every seam the supervisor uses.
+/// Whether a tunnel interface name still exists.
+enum InterfacePresence: Equatable, Sendable {
+    case absent
+    /// The name exists; it may have been reused, so it never proves the
+    /// helper's interface is gone.
+    case present
+    /// The lookup failed for another reason, with its errno.
+    case unknown(errno: Int32)
+}
+
+protocol InterfacePresenceObserver: Sendable {
+    func observe(_ name: String) -> InterfacePresence
+    /// The interface index for a name, or nil when it cannot be read.
+    func index(of name: String) -> UInt32?
+}
+
+/// `if_nametoindex`, with errno read immediately after a zero result.
+struct POSIXInterfacePresenceObserver: InterfacePresenceObserver {
+    func observe(_ name: String) -> InterfacePresence {
+        errno = 0
+        let index = if_nametoindex(name)
+        let code = errno
+        if index != 0 { return .present }
+        return code == ENXIO || code == ENODEV ? .absent : .unknown(errno: code)
+    }
+
+    func index(of name: String) -> UInt32? {
+        let index = if_nametoindex(name)
+        return index == 0 ? nil : index
+    }
+}
+
+/// Refuses every request: an environment without routing access never
+/// changes routes and never proves an absence.
+struct UnavailableRouteTable: RouteTable {
+    func routes(of family: IPAddressLiteral.Family) throws -> [KernelRoute] { throw RouteTableError.unavailable(errno: EPERM) }
+    func get(_ prefix: IPPrefix, scope: UInt32?) throws -> KernelRoute? { throw RouteTableError.unavailable(errno: EPERM) }
+    func add(_ request: RouteRequest) throws { throw RouteTableError.unavailable(errno: EPERM) }
+    func change(_ request: RouteRequest) throws { throw RouteTableError.unavailable(errno: EPERM) }
+    func delete(_ request: RouteRequest) throws { throw RouteTableError.unavailable(errno: EPERM) }
+}
+
+struct UnknownInterfacePresenceObserver: InterfacePresenceObserver {
+    func observe(_ name: String) -> InterfacePresence { .unknown(errno: EPERM) }
+    func index(of name: String) -> UInt32? { nil }
+}
+
 struct EngineEnvironment: Sendable {
     var staging: any RunnerStaging
     var interfaces: any TunnelInterfaceProvider
@@ -161,6 +208,14 @@ struct EngineEnvironment: Sendable {
     /// How long the helper waits for a sweeper or a killed child.
     var reapTimeout: Duration = .seconds(5)
     var now: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// Protection-route cleanup; only route-slice builds journal routes.
+    var routes: any RouteTable = UnavailableRouteTable()
+    var interfacePresence: any InterfacePresenceObserver = UnknownInterfacePresenceObserver()
+    /// Local networks and system resolvers for the route plan.
+    var networkSnapshot: any NetworkSnapshotReader = UnknownNetworkSnapshotReader()
+    /// The progress deadline for applying one engine's route plan, checked
+    /// between operations and at publication.
+    var networkApplyTimeout: Duration = .seconds(10)
 }
 
 /// A thread per engine; delayed work on a global queue.

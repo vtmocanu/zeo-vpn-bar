@@ -84,6 +84,11 @@ actor EngineRecorder: HelperEngineService {
     private var startWaiter: CheckedContinuation<Void, Never>?
 
     func setStatus(_ status: EngineStatusResult?) { scriptedStatus = status }
+    #if ZEOVPN_ROUTE_SLICE
+    /// The report every status after a stop carries.
+    private var stoppedNetwork: EngineNetworkReport?
+    func setStoppedNetwork(_ report: EngineNetworkReport?) { stoppedNetwork = report }
+    #endif
     func failStart(_ failure: HelperFailure?) { startFailure = failure }
     func failStatus(_ failure: HelperFailure?) { statusFailure = failure }
     func delayStop(statusCalls: Int) { remainingStopStatuses = statusCalls }
@@ -118,9 +123,14 @@ actor EngineRecorder: HelperEngineService {
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
             gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!, overflow: false
         )
+        #if ZEOVPN_ROUTE_SLICE
+        let network = isStopped ? stoppedNetwork : nil
+        #else
+        let network: EngineNetworkReport? = nil
+        #endif
         return .success(try! EngineStatusResult(engineState: isStopped ? .exited : .up,
             interfaceName: isStopped ? nil : interfaces[request.attemptID],
-            metadata: isStopped ? nil : metadata, exitReason: nil, diagnostics: []))
+            metadata: isStopped ? nil : metadata, exitReason: nil, diagnostics: [], network: network))
     }
     func engineStop(_ request: consuming EngineStopRequest) async -> EngineCallOutcome<EngineStopResult> {
         stops += 1; stopped.insert(request.attemptID)

@@ -522,6 +522,27 @@ struct NetworkSpikeDNSFixtureTests {
         #expect(try classify(try NetworkSpikeNonce(hex: "00000000000000b3")).nonce == nil)
     }
 
+    @Test("question classification reports the QTYPE of A and AAAA questions and the fixture destination")
+    func questionType() throws {
+        let owner = try NetworkSpikeNonce(hex: "1122334455667788"), query = try NetworkSpikeNonce(hex: "00000000000000c1")
+        let request = try NetworkSpikeLookupRequest(owner: owner, query: query, name: .base, method: .dscacheutil)
+        for (type, ipv6) in [(UInt16(1), false), (28, false), (1, true), (28, true)] {
+            let result = NetworkSpikeCapturedPacket.classifyQuestion(packet(ipv6: ipv6, dns: self.query(type, domain: request.queryName)),
+                link: .loop, nonces: [query], matchDomains: [owner.label + ".a.test"])
+            #expect(result.observation == .matchedUDP && result.nonce == query && result.questionType == type)
+            let elsewhere = NetworkSpikeCapturedPacket.classifyQuestion(packet(ipv6: false, dns: self.query(type, domain: request.queryName),
+                destination: [198, 51, 100, 9]), link: .loop, nonces: [query], matchDomains: [owner.label + ".a.test"])
+            #expect(elsewhere.observation == .matchedUDPElsewhere && elsewhere.questionType == type)
+        }
+        // A truncated question carries no QTYPE; the attributed form is unchanged.
+        let short = Data(self.query(28, domain: request.queryName).dropLast(4))
+        #expect(NetworkSpikeCapturedPacket.classifyQuestion(packet(ipv6: false, dns: short), link: .loop, nonces: [query],
+                                                            matchDomains: [owner.label + ".a.test"]).questionType == nil)
+        let attributed = NetworkSpikeCapturedPacket.classifyAttributed(packet(ipv6: false, dns: self.query(28, domain: request.queryName)),
+            link: .loop, nonces: [query], matchDomains: [owner.label + ".a.test"])
+        #expect(attributed.observation == .matchedUDP && attributed.nonce == query)
+    }
+
     @Test("interleaved matched, control and other questions keep independent counts")
     func interleavedPhysicalQuestions() {
         let domain = "n1122334455667788.a.test"

@@ -65,6 +65,21 @@ public struct NetworkSpikeReplacementProbe: Codable, Equatable, Sendable {
         guard wellFormed, startMeasured, endMicroseconds != nil, succeeded else { return nil }
         return answeredBy
     }
+
+    /// The answering server of a successful lookup with a receipt whose start
+    /// was not measured but is bounded by its observed completion.
+    public var boundedAnswer: NetworkSpikeDNSServer? {
+        guard wellFormed, !startMeasured, latestStartMicroseconds != nil, succeeded else { return nil }
+        return answeredBy
+    }
+
+    /// The start certainly lies in (`lower`, `upper`]: a measured start, or an
+    /// unmeasured one whose whole bounded range does.
+    public func started(after lower: Int64, through upper: Int64) -> Bool {
+        guard startMicroseconds > lower else { return false }
+        if startMeasured { return startMicroseconds <= upper }
+        return latestStartMicroseconds.map { $0 <= upper } ?? false
+    }
 }
 
 /// A held bracket probe for one mutation: the lookup child's own start and

@@ -26,7 +26,8 @@ func runRootHelperDriver() throws {
           desktopInfo.st_mode & 0o7777 == 0o700 else { throw LaneFileFailure.unsafe }
     _ = try installDevelopmentRunnerIdentity(at: installed.runner)
     let resources = try RootResources()
-    let runtime = RootRuntimeEnvironment(runner: installed.runner, root: setup.root, resources: resources)
+    let runtime = RootRuntimeEnvironment(runner: installed.runner, root: setup.root, resources: resources,
+                                         routeSlice: setup.routeSlice == true)
     try RootPreflight.check()
     let coordinator = LeaseCoordinator(root: setup.root + "/store", expectedOwnerUID: 0,
         random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)

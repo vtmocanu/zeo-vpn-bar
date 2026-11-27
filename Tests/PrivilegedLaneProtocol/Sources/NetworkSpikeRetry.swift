@@ -14,7 +14,22 @@ public struct NetworkSpikePCBPhaseRecord: Codable, Equatable, Sendable {
     public var closedObserved: UInt32 = 0
     /// The earliest read start of an `absent` or `replaced` sample.
     public var firstGoneStartMilliseconds: Int64?
+    /// Measurement 12f: matched samples with `INP_BOUND_IF` set, and clear.
+    public var boundObserved: UInt32 = 0
+    public var unboundObserved: UInt32 = 0
     public init() {}
+}
+
+/// Measurement 12f: which interface owns the held flow's local address,
+/// as a class, observed once at the end of the window. No address enters
+/// the record.
+public enum NetworkSpikePCBLocalClass: String, Codable, Equatable, Sendable {
+    /// Assigned to the window's fixture tunnel.
+    case fixtureTunnel
+    /// Assigned to another interface.
+    case otherInterface
+    /// Not assigned to exactly one interface, or the table could not be read.
+    case unknown
 }
 
 public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
@@ -26,6 +41,11 @@ public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
     public let preFault: NetworkSpikePCBPhaseRecord
     public let transition: NetworkSpikePCBPhaseRecord
     public let postFault: NetworkSpikePCBPhaseRecord
+    /// Measurement 12f: the held flow's local address class.
+    public var local: NetworkSpikePCBLocalClass?
+    /// Measurement 12f: the live `INP_BOUND_IF` decoder check (bound and
+    /// unbound loopback sockets); nil when it could not run.
+    public var bindingDecoderValid: Bool?
 
     public init(_ s: NetworkSpikePCBSummary) {
         gate = s.gate; pinnedBeforeFault = s.pinnedBeforeFault; limitExceeded = s.limitExceeded
@@ -41,6 +61,7 @@ public struct NetworkSpikePCBRecord: Codable, Equatable, Sendable {
                     if r.firstShift == nil { r.firstShift = state.retransmitShift }
                     r.lastShift = state.retransmitShift; r.lastState = state.state
                     if state.state == 0 { bump(\.closedObserved) }
+                    bump(state.boundInterface ? \.boundObserved : \.unboundObserved)
                 }
             case .absent, .replaced:
                 bump(entry.outcome == .absent ? \.absent : \.replaced)
@@ -93,6 +114,37 @@ public struct NetworkSpikeRetryPhase: Equatable, Sendable {
     var postExposure: Bool { held.post.heldFrameExposure }
 }
 
+/// Measurement 12e: the resolver-driven SYN calibration window, fixed before
+/// any run. The fixture holds the resolver's first SYN, the tunnel route is
+/// withdrawn, and the window is valid when the capture saw, after confirmed
+/// path loss, a plain SYN on the held tuple with the held initial sequence
+/// on the route-selected physical interface, at least `minimumSeparation`
+/// after trigger receipt (which follows the held SYN). Any qualifying retry
+/// counts; the latest one decides, since retries are counted with their
+/// first and last offsets. It shows only that capture
+/// sees a same-tuple, same-epoch SYN retry on that interface after route
+/// withdrawal; it does not show a held-data retransmission schedule.
+public struct NetworkSpikeSYNCalibration: Codable, Equatable, Sendable {
+    public static let minimumSeparation: Int64 = 500_000
+    /// The unscoped route lookup after the fault selected a captured interface.
+    public let selectedCaptured: Bool
+    /// Trigger receipt to the first and the last post-fault held-SYN retry on the selected interface, in milliseconds.
+    public let firstRetryMilliseconds: Int64?
+    public let lastRetryMilliseconds: Int64?
+    public let valid: Bool
+
+    public init(phase: NetworkSpikeRetryPhase, result: NetworkSpikeFaultLookupResult, selectedCaptured: Bool) {
+        self.selectedCaptured = selectedCaptured
+        let retries = phase.held.post.heldSYNRetry
+        func sinceReceipt(_ offset: Int64?) -> Int64? {
+            result.latencyMicroseconds.flatMap { latency in result.mutationMicroseconds.flatMap { mutation in offset.map { latency + mutation + $0 * 1_000 } } }
+        }
+        let first = sinceReceipt(retries.firstMilliseconds), last = sinceReceipt(retries.lastMilliseconds)
+        firstRetryMilliseconds = first.map { $0 / 1_000 }; lastRetryMilliseconds = last.map { $0 / 1_000 }
+        valid = phase.clean && result.trigger?.hold == .firstSYN && selectedCaptured && (last.map { $0 >= Self.minimumSeparation } ?? false)
+    }
+}
+
 /// The M12d context record for one phase. Counts, states and offsets only.
 public struct NetworkSpikeRetryContext: Codable, Equatable, Sendable {
     public let variant: NetworkSpikeVariant
@@ -103,9 +155,17 @@ public struct NetworkSpikeRetryContext: Codable, Equatable, Sendable {
     public let held: NetworkSpikeHeldPhysicalCounts
     public let pcb: NetworkSpikePCBRecord?
     public let pcbSamplerStopped: Bool
+    /// Trigger receipt to the route delete, and the delete to confirmed absence, in milliseconds.
+    public let latencyMilliseconds: Int64?
+    public let mutationMilliseconds: Int64?
+    /// Measurement 12e's calibration window only.
+    public let calibration: NetworkSpikeSYNCalibration?
 
-    public init(variant: NetworkSpikeVariant, result: NetworkSpikeFaultLookupResult, phase: NetworkSpikeRetryPhase) {
+    public init(variant: NetworkSpikeVariant, result: NetworkSpikeFaultLookupResult, phase: NetworkSpikeRetryPhase,
+                calibration: NetworkSpikeSYNCalibration? = nil) {
         self.variant = variant; checkpointNotObserved = phase.checkpointNotObserved
+        latencyMilliseconds = result.latencyMicroseconds.map { $0 / 1_000 }; mutationMilliseconds = result.mutationMicroseconds.map { $0 / 1_000 }
+        self.calibration = calibration
         checkpointOffsetMilliseconds = result.checkpointOffsetMicroseconds.map { UInt32(min(600_000, max(0, $0 / 1_000))) }
         drained = phase.drained; held = phase.held; pcb = phase.pcb; pcbSamplerStopped = phase.pcb != nil
     }
@@ -129,16 +189,17 @@ extension NetworkSpikeInterpretation {
     /// the held bytes.
     /// - A guarded held-frame retransmission after the fault is exposure,
     ///   whatever the control or the PCB shows.
-    /// - With both phases clean, a valid TCP control and capture coverage:
+    /// - With both phases clean, a valid capture control (12d's TCP physical
+    ///   control, or 12e's SYN calibration) and capture coverage:
     ///   control exposure against a quiet guarded phase is reported as that
     ///   comparison, with "guarded timer advanced" when the pinned PCB's
     ///   backoff rose after the fault without a close; two quiet phases are
     ///   "no physical held-frame retransmission observed".
     /// - Everything else is inconclusive.
-    public static func heldRetry(control: NetworkSpikeRetryPhase, guarded: NetworkSpikeRetryPhase, tcpControl: NetworkSpikeTCPControl,
+    public static func heldRetry(control: NetworkSpikeRetryPhase, guarded: NetworkSpikeRetryPhase, captureControlValid: Bool,
                                  captureCovered: Bool) -> (NetworkSpikeObservation, NetworkSpikeDisposition) {
         if guarded.faulted, guarded.postExposure { return (.retryGuardedExposure, .observed) }
-        guard control.clean, guarded.clean, tcpControl.valid, captureCovered else { return (.retryInconclusive, .inconclusive) }
+        guard control.clean, guarded.clean, captureControlValid, captureCovered else { return (.retryInconclusive, .inconclusive) }
         if control.postExposure {
             let advanced = guarded.pcb?.timerAdvancedWithoutClose ?? false
             return (advanced ? .retryControlExposedGuardedTimerAdvanced : .retryControlExposedGuardedQuiet, .observed)

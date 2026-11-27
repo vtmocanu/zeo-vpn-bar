@@ -11,6 +11,8 @@ final class RootNetworkSpikeCapture {
     private let matchDomains: [String]
     private let excluded: Set<String>
     private let interfaces: Set<String>
+    /// Measurement 12g: a capture of exactly these lane-owned fixture tunnels, not the physical set.
+    private let fixedInterfaces: Bool
     private var handles: [OpaquePointer] = []
     /// Each handle's interface name and index, recorded when it opened.
     private var handleInterfaces: [(name: String, index: UInt32)] = []
@@ -49,6 +51,11 @@ final class RootNetworkSpikeCapture {
     /// Each label's latest matched physical UDP capture stamp, kept even once the earliest are partial.
     private(set) var udpLastStampByLabel: [String: Int64] = [:]
     private(set) var udpStampsPartial = false
+    /// Measurement 12i: the primary nonce's earliest matched physical UDP
+    /// questions (capture stamp, QTYPE, fixture destination), at most
+    /// `NetworkSpikeQueryTimeline.maximumRows`; a further one sets `questionsPartial`.
+    private(set) var questions: [(stamp: Int64, questionType: UInt16, fixture: Bool)] = []
+    private(set) var questionsPartial = false
     /// Matched reassembled TCP questions per nonce label, after `counts`.
     var tcpByLabel: [String: (fixture: UInt32, other: UInt32)] { tcp?.matchedByLabel ?? sealedTCPByLabel }
     private var sealedTCPByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
@@ -68,15 +75,19 @@ final class RootNetworkSpikeCapture {
     var indexChanged: Bool { handleInterfaces.contains { if_nametoindex($0.name) != $0.index } }
 
     init(nonce: NetworkSpikeNonce, matchDomains: [String], excluding ownedInterfaces: Set<String> = [], reduceTCP: Bool = false,
-         faultServer: NetworkSpikeDNSServer? = nil) throws {
+         faultServer: NetworkSpikeDNSServer? = nil, only: Set<String>? = nil) throws {
         guard getuid() == 0, geteuid() == 0 else { throw GuardFailure.rootRequired }
         self.nonce = nonce; self.matchDomains = matchDomains; excluded = ownedInterfaces
         if reduceTCP { tcp = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: matchDomains) }
         if let faultServer { fault = NetworkSpikeTCPFaultReducer(server: faultServer, nonce: nonce, matchDomains: matchDomains) }
-        interfaces = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
+        fixedInterfaces = only != nil
+        // A fixed capture names only interfaces the caller declared as its own.
+        if let only { guard !only.isEmpty, only.isSubset(of: ownedInterfaces) else { throw RootNetworkSpikeFailure.worker } }
+        interfaces = try only ?? RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: ownedInterfaces)
         do {
             for interface in interfaces.sorted() {
-                guard let handle = zeovpn_lane_capture_open(interface) else { throw RootNetworkSpikeFailure.worker }
+                let opened = fixedInterfaces ? zeovpn_lane_capture_open_owned_tunnel(interface) : zeovpn_lane_capture_open(interface)
+                guard let handle = opened else { throw RootNetworkSpikeFailure.worker }
                 handles.append(handle)
                 handleInterfaces.append((interface, if_nametoindex(interface)))
             }
@@ -107,16 +118,22 @@ final class RootNetworkSpikeCapture {
                 let segment = NetworkSpikeCapturedPacket.tcp(frame, link: link)
                 try tcp?.ingest(segment)
                 tcpControl?.ingest(segment, index: index, at: stamp)
-                try fault?.ingest(segment, at: stamp)
+                try fault?.ingest(segment, at: stamp, interface: index)
                 if !controlNonces.isEmpty,
                    [.matchedUDP, .matchedUDPElsewhere].contains(NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: controlNonces,
                                                                                                      matchDomains: matchDomains)) {
                     try increment(&unpublishedControlMatches)
                     continue
                 }
-                let attributed = NetworkSpikeCapturedPacket.classifyAttributed(frame, link: link, nonces: [nonce] + trackedNonces,
-                                                                              matchDomains: matchDomains)
+                let attributed = NetworkSpikeCapturedPacket.classifyQuestion(frame, link: link, nonces: [nonce] + trackedNonces,
+                                                                            matchDomains: matchDomains)
                 let classified = attributed.observation
+                if attributed.nonce == nonce, let questionType = attributed.questionType,
+                   classified == .matchedUDP || classified == .matchedUDPElsewhere {
+                    questions.append((stamp, questionType, classified == .matchedUDP))
+                    questions.sort { $0.stamp < $1.stamp }
+                    if questions.count > NetworkSpikeQueryTimeline.maximumRows { questions.removeLast(); questionsPartial = true }
+                }
                 if let label = attributed.nonce?.label, classified == .matchedUDP || classified == .matchedUDPElsewhere {
                     var entry = udpByLabel[label] ?? (0, 0, stamp)
                     if classified == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }
@@ -149,19 +166,20 @@ final class RootNetworkSpikeCapture {
     /// must pass its anchors and clock (nil when chronology is unavailable);
     /// any other window must not.
     func counts(ownedTunnelTCPSYNs: UInt32 = 0,
-                fault input: (anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)], clock: NetworkSpikeFaultClock?)? = nil)
+                fault input: (anchors: [(NetworkSpikeTCPAnchor, NetworkSpikeAnchorRole)], clock: NetworkSpikeFaultClock?)? = nil,
+                selectedInterface: UInt32? = nil)
         throws -> NetworkSpikeCaptureCounts {
         guard !finished, (fault == nil) == (input == nil) else { throw RootNetworkSpikeFailure.worker }
         finished = true
         finalDrained = try sample()
         let streams = try tcp?.finish()
         sealedTCPByLabel = tcp?.matchedByLabel ?? [:]
-        let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock) }
+        let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock, selectedInterface: selectedInterface) }
         let dropped = try drops()
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {
             throw RootNetworkSpikeFailure.worker
         }
-        let current = try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
+        let current = fixedInterfaces ? interfaces : try RootNetworkSpikeBaseline.physicalInterfaceNames(excluding: excluded)
         return try NetworkSpikeCaptureCounts(matchedPhysicalUDPQueries: matched, matchedElsewherePhysicalUDPQueries: elsewhere, controlPhysicalUDPQueries: controls, otherPhysicalUDPQueries: other, physicalTCPSYNs: syns,
             ownedTunnelTCPSYNs: ownedTunnelTCPSYNs, droppedPackets: UInt32(dropped - initialDrops),
             uninspectablePackets: uninspectable, interfaceSetChanged: current != interfaces, tcp: streams, tcpFault: faultCounts)

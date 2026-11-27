@@ -95,6 +95,8 @@ check_tree() {
 
 case "${1:-}" in
     --check-signing) [[ "$#" -eq 2 ]] || fail 'signing check requires file'; validate_signing "$2" ;;
+    # Prints the validated team and profile UUID, one per line.
+    --signing-values) [[ "$#" -eq 2 ]] || fail 'signing values require file'; validate_signing "$2"; printf '%s\n%s\n' "$signing_team" "$signing_profile" ;;
     --copy-profile)
         [[ "$#" -eq 3 ]] || fail 'profile copy requires signing config and destination'
         validate_signing "$2"
@@ -117,7 +119,12 @@ case "${1:-}" in
         chmod 600 "$3"
         ;;
     --seal)
-        [[ "$#" -eq 4 ]] || fail 'seal requires app, signing copy and frozen profile'
+        [[ "$#" -eq 6 ]] || fail 'seal requires app, signing copy, frozen profile, build mode and build log'
+        [[ "$5" == normal || "$5" == route-slice ]] || fail 'seal build mode is invalid'
+        [[ -f "$6" && ! -L "$6" ]] || fail 'build log is missing or unsafe'
+        # The mode and the compiler log the verifier read are bound into the receipt.
+        printf 'mode %s\n' "$5"
+        shasum -a 256 "$6" | awk '{print "build-log " $1}'
         validate_signing "$3"
         shasum -a 256 "$3" | awk '{print "signing " $1}'
         app="$2"

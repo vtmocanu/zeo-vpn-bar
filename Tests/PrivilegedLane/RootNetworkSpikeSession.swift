@@ -271,6 +271,21 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                                            variant: variant))
                         }
                     }
+                    // Measurements 16 and 17: the primary boundary and the rule's later one graded, with the ungraded reports beside them.
+                    if let result = supervisor.boundaryResult {
+                        let rule: NetworkSpikeBoundaryRule = caseID.measurement == .readinessBoundary ? .separated : .consecutive
+                        let summary = NetworkSpikeBoundarySummary.compute(result, cleanupVerified: cleanupVerified, rule: rule)
+                        networkSpikeReportBoundarySummary(.init(caseID: caseID, method: method, cleanupVerified: cleanupVerified, summary: summary))
+                        // The summary grades exactly the rule's later boundary.
+                        var verdicts = [(summary.primary, NetworkSpikeVariant.boundaryPrimaryVerdict)]
+                        if rule == .separated, let readiness = summary.readiness { verdicts.append((readiness, .boundaryReadinessVerdict)) }
+                        if rule == .consecutive, let secondary = summary.secondary { verdicts.append((secondary, .boundarySecondaryVerdict)) }
+                        for (graded, variant) in verdicts {
+                            try emit(.init(caseID: caseID, method: method, confidence: .measured, disposition: graded.disposition,
+                                           observation: graded.observation, macOSBuild: build, elapsedMilliseconds: 0, capture: .init(),
+                                           variant: variant))
+                        }
+                    }
                 }
                 do {
                     try supervisor.verifyBaseline()

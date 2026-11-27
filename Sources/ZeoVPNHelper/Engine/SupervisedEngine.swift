@@ -47,6 +47,35 @@ final class SupervisedEngine: @unchecked Sendable {
     private var metadata: EngineNetworkMetadata?
     private var applied: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)?
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Fixed at creation from the starting session's negotiated mode.
+    let routeSlice: Bool
+    private var networkReportValue: RouteSliceApplier.Report?
+    /// What the route plan installed in this attempt. Kept once applying
+    /// succeeded, even if publication or a later reconnect then failed.
+    var networkReport: RouteSliceApplier.Report? { lock.withLock { networkReportValue } }
+    private var networkMetadataValue: EngineNetworkMetadata?
+    private var networkFailureValue: RouteSliceApplier.Failure?
+
+    /// The report facts, read together: the historical apply report, the
+    /// first network failure, and the latest metadata pushed to the plan.
+    var networkFacts: (report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?, metadata: EngineNetworkMetadata?) {
+        lock.withLock { (networkReportValue, networkFailureValue, networkMetadataValue) }
+    }
+
+    /// The latest metadata the server pushed (at up or reconnect), recorded
+    /// before it is checked, so a failure still reports its DNS facts.
+    func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
+        lock.withLock { networkMetadataValue = metadata }
+    }
+
+    /// Records why applying or keeping the route plan failed; the first
+    /// failure wins. A report, when given, is kept as the historical result.
+    func recordNetworkFailure(_ failure: RouteSliceApplier.Failure, report: RouteSliceApplier.Report? = nil) {
+        lock.withLock {
+            if networkFailureValue == nil { networkFailureValue = failure }
+            if let report { networkReportValue = report }
+        }
+    }
 
     init(
         leaseID: LeaseID,
@@ -54,8 +83,10 @@ final class SupervisedEngine: @unchecked Sendable {
         attemptID: AttemptID,
         connection: EngineConnectionToken,
         gatewayAddress: IPAddressLiteral,
-        handoff: EngineStartHandoff
+        handoff: EngineStartHandoff,
+        routeSlice: Bool = false
     ) {
+        self.routeSlice = routeSlice
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
@@ -77,6 +108,8 @@ final class SupervisedEngine: @unchecked Sendable {
     var currentInterface: (any TunnelInterface)? { lock.withLock { interface } }
 
     var currentChannel: (any TunnelChannel)? { lock.withLock { channel } }
+
+    var currentMetadata: EngineNetworkMetadata? { lock.withLock { metadata } }
 
     /// The wire status. Never waits.
     func status() -> EngineStatusResult? {
@@ -171,6 +204,22 @@ final class SupervisedEngine: @unchecked Sendable {
             self.metadata = metadata
             applied = (metadata.ipv4?.address, metadata.ipv6?.address)
             if stage != .exited { stage = .up }
+        }
+    }
+
+    /// Publishes a route-slice engine as up with its report, atomically with
+    /// the stop, outcome and deadline checks: refused (false) once a stop was
+    /// requested, an outcome decided, or `deadline` (when given) passed.
+    func markRoutedUp(metadata: EngineNetworkMetadata, report: RouteSliceApplier.Report,
+                      deadline: ContinuousClock.Instant? = nil, now: () -> ContinuousClock.Instant = { ContinuousClock.now }) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return false }
+            if let deadline, now() >= deadline { return false }
+            self.metadata = metadata
+            applied = (metadata.ipv4?.address, metadata.ipv6?.address)
+            networkReportValue = report
+            stage = .up
+            return true
         }
     }
 

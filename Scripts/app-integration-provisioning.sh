@@ -133,3 +133,71 @@ check_app_entitlements() {
     ! plutil -extract keychain-access-groups.1 raw -o - "$temporary/app-entitlements.plist" >/dev/null 2>&1 \
         || fail 'app has unexpected Keychain groups'
 }
+
+# Writes the DER certificate of every valid code-signing identity whose
+# subject is exactly one `Apple Development:` CN and one OU equal to `team` to
+# `temporary/identity-N.der`, and sets team_identity_count. Apple Development
+# display names end in a member identifier, not the Team ID, so exported
+# certificates are bound to valid identities by SHA-1 and the actual subject
+# CN and OU are inspected.
+export_team_identities() {
+    local team="$1" temporary="$2" identities certificates line pem fingerprint subject field cn ou cn_count ou_count
+    local identity_hashes=()
+    team_identity_count=0
+    identities="$(security find-identity -v -p codesigning 2>/dev/null)" \
+        || fail 'could not enumerate valid code-signing identities'
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^[[:space:]]*[0-9]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]] ]]; then
+            identity_hashes+=("$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:lower:]' '[:upper:]')")
+        fi
+    done <<<"$identities"
+    [[ "${#identity_hashes[@]}" -gt 0 ]] || fail 'no valid code-signing identities are installed'
+    certificates="$(security find-certificate -a -p 2>/dev/null)" \
+        || fail 'could not export certificates for identity verification'
+    pem=''
+    while IFS= read -r line; do
+        if [[ "$line" == '-----BEGIN CERTIFICATE-----' ]]; then
+            pem="$line"$'\n'
+            continue
+        fi
+        [[ -n "$pem" ]] || continue
+        pem+="$line"$'\n'
+        [[ "$line" == '-----END CERTIFICATE-----' ]] || continue
+        fingerprint="$(printf '%s' "$pem" | /usr/bin/openssl x509 -noout -fingerprint -sha1 2>/dev/null)" \
+            || fail 'could not parse an exported certificate'
+        fingerprint="${fingerprint#*=}"
+        fingerprint="$(printf '%s' "${fingerprint//:/}" | tr '[:lower:]' '[:upper:]')"
+        [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]] || fail 'certificate SHA-1 is malformed'
+        if [[ " ${identity_hashes[*]} " == *" $fingerprint "* ]]; then
+            subject="$(printf '%s' "$pem" | /usr/bin/openssl x509 -noout -subject \
+                -nameopt sep_multiline,sname,utf8,esc_ctrl,esc_msb 2>/dev/null)" \
+                || fail 'could not inspect a valid identity certificate subject'
+            cn='' ou='' cn_count=0 ou_count=0
+            while IFS= read -r field; do
+                field="${field#"${field%%[![:space:]]*}"}"
+                case "$field" in
+                    CN=*) cn="${field#CN=}"; cn_count=$((cn_count + 1)) ;;
+                    OU=*) ou="${field#OU=}"; ou_count=$((ou_count + 1)) ;;
+                esac
+            done <<<"$subject"
+            if [[ "$cn_count" -eq 1 && "$ou_count" -eq 1 && "$cn" == 'Apple Development: '* && "$ou" == "$team" ]]; then
+                printf '%s' "$pem" | /usr/bin/openssl x509 -outform DER \
+                    -out "$temporary/identity-$team_identity_count.der" 2>/dev/null \
+                    || fail 'could not inspect identity certificate bytes'
+                team_identity_count=$((team_identity_count + 1))
+            fi
+        fi
+        pem=''
+    done <<<"$certificates"
+}
+
+# Whether the decoded profile (check_app_profile) authorizes any certificate
+# export_team_identities wrote to `temporary`.
+app_profile_authorizes_team_identity() {
+    local temporary="$1" index=0
+    while [[ "$index" -lt "${team_identity_count:-0}" ]]; do
+        app_profile_allows_certificate "$temporary/identity-$index.der" "$temporary" && return 0
+        index=$((index + 1))
+    done
+    return 1
+}

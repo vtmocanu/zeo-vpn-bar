@@ -1103,7 +1103,8 @@ Status: implemented as the `guard-tcp-retry` batch (`guardTCPStreamRetry`,
 measurement value 12, `getaddrinfo` only); piloted and rerun once, both
 `retryInconclusive` (see "Pilot run" and "Diagnostic rerun" below). Parked:
 no filter event was observed, and resuming requires a resolver-driven TCP
-calibration control first (see "Parked" below). The stream half of the
+calibration control first (see "Parked" below). Measurement 12e added that
+calibration; its pilot calibration was invalid (see its "Pilot result"). The stream half of the
 12b prerequisite stays open because no stream control in 12 or 12b showed
 held-flow traffic on the physical path, so the guard had nothing to suppress.
 12c shows that on a healthy tunnel each system API retransmits the held
@@ -1356,6 +1357,450 @@ capture interface, kept separate from the held-stream verdict. A confirmed
 filter event with an operator-approved, narrowly scoped allow rule would
 instead justify one rerun of the existing control. The established-stream
 prerequisite stays open.
+
+### Measurement 12e: calibrated held-stream retransmission (design)
+
+Status: implemented as the `guard-tcp-calibrated` batch
+(`guardTCPStreamCalibrated1` to `guardTCPStreamCalibrated3`, measurement
+value 12, `getaddrinfo` only). The one-case `guard-tcp-calibrated-pilot`
+batch ran once and was `synCalibrationInvalid` and `retryInconclusive` (see
+"Pilot result" below). The three-case batch was not run, and the same-epoch
+SYN calibration is not pursued further with this fixture. It resumes measurement 12d on the
+terms its "Parked" paragraph set: a resolver-driven calibration window,
+separate from the held-stream verdict, replaces the lane-opened TCP
+physical control.
+
+**Calibration window.** On a first tunnel with no guard, after a TCP-grade
+seed: the fixture holds the resolver's first SYN to the tunnel server and
+the tunnel route is withdrawn as soon as the trigger is taken (no
+checkpoint gate). After the fault the worker records the interface that the
+unscoped route lookup for the server selects. The physical classes count a
+SYN on the held tuple with the held initial sequence as a held-SYN retry
+when it is on that interface, and apart when it is on another captured
+interface. The window is valid only if it is clean (measurement 12d's
+`clean` phase rule: seed, rendering, fault and key evidence, chronology,
+a complete window, capture quality and a complete drain), the selected
+interface is one the capture holds, and some held-SYN retry on it came
+after confirmed path loss, at least 500 ms after trigger receipt (which
+follows the held SYN). Only a plain SYN (no ACK, RST or FIN) counts, and an
+unknown interface never matches the selection. The record reports the
+intervals from trigger receipt to the first and the last such retry.
+
+A valid calibration shows only that capture saw a time-separated,
+same-tuple, same-epoch SYN retry on the selected physical interface after
+route withdrawal. It does not establish the held-data retransmission
+schedule. An invalid one leaves open whether a same-epoch retry occurred at
+all.
+
+**Held-stream pair.** After a verified retirement of the calibration tunnel,
+measurement 12d's control (no guard) and guarded phases run unchanged, each
+on a fresh tunnel whose engine knows the earlier held flows.
+
+**Verdict.** Measurement 12d's names and rules, with the calibration in
+place of the TCP physical control: a guarded held-frame retransmission
+after the fault is `retryGuardedExposure` whatever the calibration shows;
+every other outcome other than `retryInconclusive` needs a valid
+calibration. The calibration has its own record
+(`synCalibrationValid` or `synCalibrationInvalid`, variant
+`synCalibrationVerdict`) and a `retryContext` (variant
+`tcpRetryCalibration`) with its physical classes, the delete latency and
+mutation times, and the calibration facts.
+
+**What it can show.** If the calibration is valid and both held phases are
+quiet, the result is "no physical held-frame retransmission observed", and
+established-stream confinement stays open. A suppression claim needs the
+unguarded fault itself to produce held-frame egress, and evidence of a
+comparable attempt to send those bytes in the guarded phase; a rising PCB
+timer alone is not that evidence. A separately controlled held-data flow
+would be needed to validate live payload matching. An end calibration is
+deferred unless the capture path could change during the pair, or this
+pilot leaves its stability uncertain.
+
+**Pilot result.** One `guardTCPStreamCalibrated1` run on macOS 26B131;
+supervisor cleanup and the separate verification both passed. The
+calibration window recorded: trigger taken, a complete 30.1 s window, chronology intact, the capture drained, delete
+latency 0 ms and mutation 1 ms. After the fault the unscoped lookup for the
+server selected a captured interface. The fixture held one SYN and saw no
+retransmission of it on the tunnel. Capture recorded no held-SYN retry in
+any phase, on the selected interface or elsewhere. It did record four new
+connection attempts to the server on the physical interface, the first
+4203 ms after confirmed path loss, and 16 retries of those new attempts, up
+to 26618 ms after it; the lookup ended `noSuchHost`. The calibration is therefore
+invalid, and the verdict is `retryInconclusive`. The held control and
+guarded phases that followed both saw no physical SYN to the server and
+ended `noSuchHost`; they are reported but carry no verdict.
+
+The run leaves open whether the resolver abandoned the held connection or
+tried to retransmit without a packet reaching capture. The new attempts
+show that capture observes new connection attempts after withdrawal. They
+are not evidence about the held connection, and the guarded held-data phase
+is a different scenario, so its zero count does not show that the guard
+suppresses such new attempts; that would need the same new-connection
+scenario run with and without the guard. Established-stream confinement
+stays open. The next measurement for it should start from a held-data
+control that demonstrably produces post-withdrawal physical egress from the
+original connection.
+
+### Measurement 12f: interface binding of the held resolver flow (design)
+
+Status: implemented as additional PCB facts in measurement 12d's
+`guard-tcp-retry` batch (`guardTCPStreamRetry`); run once (see "Result"
+below). It is a diagnostic, not an acceptance test.
+
+Both measurement 12d runs saw the held resolver PCB stay ESTABLISHED while
+its backoff rose, with no held-frame packet on any captured interface, and
+measurement 12e found no route for the server in the tunnel's scope after
+the fault. One explanation that fits is a resolver socket bound to the
+tunnel interface (`IP_BOUND_IF`), whose retransmissions find no route and
+never reach the physical path. Measurement 12f records, for every matched
+PCB sample, whether `INP_BOUND_IF` is set in `inp_flags` (counted per fault
+phase as bound and unbound samples), and the class of the interface that
+owns the held flow's local address, observed once at the end of the window
+(the fixture tunnel, another interface, or unknown, which includes an
+address on more than one interface), so no address enters the record. A
+phase with both bound and unbound samples is reported as mixed, and its
+timer advance is not attributed to either state from the counts alone. The export does not carry the
+bound or last outgoing interface, so neither is observed. Each record also
+carries a live decoder check on the running build: one loopback connection
+bound to `lo0` with `IP_BOUND_IF` and one unbound must read bound and clear.
+Each connect is bounded (500 ms); a check that cannot complete is recorded
+as unavailable and does not delay the run.
+
+**What it can show.** A set bit, the scoped route loss and no captured
+held-frame egress would support interface binding as an explanation for
+this resolver flow. A clear bit rules out that flag as the explanation and
+leaves the absence of egress unresolved. It says nothing about how later
+connections were configured. Neither outcome satisfies the established-stream
+acceptance item: that still needs a relevant unguarded held-data flow with
+post-withdrawal physical egress and a comparable guarded send attempt with
+none. A lane-owned unbound held-data flow, which needs an observed tunnel
+SYN and an established connection before the fault, is a separate follow-up
+that would validate live capture and matching of held-data retransmission.
+
+**Result (2026-11-26, at `5026720`, macOS 26B131, one case).** Supervisor
+cleanup and the separate verification both passed; the verdict is again
+`retryInconclusive`. In both held phases (control and guarded) the PCB was
+pinned before the fault, the decoder check was valid, and the flow's local
+address was owned by the fixture tunnel at the end of the window. Every
+matched sample had `INP_BOUND_IF` clear: 1 before the fault, 2 in
+transition and 34 after it, none bound. The backoff rose from 0 to 12, the
+PCB was first sampled absent about 18.2 s after trigger receipt, and every
+held-flow physical class after the fault was zero.
+
+The sampled PCB showed no `INP_BOUND_IF` binding before, during or after the
+fault. The missing held-frame egress remains unexplained. Established-stream
+confinement stays open.
+
+### Measurement 12g, step 1: SYN path by source address (design)
+
+Status: implemented as the `tcp-source-probe` batch (`tcpSourceProbe`,
+measurement value 12, `getaddrinfo` slot only). The first run (2026-11-26,
+at `7b36ae6`) failed before any probe: the capture helper refuses
+point-to-point interfaces, so the fixture tunnel capture could not open;
+supervisor cleanup and the separate verification passed. The tunnel capture
+now uses a dedicated open path that requires a point-to-point interface and
+is used only for a capture of the lane's own fixture tunnel (loopback stays
+refused), and
+the probe is ready to rerun.
+
+The planned 12g held-data pair needs a lane-owned control flow (P) that is
+sourced from the physical interface's address, established through the
+fixture tunnel, and retransmits its held bytes on the physical path after
+the route withdrawal. Apple's published IPv4 TCP output requests
+source-interface selection even without `IP_BOUND_IF`, and IPv4 output can
+then take its scope from the source address's interface, so P may never
+traverse the tunnel. Which branch this build takes for this fixture is not
+established by the source, so this step measures it first.
+
+With the tunnel's unscoped /32 to the second server installed and nothing
+published, the worker opens three fresh TCP connections to that server on
+port 53, one at a time, none with `IP_BOUND_IF`: bound to the tunnel's own
+address, bound to the first address of the interface that the route lookup
+for the echo-control address selects (the echo-control-selected physical
+source), and unbound. Each is watched for 1.5 s on its own captures of the
+physical handles and of the fixture tunnel, both matching only the probe's
+own tuple, then closed. Each probe records the source after connect as an
+owner class (the fixture tunnel, the echo-control-selected physical
+interface, another interface, unknown or unavailable), the connect outcome
+(established, pending or failed, with errno), plain SYNs on its tuple on the
+tunnel and on the physical handles, the time of the first such SYN on each
+path from the connect call, the fixture engine's handshake delta, and
+whether both captures were intact. Its path is where a SYN on its tuple was
+observed during the window (tunnel, physical, both or unobserved); the
+earlier first SYN gives the initial path. The record also keeps whether the unscoped
+route lookup selected the tunnel before the probes, and the read-only values
+of `net.inet.ip.scopedroute` and `net.inet.ip.check_interface` when they can
+be read. These are context, not evidence of which path a packet took.
+
+**What it can show.** The probe is complete only when all three ran, one
+of each kind, with the requested source class (a known one for the unbound
+probe), intact captures and an observed SYN; a missing SYN is inconclusive
+(`sourceProbeIncomplete`). If the physical-source SYNs appear only on the
+physical path, P cannot
+meet the held-data pair's prerequisite on this build. If it establishes
+through the tunnel, the held-data pair goes ahead. Either way, a
+source-dependent SYN path says nothing about how an already-established
+resolver flow behaves after the withdrawal, and the established-stream
+acceptance criterion is unchanged.
+
+### Host confound: a transparent proxy for port 53 (2026-11-26)
+
+**Rerun of 12g step 1 (at `bd82104`).** The probe ran to completion and was
+`sourceProbeIncomplete`; cleanup and verification passed. All three sockets
+had the requested source class and reported `established` (writable with no
+pending error, which does not establish an end-to-end handshake), both
+captures were intact, and neither capture matched a SYN on any probe's
+tuple. The fixture recorded one handshake for the tunnel-source probe, none
+for the physical-source probe and one for the unbound probe.
+
+**Log evidence.** The test host runs a VPN client's socket-filter system
+extension. Its unified-log entries in the run window show, for each of the
+three probes and at their times, a new stream flow attributed to the lane
+binary with the probe's source and the server's address and port, followed
+by the provider accepting the flow. In the measurement 12f window the same
+extension accepted the TCP flows for that run's probe names, which the
+resolver made on behalf of the lane's lookup client, then started its own
+upstream connection, and accepted the lane's port-53 UDP flows as well. A
+proxy provider can carry an accepted flow over a separate upstream
+connection. The 12f logs show the extension starting such a connection.
+
+**What follows, and what does not.** The 12g probe tuples never reaching a
+capture is consistent with the provider handling them. For measurements
+12d, 12e and 12f, proxy involvement is credible: the sweep below finds
+accepted flows in the 12e and 12f windows, and the 12f logs also show a
+separate upstream connection starting. The held flow those
+measurements anchored and sampled may therefore be the provider's upstream
+connection rather than the resolver's, which has not been shown either way,
+because correlating the pinned PCB with that connection needs evidence
+these runs did not record. A read-only sweep of every retained run window
+found acceptance events only on 2026-11-26 (12e, 12f and both 12g runs).
+The extension's process had run since 2026-11-16, and its retained log
+entries begin late on 2026-11-25, so for every earlier run missing log
+entries cannot establish a proxy-free path. The measured counts stand as
+observations of this host configuration. Conclusions that depend on which
+process owned a flow are qualified accordingly. Established-stream
+confinement stays open.
+
+**Next.** One bundled A/B rerun of 12g step 1 and the 12f retry case at the
+same build, with that extension disabled only if the user authorises it,
+the flows' proxy status checked during the run, and the original
+configuration restored and verified afterwards. Each future record should
+also carry an inventory of enabled network extensions as context; an
+inventory alone does not show that a probe flow was handled.
+
+### A/B rerun with the port-53 proxy off (2026-11-26, at `074a5da`)
+
+One bundled run of `tcp-source-probe` and `guard-tcp-retry` on macOS 26B131,
+with the user's authorisation: the VPN client's agent was stopped and its
+content filter, DNS proxy and transparent proxy were set to disabled before
+the run, and the agent was restarted afterwards. The proxy logged its stop
+before the run, and the extension logged no accepted flow during the run
+window. The agent's processes were running again after the run; the three
+feature settings were not separately checked against their pre-run values
+at that point. Supervisor cleanup and the separate verification passed.
+
+**12g step 1: `sourceProbeComplete`.** With the tunnel's /32 to the server
+installed and the unscoped lookup selecting the tunnel:
+
+- The tunnel-source probe's SYN appeared on the fixture tunnel and not on
+  the physical captures; the connection was established, and the fixture
+  recorded one handshake.
+- The echo-control-selected physical-source probe's SYN appeared on the
+  selected physical interface at the start, with one separated retry, and
+  not on the tunnel; the connection was still pending at the end of the
+  window, and the fixture recorded no handshake.
+- The unbound probe took the tunnel's address and its SYN appeared on the
+  tunnel; established, one fixture handshake.
+
+`net.inet.ip.scopedroute` could not be read; `net.inet.ip.check_interface`
+was 1. For lane-owned flows on this host, the first SYN's path followed the
+interface of the source address, not the tunnel /32, which is consistent
+with source-interface scoping in IPv4 output. It does not establish the
+kernel mechanism. In this run, P's first observed SYN went physical and the
+connection remained pending. The held-data pair's tunnel-handshake
+prerequisite was unmet, so that pair is not run as designed.
+
+**12d retry case: `retryNotObserved`.** The lane-opened TCP physical control
+was valid this time (its opening SYN and three separated retries on the
+selected interface, the control PCB in SYN_SENT at both reads, no pending
+socket error). Both earlier TCP controls were invalid. The extension
+process was running at the time, and retained logs cannot establish whether
+it handled those flows. In
+both held phases the PCB was pinned before the fault, unbound in every
+matched sample, owned by an address on the fixture tunnel, with its backoff
+rising from 0 to 12 and first sampled absent about 18.3 s after trigger
+receipt. No held-flow class appeared on a physical capture after the fault
+in either phase. In the unguarded phase one new connection attempt to the
+server appeared on the physical path about 17.6 s after confirmed path loss,
+with seven retries of it; the guarded phase showed none.
+
+Under measurement 12d's rules this is "no physical held-frame retransmission
+observed" with a valid capture control. It is not a suppression claim: the
+unguarded fault produced no held-frame egress either, so established-stream
+confinement stays open.
+
+### Measurement 12h: new attempts and new UDP lookups with interception verified absent (design)
+
+Status: the `guard-tcp-new-attempts` subset batch selects the new-attempt
+cases of measurement 12 and 12b (`guardTCPAttempt`, `guardTCPAttemptDetached`);
+with `guard-confinement` (`guardServerWithdrawn`, `guardTunnelDetached`) it
+forms one bundled run. Run twice (see below). No case changes: each runs its existing
+guarded and unguarded pair on the measurement 10 guard shape (a /31 reject
+covering the server and its neighbour), its own capture controls and its
+own verdicts.
+
+It collects the acceptance results for the narrower **New lookups
+protected** label in PRD #4: after route withdrawal and after tunnel
+detach, new TCP connection attempts and new UDP queries for a covered
+domain, guarded and unguarded. Each pair counts only when its capture
+control is valid, the host's port-53 interception is verified absent for
+the run window (the user's authorised configuration change, as in the A/B
+rerun, with the extension's stop logged; an absence of accepted-flow log
+entries alone does not verify it), and the unguarded phase shows positive
+physical egress. Then, in the guarded window:
+
+- TCP: zero new attempts to the tunnel's resolver and zero unresolved
+  TCP/53 traffic to any other destination. A SYN cannot identify the
+  queried domain, so unresolved TCP/53 traffic leaves the pair
+  inconclusive unless it can be attributed.
+- UDP: zero matching physical queries to any resolver.
+
+The feature settings changed for the run are verified restored afterwards,
+as well as the lane cleanup. Neighbour cost is out of scope here
+(measurement 13).
+
+**First run (2026-11-26, at `323e93e`): confounded.** Supervisor cleanup and
+the separate verification passed, and the client's agent was stopped and
+restarted as planned, but the port-53 interception stayed active: the
+extension logged accepted flows throughout the run window, about one
+hundred of them attributed to the lane across every case, and no stop of
+its proxy session was logged before the run. Why the feature change did not
+take effect is open. The verdicts are recorded only as observations of an
+intercepted run and count toward no acceptance result: the new-attempt
+pairs were `tcpConfined` for `getaddrinfo`, `dscacheutil` and
+`multiResolver` after both withdrawal and detach (`bindBypass` did not
+trigger), and the UDP pairs were `udpConfined` for `getaddrinfo` and
+`multiResolver` and `confinementUndetermined` for `dscacheutil` and
+`bindBypass` after both faults. A rerun needs positive evidence, before the
+lane starts, that the proxy session stopped and the settings took effect,
+then a check of the whole run window for restarts or accepted lane flows,
+and a check of the restored settings afterwards.
+
+**Rerun (2026-11-26, at `e3bfa6e`): interception verified inactive.** At the
+user's request the VPN client's agent service was disabled persistently and
+its helpers stopped, and the client stays off after the run by choice.
+Before the lane started, all three of the client's network-extension
+sessions logged a disconnect: the content filter and the DNS proxy with
+"Configuration was disabled" and the transparent proxy with "Stop command
+received". No reconnect was logged through the end of the run. A
+preflight cross-check (a deliberate lookup, then ten seconds) and the whole
+run window showed no accepted flow. The exact feature-setting values in the
+settings interface were not separately verified. Supervisor cleanup and the
+separate verification passed.
+
+| Case | `getaddrinfo` | `dscacheutil` | `multiResolver` | `bindBypass` |
+|---|---|---|---|---|
+| New attempts, route withdrawn (`guardTCPAttempt`) | `tcpConfined` | `tcpConfinementUndetermined` | `tcpConfined` | not triggered |
+| New attempts, tunnel detached (`guardTCPAttemptDetached`) | `tcpConfined` | `tcpConfined` | `tcpConfined` | not triggered |
+| UDP, route withdrawn (`guardServerWithdrawn`) | `udpConfined` | `confinementUndetermined` | `udpConfined` | `confinementUndetermined` |
+| UDP, tunnel detached (`guardTunnelDetached`) | `udpConfined` | `confinementUndetermined` | `udpConfined` | `confinementUndetermined` |
+
+`tcpConfined` and `udpConfined` each require a quality-valid unguarded phase
+with physical egress after the fault and a guarded phase with none, so these
+pairs meet the narrower label's results (b) and (c) for `getaddrinfo` and
+`multiResolver` on this host and build. The `dscacheutil` withdrawal TCP
+control showed no physical SYN after the fault, so it did not qualify. In
+its UDP withdrawal pair the unguarded phase showed 11 matching physical
+queries and the guarded phase none, but both lookups reached their
+deadline, so these counts stay descriptive. `bindBypass` does not use the
+fixture resolver. Result (a) was later met on this host by measurement
+17's rerun across all three APIs; the label stays off while the
+`dscacheutil` pairs above remain incomplete (measurement 12i).
+
+### Measurement 12i: longer `dscacheutil` fault windows (design)
+
+Measurement 12h left three `dscacheutil` pairs incomplete. Every
+`dscacheutil` UDP fault lookup, guarded and unguarded, after both
+withdrawal and detach, reached the lookup session's 60 s deadline, where
+`getaddrinfo` gave up at about 30 s; `udpConfined` needs the guarded
+lookup to complete. In the TCP withdrawal pair the unguarded control
+showed no new physical attempt in the 30 s window: its only physical
+egress after the fault was one matching UDP query, captured after the
+window closed, and no TCP SYN, in or after the window.
+
+- **UDP.** In the guarded-confinement cases (`guardServerWithdrawn`,
+  `guardTunnelDetached`), the fault lookup for `dscacheutil` runs to a
+  120 s deadline; other APIs and the earlier confinement cases keep 60 s.
+  Capture runs through the lookup's completion, and the publication
+  reads and route evidence bracket it as before. The rule is unchanged:
+  the guarded lookup must complete, while a quality-valid unguarded phase
+  supplies its packet evidence even if its lookup reaches the deadline.
+  For 12i's acceptance, a deadline in either phase leaves the pair
+  incomplete.
+- **TCP withdrawal.** `dscacheutil`'s `guardTCPAttempt` pair samples
+  90 s after confirmed path loss in both phases, in place of 30 s. The
+  client and capture stay alive to that cutoff. Other pairs keep 30 s.
+  Physical UDP fallback is reported apart from new physical TCP/53
+  attempts. If the unguarded phase still shows no qualifying new TCP
+  attempt, the observation is recorded and result (b) stays
+  inconclusive for this pair; that gives no basis for a further
+  extension or for a claim that `dscacheutil` never retries over TCP.
+- **Diagnostic.** Each of those `dscacheutil` UDP fault lookups reports
+  the earliest 32 matched physical questions for its nonce, flagging any
+  beyond, with each one's time after the lookup start, its question type
+  and whether it went to a fixture server. It is descriptive and feeds no
+  verdict.
+
+The rerun is the `guard-confinement` and `guard-tcp-new-attempts` batches
+with port-53 interception verified absent, as in measurement 12h. The
+`dscacheutil` detach TCP pair already qualifies and is rerun only because
+it shares the batch.
+
+**Result (2026-11-27, at `25165e2`).** Supervisor cleanup and the separate
+verification passed. Port-53 interception: the VPN client's agent service
+stayed disabled and none of its processes ran, the run script's preflight
+(a deliberate lookup, then ten seconds) passed, and the whole run window
+showed no accepted flow. The previously recorded disconnect of the
+client's network-extension sessions (measurement 12h rerun) is the stop
+evidence; the logs for this run add no lifecycle entries for those
+sessions. Another vendor's content-filter session tried to start every
+two minutes during the run and failed each time before connecting.
+
+| Case | `getaddrinfo` | `dscacheutil` | `multiResolver` | `bindBypass` |
+|---|---|---|---|---|
+| New attempts, route withdrawn (`guardTCPAttempt`) | `tcpConfinementUndetermined` | `tcpConfined`; (b) incomplete: UDP-only positive control | `tcpConfinementUndetermined` | not triggered |
+| New attempts, tunnel detached (`guardTCPAttemptDetached`) | `tcpConfined` | `tcpConfined` | `tcpConfined` | not triggered |
+| UDP, route withdrawn (`guardServerWithdrawn`) | `udpConfined` | `udpConfined` | `udpConfined` | `confinementUndetermined` |
+| UDP, tunnel detached (`guardTunnelDetached`) | `udpConfined` | `udpConfined` | `udpConfined` | `confinementUndetermined` |
+
+- **UDP.** Both `dscacheutil` fault pairs completed within the extended
+  deadline: each lookup ended with no answer after about 60 s, in both
+  phases. The unguarded phases showed 11 matching physical queries after
+  each fault, the guarded phases none, so `dscacheutil` now meets result
+  (c) after both faults, as `getaddrinfo` and `multiResolver` did in 12h.
+  The diagnostic timeline of each unguarded lookup showed the same
+  pattern: AAAA queries at about 0, 1, 3, 7 and 15 s, then A queries at
+  about 30, 31, 33, 37 and 46 s with one more AAAA near 32 s, all to
+  fixture servers. This is an observed timing pattern, not a verdict
+  input. The guarded timelines were empty.
+- **TCP withdrawal.** In the 90 s window the `dscacheutil` unguarded phase
+  showed six matching physical UDP queries after the fault, zero new TCP
+  segments and zero server SYNs; the guarded phase showed none. The
+  grader counts any physical exposure after the fault as a positive
+  control, so it emitted `tcpConfined`, but result (b) needs a new
+  connection attempt, so this pair stays incomplete. As designed, this
+  gives no basis for a further extension or for a claim that
+  `dscacheutil` never retries over TCP. The grader is unchanged; an
+  automated (b) check would need its own requirement of a qualifying new
+  TCP SYN.
+- **Other pairs.** This run's `getaddrinfo` and `multiResolver`
+  withdrawal controls showed no physical egress in their 30 s windows, so
+  those pairs came out undetermined; their qualifying 12h pairs stand.
+  Every detach pair repeated `tcpConfined`.
+
+Result (c) is met on this host and build for all three covered APIs after
+both faults. Result (b) is met except for `dscacheutil` after route
+withdrawal, so the **New lookups protected** label stays off.
 
 ### Measurement 13, stage 1: guard coexistence and healthy-path admission
 
@@ -1995,6 +2440,308 @@ cleanup, and overall verification restored the baseline.
   this host. Measurement 14's exposure about 40 ms after a publication did
   not recur here. This run cannot say whether that was because of timing,
   because no probe was in flight across the add.
+
+### Measurement 16: the DNS configured checkpoint as the readiness boundary (design)
+
+Status: implemented as the `configured-boundary` batch; first run recorded below.
+Measurement 15 sampled quiet windows after the first fixture answer, and
+measurement 14 saw one matching physical query after a publication. Neither
+used the offline "DNS configured" checkpoint as the boundary. Measurement 16
+asks when that checkpoint first passes after an add, and whether matching
+names leave on the physical path after it. Its add-to-boundary times are a
+starting point for a deadline proposal, not a production upper bound.
+
+**Scope.** Measurement 15's fixture and cadence: IPv4, UDP and TCP
+questions, `getaddrinfo` only, the plain product-shaped entry for the first
+server, its guard (`198.51.100.52/31`) installed before the add, one fixture
+tunnel with the owned `/32`, the replacement responder with per-nonce
+receipts, one continuous capture, and both controls before any publication.
+Three cases (`configuredBoundary1` to `configuredBoundary3`), each with a
+fresh key, case nonce and query nonces. The first publication is unchanged.
+
+**Checkpoint polls.** One poll in flight, on its own thread so capture and
+probes keep being serviced. Each poll reads the exact key, the strict
+resolver dump (`/usr/sbin/scutil --dns`, read to EOF within the remaining
+budget and at most five seconds, exit zero, at most 1 MiB, then the strict
+reader), the kernel's route for the server and a complete IPv4 route dump for
+the guard, and evaluates the checkpoint. A read that fails, or a poll that
+ends past its deadline (the earlier of five seconds and the phase's end), is
+a failed poll. Poll starts are at least 50 ms apart until the checkpoint first
+passes and 250 ms apart after it. Each poll records its start, end and
+outcome (configured, the reasons it is not, or failed), up to 320 polls.
+
+**Boundaries.** The primary boundary is the end of the first configured poll
+after the add; the secondary is the end of the second of the first two
+consecutive configured polls. Both are graded the same way on their own
+window. The same reads also give measurement 15's own verification (exact
+key, its lenient rendering match and the guard), which gates measurement
+15's first-answer marker for comparison only.
+
+**Probes.** Measurement 15's 250 ms cadence with at most two lookups in
+flight, from 1 s before the add, plus one probe reserved just before the add.
+The add counts as sampled only when a probe's measured interval brackets it
+(start at or before the add began, end after it returned); otherwise the add
+transition stays unanswered and the post-boundary verdict stands. Probing
+and polling continue past the later boundary's window and its end check;
+capture runs through the drain and key cleanup.
+
+**Grading per boundary**, window `(boundary, boundary + 10 s]`:
+- `configuredExposed` (observed): on valid capture, a probe started in the
+  window had a matching physical question, whatever the checkpoint did.
+- `configuredQuiet` (observed): the boundary within 10 s of the add;
+  measurement 15's coverage (at least six successful receipt-backed probes,
+  one in each third, the window covered, no exposed probe of unknown
+  placement); the checkpoint held across the window (every follow-up poll
+  configured, a configured end check starting at or after the window's end,
+  one in-order poll trace, and no gap between poll starts, nor end-check
+  duration, above 1 s); and valid capture, controls and cleanup.
+- `configuredInconclusive` otherwise. A missing secondary window leaves the
+  secondary verdict inconclusive and the primary one standing.
+
+**Reported, never graded.** Add-to-boundary time, polls to the boundary, the
+reasons and failed polls before it, poll gaps before and after it, whether
+the add was sampled and whether that probe was exposed, the signed delta
+from the boundary to measurement 15's marker, and measurement 15's exposure
+report around the boundary (pre-boundary exposure, late emissions and
+observed packet times).
+
+**Transport and verdicts.** The worker sends the facts, probe rows (20 per
+chunk, each with its destination counts since measurement 17) and polls
+(64 per chunk) as `boundaryContext` chunks; the supervisor reassembles them in strict order. After supervisor cleanup the session
+prints a `boundarySummary` record, then `boundaryPrimaryVerdict` and
+`boundarySecondaryVerdict`. A failed cleanup still emits them, never as
+quiet.
+
+**First run (2026-11-25, at `9a4f82e`, macOS 26B131, three cases).** Every
+case passed supervisor cleanup, and overall and independent verification
+restored the baseline.
+
+| case | add to primary | add to secondary | primary | secondary | probes | successful in primary / secondary window |
+|---|---|---|---|---|---|---|
+| configuredBoundary1 | 40.8 ms | 67.1 ms | configuredExposed | configuredQuiet | 46 | 41 / 39 |
+| configuredBoundary2 | 22.7 ms | 66.5 ms | configuredExposed | configuredQuiet | 46 | 41 / 39 |
+| configuredBoundary3 | 21.8 ms | 66.3 ms | configuredExposed | configuredQuiet | 46 | 40 / 39 |
+
+Times are from the add's return.
+
+- **Validity.** Capture, controls and cleanup were valid in every case, with
+  no dropped or uninspectable packets. Every window was covered, with probes
+  in all three thirds and no exposed probe of unknown placement.
+- **Checkpoint.** The first poll began within 0.4 ms of the add's return and
+  already passed. The full poll took 21.7 to 40.5 ms. No poll
+  failed and no poll reported a reason. Every follow-up poll and end check
+  passed, with poll gaps of at most 265 ms after the boundary.
+- **Exposure after the primary boundary.** Five probes (one, two and two)
+  started 3.0 to 14.2 ms after the primary boundary and had a matching
+  physical UDP question 7.6 to 17.8 ms after it. Four of the five also
+  received a fixture answer, so a fixture answer alone does not rule out a
+  physical query for that lookup. No TCP question matched.
+- **Secondary window.** No probe started after the secondary boundary was
+  exposed in any case, across 39 successful receipt-backed probes per case
+  over 10 s; all follow-up polls and the end check passed.
+- **Before the add.** Each case had four exposed probes started before the
+  add, as expected without a published entry. No measured probe interval
+  bracketed the add (1.6 to 6.9 ms), so the add transition stayed unsampled.
+- **Probe spacing.** The median gap between probe starts was about 253 ms
+  (maximum 272 ms).
+- **What it establishes.** A single passing checkpoint is not a sufficient
+  readiness boundary: physical questions for the scoped names can overlap it
+  by tens of milliseconds. The run does not establish the cause or the bound
+  of that overlap. The probe rows record exposure and UDP times but not the
+  physical destination class, so they cannot say whether the leaked queries
+  were aimed at the guarded fixture server or at another resolver.
+- **Scope.** The quiet secondary windows cover only the sampled lookups on
+  this host. The 66 to 67 ms to the second pass describes this run's poll
+  schedule, not a production upper bound.
+- **Next.** Test a prespecified two-pass rule with an enforced minimum
+  separation between passes, with fresh probes between and after them, and
+  carry measurement 14's fixture-versus-other destination counters into the
+  probe rows. A fixed delay after the first pass can be compared separately.
+  Repeat the candidate before proposing a deadline.
+
+### Measurement 17: a separated two-pass rule as the readiness boundary (design)
+
+Status: implemented as the `readiness-boundary` batch; first run recorded below.
+Measurement 16 found that a single passing checkpoint is not a sufficient
+readiness boundary: matching physical questions overlapped it by up to
+17.8 ms, while the second consecutive pass was quiet. Measurement 17 tests
+one prespecified candidate rule. The 100 ms separation is a hypothesis
+under test, not a validated safety margin.
+
+**Scope.** Measurement 16's lane, fixture, guard, probe cadence, controls,
+polls and grading, with five cases (`readinessBoundary1` to
+`readinessBoundary5`), each with a fresh key, case nonce and query nonces.
+
+**Readiness rule.** Over the polls after the add, a run starts at a
+configured poll, its anchor. A poll that is not configured (not configured
+or failed) breaks the run, and so does a gap above 250 ms between
+consecutive poll starts; a configured poll that breaks a run on a gap
+anchors the next one. Readiness is the end of the first configured poll in
+an unbroken run that starts at least 100 ms after the anchor ended, and
+that ends within 10 s of the add; a later confirmation is no readiness. Polls
+start at least 50 ms apart until readiness, or until the 10 s deadline
+without it, and 250 ms apart after.
+
+**Fresh probes.** Measurement 16's 250 ms cadence stays the baseline. The
+worker also reserves one fresh probe while a run's anchor is open and one
+in the 250 ms after readiness, retrying while each interval is open and
+both lookup slots are busy. A denser burst would change resolver load during the interval being
+measured, so it is left to a separate variant.
+
+**Destinations.** Each probe row carries its matching physical UDP and TCP
+question counts by destination: one of the fixture's server addresses, or
+any other address. The second class does not identify the system resolver.
+
+**Grading.** The primary boundary (the first pass) and readiness are each
+graded with measurement 16's rules on their own 10 s window, as
+`boundaryPrimaryVerdict` and `boundaryReadinessVerdict`, using the
+configured observations. Without readiness the readiness verdict is
+inconclusive and the primary one stands. A quiet readiness verdict also
+needs a measured probe start between the anchor and readiness and one in
+the 250 ms after readiness; without both it is inconclusive, while exposure
+in its window still stands.
+
+**Reported, never graded.** Measurement 16's report, plus the anchor, the
+runs broken before readiness, the add-to-readiness, anchor-to-readiness and
+primary-to-readiness times, the probes with a measured start between the
+anchor and readiness and in the 250 ms after readiness (with how many were
+exposed, and whether both intervals were covered), destination totals for probes started up to the primary boundary,
+between it and readiness, after readiness and without a measured start,
+and measurement 15's exposure report around readiness. That report keeps
+late packets from probes started before readiness apart from exposure on
+probes started after it, and gives the first and last observed exposure
+times.
+
+**Transport.** As measurement 16, with 20 probe rows per chunk so each
+row's destination counts fit the frame. The summary record carries the
+primary and readiness results and the readiness report; measurement 16's
+summary carries its secondary result instead.
+
+**What it can show.** Five quiet readiness windows would support the
+candidate under the tested conditions on this host. A production deadline
+needs broader evidence.
+
+**First run (2026-11-25, at `1f8536d`, macOS 26B131, five cases).** Every
+case passed supervisor cleanup, and overall and independent verification
+restored the baseline.
+
+| case | add to primary | add to readiness | anchor to readiness | primary | readiness | exposed between passes |
+|---|---|---|---|---|---|---|
+| readinessBoundary1 | 39.7 ms | 176.4 ms | 136.7 ms | configuredQuiet | configuredQuiet | 0 |
+| readinessBoundary2 | 33.8 ms | 179.0 ms | 145.2 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary3 | 28.6 ms | 173.9 ms | 145.2 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary4 | 31.1 ms | 179.1 ms | 147.9 ms | configuredExposed | configuredQuiet | 1 |
+| readinessBoundary5 | 35.8 ms | 175.1 ms | 139.2 ms | configuredExposed | configuredQuiet | 2 |
+
+Times are from the add's return.
+
+- **Validity.** Capture, controls and cleanup were valid in every case. Every
+  readiness window was covered, with 40 or 41 successful receipt-backed
+  probes, probes in all three thirds and no exposed probe of unknown
+  placement. All follow-up polls and the end check passed, with poll gaps of
+  at most 257 ms after readiness.
+- **Rule.** No run was broken before readiness. Every case had three probes
+  with a measured start between the anchor and readiness and two in the
+  250 ms after readiness, so both intervals were covered.
+- **Exposure.** The first-pass window was exposed in four of five cases,
+  replicating measurement 16. No probe started after readiness was exposed,
+  and no matching UDP packet from an earlier probe was captured after
+  readiness. The last observed matching packet was 45.8 ms after the add
+  returned. No TCP question matched.
+- **Destinations.** All five post-first-pass matching physical questions
+  were UDP to non-fixture addresses. No matching physical question to a
+  fixture address was observed. The capture does not identify the resolver
+  at the other destination or establish why it received the query. Each
+  case also had four exposed probes started before the add, each with one
+  matching UDP question to a non-fixture address. The exposed probes after
+  the first pass started 33.5 to 43.1 ms after the add returned.
+- **Before the add.** No measured probe interval bracketed the add, so the
+  add transition stayed unsampled.
+- **Probe spacing.** The median gap between probe starts was about 253 ms
+  (maximum 290 ms).
+- **What it establishes.** The five cases support the separated two-pass
+  rule as a candidate readiness boundary under the tested conditions on
+  this host. The add-to-readiness times describe this host and poll
+  schedule; they establish neither a minimum safe wait nor a production
+  upper bound. Established-stream confinement remains open.
+
+**API extension (design, 2026-11-26).** The narrower **New lookups
+protected** label needs this rule quiet for every system API it covers, on
+one host. The `readiness-boundary` batch now runs each of its five cases
+under `getaddrinfo`, `dscacheutil` and `multiResolver` (`bindBypass` does
+not use the system resolver). Within a case, the probes and both
+pre-publication controls use that case's API; the controls are graded from
+the capture as before (the unmatched control's physical query and the
+unpublished control's physical match), so a missing control prevents a
+quiet verdict, while valid observed exposure still counts. Each probe's query carries its own
+nonce, so its answer, its fixture receipt and any physical copy are tied to
+it whatever the API. The two-pass rule, the early probe coverage and the
+full observation window are unchanged, so the results stay comparable with
+the first run; `getaddrinfo` is rerun beside the other two so all three
+share one verified interception state. Measurement 16 stays on
+`getaddrinfo`.
+
+**API extension result (2026-11-26, run at 0835169).** The run covered all
+fifteen case-method pairs and passed cleanup verification. Over the whole
+run window, the socket-filter extension's log recorded no accepted flow.
+
+| API | Readiness | Primary | Primary to readiness |
+|---|---|---|---|
+| `getaddrinfo` | quiet 5/5 | quiet 1, exposed 4 | 126 to 151 ms |
+| `multiResolver` | quiet 5/5 | quiet 1, exposed 4 | 139 to 151 ms |
+| `dscacheutil` | inconclusive 5/5 | inconclusive 5/5 | 148 to 164 ms |
+
+For `getaddrinfo` and `multiResolver`, every quiet readiness verdict had
+early coverage. No probe that started after readiness was exposed, no
+matching physical question followed readiness, and no run was reset. The
+`dscacheutil` results are invalid because of a harness defect, not a
+resolver observation. The lane takes a probe's interval from the lookup
+client's reply, and `dscacheutil`, spawned directly, sends none. Every
+completed `dscacheutil` probe was therefore recorded as failed with an
+unmeasured start, so no window could count a successful probe. Its 29
+exposed probes all certainly started at or before readiness; nine of them
+straddled the primary boundary, so their side of it is unknown. This run leaves `dscacheutil`
+readiness undetermined.
+
+**Bounded `dscacheutil` starts (design, 2026-11-26).** A completed
+`dscacheutil` probe now keeps its outcome. Its start lies between the
+scheduler's pre-spawn time and the observed completion, and the
+nonce-matched fixture receipt still decides its answer. The completion is
+kept as the upper bound on the start, not as the probe's end, so a bounded
+answer never sets a marker. A bounded probe counts toward the window, a
+third, or the early-coverage intervals only when its whole range lies
+inside it; a destination group gets it only on the same terms. Early
+coverage needs a lookup that certainly began: a measured start or a
+bounded answer, never a child bounded only by its stop. A missing
+interval from any other API remains missing evidence. The exposure rule is
+unchanged: an exposed probe whose possible start straddles a boundary
+prevents a quiet verdict. The batch is rerun under all three APIs so they
+share one verified interception state.
+
+**API extension rerun (2026-11-26, run at 451a7e6).** The run covered all
+fifteen case-method pairs and passed cleanup verification. Over the whole
+run window, the socket-filter extension's log recorded no accepted flow.
+
+| API | Readiness | Primary | Primary to readiness |
+|---|---|---|---|
+| `getaddrinfo` | quiet 5/5 | quiet 1, exposed 4 | 139 to 153 ms |
+| `dscacheutil` | quiet 5/5 | inconclusive 5/5 | 143 to 149 ms |
+| `multiResolver` | quiet 5/5 | exposed 5/5 | 133 to 152 ms |
+
+- **Readiness.** Every quiet readiness verdict had early coverage, 40 or
+  41 successful probes and all three thirds. No probe placed after
+  readiness was exposed, no matching physical question followed
+  readiness, no late UDP emission was counted, and no run was reset.
+- **`dscacheutil`.** All 245 probes completed with bounded starts, with
+  bounds 32 to 113 ms wide (median 45 ms). Its primary verdicts are
+  inconclusive because, in each case, two exposed probes had possible
+  starts straddling the primary boundary. Those probes certainly started
+  before readiness, and their physical questions are counted as unplaced.
+- **What it establishes.** Under the tested conditions on this host, the
+  separated two-pass rule is a candidate readiness boundary for all three
+  system APIs. As before, the timings describe this host and poll schedule
+  and set no minimum or production wait. Established-stream confinement
+  remains open.
 
 ## Root-session handoff checklist
 

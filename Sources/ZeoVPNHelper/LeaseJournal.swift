@@ -12,9 +12,23 @@ import VPNCore
 ///
 /// Schema v2 adds the engine record and the quarantine list. A v1 journal is
 /// read as v2 with neither, and the next write stores v2.
+///
+/// Schema v3 is provisional and route-only: an engine may carry the
+/// protection routes it owns. Only route-slice builds read or write it; other
+/// builds refuse a v3 file before interpreting it. A route-slice build writes
+/// v3 only while an engine record exists (see `LeaseJournalCodec.encode`), so
+/// an engine-free journal stays readable by every build.
+///
+/// Schema v4 is an offline prototype only (`LeaseJournalFormat.v4Prototype`):
+/// an engine's network state may also carry its resolver ownership records.
+/// No production format reads or writes v4; the running helper stays on v3.
 struct LeaseJournalSnapshot: Codable, Equatable {
-    static let currentSchemaVersion = 2
-    static let readableSchemaVersions: Set<Int> = [1, 2]
+    static let currentSchemaVersion = LeaseJournalFormat.production.current
+    static let readableSchemaVersions = LeaseJournalFormat.production.readable
+    static let maximumProtectionRoutesPerEngine = 16
+    /// Provisional: room for a replacement's overlapping second key without
+    /// adopting a replacement policy.
+    static let maximumResolversPerEngine = 2
     static let maximumLeases = Int(PrivilegedIPCWireContract.maximumActiveLeases)
     static let maximumTombstones = 1_024
     /// A journal larger than this is invalid; reads stop one byte past it.
@@ -32,9 +46,88 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         case removing
     }
 
+    /// A host route the helper adds on the physical path so a gateway or
+    /// system resolver stays reachable while a tunnel prefix covers it.
+    /// Journaled before every change: `intent` before the add, `applied` after
+    /// a verified add, `removing` before the delete. The next hop is either an
+    /// address gateway (with a scope only for an IPv6 link-local one) or an
+    /// on-link interface route (`gatewayIndex`). Addresses are stored as their
+    /// canonical text and validated on decode; unknown keys are refused.
+    struct ProtectionRoute: Codable, Equatable {
+        enum Phase: String, Codable { case intent, applied, removing }
+        enum GatewayKind: String, Codable { case address, link }
+        var destination: String
+        var gatewayKind: GatewayKind
+        var gateway: String?
+        var gatewayIndex: UInt32?
+        var gatewayScope: UInt32
+        var interfaceIndex: UInt32
+        var scoped: Bool
+        var phase: Phase
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case destination, gatewayKind, gateway, gatewayIndex, gatewayScope, interfaceIndex, scoped, phase
+        }
+
+        init(destination: String, gatewayKind: GatewayKind, gateway: String?, gatewayIndex: UInt32?, gatewayScope: UInt32,
+             interfaceIndex: UInt32, scoped: Bool, phase: Phase) {
+            self.destination = destination; self.gatewayKind = gatewayKind; self.gateway = gateway
+            self.gatewayIndex = gatewayIndex; self.gatewayScope = gatewayScope; self.interfaceIndex = interfaceIndex
+            self.scoped = scoped; self.phase = phase
+        }
+
+        init(from decoder: any Decoder) throws {
+            try JournalKeys.refuseUnknown(in: decoder, allowed: CodingKeys.allCases.map(\.rawValue))
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(destination: try c.decode(String.self, forKey: .destination),
+                      gatewayKind: try c.decode(GatewayKind.self, forKey: .gatewayKind),
+                      gateway: try c.decodeIfPresent(String.self, forKey: .gateway),
+                      gatewayIndex: try c.decodeIfPresent(UInt32.self, forKey: .gatewayIndex),
+                      gatewayScope: try c.decode(UInt32.self, forKey: .gatewayScope),
+                      interfaceIndex: try c.decode(UInt32.self, forKey: .interfaceIndex),
+                      scoped: try c.decode(Bool.self, forKey: .scoped), phase: try c.decode(Phase.self, forKey: .phase))
+        }
+
+        /// The kernel key: destination plus scope.
+        var key: String { "\(destination)|\(scoped ? interfaceIndex : 0)" }
+    }
+
+    /// One resolver ownership record (v4 prototype): the key's token, the
+    /// value digest and the ownership phase. Unknown keys are refused.
+    struct Resolver: Codable, Equatable {
+        var token: String
+        var digest: String
+        var phase: ResolverRecord.Phase
+        enum CodingKeys: String, CodingKey, CaseIterable { case token, digest, phase }
+        init(token: String, digest: String, phase: ResolverRecord.Phase) { self.token = token; self.digest = digest; self.phase = phase }
+        init(from decoder: any Decoder) throws {
+            try JournalKeys.refuseUnknown(in: decoder, allowed: CodingKeys.allCases.map(\.rawValue))
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(token: try c.decode(String.self, forKey: .token), digest: try c.decode(String.self, forKey: .digest),
+                      phase: try c.decode(ResolverRecord.Phase.self, forKey: .phase))
+        }
+    }
+
+    struct Network: Codable, Equatable {
+        var protectionRoutes: [ProtectionRoute]
+        /// v4 prototype only; nil (omitted) in every production format.
+        var resolvers: [Resolver]?
+        enum CodingKeys: String, CodingKey, CaseIterable { case protectionRoutes, resolvers }
+        init(protectionRoutes: [ProtectionRoute], resolvers: [Resolver]? = nil) {
+            self.protectionRoutes = protectionRoutes; self.resolvers = resolvers
+        }
+        init(from decoder: any Decoder) throws {
+            try JournalKeys.refuseUnknown(in: decoder, allowed: CodingKeys.allCases.map(\.rawValue))
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            protectionRoutes = try c.decode([ProtectionRoute].self, forKey: .protectionRoutes)
+            resolvers = try c.decodeIfPresent([Resolver].self, forKey: .resolvers)
+        }
+    }
+
     /// One lease's engine, journaled in two phases: the intent (attempt,
     /// interface unit and identity) before anything is created, then the
-    /// process ID and start time right after the launch.
+    /// process ID and start time right after the launch. Schema v3 adds the
+    /// engine's protection routes.
     struct Engine: Codable, Equatable {
         var attemptID: AttemptID
         var interfaceUnit: Int
@@ -43,6 +136,7 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         var processID: Int32?
         var processStartSeconds: Int64?
         var processStartMicroseconds: Int32?
+        var network: Network?
 
         enum CodingKeys: String, CodingKey {
             case attemptID
@@ -52,6 +146,20 @@ struct LeaseJournalSnapshot: Codable, Equatable {
             case processID
             case processStartSeconds
             case processStartMicroseconds
+            case network
+        }
+
+        init(attemptID: AttemptID, interfaceUnit: Int, engineUID: UInt32, engineGID: UInt32, processID: Int32? = nil,
+             processStartSeconds: Int64? = nil, processStartMicroseconds: Int32? = nil, network: Network? = nil) {
+            self.attemptID = attemptID; self.interfaceUnit = interfaceUnit; self.engineUID = engineUID
+            self.engineGID = engineGID; self.processID = processID; self.processStartSeconds = processStartSeconds
+            self.processStartMicroseconds = processStartMicroseconds; self.network = network
+        }
+
+        /// Whether protection routes or resolver records still need cleanup
+        /// before this record may be cleared.
+        var holdsNetworkState: Bool {
+            !(network?.protectionRoutes.isEmpty ?? true) || !(network?.resolvers?.isEmpty ?? true)
         }
 
         /// The launched process, when phase 2 has been journaled.
@@ -140,6 +248,22 @@ struct LeaseJournalSnapshot: Codable, Equatable {
     )
 }
 
+/// Strict key sets for the provisional v3 structures; older structures keep
+/// their established tolerance of unknown keys.
+enum JournalKeys {
+    private struct AnyKey: CodingKey {
+        let stringValue: String
+        init?(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+
+    static func refuseUnknown(in decoder: any Decoder, allowed: [String]) throws {
+        let keys = try decoder.container(keyedBy: AnyKey.self).allKeys.map(\.stringValue)
+        guard Set(keys).isSubset(of: Set(allowed)) else { throw LeaseJournalError.invalidContents }
+    }
+}
+
 /// A launched engine process as the kernel identifies it: the process ID and
 /// its start time, which together survive process ID reuse.
 struct EngineProcessIdentity: Equatable, Sendable {
@@ -157,15 +281,70 @@ enum LeaseJournalError: Error, Equatable {
     case invalidContents
 }
 
+/// The closed set of journal formats a codec call may use. Production uses
+/// `production`, selected by the build exactly as before; `v4Prototype` is for
+/// offline tests of the resolver records and is never selected by a build.
+enum LeaseJournalFormat: Equatable, Sendable {
+    case normal, routeSlice, v4Prototype
+
+    static var production: LeaseJournalFormat {
+        #if ZEOVPN_ROUTE_SLICE
+        .routeSlice
+        #else
+        .normal
+        #endif
+    }
+
+    var readable: Set<Int> {
+        switch self {
+        case .normal: [1, 2]
+        case .routeSlice: [1, 2, 3]
+        case .v4Prototype: [1, 2, 3, 4]
+        }
+    }
+
+    var current: Int {
+        switch self {
+        case .normal: 2
+        case .routeSlice: 3
+        case .v4Prototype: 4
+        }
+    }
+
+    var allowsResolvers: Bool { self == .v4Prototype }
+}
+
 enum LeaseJournalCodec {
     private struct VersionProbe: Decodable {
         let schemaVersion: Int
     }
 
-    /// Top-level and lease keys that only schema v2 may carry.
+    /// Top-level and lease keys that only schema v2 may carry, and the engine
+    /// key only schema v3 may carry.
     private struct VersionTwoKeyProbe: Decodable {
+        struct EngineKeys: Decodable {
+            let network: AnyPresence?
+            /// The v4-only resolver member, present even as null or a wrong type.
+            let hasResolvers: Bool
+            private enum CodingKeys: String, CodingKey { case network }
+            private enum NetworkKeys: String, CodingKey { case resolvers }
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                // Presence, even of null or a wrongly typed value.
+                network = container.contains(.network) ? AnyPresence() : nil
+                let nested = try? container.nestedContainer(keyedBy: NetworkKeys.self, forKey: .network)
+                hasResolvers = nested?.contains(.resolvers) ?? false
+            }
+        }
         struct LeaseKeys: Decodable {
-            let engine: AnyPresence?
+            let engine: EngineKeys?
+            private enum CodingKeys: String, CodingKey { case engine }
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                engine = container.contains(.engine) ? try? container.decode(EngineKeys.self, forKey: .engine) : nil
+                hasEngineKey = container.contains(.engine)
+            }
+            let hasEngineKey: Bool
         }
 
         let quarantinedIdentities: AnyPresence?
@@ -174,16 +353,41 @@ enum LeaseJournalCodec {
 
     /// Decodes whatever value a key holds, to record only that it is present.
     private struct AnyPresence: Decodable {
+        init() {}
         init(from decoder: any Decoder) throws {}
     }
 
-    /// Always writes the current schema version.
-    static func encode(_ snapshot: LeaseJournalSnapshot) throws -> Data {
+    /// Writes the current schema version while any engine record exists, and
+    /// v2 otherwise. In a route-slice build any engine record, even one with no
+    /// network state, may stand for an unreaped process or an interface not yet
+    /// proven absent, which only this build's recovery guards; keeping it v3
+    /// makes an older helper refuse the file rather than recover it with its
+    /// own v2 rules. With no engine record the contents are exactly what a v2
+    /// helper writes (nil members are omitted), so restoring a normal helper
+    /// after a clean route-slice run needs no extra step. A build that cannot
+    /// write v3 refuses network state rather than writing a v2 journal its own
+    /// decoder would reject.
+    /// Resolver records are refused, even in memory, by every format that
+    /// cannot write v4.
+    static func encode(_ snapshot: LeaseJournalSnapshot, format: LeaseJournalFormat = .production) throws -> Data {
         var current = snapshot
-        current.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
+        current.schemaVersion = writtenSchemaVersion(snapshot, format: format)
+        guard current.schemaVersion >= 3 || current.leases.allSatisfy({ $0.engine?.network == nil }) else {
+            throw LeaseJournalError.invalidContents
+        }
+        guard format.allowsResolvers || current.leases.allSatisfy({ $0.engine?.network?.resolvers == nil }) else {
+            throw LeaseJournalError.invalidContents
+        }
+        // The prototype never writes what its own decoder would refuse.
+        // Production encoding keeps its existing behaviour.
+        if format == .v4Prototype { try validate(current) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(current)
+    }
+
+    static func writtenSchemaVersion(_ snapshot: LeaseJournalSnapshot, format: LeaseJournalFormat = .production) -> Int {
+        snapshot.leases.contains { $0.engine != nil } ? format.current : 2
     }
 
     /// Decodes a snapshot and validates its contents: canonical identifiers,
@@ -191,7 +395,7 @@ enum LeaseJournalCodec {
     /// v1 journal carrying a v2 key is invalid. The schema version is checked
     /// before the body is interpreted, so a future format is refused as such.
     /// A v1 journal is returned as a v2 snapshot.
-    static func decode(_ data: Data) throws -> LeaseJournalSnapshot {
+    static func decode(_ data: Data, format: LeaseJournalFormat = .production) throws -> LeaseJournalSnapshot {
         let decoder = JSONDecoder()
         let probe: VersionProbe
         do {
@@ -199,7 +403,7 @@ enum LeaseJournalCodec {
         } catch {
             throw LeaseJournalError.malformed
         }
-        guard LeaseJournalSnapshot.readableSchemaVersions.contains(probe.schemaVersion) else {
+        guard format.readable.contains(probe.schemaVersion) else {
             throw LeaseJournalError.unsupportedSchemaVersion
         }
         var snapshot: LeaseJournalSnapshot
@@ -207,14 +411,26 @@ enum LeaseJournalCodec {
         do {
             snapshot = try decoder.decode(LeaseJournalSnapshot.self, from: data)
             keys = try decoder.decode(VersionTwoKeyProbe.self, from: data)
+        } catch let error as LeaseJournalError {
+            // A strict v3 structure refused its contents (an unknown key).
+            throw error
         } catch {
             throw LeaseJournalError.malformed
         }
         if probe.schemaVersion == 1 {
-            guard keys.quarantinedIdentities == nil, keys.leases.allSatisfy({ $0.engine == nil }) else {
+            guard keys.quarantinedIdentities == nil, keys.leases.allSatisfy({ !$0.hasEngineKey }) else {
                 throw LeaseJournalError.invalidContents
             }
-            snapshot.schemaVersion = LeaseJournalSnapshot.currentSchemaVersion
+        }
+        if probe.schemaVersion < 3 {
+            guard keys.leases.allSatisfy({ $0.engine?.network == nil }) else { throw LeaseJournalError.invalidContents }
+        }
+        // Gated by the file's own version, before migration.
+        if probe.schemaVersion < 4 {
+            guard keys.leases.allSatisfy({ !($0.engine?.hasResolvers ?? false) }) else { throw LeaseJournalError.invalidContents }
+        }
+        if probe.schemaVersion < format.current {
+            snapshot.schemaVersion = format.current
         }
         try validate(snapshot)
         return snapshot
@@ -267,6 +483,12 @@ enum LeaseJournalCodec {
                 }
             }
         }
+        for engine in engines {
+            try validateNetwork(engine.network)
+        }
+        // Resolver keys share one store namespace: unique across the journal.
+        let tokens = engines.flatMap { $0.network?.resolvers ?? [] }.map(\.token)
+        guard Set(tokens).count == tokens.count else { throw LeaseJournalError.invalidContents }
         let processIDs = engines.compactMap(\.processID)
         guard Set(engines.map(\.interfaceUnit)).count == engines.count,
               Set(engines.map(\.engineUID)).count == engines.count,
@@ -281,6 +503,44 @@ enum LeaseJournalCodec {
               Set(quarantined).isDisjoint(with: engines.map(\.engineUID))
         else {
             throw LeaseJournalError.invalidContents
+        }
+    }
+
+    /// Every protection route a host prefix with a same-family gateway, a
+    /// scope only on an IPv6 link-local gateway (matching a nonzero interface
+    /// when one is set), a nonzero interface, bounded and unique by key.
+    static func validateNetwork(_ network: LeaseJournalSnapshot.Network?) throws {
+        if let resolvers = network?.resolvers {
+            guard resolvers.count <= LeaseJournalSnapshot.maximumResolversPerEngine else { throw LeaseJournalError.invalidContents }
+            for resolver in resolvers {
+                guard ResolverKey(token: resolver.token) != nil, resolver.digest.utf8.count == 64,
+                      resolver.digest.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) })
+                else { throw LeaseJournalError.invalidContents }
+            }
+        }
+        guard let routes = network?.protectionRoutes else { return }
+        guard routes.count <= LeaseJournalSnapshot.maximumProtectionRoutesPerEngine,
+              Set(routes.map(\.key)).count == routes.count else { throw LeaseJournalError.invalidContents }
+        for route in routes {
+            guard let destination = IPPrefix(rawValue: route.destination), destination.rawValue == route.destination,
+                  destination.length == destination.address.bitWidth, route.interfaceIndex != 0,
+                  route.interfaceIndex <= UInt32(UInt16.max)
+            else { throw LeaseJournalError.invalidContents }
+            if route.gatewayKind == .link {
+                // An on-link interface route: the link index names the outgoing interface.
+                guard route.gateway == nil, route.gatewayScope == 0, let index = route.gatewayIndex, index == route.interfaceIndex else {
+                    throw LeaseJournalError.invalidContents
+                }
+                continue
+            }
+            guard route.gatewayIndex == nil, let text = route.gateway, let gateway = IPAddressLiteral(rawValue: text),
+                  gateway.rawValue == text, gateway.family == destination.address.family
+            else { throw LeaseJournalError.invalidContents }
+            let bytes = gateway.bytes
+            let linkLocal = gateway.family == .ipv6 && bytes.count == 16 && bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
+            guard linkLocal ? route.gatewayScope != 0 && route.gatewayScope == route.interfaceIndex : route.gatewayScope == 0 else {
+                throw LeaseJournalError.invalidContents
+            }
         }
     }
 }

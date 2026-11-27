@@ -84,64 +84,11 @@ else
 fi
 
 if [[ "${ZEO_SKIP_SIGNING_IDENTITY_CHECK:-NO}" != 'YES' ]]; then
-    # Apple Development display names end in a member identifier, not the
-    # certificate's Team ID. Bind exported certificates to valid identities
-    # by SHA-1, then inspect the actual subject CN and OU.
-    identities="$(security find-identity -v -p codesigning 2>/dev/null)" \
-        || fail 'could not enumerate valid code-signing identities'
-    identity_hashes=()
-    while IFS= read -r line; do
-        if [[ "$line" =~ ^[[:space:]]*[0-9]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]] ]]; then
-            identity_hashes+=("$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:lower:]' '[:upper:]')")
-        fi
-    done <<<"$identities"
-    [[ "${#identity_hashes[@]}" -gt 0 ]] || fail 'no valid code-signing identities are installed'
-    certificates="$(security find-certificate -a -p 2>/dev/null)" \
-        || fail 'could not export certificates for identity verification'
-    matched=NO
-    team_identity=NO
-    pem=''
-    while IFS= read -r line; do
-        if [[ "$line" == '-----BEGIN CERTIFICATE-----' ]]; then
-            pem="$line"$'\n'
-            continue
-        fi
-        [[ -n "$pem" ]] || continue
-        pem+="$line"$'\n'
-        [[ "$line" == '-----END CERTIFICATE-----' ]] || continue
-        fingerprint="$(printf '%s' "$pem" | /usr/bin/openssl x509 -noout -fingerprint -sha1 2>/dev/null)" \
-            || fail 'could not parse an exported certificate'
-        fingerprint="${fingerprint#*=}"
-        fingerprint="$(printf '%s' "${fingerprint//:/}" | tr '[:lower:]' '[:upper:]')"
-        [[ "$fingerprint" =~ ^[A-F0-9]{40}$ ]] || fail 'certificate SHA-1 is malformed'
-        if [[ " ${identity_hashes[*]} " == *" $fingerprint "* ]]; then
-            subject="$(printf '%s' "$pem" | /usr/bin/openssl x509 -noout -subject \
-                -nameopt sep_multiline,sname,utf8,esc_ctrl,esc_msb 2>/dev/null)" \
-                || fail 'could not inspect a valid identity certificate subject'
-            cn='' ou='' cn_count=0 ou_count=0
-            while IFS= read -r field; do
-                field="${field#"${field%%[![:space:]]*}"}"
-                case "$field" in
-                    CN=*) cn="${field#CN=}"; cn_count=$((cn_count + 1)) ;;
-                    OU=*) ou="${field#OU=}"; ou_count=$((ou_count + 1)) ;;
-                esac
-            done <<<"$subject"
-            if [[ "$cn_count" -eq 1 && "$ou_count" -eq 1 \
-                && "$cn" == 'Apple Development: '* && "$ou" == "$team_id" ]]; then
-                team_identity=YES
-                if [[ "$PRODUCT_BUNDLE_IDENTIFIER" == "$app_bundle_id" && "${ZEO_SKIP_APP_PROFILE_CHECK:-NO}" != YES ]]; then
-                    printf '%s' "$pem" | /usr/bin/openssl x509 -outform DER -out "$temporary/identity.der" 2>/dev/null \
-                        || fail 'could not inspect identity certificate bytes'
-                    app_profile_allows_certificate "$temporary/identity.der" "$temporary" || { pem=''; continue; }
-                fi
-                matched=YES
-                break
-            fi
-        fi
-        pem=''
-    done <<<"$certificates"
-    if [[ "$matched" != YES ]]; then
-        [[ "$team_identity" != YES ]] || fail 'no valid Apple Development identity is authorized by the selected app profile'
-        fail 'no valid Apple Development identity matches the configured certificate subject OU'
+    export_team_identities "$team_id" "$temporary"
+    [[ "$team_identity_count" -gt 0 ]] \
+        || fail 'no valid Apple Development identity matches the configured certificate subject OU'
+    if [[ "$PRODUCT_BUNDLE_IDENTIFIER" == "$app_bundle_id" && "${ZEO_SKIP_APP_PROFILE_CHECK:-NO}" != YES ]]; then
+        app_profile_authorizes_team_identity "$temporary" \
+            || fail 'no valid Apple Development identity is authorized by the selected app profile'
     fi
 fi

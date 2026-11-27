@@ -25,11 +25,15 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case lanContext(NetworkSpikeLANContext)
     case serverCoverContext(NetworkSpikeServerCoverContext)
     case guardContext(NetworkSpikeGuardContext)
+    /// Measurement 12i: one dscacheutil fault lookup's question timeline. Diagnostics only.
+    case queryTimeline(NetworkSpikeQueryTimeline)
     case faultContext(NetworkSpikeFaultContext)
     case heldFlowContext(NetworkSpikeHeldFlowContext)
     /// Measurement 12d: one phase's retry evidence, and the TCP physical control. Diagnostics only.
     case retryContext(NetworkSpikeRetryContext)
     case tcpControlContext(NetworkSpikeTCPControl)
+    /// Measurement 12g step 1: the source-address SYN-path probe. Diagnostics only.
+    case sourceProbeContext(NetworkSpikeSourceProbeContext)
     /// Measurement 13 stage 2: one phase's evidence. Diagnostics only.
     case neighbourContext(NetworkSpikeNeighbourPhase)
     /// Measurement 14: each variant's grading facts. Diagnostics only.
@@ -39,6 +43,8 @@ public enum NetworkSpikeWorkerMessage: Codable, Equatable, Sendable {
     case replacementDiagnostics(NetworkSpikeReplacementDiagnostics)
     /// Measurement 15 grading facts and per-probe packet times, in frame-sized chunks. Diagnostics only.
     case markerContext(NetworkSpikeMarkerContext)
+    /// Measurement 16 grading facts, poll trace and per-probe packet times, in frame-sized chunks. Diagnostics only.
+    case boundaryContext(NetworkSpikeBoundaryContext)
     /// A route of a retired tunnel, for the supervisor to verify purged and settle.
     case settlePurged(sequence: UInt32, resource: NetworkSpikeResource)
     /// The supervisor could not verify the purge; the entry stays as it was.
@@ -123,10 +129,10 @@ public struct NetworkSpikeSupervisorProtocol {
             guard verifyPurged(route) else { return .settlementRefused(sequence: sequence) }
             try ledger.settlePurged(sequence: sequence, resource: resource, save: save)
             return .acknowledged(sequence: sequence)
-        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext),
+        case (.ready, .record), (.ready, .caseFinished), (.ready, .routeContext), (.ready, .lanContext), (.ready, .serverCoverContext), (.ready, .guardContext), (.ready, .queryTimeline),
              (.ready, .faultContext), (.ready, .heldFlowContext), (.ready, .neighbourContext),
-             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
-             (.ready, .replacementDiagnostics), (.ready, .markerContext):
+             (.ready, .retryContext), (.ready, .tcpControlContext), (.ready, .sourceProbeContext), (.ready, .replacementContext), (.ready, .readinessFailureContext),
+             (.ready, .replacementDiagnostics), (.ready, .markerContext), (.ready, .boundaryContext):
             return nil
         case (.ready, .willRemove(let sequence, let resource)):
             guard let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.resource == resource else {

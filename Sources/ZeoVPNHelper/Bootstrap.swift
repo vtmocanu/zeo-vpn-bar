@@ -13,6 +13,9 @@ import PrivilegedIPCCodec
 /// compiles the live path without registering a daemon.
 public enum ZeoVPNHelperBootstrap {
     public static func run() {
+        #if ZEOVPN_ROUTE_SLICE
+        RouteSliceBuild.retain()
+        #endif
         #if ZEOVPN_LIVE_XPC
         LiveHelperListener.shared.start()
         RunLoop.main.run()

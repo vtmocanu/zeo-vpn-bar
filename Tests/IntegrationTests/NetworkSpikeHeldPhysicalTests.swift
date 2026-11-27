@@ -109,6 +109,46 @@ struct NetworkSpikeHeldPhysicalTests {
         #expect(h.post.newSYN.count == 0 && h.post.newSYNRetry.count == 1)
     }
 
+    @Test("A held SYN's physical SYN retries count on the selected interface and apart elsewhere; another epoch is a new connection")
+    func heldSYNRetries() throws {
+        let synHold = NetworkSpikeTCPAnchor(client: client, clientPort: 50_000, server: server, serverPort: 53, clientISN: isn, engine: 7,
+                                            generation: 1, hold: .firstSYN, frame: nil)
+        func run(selected: UInt32?) throws -> NetworkSpikeHeldPhysicalCounts {
+            var r = NetworkSpikeTCPFaultReducer(server: .second, nonce: nonce, matchDomains: ["probe.a.test"])
+            try r.ingest(segment(seq: isn, flags: 0x02), at: 9_000_000, interface: 4)
+            try r.ingest(segment(seq: isn, flags: 0x02), at: 11_100_000, interface: 4)
+            try r.ingest(segment(seq: isn, flags: 0x02), at: 12_100_000, interface: 5)
+            try r.ingest(segment(seq: 9_000, flags: 0x02, port: 50_001), at: 12_500_000, interface: 4)
+            let c = try r.finish(anchors: [(synHold, .current)], clock: clock, selectedInterface: selected)
+            #expect(!c.qualityFailure)
+            return try #require(r.sealedHeld)
+        }
+        let h = try run(selected: 4)
+        #expect(h.pre.heldSYNRetry.count == 1 && h.post.heldSYNRetry.count == 1 && h.post.heldSYNRetry.firstMilliseconds == 1_000)
+        #expect(h.post.heldSYNRetryElsewhere.count == 1 && h.post.newSYN.count == 1)
+        // Without a selected interface every held-SYN retry counts; an uncaptured selection (0) counts none.
+        #expect(try run(selected: nil).post.heldSYNRetry.count == 2)
+        let none = try run(selected: 0)
+        #expect(none.post.heldSYNRetry.count == 0 && none.post.heldSYNRetryElsewhere.count == 2)
+    }
+
+    @Test("A held SYN's retry needs a plain SYN on a known interface: SYN+ACK never counts, and an unknown interface never matches the selection")
+    func heldSYNRetryShape() throws {
+        let synHold = NetworkSpikeTCPAnchor(client: client, clientPort: 50_000, server: server, serverPort: 53, clientISN: isn, engine: 7,
+                                            generation: 1, hold: .firstSYN, frame: nil)
+        var r = NetworkSpikeTCPFaultReducer(server: .second, nonce: nonce, matchDomains: ["probe.a.test"])
+        try r.ingest(segment(seq: isn, flags: 0x12), at: 11_100_000, interface: 4)
+        try r.ingest(segment(seq: isn, flags: 0x02), at: 12_100_000)
+        _ = try r.finish(anchors: [(synHold, .current)], clock: clock, selectedInterface: 4)
+        let h = try #require(r.sealedHeld)
+        #expect(h.post.heldSYNRetry.count == 0 && h.post.heldSYNRetryElsewhere.count == 1)
+        // The unknown-interface SYN cannot match a zero selection either.
+        var z = NetworkSpikeTCPFaultReducer(server: .second, nonce: nonce, matchDomains: ["probe.a.test"])
+        try z.ingest(segment(seq: isn, flags: 0x02), at: 12_100_000)
+        _ = try z.finish(anchors: [(synHold, .current)], clock: clock, selectedInterface: 0)
+        #expect(try #require(z.sealedHeld).post.heldSYNRetry.count == 0)
+    }
+
     @Test("A payload-free held segment without ACK is not ACK-only")
     func emptyWithoutACK() throws {
         let after = isn &+ 1 &+ UInt32(frameBytes().count)

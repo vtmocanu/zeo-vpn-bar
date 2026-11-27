@@ -74,8 +74,10 @@ tasks:
       - task: check:move-only-secrets
       - task: check:forged-removal
       - task: build:live-xpc
+      - task: test:route-slice
       - task: test:tsan
       - task: app:build
+      - task: privileged:route-slice:self-test
       - task: app:verifier-controls
       - task: app:verify
 
@@ -128,6 +130,12 @@ tasks:
       - task: deps:openconnect
       - swift build --package-path Tests/OpenConnectEngineTests/Fixtures/Driver --scratch-path .build/engine-test-driver --product OpenConnectEngineTestDriver
 
+  test:route-slice:
+    desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
+    cmds:
+      - task: test:engine-driver
+      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests'
+
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in
     cmds:
@@ -178,9 +186,19 @@ tasks:
       - Scripts/test-live-app-verifier.sh
       - Scripts/test-live-app-builder.sh
       - Scripts/test-live-app-snapshot.sh
+      - Scripts/test-renew-app-profile.sh
+      - Scripts/test-helper-journal-check.sh
+
+  app:renew-profile:
+    desc: Ask Xcode to fetch or create the app's Mac Development profile and report the newest valid one (UPDATE=1 writes its UUID to the local signing file)
+    preconditions:
+      - sh: test {{.UPDATE | default "0" | shellQuote}} = 0 || test {{.UPDATE | default "0" | shellQuote}} = 1
+        msg: UPDATE must be 0 or 1
+    cmds:
+      - Scripts/renew-app-profile.sh {{if eq (.UPDATE | default "0") "1"}}--update{{end}}
 
   app:build-live:
-    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only)
+    desc: Build and verify a frozen signed live app from ZEOVPN_LIVE_SHA (host only; ZEOVPN_ROUTE_SLICE=1 for a route-slice run)
     cmds:
       - Scripts/build-live-app.sh
 
@@ -200,6 +218,24 @@ tasks:
     cmds:
       - task: deps:openconnect
       - Scripts/build-privileged-lane.sh
+
+  privileged:route-slice:build:
+    desc: Build the standalone route-slice test lane (PRD #4 S7) into its own path as the desktop user
+    cmds:
+      - task: deps:openconnect
+      - Scripts/build-privileged-lane.sh --route-slice
+
+  privileged:route-slice:self-test:
+    desc: Verify the route-slice lane and the normal lane refuse each other's entry roles (run app:build first)
+    cmds:
+      - task: privileged:build
+      - task: privileged:route-slice:build
+      - Scripts/check-route-slice-lane.sh
+
+  privileged:route-slice:command:
+    desc: Print the route-slice lane staging and run commands without executing sudo
+    cmds:
+      - Scripts/print-privileged-lane-command.sh --route-slice-cases
 
   privileged:network-spike:build:
     desc: Build and sign the entitlement-free test spike as the desktop user

@@ -454,7 +454,15 @@ final class FakeProcesses: EngineProcessControl, @unchecked Sendable {
         return lock.withLock { sweepers[processID] != nil ? .exited(0) : nil }
     }
 
+    /// A child that survives SIGKILL (for example stuck in the kernel).
+    var ignoresKill: Bool {
+        get { lock.withLock { ignoresKillValue } }
+        set { lock.withLock { ignoresKillValue = newValue } }
+    }
+    private var ignoresKillValue = false
+
     func killChild(_ processID: Int32) {
+        guard !ignoresKill else { return }
         runner(for: processID)?.end(.signaled(SIGKILL))
     }
 
@@ -546,6 +554,10 @@ struct EngineHarness {
     let directory = FakeDirectory()
     let channels = FakeChannels()
     let processes: FakeProcesses
+    let routes = RouteTableDouble()
+    /// Absent unless a test says otherwise.
+    let presence = FakeInterfacePresence()
+    let snapshot = FakeNetworkSnapshot()
 
     init() {
         processes = FakeProcesses(channels: channels)
@@ -563,6 +575,9 @@ struct EngineHarness {
         )
         environment.stopTimeout = stopTimeout
         environment.reapTimeout = .milliseconds(500)
+        environment.routes = routes
+        environment.interfacePresence = presence
+        environment.networkSnapshot = snapshot
         if let now { environment.now = now }
         return environment
     }
@@ -626,4 +641,34 @@ func metadata(
         gatewayAddress: gateway,
         overflow: false
     )
+}
+
+/// Answers interface presence from a test-chosen rule; absent by default.
+final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendable {
+    let lock = NSLock()
+    private var rule: @Sendable (String) -> InterfacePresence = { _ in .absent }
+    private(set) var observed: [String] = []
+    func answer(_ rule: @escaping @Sendable (String) -> InterfacePresence) { lock.withLock { self.rule = rule } }
+    func observe(_ name: String) -> InterfacePresence {
+        lock.withLock { observed.append(name); return rule(name) }
+    }
+    /// Every fake tunnel is interface index 9.
+    func index(of name: String) -> UInt32? { 9 }
+}
+
+/// Known-empty local networks and resolvers unless a test says otherwise;
+/// `onRead` runs on every local-network read (once per replan), so a test can
+/// change the world between checkpoints.
+final class FakeNetworkSnapshot: NetworkSnapshotReader, @unchecked Sendable {
+    let lock = NSLock()
+    var lans: [IPPrefix]? = []
+    var resolvers: [IPAddressLiteral]? = []
+    var onRead: (@Sendable (Int) -> Void)?
+    private(set) var reads = 0
+    func localNetworks() -> [IPPrefix]? {
+        let (count, hook, value) = lock.withLock { reads += 1; return (reads, onRead, lans) }
+        hook?(count)
+        return value
+    }
+    func systemResolvers() -> [IPAddressLiteral]? { lock.withLock { resolvers } }
 }

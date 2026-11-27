@@ -145,8 +145,152 @@ renewed for further valid signed verification. Follow the
 the expected profile. Helper and runner privileges are unchanged.
 
 PRD #4's harness is approved, but root measurement is **PENDING**. The passing
-DNS fixture is not live DNS acceptance. Production scoped DNS and route
-application are not implemented, and this result does not close PRD #1, #3 or #4.
+DNS fixture is not live DNS acceptance. Scoped DNS is not implemented. Route
+application exists only in the opt-in route-slice build (see the route-slice
+result below). None of this closes PRD #1, #3 or #4.
+
+## Route-slice live result (2026-11-20)
+
+On macOS 27.2.1 with an Apple Development signed build, the user ran PRD #4's
+route-only slice on this Mac. The build was reviewed commit `f5ec8e5` as run
+`route-slice-1` (`ZEOVPN_ROUTE_SLICE=1`). `app:build-live` and
+`app:verify-live` both reported route-slice mode. The installed app's CDHash
+matched the frozen bundle, and the helper carried the route-slice marker. The
+helper journal was schema 2 with no leases or engine records before install.
+
+- **Connect.** One AnyConnect client-certificate profile, IPv4 only, pushed six
+  split includes from `/8` to `/32`. All six were installed as unscoped interface
+  routes through the profile's tunnel interface. No protection route was
+  needed, because no include covered the gateway. The connection details read
+  "Last attempt applied: 6 tunnel routes, 0 protection routes, 0 reused host
+  routes" and "DNS not applied: 2 servers, 1 domain". The user reached an
+  internal service by address through the tunnel.
+- **Disconnect.** The six routes and the tunnel interface were removed and no
+  runner remained. The IPv4 and IPv6 route tables matched the pre-connect
+  baseline apart from ARP aging, and the app showed no cleanup warning.
+- **Helper crash.** With the tunnel up, the helper was killed with SIGKILL.
+  launchd relaunched it (second run, last signal `Killed: 9`). Its startup
+  recovery left no tunnel route, no tunnel interface numbered 256 or above and
+  no runner; the IPv4 table matched the baseline apart from ARP aging. The app
+  reported "the helper stopped the engine", showed the last attempt's summary
+  with cleanup confirmed, and showed the helper ready with 0 leases.
+  `helper-journal-check.sh` then read schema 2, 0 leases, 0 engine records.
+  Recovery after an engine record existed thus wrote the engine-free journal
+  as v2, as designed.
+- **Keychain.** In this provisioned build the profile's login password and
+  certificate passphrase show "Saved in Keychain". The earlier `947be7c`
+  credential-save failure did not recur; its root cause was never captured.
+
+Not established by this run: protection-route install and recovery (no include
+covered the gateway or a system resolver), IPv6 routes, two concurrent profiles,
+local-network precedence, DNS, sleep, wake and roaming. The privileged-lane
+cases are recorded in the next section. The route-slice helper stayed installed
+after the run; the replace and restore procedure below restores a normal helper.
+
+### Recheck at `76493c4` (2026-11-27)
+
+On macOS 27.2.1 the user reran the slice at reviewed commit `76493c4` as run
+`route-slice-20261127-0835`, after renewing the app profile. Both build steps
+reported route-slice mode, and the installed app's CDHash matched the frozen
+bundle. It replaced the `f5ec8e5` route-slice app from the run above: that
+helper was already removed and the journal read schema 2 with 0 leases and 0
+engine records. The new helper started paused and was resumed under the same
+condition. Port-53 interception and other VPN clients were off; IPv4 only.
+
+- **Failed sign-in.** A password profile whose sign-in the server rejected
+  left no tunnel interface, no runner and no route change.
+- **Connect.** The same client-certificate profile installed its six includes
+  and the tunnel peer route on one interface numbered 256 or above, and the
+  connection details read as above. The journal read schema 3 with 1 lease and
+  1 engine record. The default route, LAN routes and resolvers were unchanged.
+- **Disconnect.** The runner, interface and routes were removed; the IPv4
+  table matched the baseline apart from ARP entries, the journal read schema 2
+  with 0 leases and 0 engine records, and the app showed no cleanup warning.
+  The helper line still read "1 active lease" until the window was reopened,
+  when it read 0: a stale display, not a remaining lease.
+- **Helper crash.** With the tunnel up, the helper was killed with SIGKILL.
+  Within 7 s launchd had relaunched it, the runner and interface were gone,
+  the IPv4 table matched the baseline apart from ARP entries, and the journal
+  read schema 2 with 0 leases and 0 engine records.
+
+The rerun establishes nothing beyond the run above. By the user's choice the
+route-slice helper stays installed for later PRD #4 live tests.
+
+## Route-slice lane cases (2026-11-23)
+
+On macOS 27.2.1 (arm64), the user ran the standalone route-slice test lane as
+root (`task privileged:route-slice:build`, then
+`Scripts/print-privileged-lane-command.sh --route-slice-cases`) at commit
+`5d0ab9c`. The lane spawns its own helper driver and does not install or
+register the helper. It uses documentation prefixes only and is IPv4 only.
+These are root lane results, recorded separately from CI.
+
+- **`network-apply-remove`: pass.** The tunnel routes were applied when the
+  tunnel came up and removed on disconnect. The journal returned to v2, and the
+  default routes and other helper-marked rows were unchanged.
+- **`network-crash-recovery`: pass.** The helper was killed with the tunnel up.
+  The fixture rows were absent before recovery (measured, not attributed to the
+  coordinator), and startup recovery cleared the engine journal to v2.
+- **`network-lan-precedence`: pass.** The local-network include was skipped
+  with the `localNetwork` reason in the status report, and the other include was
+  installed. The LAN row and its route selection were kept, the fixture
+  interfaces were removed, and the routing baseline was restored.
+- **Cleanup: pass.** The lane's own check of resources it owns passed. After
+  the run no lane or engine process and no fixture interface remained.
+
+An earlier run at `7a2c67c` passed `network-apply-remove`, then failed
+`network-crash-recovery` on its retained-file check, so `network-lan-precedence`
+did not run. The test expectation was wrong: the helper unlinks the client
+identity file once TLS connects, so with the tunnel up the file is already
+gone. `5d0ab9c` now requires the file to be absent in that case.
+
+Not established by that 2026-11-23 IPv4 run: IPv6 routes, live protection-route installation
+(the fixture gateway is on loopback), two concurrent profiles, DNS, sleep, wake
+and roaming.
+
+**IPv6 apply and remove (2026-11-24, at `c97375f`, macOS 27.2.1 build
+`26B131`, arm64).** The user ran the route-slice lane as root through a
+reviewed wrapper; the lane exited 0. All four cases passed:
+`network-apply-remove`, `network-apply-remove-ipv6`, `network-crash-recovery`
+(fixture rows absent before recovery, measured) and `network-lan-precedence`,
+and the owned-resource cleanup check passed. IPv6 routes are now established
+for apply on up and removal on disconnect; IPv6 crash recovery was not covered by that run (see below).
+
+`network-apply-remove-ipv6`: the fixture pushes only
+the IPv6 documentation include `2001:db8:1::/64`, with the IPv6 tunnel
+assignment `2001:db8::10/64`. Once up, the owned utun must carry `192.0.2.10`
+and `2001:db8::10` as host addresses (the kernel's IPv6 link-local address is
+tolerated, nothing else), the journey's own status report must show one
+installed route, no protection route and no skips, and a fresh IPv6 dump must
+show exactly one row for the prefix, the slice's tunnel route on the owned
+utun. After disconnect the row and the utun are gone, the journal is
+engine-free v2, and default routes and other helper-marked rows of both
+families are unchanged. Host IPv6 connectivity is not required. IPv6 crash
+recovery is covered by `network-crash-recovery-ipv6` below.
+
+**IPv6 crash recovery (2026-11-25, at `7614a5a`, macOS 27.2.1 build `26B131`,
+arm64).** The user ran the route-slice lane as root through a reviewed
+wrapper; the lane exited 0. All five cases passed, including
+`network-crash-recovery-ipv6`: after the driver was reaped the IPv6 row was
+already absent (measured, not attributed), and startup recovery cleared the
+engine journal to v2. The owned-resource cleanup check passed. IPv6 apply,
+removal and crash recovery are now established for the route-only slice.
+
+`network-crash-recovery-ipv6`: as
+`network-crash-recovery`, with only the IPv6 include. Before the helper is
+killed the utun must carry both host addresses, exactly one IPv6 tunnel row
+for the prefix and no IPv4 fixture row, with the live v3 journal. After the
+driver is reaped the case records whether the IPv6 row survived the utun
+teardown, without attributing its removal. Right after startup recovery no
+fixture row of either family remains, the journal is engine-free v2, and
+defaults and marked rows of both families are unchanged.
+
+Live protection-route installation stays parked. The production planner
+reuses an existing host route to the gateway, so a gateway on a loopback alias
+would only exercise that reuse. A real install needs the fixture served from a
+non-local address, for example on a controlled VM or second host reached
+through a fixture-owned covering route on a separate transit subnet, with an
+include that contains the endpoint and stays outside that subnet.
 
 ## Build a frozen app
 
@@ -288,3 +432,97 @@ and approval states, trusted XPC outcome, Keychain statuses, concurrent profile
 and interface counts, independent disconnects and cleanup. This run does not
 establish macOS 14 coverage, dedicated-account negative controls, notarized
 distribution or any unexecuted acceptance item.
+
+## Route-slice helper: replace and restore
+
+PRD #4's route-only slice is tested with a signed route-slice run
+(`ZEOVPN_ROUTE_SLICE=1`; see [Signing configurations](../Configurations/README.md)).
+That helper replaces the normal one for the test and is replaced again
+afterwards. Each step below needs the user's own authorization for that run;
+privileged-lane runs and installed-app runs are authorized separately and use
+separate downtime windows. Record sanitized results only.
+
+The helper's journal is
+`/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.helper/journal.json`
+(root-owned). A route-slice helper writes schema 3 while any engine record
+exists, and schema 2 once none remains. A normal helper reads schema 2.
+It refuses schema 3 before interpreting it, keeps the bytes and stays quiescing.
+Never delete, edit or replace the journal by hand.
+
+Read-only checks used below print nothing secret. `Scripts/helper-journal-check.sh`
+is a structural prerequisite check, not a full journal validation: run as root,
+it requires an integer schema 2 or 3, a `leases` array of at most 128 entries
+and a dictionary for each lease, then counts the leases that carry an `engine`
+dictionary. It prints the schema and that count, or `STOP:` with the reason. A
+missing, unreadable or malformed journal is a stop, never an acceptance. It
+writes nothing.
+
+```sh
+sudo Scripts/helper-journal-check.sh
+launchctl print system/io.github.vtmocanu.zeo-vpn-bar.helper 2>&1 | head -2
+netstat -rn -f inet; netstat -rn -f inet6
+```
+
+"The service is absent" below means `launchctl print` reports exactly
+`Could not find service "io.github.vtmocanu.zeo-vpn-bar.helper" in domain for system`.
+Any other output, including a permission error, is not absence.
+
+### 1. Install the route-slice helper
+
+1. No connection is active and the app shows no "Route cleanup not confirmed"
+   line. Use **Remove Helper**: it requires helper cleanup and a fresh
+   quiescing health reply with zero leases. Quit the app, then confirm the
+   service is absent.
+2. If the app profile has expired or expires before the run ends, renew it first
+   with `task app:renew-profile UPDATE=1` (see
+   [Signing configurations](../Configurations/README.md)). Then build and verify one reviewed commit, with its SHA, run name and mode pinned
+   in both commands:
+
+   ```sh
+   slice_sha='FULL_REVIEWED_SHA'      # replace with the reviewed commit
+   slice_run='FRESH_RUN_NAME'         # replace with a new run name
+   ZEOVPN_LIVE_SHA="$slice_sha" ZEOVPN_LIVE_RUN="$slice_run" ZEOVPN_ROUTE_SLICE=1 task app:build-live
+   ZEOVPN_LIVE_SHA="$slice_sha" ZEOVPN_LIVE_RUN="$slice_run" ZEOVPN_ROUTE_SLICE=1 task app:verify-live
+   ```
+
+   Both must report `in route-slice mode`. Verification refuses a run recorded
+   in another mode.
+3. Check the destination, install the verified app in `/Applications`, launch
+   it and use **Install Helper**. Approve in Login Items if asked.
+4. A reinstalled helper starts quiescing, because Remove Helper leaves that mode
+   in place. Quiescing alone is expected and does not mean routes were kept. Use
+   **Resume Helper** only when health is quiescing with zero leases and
+   `helper-journal-check.sh` prints schema 2 with 0 engine records. Otherwise diagnose the reported
+   cause before going on.
+
+### 2. After the test: restore a normal helper
+
+1. Disconnect. The app must show the ended attempt's summary without
+   "Route cleanup not confirmed". If the warning is shown, use the cleanup
+   retry while the route-slice helper is still installed. Do not replace the
+   helper while the warning remains.
+2. Record the route tables. The tunnel routes and protection host routes must
+   be gone.
+3. Use **Remove Helper**. It is refused while any engine record, and so any
+   protection route, remains. Quit the app and confirm the service is absent.
+4. `helper-journal-check.sh` must print schema 2 with 0 engine records. On `STOP:`, stop
+   and diagnose. If it prints schema 3, the
+   route-slice helper still holds state: reinstall that same verified
+   route-slice run, let it recover, and repeat from step 1. A normal helper must
+   never be installed over a schema 3 journal.
+5. Build, verify and install a normal run. Pin normal mode explicitly, since an
+   exported `ZEOVPN_ROUTE_SLICE=1` would otherwise be inherited:
+
+   ```sh
+   normal_sha='FULL_REVIEWED_SHA'     # replace with the reviewed commit
+   normal_run='FRESH_RUN_NAME'        # replace with a new run name
+   ZEOVPN_LIVE_SHA="$normal_sha" ZEOVPN_LIVE_RUN="$normal_run" ZEOVPN_ROUTE_SLICE=0 task app:build-live
+   ZEOVPN_LIVE_SHA="$normal_sha" ZEOVPN_LIVE_RUN="$normal_run" ZEOVPN_ROUTE_SLICE=0 task app:verify-live
+   ```
+
+   Both must report `in normal mode`. The helper starts quiescing.
+   **Resume Helper** under the same condition as above.
+
+Record the reviewed SHA, run names and modes, the journal schema and engine
+count before and after each replacement, the route tables before and after,
+the helper health states, and any refusal with its reported cause.

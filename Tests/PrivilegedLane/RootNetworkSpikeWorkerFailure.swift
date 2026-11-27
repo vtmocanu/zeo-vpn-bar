@@ -100,6 +100,13 @@ func networkSpikeReportGuardContext(_ record: NetworkSpikeGuardContextRecord) {
     }
 }
 
+func networkSpikeReportQueryTimeline(_ record: NetworkSpikeQueryTimelineRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
+}
+
 func networkSpikeReportNeighbourContext(_ record: NetworkSpikeNeighbourContextRecord) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(record) {
@@ -148,9 +155,26 @@ func networkSpikeReportMarkerSummary(_ record: NetworkSpikeMarkerSummaryRecord) 
     if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
 }
 
+func networkSpikeReportBoundaryContext(_ record: NetworkSpikeBoundaryContextRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportBoundarySummary(_ record: NetworkSpikeBoundarySummaryRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
 func networkSpikeReportReadinessFailureContext(_ record: NetworkSpikeReadinessFailureContextRecord) {
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
     if let bytes = try? encoder.encode(record) { _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO) }
+}
+
+func networkSpikeReportSourceProbe(_ record: NetworkSpikeSourceProbeRecord) {
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    if let bytes = try? encoder.encode(record) {
+        _ = writeLaneReport(bytes + Data([10]), to: STDOUT_FILENO)
+    }
 }
 
 func networkSpikeReportTCPControl(_ record: NetworkSpikeTCPControlRecord) {

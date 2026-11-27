@@ -58,10 +58,12 @@ struct NetworkSpikePlanTests {
         #expect(full.offline == NetworkSpikePlan.offline)
         #expect(full.defaults == NetworkSpikePlan.defaults)
         #expect(full.record.inferredCases == [.overridePrimary])
-        // Primary batches partition the cases; subset selectors only repeat members of one primary batch.
+        // Primary batches partition the cases; subset selectors only repeat members of primary batches.
         let members = NetworkSpikeBatch.allCases.filter { !NetworkSpikeBatch.subsets.contains($0) }.flatMap(\.cases)
         #expect(members.count == Set(members).count)
-        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal])
+        #expect(NetworkSpikeBatch.subsets == [.guardWithdrawal, .guardTCPCalibratedPilot, .guardTCPNewAttempts])
+        #expect(Set(NetworkSpikeBatch.guardTCPNewAttempts.cases)
+            .isSubset(of: Set(NetworkSpikeBatch.guardTCP.cases + NetworkSpikeBatch.guardTCPDetach.cases)))
         #expect(Set(NetworkSpikeBatch.guardWithdrawal.cases).isSubset(of: Set(NetworkSpikeBatch.guardConfinement.cases)))
         #expect(Set(members) == Set(NetworkSpikeCase.allCases).subtracting([.overridePrimary]))
         let union = try NetworkSpikeBatchSelection(arguments: ["--batches", NetworkSpikeBatch.allCases.map(\.rawValue).joined(separator: ",")])
@@ -93,10 +95,16 @@ struct NetworkSpikePlanTests {
             (.guardTCPDetach, [.guardTCPAttemptDetached, .guardTCPStreamDetached]),
             (.tcpHoldHealthy, [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]),
             (.guardTCPRetry, [.guardTCPStreamRetry]),
+            (.guardTCPCalibrated, [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]),
+            (.guardTCPCalibratedPilot, [.guardTCPStreamCalibrated1]),
+            (.tcpSourceProbe, [.tcpSourceProbe]),
+            (.guardTCPNewAttempts, [.guardTCPAttempt, .guardTCPAttemptDetached]),
             (.guardCoexistence, [.guardCoexistence]),
             (.guardNeighbour, [.guardNeighbour]),
             (.guardReplacement, [.replacementChangedServer, .replacementReadinessFails]),
             (.publicationMarker, [.publicationMarker1, .publicationMarker2, .publicationMarker3]),
+            (.configuredBoundary, [.configuredBoundary1, .configuredBoundary2, .configuredBoundary3]),
+            (.readinessBoundary, [.readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]),
             (.offlinePublication, [.dnsOnlyOffline, .dnsWithIPv4Offline]),
             (.emptyDefault, [.emptyMatchDefault]), (.unmatchedDefault, [.unmatchedDefault])]
         #expect(expected.map { $0.0 } == NetworkSpikeBatch.allCases)
@@ -325,7 +333,8 @@ struct NetworkSpikePlanTests {
                          "c.prerequisitesMet = c.lastLookupValid && control.outcome == .secondAnswer && control.fixtureReceiptCount > 0",
                          "let seeded = try seed(seedVariant)", "if !observed { c.prerequisitesMet = false } try around?(.beforeLookup) let before = try read(identity, configuration, variant: variant)",
                          "observed = result == (.routePurged, .observed)", "observed = RootNetworkSpikeRoutes.observe(route) == .absent",
-                         "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
+                         "let extended = guarded && c.request.method == .dscacheutil let lookupSeconds = extended ? NetworkSpikeFaultLookupDriver.extendedLookupSeconds : 60",
+                         "let before = try read(identity, configuration, variant: variant) let lookup = try c.lookup(variant: variant, seconds: lookupSeconds, queryTimeline: extended) let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid let after = try read(identity, configuration, variant: variant)",
                          "keyBracketed: NetworkSpikeInterpretation.keyBracketed(before: before, after: after)",
                          "publicationBracketed: NetworkSpikeInterpretation.publicationBracketed(before: before, after: after)",
                          "server: address, scope: scope(configuration))",

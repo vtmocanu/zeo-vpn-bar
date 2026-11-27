@@ -14,11 +14,18 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
     case coexistenceUnscoped, coexistenceScopedOnly, coexistenceGuarded, coexistenceVerdict
     case neighbourBefore, neighbourGuarded, neighbourAfter, neighbourVerdict
     case tcpPhysicalControl, tcpRetryControl, tcpRetryGuarded, retryVerdict
+    /// Measurement 12e's SYN calibration window.
+    case tcpSeedCalibration, tcpRetryCalibration, synCalibrationVerdict
+    /// Measurement 12g step 1.
+    case sourceProbe
     /// Measurement 14 steps and verdicts.
     case replacementPreflight, replacementAPublished, replacementBReady, replacementOverlap, replacementARemoved, replacementBRemoved
     case replacementVerdict, readinessFailureVerdict
     /// Measurement 15 steps and verdicts.
     case markerPreflight, markerPublished, markerRemoved, markerPrimaryVerdict, markerSecondaryVerdict
+    /// Measurement 16 and 17 steps and verdicts; the readiness verdict is measurement 17's only.
+    case boundaryPreflight, boundaryPublished, boundaryRemoved, boundaryPrimaryVerdict, boundarySecondaryVerdict,
+         boundaryReadinessVerdict
 }
 public struct NetworkSpikeCaseRequest: Codable, Equatable, Sendable {
     public let caseID: NetworkSpikeCase
@@ -48,9 +55,14 @@ public enum NetworkSpikePlan {
         case .overridePrimary: [.sourceInspection]
         case .guardNeighbour: [.udpEcho]
         // The pilot runs one API.
-        case .guardTCPStreamRetry: [.getaddrinfo]
+        case .guardTCPStreamRetry, .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3,
+             .tcpSourceProbe: [.getaddrinfo]
         case .replacementChangedServer, .replacementReadinessFails: [.getaddrinfo]
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: [.getaddrinfo]
+        case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: [.getaddrinfo]
+        // Measurement 17: every system API the narrower label covers; `bindBypass` does not use the system resolver.
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5:
+            [.getaddrinfo, .dscacheutil, .multiResolver]
         default: APIs
         }
     }
@@ -63,8 +75,11 @@ public enum NetworkSpikePlan {
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
         .guardServerWithdrawn, .guardTunnelDetached, .tcpWorking,
         .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry, .guardCoexistence, .guardNeighbour,
-        .replacementChangedServer, .replacementReadinessFails, .publicationMarker1, .publicationMarker2, .publicationMarker3]
+        .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry,
+        .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3, .tcpSourceProbe, .guardCoexistence, .guardNeighbour,
+        .replacementChangedServer, .replacementReadinessFails, .publicationMarker1, .publicationMarker2, .publicationMarker3,
+        .configuredBoundary1, .configuredBoundary2, .configuredBoundary3,
+        .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]
     public static let offline: [NetworkSpikeCase] = [.dnsOnlyOffline, .dnsWithIPv4Offline]
     public static let defaults: [NetworkSpikeCase] = [.emptyMatchDefault, .unmatchedDefault]
 }
@@ -83,16 +98,24 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case guardTCPDetach = "guard-tcp-detach"
     case tcpHoldHealthy = "tcp-hold-healthy"
     case guardTCPRetry = "guard-tcp-retry"
+    case guardTCPCalibrated = "guard-tcp-calibrated"
+    /// The first operator run: one calibrated case, before the three-case batch.
+    case guardTCPCalibratedPilot = "guard-tcp-calibrated-pilot"
+    case tcpSourceProbe = "tcp-source-probe"
+    /// Measurement 12h: only the new-attempt cases of `guard-tcp` and `guard-tcp-detach`.
+    case guardTCPNewAttempts = "guard-tcp-new-attempts"
     case guardCoexistence = "guard-coexistence"
     case guardNeighbour = "guard-neighbour"
     case guardReplacement = "guard-replacement"
     case publicationMarker = "publication-marker"
+    case configuredBoundary = "configured-boundary"
+    case readinessBoundary = "readiness-boundary"
     case offlinePublication = "offline-publication"
     case emptyDefault = "empty-default", unmatchedDefault = "unmatched-default"
 
     /// Selectors for a subset of another batch's cases. Selection dedupes
     /// through a set, so a case still runs once.
-    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal]
+    public static let subsets: Set<NetworkSpikeBatch> = [.guardWithdrawal, .guardTCPCalibratedPilot, .guardTCPNewAttempts]
 
     public var cases: [NetworkSpikeCase] {
         switch self {
@@ -120,10 +143,16 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .guardTCPDetach: [.guardTCPAttemptDetached, .guardTCPStreamDetached]
         case .tcpHoldHealthy: [.tcpHoldHealthyAttempt, .tcpHoldHealthyStream]
         case .guardTCPRetry: [.guardTCPStreamRetry]
+        case .guardTCPCalibrated: [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3]
+        case .guardTCPCalibratedPilot: [.guardTCPStreamCalibrated1]
+        case .tcpSourceProbe: [.tcpSourceProbe]
+        case .guardTCPNewAttempts: [.guardTCPAttempt, .guardTCPAttemptDetached]
         case .guardCoexistence: [.guardCoexistence]
         case .guardNeighbour: [.guardNeighbour]
         case .guardReplacement: [.replacementChangedServer, .replacementReadinessFails]
         case .publicationMarker: [.publicationMarker1, .publicationMarker2, .publicationMarker3]
+        case .configuredBoundary: [.configuredBoundary1, .configuredBoundary2, .configuredBoundary3]
+        case .readinessBoundary: [.readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5]
         case .offlinePublication: [.dnsOnlyOffline, .dnsWithIPv4Offline]
         case .emptyDefault: [.emptyMatchDefault]
         case .unmatchedDefault: [.unmatchedDefault]

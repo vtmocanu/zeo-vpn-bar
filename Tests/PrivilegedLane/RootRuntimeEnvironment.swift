@@ -116,16 +116,28 @@ struct RootRuntimeEnvironment {
     init(runner: URL, files: RootLaneFiles, resources: RootResources) {
         self.init(runner: runner, root: files.path, resources: resources)
     }
-    init(runner: URL, root: String, resources: RootResources) {
+    /// `routeSlice` gives the S7 cases the production route seams. Only a
+    /// route-slice build has them; elsewhere the request is refused.
+    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
         self.channels = channels
-        environment = EngineEnvironment(
+        var environment = EngineEnvironment(
             staging: RunnerStager(source: runner.path, directory: root + "/runners", owner: 0, group: 0),
             interfaces: RootRuntimeInterfaces(resources: resources), addresses: POSIXInterfaceAddressTable(),
             directory: POSIXEngineIdentityDirectory(), processes: processes,
             channels: channels, scheduler: ThreadEngineScheduler())
+#if ZEOVPN_ROUTE_SLICE
+        if routeSlice {
+            environment.routes = POSIXRouteTable()
+            environment.interfacePresence = POSIXInterfacePresenceObserver()
+            environment.networkSnapshot = SystemNetworkSnapshotReader()
+        }
+#else
+        precondition(!routeSlice, "route seams exist only in a route-slice lane build")
+#endif
+        self.environment = environment
     }
 }
 #endif

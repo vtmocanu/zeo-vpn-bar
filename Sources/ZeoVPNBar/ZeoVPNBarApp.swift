@@ -1,11 +1,18 @@
 import AppKit
+#if ZEOVPN_ROUTE_SLICE
+import PrivilegedIPC
+#endif
 import SwiftUI
 
 public struct ZeoVPNBarApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     /// Performs no I/O: the model loads its stores once the app has launched.
-    public init() {}
+    public init() {
+        #if ZEOVPN_ROUTE_SLICE
+        RouteSliceBuild.retain()
+        #endif
+    }
 
     public var body: some Scene {
         MenuBarExtra {

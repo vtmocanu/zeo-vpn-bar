@@ -19,19 +19,21 @@ struct EngineFixture {
     var supervisor: EngineSupervisor { coordinator.engineSupervisor }
     let connection = EngineConnectionToken()
 
-    init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil) throws {
+    init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil, networkApplyTimeout: Duration = .seconds(10)) throws {
         sandbox = try LeaseStoreSandbox()
         harness = EngineHarness()
         var now: (@Sendable () -> ContinuousClock.Instant)?
         if let clock {
             now = { clock.now }
         }
+        var environment = harness.environment(stopTimeout: stopTimeout, now: now)
+        environment.networkApplyTimeout = networkApplyTimeout
         coordinator = LeaseCoordinator(
             root: sandbox.root,
             expectedOwnerUID: getuid(),
             random: sandbox.random,
             fileSystem: sandbox.fileSystem,
-            engineEnvironment: harness.environment(stopTimeout: stopTimeout, now: now)
+            engineEnvironment: environment
         )
     }
 

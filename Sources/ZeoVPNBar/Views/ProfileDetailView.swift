@@ -32,6 +32,11 @@ struct ProfileDetailView: View {
                     ConnectionDetailsView(details: display)
                     DiagnosticsView(lines: display.diagnostics)
                 }
+                #if ZEOVPN_ROUTE_SLICE
+                if let details = model.connectionDetails[profile.id], details.attemptID == nil, let ended = details.endedNetwork {
+                    EndedRouteView(ended: EndedRouteDisplay(ended))
+                }
+                #endif
                 LeaseCleanupSection(model: model, profileID: profile.id, state: state)
                 CredentialsSection(model: model, profileID: profile.id)
                 HStack {

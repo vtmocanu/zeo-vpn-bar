@@ -90,6 +90,10 @@ final class RootNetworkSpikeSupervisor {
     /// Set by the first chunk: the case may then finish only with a complete assembly.
     private var markerStarted = false
     var markerResult: NetworkSpikeMarkerAssembly.Result? { markerAssembly.result }
+    /// Measurement 16: the case's chunks, reassembled in strict order.
+    private var boundaryAssembly = NetworkSpikeBoundaryAssembly()
+    private var boundaryStarted = false
+    var boundaryResult: NetworkSpikeBoundaryAssembly.Result? { boundaryAssembly.result }
     private(set) var readinessFailureFacts: NetworkSpikeReadinessFailureFacts?
 
     func run(_ request: NetworkSpikeCaseRequest, cancellation: LaneCancellation, report: (NetworkSpikeRecord) throws -> Void) throws {
@@ -127,6 +131,9 @@ final class RootNetworkSpikeSupervisor {
             } else if case .guardContext(let context) = message {
                 guard [.guardConfinement, .guardTCP, .guardCoexistence].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportGuardContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .queryTimeline(let timeline) = message {
+                guard request.caseID.measurement == .guardConfinement, request.method == .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportQueryTimeline(.init(caseID: request.caseID, method: request.method, timeline: timeline))
             } else if case .faultContext(let context) = message {
                 guard request.caseID.measurement == .guardTCP, !request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportFaultContext(.init(caseID: request.caseID, method: request.method, context: context))
@@ -137,11 +144,14 @@ final class RootNetworkSpikeSupervisor {
                 guard request.caseID.isHealthyHold else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportHeldFlowContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .retryContext(let context) = message {
-                guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard request.caseID == .guardTCPStreamRetry || request.caseID.isCalibratedRetry else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportRetryContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .tcpControlContext(let control) = message {
                 guard request.caseID == .guardTCPStreamRetry else { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportTCPControl(.init(caseID: request.caseID, method: request.method, control: control))
+            } else if case .sourceProbeContext(let context) = message {
+                guard request.caseID == .tcpSourceProbe else { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportSourceProbe(.init(caseID: request.caseID, method: request.method, context: context))
             } else if case .replacementContext(let facts) = message {
                 guard request.caseID == .replacementChangedServer, replacementFacts == nil else { throw RootNetworkSpikeFailure.protocolViolation }
                 replacementFacts = facts
@@ -158,9 +168,15 @@ final class RootNetworkSpikeSupervisor {
                 markerStarted = true
                 do { try markerAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
                 networkSpikeReportMarkerContext(.init(caseID: request.caseID, method: request.method, context: context))
+            } else if case .boundaryContext(let context) = message {
+                guard [.configuredBoundary, .readinessBoundary].contains(request.caseID.measurement) else { throw RootNetworkSpikeFailure.protocolViolation }
+                boundaryStarted = true
+                do { try boundaryAssembly.accept(context) } catch { throw RootNetworkSpikeFailure.protocolViolation }
+                networkSpikeReportBoundaryContext(.init(caseID: request.caseID, method: request.method, context: context))
             } else if message == .caseFinished {
-                // A started but incomplete marker context fails the case; a preflight refusal sends none.
+                // A started but incomplete marker or boundary context fails the case; a preflight refusal sends none.
                 guard !markerStarted || markerAssembly.result != nil else { throw RootNetworkSpikeFailure.protocolViolation }
+                guard !boundaryStarted || boundaryAssembly.result != nil else { throw RootNetworkSpikeFailure.protocolViolation }
                 return
             }
         }

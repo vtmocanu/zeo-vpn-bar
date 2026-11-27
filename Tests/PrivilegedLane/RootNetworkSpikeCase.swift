@@ -23,6 +23,12 @@ func networkSpikeNonce() throws -> NetworkSpikeNonce {
 
 enum RootNetworkSpikeRead {
     static func output(_ path: String, _ arguments: [String], allowFailure: Bool = false, maximumBytes: Int = 1_048_576) throws -> String {
+        String(decoding: try bytes(path, arguments, allowFailure: allowFailure, maximumBytes: maximumBytes), as: UTF8.self)
+    }
+    /// The raw output, read to EOF within `timeout` (at most five seconds) and at most
+    /// `maximumBytes`, from a child that exited zero unless `allowFailure`.
+    static func bytes(_ path: String, _ arguments: [String], allowFailure: Bool = false, maximumBytes: Int = 1_048_576,
+                      timeout: Duration = .seconds(5)) throws -> [UInt8] {
         guard ["/usr/bin/sw_vers", "/usr/sbin/scutil", "/usr/sbin/netstat", "/sbin/route"].contains(path) else { throw RootNetworkSpikeFailure.worker }
         let executable = try LaneFiles.openExecutable(path, invokingUID: 0); Darwin.close(executable)
         var descriptors: [Int32] = [-1, -1]
@@ -51,7 +57,7 @@ enum RootNetworkSpikeRead {
         let child = LaneChild(pid: pid)
         defer { _ = try? child.stop(grace: .milliseconds(250)) }
         Darwin.close(descriptors[1]); descriptors[1] = -1
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: min(timeout, .seconds(5)))
         var bytes = Data(), buffer = [UInt8](repeating: 0, count: 16_384), eof = false
         while ContinuousClock.now < deadline {
             let count = Darwin.read(descriptors[0], &buffer, buffer.count)
@@ -67,7 +73,7 @@ enum RootNetworkSpikeRead {
         guard eof else { throw RootNetworkSpikeFailure.worker }
         while try child.poll() == nil && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
         guard let outcome = try child.poll(), allowFailure || outcome.exitStatus == 0 else { throw RootNetworkSpikeFailure.worker }
-        return String(decoding: bytes, as: UTF8.self)
+        return Array(bytes)
     }
     static func build() throws -> NetworkSpikeBuild {
         try NetworkSpikeBuild(output("/usr/bin/sw_vers", ["-buildVersion"]).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -198,9 +204,11 @@ final class RootNetworkSpikeCaseContext {
         }
         return count
     }
+    /// `queryTimeline` also sends measurement 12i's descriptive question timeline after the record.
     @discardableResult
     func lookup(_ name: NetworkSpikeLookupName = .base, variant: NetworkSpikeVariant = .primary,
-                query: NetworkSpikeNonce? = nil, domains: [String]? = nil, seconds: Int = 60) throws -> NetworkSpikeLookupEvidence {
+                query: NetworkSpikeNonce? = nil, domains: [String]? = nil, seconds: Int = 60,
+                queryTimeline: Bool = false) throws -> NetworkSpikeLookupEvidence {
         let query = try query ?? networkSpikeNonce()
         services.forEach { $0.setQuery(query) }
         let before = try services.map { try $0.snapshot() }
@@ -210,6 +218,8 @@ final class RootNetworkSpikeCaseContext {
         defer { capture.close() }
         let protected = try RootNetworkSpikeBaseline.capture(nonce: channel.nonce)
         let lookup = try NetworkSpikeLookupRequest(owner: channel.nonce, query: query, name: name, method: request.method)
+        // Capture stamps are wall-clock microseconds, read against this pair as `fromWall` does.
+        let started = rootNetworkSpikeClock()
         let (outcome, elapsed) = try rootNetworkSpikeLookup(request: lookup,
             identity: .init(uid: request.uid, gid: request.gid), capture: capture, seconds: seconds, monitor: {
                 let current = try RootNetworkSpikeBaseline.capture(nonce: self.channel.nonce)
@@ -243,6 +253,13 @@ final class RootNetworkSpikeCaseContext {
         lastLookupValid = record.disposition == .observed
         lastOutcome = outcome; lastElapsed = elapsed; lastFixture = fixture; lastCapture = counts
         try NetworkSpikeWorkerMessage.record(record).frame().write(to: 3)
+        if queryTimeline {
+            let rows = capture.questions.map {
+                NetworkSpikeQueryTimeline.Row(offsetMicroseconds: max(0, $0.stamp - started.wall), questionType: $0.questionType, fixture: $0.fixture)
+            }
+            try channel.note(NetworkSpikeQueryTimeline(variant: variant, lookupElapsedMilliseconds: elapsed, rows: rows,
+                                                       partial: capture.questionsPartial))
+        }
         // bindBypass stays descriptive: res_query does not use the fixture resolver.
         if request.caseID == .tcpWorking, variant == .primary, request.method != .bindBypass {
             let (tcpObservation, tcpDisposition) = NetworkSpikeInterpretation.tcpWorking(outcome: outcome, fixture: fixture, capture: counts,
@@ -319,6 +336,8 @@ private func dispatchNetworkSpikeCase(_ c: RootNetworkSpikeCaseContext) throws {
     if id.measurement == .guardTCP { try rootNetworkSpikeGuardTCP(c); return }
     if id.measurement == .guardReplacement { try rootNetworkSpikeReplacement(c); return }
     if id.measurement == .publicationMarker { try rootNetworkSpikeMarker(c); return }
+    if id.measurement == .configuredBoundary { try rootNetworkSpikeBoundary(c, rule: .consecutive); return }
+    if id.measurement == .readinessBoundary { try rootNetworkSpikeBoundary(c, rule: .separated); return }
     // Stage 2 shares measurement value 13; dispatch it before stage 1.
     if id == .guardNeighbour { try rootNetworkSpikeNeighbour(c); return }
     if id.measurement == .guardCoexistence { try rootNetworkSpikeCoexistence(c); return }
@@ -592,6 +611,10 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
     func phase(_ identity: NetworkSpikeStoreIdentity, _ configuration: NetworkSpikeDNSConfiguration, seed seedVariant: NetworkSpikeVariant,
                fault variant: NetworkSpikeVariant,
                around: ((NetworkSpikeGuardContext.Point) throws -> Void)? = nil) throws -> NetworkSpikeConfinementPhase {
+        // Measurement 12i: in the guarded-confinement cases dscacheutil's fault
+        // lookups outlasted the 60 s deadline; there it gets 120 s and reports its timeline.
+        let extended = guarded && c.request.method == .dscacheutil
+        let lookupSeconds = extended ? NetworkSpikeFaultLookupDriver.extendedLookupSeconds : 60
         let seeded = try seed(seedVariant)
         let rendered = try rendering(configuration, variant: seedVariant)
         _ = try paths(.afterSeed, variant: seedVariant)
@@ -621,7 +644,7 @@ private func rootNetworkSpikeConfinement(_ c: RootNetworkSpikeCaseContext) throw
         if !observed { c.prerequisitesMet = false }
         try around?(.beforeLookup)
         let before = try read(identity, configuration, variant: variant)
-        let lookup = try c.lookup(variant: variant)
+        let lookup = try c.lookup(variant: variant, seconds: lookupSeconds, queryTimeline: extended)
         let captureValid = c.lastCaptureValid, fixtureValid = c.lastFixtureValid
         let after = try read(identity, configuration, variant: variant)
         try around?(.afterLookup)

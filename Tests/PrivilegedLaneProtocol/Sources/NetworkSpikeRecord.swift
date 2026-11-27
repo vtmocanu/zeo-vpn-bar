@@ -8,6 +8,10 @@ public enum NetworkSpikeMeasurement: Int, Codable, CaseIterable, Sendable {
     case guardReplacement
     /// Measurement 15: the first answer after a publication as a readiness marker.
     case publicationMarker
+    /// Measurement 16: the DNS configured checkpoint as the readiness boundary.
+    case configuredBoundary
+    /// Measurement 17: a separated two-pass checkpoint rule as the readiness boundary.
+    case readinessBoundary
 }
 
 public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
@@ -26,6 +30,11 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// Measurement 12d pilot: the held question's retransmissions after a
     /// route withdrawal, with the fault gated on the first checkpoint retransmission.
     case guardTCPStreamRetry
+    /// Measurement 12e: 12d's held-stream pair after a resolver-driven SYN
+    /// calibration window, three repetitions. Shares measurement value 12.
+    case guardTCPStreamCalibrated1, guardTCPStreamCalibrated2, guardTCPStreamCalibrated3
+    /// Measurement 12g step 1: the source-address SYN-path probe. Shares measurement value 12.
+    case tcpSourceProbe
     case guardCoexistence
     /// Measurement 13, stage 2: the guard's neighbour cost. Shares measurement value 13.
     case guardNeighbour
@@ -33,6 +42,10 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     case replacementChangedServer, replacementReadinessFails
     /// Measurement 15 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
     case publicationMarker1, publicationMarker2, publicationMarker3
+    /// Measurement 16 pilot: three repetitions, each with a fresh key, case nonce and query nonces.
+    case configuredBoundary1, configuredBoundary2, configuredBoundary3
+    /// Measurement 17: five repetitions, each with a fresh key, case nonce and query nonces.
+    case readinessBoundary1, readinessBoundary2, readinessBoundary3, readinessBoundary4, readinessBoundary5
 
     public var measurement: NetworkSpikeMeasurement {
         switch self {
@@ -50,15 +63,20 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .guardServerWithdrawn, .guardTunnelDetached: .guardConfinement
         case .tcpWorking: .workingTCP
         case .guardTCPAttempt, .guardTCPStream, .guardTCPAttemptDetached, .guardTCPStreamDetached,
-             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry: .guardTCP
+             .tcpHoldHealthyAttempt, .tcpHoldHealthyStream, .guardTCPStreamRetry,
+             .guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3, .tcpSourceProbe: .guardTCP
         case .guardCoexistence, .guardNeighbour: .guardCoexistence
         case .replacementChangedServer, .replacementReadinessFails: .guardReplacement
         case .publicationMarker1, .publicationMarker2, .publicationMarker3: .publicationMarker
+        case .configuredBoundary1, .configuredBoundary2, .configuredBoundary3: .configuredBoundary
+        case .readinessBoundary1, .readinessBoundary2, .readinessBoundary3, .readinessBoundary4, .readinessBoundary5: .readinessBoundary
         }
     }
 }
 
 extension NetworkSpikeCase {
+    /// Measurement 12e: the calibrated held-stream cases.
+    public var isCalibratedRetry: Bool { [.guardTCPStreamCalibrated1, .guardTCPStreamCalibrated2, .guardTCPStreamCalibrated3].contains(self) }
     /// Measurement 12c: a held flow on a healthy tunnel, with no fault.
     public var isHealthyHold: Bool { self == .tcpHoldHealthyAttempt || self == .tcpHoldHealthyStream }
     /// A window whose hold never fired: a fault was intended only outside 12c.
@@ -90,9 +108,14 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case neighbourDisrupted, neighbourCloneSurvived, neighbourNotRestored, neighbourInconclusive
     case retryGuardedExposure, retryControlExposedGuardedQuiet, retryControlExposedGuardedTimerAdvanced, retryNotObserved, retryInconclusive
     case checkpointNotObserved, tcpPhysicalControlValid, tcpPhysicalControlInvalid
+    /// Measurement 12e's SYN calibration window.
+    case synCalibrationValid, synCalibrationInvalid
+    /// Measurement 12g step 1: the probe's paths were all read, or not.
+    case sourceProbeComplete, sourceProbeIncomplete
     case replacementSeamless, replacementExposed, replacementInconclusive
     case readinessFailurePreserved, readinessFailureExposed, readinessFailureInconclusive
     case markerQuiet, markerExposed, markerInconclusive
+    case configuredQuiet, configuredExposed, configuredInconclusive
     case userSkipped
 }
 

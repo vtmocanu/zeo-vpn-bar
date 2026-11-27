@@ -121,6 +121,19 @@ struct NetworkSpikeFaultLookupTests {
         #expect(r.mutationMicroseconds == 20_000)
     }
 
+    @Test("measurement 12i: an extended window samples to its own cutoff and keeps the client alive until then")
+    func extendedWindow() throws {
+        var fake = Fake(triggerAt: 100_000, clientDoneAt: 0)
+        let window = NetworkSpikeFaultLookupDriver.extendedWindow
+        let r = try NetworkSpikeFaultLookupDriver.run(&fake, window: window)
+        let clock = try #require(r.clock)
+        #expect(r.windowComplete && fake.faults == 1 && fake.stops == 1)
+        let cutoff = clock.after - fake.wallBase + window
+        #expect(fake.samples.contains { $0 >= cutoff } && r.elapsedMicroseconds >= window)
+        #expect(clock.window == window)
+        #expect(window > NetworkSpikeFaultLookupDriver.window && NetworkSpikeFaultLookupDriver.extendedLookupSeconds == 120)
+    }
+
     @Test("Without a trigger the window ends at the trigger wait, applies no fault and stops the client")
     func noTrigger() throws {
         var fake = Fake()

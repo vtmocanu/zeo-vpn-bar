@@ -23,6 +23,7 @@ struct NetworkSpikePCBListTests {
         var max: UInt32 = 1_050
         var next: UInt32 = 1_001
         var shift: Int32 = 2
+        var flags: UInt32 = 0
         var ipv4 = true
     }
 
@@ -36,7 +37,7 @@ struct NetworkSpikePCBListTests {
         var inp = item(0x10, 104)
         inp[16] = UInt8(s.foreignPort >> 8); inp[17] = UInt8(s.foreignPort & 0xff)
         inp[18] = UInt8(s.localPort >> 8); inp[19] = UInt8(s.localPort & 0xff)
-        put64(&inp, 28, s.generation)
+        put64(&inp, 28, s.generation); put32(&inp, 36, s.flags)
         inp[44] = s.ipv4 ? 1 : 2
         inp.replaceSubrange(60..<64, with: s.foreign); inp.replaceSubrange(76..<80, with: s.local)
         var so = item(0x1, 104); put32(&so, 64, s.uid)
@@ -59,6 +60,21 @@ struct NetworkSpikePCBListTests {
         #expect(p.foreignPort == 53 && p.generation == 77 && p.uid == 65 && p.state == 4 && p.iss == 1_000)
         #expect(p.sendUnacknowledged == 1_001 && p.sendMaximum == 1_050 && p.retransmitShift == 2)
         #expect(s.crossesUID(own: 0) && !s.crossesUID(own: 65))
+    }
+
+    @Test("inp_flags parses at its published offset; only INP_BOUND_IF sets the bound-interface fact, and a matched sample carries it")
+    func boundInterfaceFlag() throws {
+        let s = try NetworkSpikePCBSnapshot(parsing: buffer([Spec(flags: 0x4000 | 0x800), Spec(localPort: 50_001, flags: 0x800)]))
+        #expect(s.pcbs.count == 2 && s.pcbs[0].flags == 0x4800 && s.pcbs[0].boundInterface && !s.pcbs[1].boundInterface)
+        var tracker = NetworkSpikePCBTracker(flow: flow, ownUID: 0)
+        guard case .matched(let state) = tracker.pin(.success(s)) else { Issue.record("not pinned"); return }
+        #expect(state.boundInterface)
+    }
+
+    @Test("Live decoder check on a checked build: a loopback socket bound with IP_BOUND_IF reads bound, an unbound one reads clear",
+          .enabled(if: NetworkSpikePCBSnapshot.runningBuild().map(NetworkSpikePCBSnapshot.verifiedBuilds.contains) ?? false))
+    func liveBindingDecoder() {
+        #expect(NetworkSpikePCBSnapshot.bindingDecoderCheck() == true)
     }
 
     @Test("Unknown lengths, kinds, order, short buffers and trailing bytes fail framing; a generation change is inconsistent")

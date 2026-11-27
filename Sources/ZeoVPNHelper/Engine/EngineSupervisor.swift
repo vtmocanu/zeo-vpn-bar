@@ -24,6 +24,9 @@ final class EngineSupervisor: @unchecked Sendable {
     private var engines: [LeaseID: SupervisedEngine] = [:]
     /// Journaled engines being torn down without an in-memory record.
     private var recovering: Set<LeaseID> = []
+    /// The single route-slice engine's (lease, attempt), from its admission
+    /// until its journal record is cleared.
+    private var routeSliceSlot: (leaseID: LeaseID, attemptID: AttemptID)?
     /// Host addresses each engine holds, reserved when its `up` passes the
     /// cross-engine check and released at its teardown, so two engines can
     /// never both pass the check for one address.
@@ -51,7 +54,8 @@ final class EngineSupervisor: @unchecked Sendable {
 
     // MARK: Operations
 
-    func start(_ request: consuming EngineStartRequest, connection: EngineConnectionToken) -> EngineServiceAnswer<EngineStartResult> {
+    func start(_ request: consuming EngineStartRequest, connection: EngineConnectionToken,
+               routeSlice: Bool = false) -> EngineServiceAnswer<EngineStartResult> {
         guard let ledger else { return .failure(.internalFailure) }
         let profileID = request.profileID
         let leaseID = request.leaseID
@@ -73,19 +77,33 @@ final class EngineSupervisor: @unchecked Sendable {
             attemptID: attemptID,
             connection: connection,
             gatewayAddress: request.gatewayAddress,
-            handoff: EngineStartHandoff(request)
+            handoff: EngineStartHandoff(request),
+            routeSlice: routeSlice
         )
-        let registered: Bool = lock.withLock {
+        #if ZEOVPN_ROUTE_SLICE
+        let journaled = !ledger.journaledEngineIdentities().isEmpty
+        #endif
+        let registered: PrivilegedIPCErrorCode? = lock.withLock {
             // One engine per lease, and at most one live engine per profile.
-            if let existing = engines[leaseID], !existing.isExited { return false }
-            if recovering.contains(leaseID) { return false }
-            if engines.values.contains(where: { $0.profileID == profileID && !$0.isExited }) { return false }
+            if let existing = engines[leaseID], !existing.isExited { return .conflict }
+            if recovering.contains(leaseID) { return .conflict }
+            if engines.values.contains(where: { $0.profileID == profileID && !$0.isExited }) { return .conflict }
+            #if ZEOVPN_ROUTE_SLICE
+            // One route-slice engine at a time, alone: it may not start beside
+            // any live or journaled engine, and nothing starts while it holds
+            // the slot (until its record is cleared).
+            if routeSliceSlot != nil { return routeSlice ? .routeSliceBusy : .conflict }
+            if routeSlice {
+                if engines.values.contains(where: { !$0.isExited }) || !recovering.isEmpty || journaled { return .routeSliceBusy }
+                routeSliceSlot = (leaseID, attemptID)
+            }
+            #endif
             engines[leaseID] = engine
-            return true
+            return nil
         }
-        guard registered else {
+        if let refusal = registered {
             engine.handoff.drop()
-            return .failure(.conflict)
+            return .failure(refusal)
         }
         environment.scheduler.run { [self] in run(engine) }
         guard let result = try? EngineStartResult(engineState: .starting) else { return .failure(.internalFailure) }
@@ -96,13 +114,30 @@ final class EngineSupervisor: @unchecked Sendable {
         profileID: ProfileID,
         leaseID: LeaseID,
         attemptID: AttemptID,
-        capability: UnsafeRawBufferPointer
+        capability: UnsafeRawBufferPointer,
+        routeSliceSession: Bool = false
     ) -> EngineServiceAnswer<EngineStatusResult> {
         switch lookUp(profileID: profileID, leaseID: leaseID, attemptID: attemptID, capability: capability) {
         case .failure(let code):
             return .failure(code)
         case .success(let engine):
+            // A route-slice engine's status, which may carry slice-only
+            // values, is answered only on a route-slice session.
+            guard routeSliceSession || !engine.routeSlice else { return .failure(.conflict) }
             guard let status = engine.status() else { return .failure(.internalFailure) }
+            if !routeSliceSession, status.exitReason?.isRouteSliceOnly == true { return .failure(.conflict) }
+            #if ZEOVPN_ROUTE_SLICE
+            if routeSliceSession, engine.routeSlice, let ledger {
+                let retained = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).count
+                let facts = engine.networkFacts
+                guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained),
+                      let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
+                                                               metadata: status.metadata, exitReason: status.exitReason,
+                                                               diagnostics: status.diagnostics, network: report)
+                else { return .success(status) }
+                return .success(withReport)
+            }
+            #endif
             return .success(status)
         }
     }
@@ -197,14 +232,24 @@ final class EngineSupervisor: @unchecked Sendable {
     /// `client.p12` and clears the record (quarantining the UID if the sweep
     /// found survivors).
     private func tearDownJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, ledger: any EngineLeaseLedger) {
+        // Pending from the start: a record kept by any later failure, the
+        // final clear included, already blocks admission.
+        ledger.markCleanupPending(leaseID: leaseID, attemptID: record.attemptID)
         if let process = record.process {
             signalJournaledProcess(process, uid: record.engineUID)
         }
         let swept = sweep(uid: record.engineUID, gid: record.engineGID)
         _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
+        // An orphan from the previous helper is not this helper's child; the
+        // UID sweep is its reaping proof.
+        guard releaseNetwork(leaseID: leaseID, attemptID: record.attemptID, unit: record.interfaceUnit, reaped: true, swept: swept,
+                             ledger: ledger) else {
+            return
+        }
         guard ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID) else {
             return
         }
+        releaseRouteSliceSlot(leaseID: leaseID, attemptID: record.attemptID)
         let (parked, previousCleared) = lock.withLock {
             let parked = parkedGenerations.removeValue(forKey: leaseID)
             let removed = previousHelperEngines.remove(leaseID) != nil
@@ -585,6 +630,24 @@ final class EngineSupervisor: @unchecked Sendable {
                     end(engine, .interfaceUnavailable)
                     return
                 }
+                #if ZEOVPN_ROUTE_SLICE
+                if engine.routeSlice {
+                    engine.recordNetworkMetadata(metadata)
+                    let deadline = environment.now().advanced(by: environment.networkApplyTimeout)
+                    guard let report = applyRoutes(engine, metadata: metadata, interface: interface, deadline: deadline, ledger: ledger) else {
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    // Up only if no stop or outcome arrived and the deadline has
+                    // not passed; otherwise the attempt ends through teardown.
+                    guard engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: environment.now) else {
+                        engine.recordNetworkFailure(engine.shouldAbandon ? .stopped : .deadline, report: report)
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    continue
+                }
+                #endif
                 engine.markUp(metadata: metadata)
             case .reconnecting:
                 engine.markReconnecting()
@@ -598,6 +661,20 @@ final class EngineSupervisor: @unchecked Sendable {
                     end(engine, .ipChangedOnReconnect)
                     return
                 }
+                #if ZEOVPN_ROUTE_SLICE
+                // The installed plan holds only while the facts it came from do.
+                if engine.routeSlice {
+                    engine.recordNetworkMetadata(metadata)
+                    guard let previous = engine.currentMetadata, Self.sameRoutePolicy(previous, metadata),
+                          let report = engine.networkReport else {
+                        engine.recordNetworkFailure(.changed)
+                        end(engine, .networkApplyFailed)
+                        return
+                    }
+                    guard engine.markRoutedUp(metadata: metadata, report: report) else { return }
+                    continue
+                }
+                #endif
                 engine.markUp(metadata: metadata)
             case .exited(let code):
                 engine.decide(Self.exitReason(for: code))
@@ -610,6 +687,107 @@ final class EngineSupervisor: @unchecked Sendable {
     private func violation(_ engine: SupervisedEngine) {
         end(engine, .engineCrashed)
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// Applies a route-slice engine's plan before it is reported up. Returns
+    /// the report, or nil on any refusal or failure (recorded as the engine's
+    /// network failure); the caller ends the engine and its teardown removes
+    /// whatever was installed.
+    private func applyRoutes(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, interface: any TunnelInterface,
+                             deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) -> RouteSliceApplier.Report? {
+        guard let tunnelIndex = environment.interfacePresence.index(of: interface.name.rawValue) else {
+            engine.recordNetworkFailure(.unreadable)
+            return nil
+        }
+        let hosts = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
+        let leaseID = engine.leaseID
+        let routes = environment.routes, snapshot = environment.networkSnapshot
+        // The route-slice engine runs alone (admission), so its tunnel and
+        // host addresses are the only helper-owned ones.
+        let inputs = {
+            // The routing table is read last, so it is the freshest input.
+            let lans = snapshot.localNetworks(), resolvers = snapshot.systemResolvers(), journaled = ledger.allProtectionRoutes()
+            let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
+            return RouteSlicePlan.Input(
+                leaseID: leaseID, metadata: metadata, tunnelIndex: tunnelIndex, helperTunnelInterfaces: [tunnelIndex],
+                helperTunnelHosts: hosts, localNetworks: lans, systemResolvers: resolvers,
+                kernelRoutes: v4.flatMap { a in v6.map { a + $0 } }, journaledProtections: journaled)
+        }
+        let now = environment.now
+        let applier = RouteSliceApplier(
+            leaseID: leaseID, attemptID: engine.attemptID, table: routes, ledger: ledger, inputs: inputs,
+            deadline: deadline, now: now, stopRequested: { engine.shouldAbandon })
+        do {
+            return try applier.apply()
+        } catch {
+            engine.recordNetworkFailure(error)
+            return nil
+        }
+    }
+
+    /// The wire report for a route-slice engine: the historical apply counts
+    /// (zero if applying never succeeded), the first failure, and the DNS
+    /// facts of the latest pushed metadata. Nil before any metadata arrived
+    /// and while applying has neither succeeded nor failed.
+    static func networkReport(_ report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?,
+                              metadata: EngineNetworkMetadata?, retained: Int) -> EngineNetworkReport? {
+        guard let metadata, report != nil || failure != nil else { return nil }
+        let dns = RouteSlicePlan.dnsNotApplied(metadata)
+        var all: [EngineNetworkReport.Skipped] = []
+        if let report {
+            all = report.plan.skipped.map { .init(prefix: $0.prefix, reason: wireReason($0.reason)) }
+            all += report.foreignRoutes.map { .init(prefix: $0.prefix, reason: .foreignRoute) }
+        }
+        let shown = Array(all.prefix(EngineNetworkReport.maximumSkipped))
+        return try? EngineNetworkReport(
+            installedRouteCount: report?.installed.count ?? 0, protectionRouteCount: report?.plan.protections.count ?? 0,
+            reusedHostRouteCount: report?.plan.reusedHostRoutes.count ?? 0, retainedProtectionCount: retained,
+            skipped: shown, skippedOverflow: all.count - shown.count,
+            dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains, failure: failure.map(wireFailure))
+    }
+
+    static func wireReason(_ reason: RouteSlicePlan.SkipReason) -> EngineNetworkReport.SkipReason {
+        switch reason {
+        case .requiresFullTunnel: .requiresFullTunnel
+        case .specialPurpose: .specialPurpose
+        case .excluded: .excluded
+        case .localNetwork: .localNetwork
+        case .familyUnavailable: .familyUnavailable
+        case .unprotectable: .unprotectable
+        case .overCap: .overCap
+        }
+    }
+
+    static func wireFailure(_ failure: RouteSliceApplier.Failure) -> EngineNetworkReport.Failure {
+        switch failure {
+        case .refused(let refusal):
+            switch refusal {
+            case .localNetworksUnknown: .localNetworksUnknown
+            case .resolversUnknown: .resolversUnknown
+            case .routesUnknown: .routesUnknown
+            case .metadataOverflow: .metadataOverflow
+            case .invalidInput: .invalidInput
+            case .tooManyProtections: .tooManyProtections
+            case .limitExceeded: .limitExceeded
+            }
+        case .changed: .changed
+        case .deadline: .deadline
+        case .stopped: .stopped
+        case .journalWrite: .journalWrite
+        case .routeWrite: .routeWrite
+        case .unreadable: .unreadable
+        }
+    }
+
+    /// Whether two metadata values would yield the same route plan inputs
+    /// (includes, excludes, assignments, gateway). DNS-only changes are not
+    /// route-affecting.
+    static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
+        Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
+            && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
+            && a.ipv4 == b.ipv4 && a.ipv6 == b.ipv6 && a.gatewayAddress == b.gatewayAddress && a.overflow == b.overflow
+    }
+    #endif
 
     private func end(_ engine: SupervisedEngine, _ reason: EngineExitReason) {
         engine.decide(reason)
@@ -669,6 +847,9 @@ final class EngineSupervisor: @unchecked Sendable {
     /// applied addresses, close the interface, unlink `client.p12`, clear
     /// the journal record, and only then report `exited`.
     private func tearDown(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        if engine.currentReservation != nil {
+            ledger.markCleanupPending(leaseID: engine.leaseID, attemptID: engine.attemptID)
+        }
         engine.handoff.drop()
         let resources = engine.takeResources()
         resources.channel?.close()
@@ -694,8 +875,13 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         var cleared = true
         if let reservation = engine.currentReservation {
-            cleared = ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
+            // The helper's own descriptors are closed above, so the interface
+            // can disappear before its absence is checked.
+            cleared = releaseNetwork(leaseID: engine.leaseID, attemptID: engine.attemptID, unit: reservation.interfaceUnit,
+                                     reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
+                && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
+        if cleared { releaseRouteSliceSlot(leaseID: engine.leaseID, attemptID: engine.attemptID) }
         if let stagedRunner = resources.stagedRunner {
             if cleared {
                 environment.staging.releaseStagedRunner(at: stagedRunner)
@@ -705,6 +891,50 @@ final class EngineSupervisor: @unchecked Sendable {
             }
         }
         engine.markExited()
+    }
+
+    private func releaseRouteSliceSlot(leaseID: LeaseID, attemptID: AttemptID) {
+        lock.withLock {
+            if let slot = routeSliceSlot, slot.leaseID == leaseID, slot.attemptID == attemptID { routeSliceSlot = nil }
+        }
+    }
+
+    /// Whether an engine's record may be cleared: its protection routes are
+    /// removed by the guarded cleanup, and in route-slice builds only once
+    /// the helper's child is reaped, the UID sweep found no survivors and
+    /// the interface is proven absent.
+    /// Otherwise the record is kept (with whatever routes remain committed)
+    /// and marked cleanup pending; a later removal or startup retries.
+    /// Route I/O runs here, outside the coordinator lock.
+    private func releaseNetwork(leaseID: LeaseID, attemptID: AttemptID, unit: Int, reaped: Bool, swept: Bool,
+                                ledger: any EngineLeaseLedger) -> Bool {
+        #if ZEOVPN_ROUTE_SLICE
+        guard reaped, swept, interfaceAbsent(unit: unit) else {
+            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
+            return false
+        }
+        #endif
+        let routes = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
+        guard !routes.isEmpty else { return true }
+        let outcome = ProtectionCleanup.run(routes, table: environment.routes) {
+            ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
+        }
+        guard outcome.isClean else {
+            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
+            return false
+        }
+        return true
+    }
+
+    /// Polls for the interface's absence until the reap timeout. A present
+    /// name or an unknown result at the deadline is not absence.
+    private func interfaceAbsent(unit: Int) -> Bool {
+        let deadline = environment.now().advanced(by: environment.reapTimeout)
+        while true {
+            if environment.interfacePresence.observe("utun\(unit)") == .absent { return true }
+            guard environment.now() < deadline else { return false }
+            Thread.sleep(forTimeInterval: Self.pollInterval)
+        }
     }
 
     /// A child that ended with one of the launch shim's fixed statuses

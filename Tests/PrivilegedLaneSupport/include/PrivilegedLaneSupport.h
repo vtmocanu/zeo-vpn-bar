@@ -146,6 +146,9 @@ int zeovpn_lane_spike_route_snapshot_report(const unsigned char *bytes, size_t c
 int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
 int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);
+/* Address id 0: 192.0.2.20/24 (as zeovpn_lane_feth_address); id 1:
+ * 198.51.100.20/24. Any other id is EINVAL. Root only. */
+int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id);
 /* Removes exactly the fixture LAN address (192.0.2.20) from the feth unit. */
 int zeovpn_lane_feth_remove_address(unsigned unit, unsigned index);
 /* Reads the unit's interface flags and the prefix length of its primary IPv4
@@ -189,6 +192,9 @@ int zeovpn_lane_lan_route_await(int descriptor, pid_t pid, int seq, int deadline
 pid_t zeovpn_lane_spawn_feth_peer(unsigned first, unsigned first_index, unsigned second, unsigned second_index);
 struct zeovpn_lane_capture;
 struct zeovpn_lane_capture *zeovpn_lane_capture_open(const char *name);
+/* Measurement 12g: as zeovpn_lane_capture_open, but requires a
+ * point-to-point interface: only the lane's own fixture tunnel. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_owned_tunnel(const char *name);
 /* Filter 0 is "port 53" (as zeovpn_lane_capture_open); filter 1 is the
  * measurement 13 stage 2 echo network "dst net 203.0.113.48/28". Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id);
