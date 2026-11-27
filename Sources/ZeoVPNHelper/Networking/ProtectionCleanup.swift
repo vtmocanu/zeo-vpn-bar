@@ -168,4 +168,14 @@ enum ProtectionCleanup {
         }
         return Outcome(remaining: committed, holds: holds)
     }
+
+    /// The same guarded removal for the records of `routes` whose key is in
+    /// `keys`; the others are kept as they are, in place. `persist` still
+    /// commits the engine's whole list. The outcome describes the subset.
+    static func run(_ routes: [Route], keys: Set<String>, table: any RouteTable, persist: ([Route]) -> Bool) -> Outcome {
+        run(routes.filter { keys.contains($0.key) }, table: table) { next in
+            let byKey = Dictionary(next.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            return persist(routes.compactMap { keys.contains($0.key) ? byKey[$0.key] : $0 })
+        }
+    }
 }

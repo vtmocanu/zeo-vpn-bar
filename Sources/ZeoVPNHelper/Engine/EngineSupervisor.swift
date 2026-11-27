@@ -18,7 +18,9 @@ enum EngineServiceAnswer<Value: Sendable>: Sendable {
 /// verification, the identity and interface allocation, the launch, the
 /// runner's event stream and the teardown all run there, never under the
 /// supervisor lock or the lease-coordinator lock; the coordinator lock is
-/// taken only by each single ledger call.
+/// taken only by each single ledger call. Route plans, applies and releases
+/// run inside the helper-wide network section (`NetworkOwnership`), entered
+/// before either lock and never while holding one.
 final class EngineSupervisor: @unchecked Sendable {
     private let lock = NSLock()
     private var engines: [LeaseID: SupervisedEngine] = [:]
@@ -38,8 +40,16 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Leases whose journaled engine from before this helper started is
     /// not cleared yet. Unheld generations are removed once it is empty.
     private var previousHelperEngines: Set<LeaseID> = []
+    /// Journaled attempts proven quiesced in this helper (reaped, UID swept,
+    /// interface absent): the evidence recovery phase 1 requires, recorded by
+    /// whichever path established it. Checked by the recovery barrier.
+    private var quiesced: Set<NetworkOwnership.Attempt> = []
     private let environment: EngineEnvironment
     private weak var ledgerReference: (any EngineLeaseLedger)?
+    /// The helper-wide serial network section and its ownership table.
+    /// Entered only from engine threads and startup recovery, never while
+    /// holding the supervisor lock or inside a ledger call.
+    let network = NetworkOwnership()
 
     init(environment: EngineEnvironment) {
         self.environment = environment
@@ -232,6 +242,16 @@ final class EngineSupervisor: @unchecked Sendable {
     /// `client.p12` and clears the record (quarantining the UID if the sweep
     /// found survivors).
     private func tearDownJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, ledger: any EngineLeaseLedger) {
+        let quiesced = quiesceJournaled(leaseID: leaseID, record: record, ledger: ledger)
+        guard quiesced.released else { return }
+        finishJournaled(leaseID: leaseID, record: record, swept: quiesced.swept, ledger: ledger)
+    }
+
+    /// Recovery phase 1 for one journaled engine: signal, sweep, remove the
+    /// identity file and prove the engine released (in route-slice builds,
+    /// its interface absent). No protection route is touched.
+    private func quiesceJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine,
+                                  ledger: any EngineLeaseLedger) -> (released: Bool, swept: Bool) {
         // Pending from the start: a record kept by any later failure, the
         // final clear included, already blocks admission.
         ledger.markCleanupPending(leaseID: leaseID, attemptID: record.attemptID)
@@ -242,8 +262,15 @@ final class EngineSupervisor: @unchecked Sendable {
         _ = ledger.removeEngineIdentityFile(leaseID: leaseID)
         // An orphan from the previous helper is not this helper's child; the
         // UID sweep is its reaping proof.
-        guard releaseNetwork(leaseID: leaseID, attemptID: record.attemptID, unit: record.interfaceUnit, reaped: true, swept: swept,
-                             ledger: ledger) else {
+        let proven = released(unit: record.interfaceUnit, reaped: true, swept: swept)
+        recordQuiesced(leaseID: leaseID, attemptID: record.attemptID, proven: proven)
+        return (proven, swept)
+    }
+
+    /// Recovery phase 2 for one released journaled engine: its protection
+    /// routes through the network section, then the record.
+    private func finishJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, swept: Bool, ledger: any EngineLeaseLedger) {
+        guard releaseProtections(leaseID: leaseID, attemptID: record.attemptID, ledger: ledger) else {
             return
         }
         guard ledger.clearEngine(leaseID: leaseID, attemptID: record.attemptID, quarantining: swept ? nil : record.engineUID) else {
@@ -270,12 +297,30 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Staged runner generations no engine holds are removed once no
     /// journaled engine from before this start remains: here when every
     /// record was cleared, otherwise when the last one is.
+    ///
+    /// Route-slice builds recover in two phases: every journaled engine is
+    /// quiesced and its interface proven absent before any protection route
+    /// is deleted. Tunnel routes are not journaled, so while any interface
+    /// survives the helper cannot tell what it still covers: every record
+    /// holding protections is kept, cleanup pending; records holding none
+    /// are cleared. Other builds tear each engine down in turn.
     func recoverAtStartup(journaled: [(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine)]) {
         guard let ledger else { return }
         lock.withLock { previousHelperEngines = Set(journaled.map(\.leaseID)) }
+        #if ZEOVPN_ROUTE_SLICE
+        let quiesced = journaled.map { (entry: $0, state: quiesceJournaled(leaseID: $0.leaseID, record: $0.record, ledger: ledger)) }
+        let everyEngineReleased = quiesced.allSatisfy(\.state.released)
+        for (entry, state) in quiesced where state.released {
+            guard everyEngineReleased || ledger.protectionRoutes(leaseID: entry.leaseID, attemptID: entry.record.attemptID).isEmpty else {
+                continue
+            }
+            finishJournaled(leaseID: entry.leaseID, record: entry.record, swept: state.swept, ledger: ledger)
+        }
+        #else
         for entry in journaled {
             tearDownJournaled(leaseID: entry.leaseID, record: entry.record, ledger: ledger)
         }
+        #endif
         if journaled.isEmpty { environment.staging.removeUnreferencedGenerations() }
         sweepReservedRange(excluding: Set(ledger.journaledEngineIdentities()), ledger: ledger)
     }
@@ -700,27 +745,46 @@ final class EngineSupervisor: @unchecked Sendable {
             return nil
         }
         let hosts = [metadata.ipv4?.address, metadata.ipv6?.address].compactMap { $0 }
-        let leaseID = engine.leaseID
+        let leaseID = engine.leaseID, attemptID = engine.attemptID
         let routes = environment.routes, snapshot = environment.networkSnapshot
-        // The route-slice engine runs alone (admission), so its tunnel and
-        // host addresses are the only helper-owned ones.
-        let inputs = {
-            // The routing table is read last, so it is the freshest input.
-            let lans = snapshot.localNetworks(), resolvers = snapshot.systemResolvers(), journaled = ledger.allProtectionRoutes()
-            let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
-            return RouteSlicePlan.Input(
-                leaseID: leaseID, metadata: metadata, tunnelIndex: tunnelIndex, helperTunnelInterfaces: [tunnelIndex],
-                helperTunnelHosts: hosts, localNetworks: lans, systemResolvers: resolvers,
-                kernelRoutes: v4.flatMap { a in v6.map { a + $0 } }, journaledProtections: journaled)
-        }
         let now = environment.now
-        let applier = RouteSliceApplier(
-            leaseID: leaseID, attemptID: engine.attemptID, table: routes, ledger: ledger, inputs: inputs,
-            deadline: deadline, now: now, stopRequested: { engine.shouldAbandon })
-        do {
-            return try applier.apply()
-        } catch {
-            engine.recordNetworkFailure(error)
+        // One transaction: plan against the table, apply, commit ownership.
+        // Waiting for the section counts against the deadline.
+        let outcome: Result<RouteSliceApplier.Report, RouteSliceApplier.Failure>? = network.withSection(until: deadline, now: now) { table in
+            let others = table.leases.filter { $0.leaseID != leaseID }
+            let tunnels = Set(others.map(\.tunnelIndex)).union([tunnelIndex])
+            let helperHosts = others.flatMap(\.hosts) + hosts
+            let inputs = {
+                // The routing table is read last, so it is the freshest input.
+                let lans = snapshot.localNetworks(), resolvers = snapshot.systemResolvers(), journaled = ledger.allProtectionRoutes()
+                let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
+                return RouteSlicePlan.Input(
+                    leaseID: leaseID, metadata: metadata, tunnelIndex: tunnelIndex, helperTunnelInterfaces: tunnels,
+                    helperTunnelHosts: helperHosts, localNetworks: lans, systemResolvers: resolvers,
+                    kernelRoutes: v4.flatMap { a in v6.map { a + $0 } }, journaledProtections: journaled)
+            }
+            var applier = RouteSliceApplier(
+                leaseID: leaseID, attemptID: attemptID, table: routes, ledger: ledger, inputs: inputs,
+                deadline: deadline, now: now, stopRequested: { engine.shouldAbandon })
+            applier.crossLease = table.context(planning: leaseID, gateway: metadata.gatewayAddress)
+            // Revalidated after the wait and before every write.
+            applier.revalidate = { ledger.journaledAttempt(leaseID: leaseID) == attemptID }
+            do throws(RouteSliceApplier.Failure) {
+                let report = try applier.apply()
+                table.commitConnect(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, report: report)
+                return .success(report)
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch outcome {
+        case .success(let report):
+            return report
+        case .failure(let failure):
+            engine.recordNetworkFailure(failure)
+            return nil
+        case nil:
+            engine.recordNetworkFailure(.deadline)
             return nil
         }
     }
@@ -736,6 +800,12 @@ final class EngineSupervisor: @unchecked Sendable {
         var all: [EngineNetworkReport.Skipped] = []
         if let report {
             all = report.plan.skipped.map { .init(prefix: $0.prefix, reason: wireReason($0.reason)) }
+            // A key the plan found held by a foreign row is the same skip as
+            // an add refused with EEXIST. An owner skip is not surfaced until
+            // the route-slice protocol carries the owner.
+            for skip in report.plan.crossLease?.skipped ?? [] where skip.reason == .foreignRoute {
+                all.append(.init(prefix: skip.prefix, reason: .foreignRoute))
+            }
             all += report.foreignRoutes.map { .init(prefix: $0.prefix, reason: .foreignRoute) }
         }
         let shown = Array(all.prefix(EngineNetworkReport.maximumSkipped))
@@ -908,22 +978,49 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Route I/O runs here, outside the coordinator lock.
     private func releaseNetwork(leaseID: LeaseID, attemptID: AttemptID, unit: Int, reaped: Bool, swept: Bool,
                                 ledger: any EngineLeaseLedger) -> Bool {
+        let proven = released(unit: unit, reaped: reaped, swept: swept)
+        recordQuiesced(leaseID: leaseID, attemptID: attemptID, proven: proven)
+        guard proven else {
+            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
+            return false
+        }
+        return releaseProtections(leaseID: leaseID, attemptID: attemptID, ledger: ledger)
+    }
+
+    /// Route-slice builds: the child reaped, the UID swept and the interface
+    /// proven absent, polled here, before the network section is entered.
+    private func released(unit: Int, reaped: Bool, swept: Bool) -> Bool {
         #if ZEOVPN_ROUTE_SLICE
-        guard reaped, swept, interfaceAbsent(unit: unit) else {
-            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
-            return false
-        }
-        #endif
-        let routes = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
-        guard !routes.isEmpty else { return true }
-        let outcome = ProtectionCleanup.run(routes, table: environment.routes) {
-            ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
-        }
-        guard outcome.isClean else {
-            ledger.markCleanupPending(leaseID: leaseID, attemptID: attemptID)
-            return false
-        }
+        return reaped && swept && interfaceAbsent(unit: unit)
+        #else
         return true
+        #endif
+    }
+
+    /// Records or withdraws phase-1 evidence for one attempt.
+    private func recordQuiesced(leaseID: LeaseID, attemptID: AttemptID, proven: Bool) {
+        let attempt = NetworkOwnership.Attempt(leaseID: leaseID, attemptID: attemptID)
+        _ = lock.withLock { proven ? quiesced.insert(attempt).inserted : quiesced.remove(attempt) != nil }
+    }
+
+    /// Drops the engine's ownership and releases its protection routes in
+    /// one network-section transaction; anything kept marks cleanup pending,
+    /// for this attempt and for any other the release left unresolved.
+    ///
+    /// Every path that cleans an engine (live teardown, startup, a later
+    /// retry) comes here, so the recovery barrier in
+    /// `NetworkOwnership.release` applies to all of them: tunnel routes are
+    /// not journaled, so an engine not proven quiesced may still cover what a
+    /// protection record holds.
+    private func releaseProtections(leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
+        let facts = NetworkOwnership.ReleaseFacts(ledger: ledger, routes: environment.routes, snapshot: environment.networkSnapshot)
+        #if ZEOVPN_ROUTE_SLICE
+        let evidence: NetworkOwnership.Evidence? = .init(quiesced: { [self] in lock.withLock { quiesced } },
+                                                         interfaceAbsent: { [self] in interfaceAbsent(unit: $0) })
+        #else
+        let evidence: NetworkOwnership.Evidence? = nil
+        #endif
+        return network.release(leaseID: leaseID, attemptID: attemptID, facts: facts, evidence: evidence).clean
     }
 
     /// Polls for the interface's absence until the reap timeout. A present

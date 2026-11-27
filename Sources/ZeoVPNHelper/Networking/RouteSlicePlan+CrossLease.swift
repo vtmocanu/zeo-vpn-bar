@@ -2,10 +2,11 @@ import PrivilegedIPC
 import VPNCore
 
 /// M2 step 2: planning one lease against the other live leases. Pure, like
-/// the single-lease plan: the future serial network section supplies the
-/// ownership view from its table and the journal. Nothing here is wired into
-/// the supervisor or the applier yet, and the reasons below are internal (the
-/// wire skip enum is unchanged until the owner goes on the wire).
+/// the single-lease plan: the serial network section (`NetworkOwnership`)
+/// supplies the ownership view from its table and the journal, and the
+/// connect path plans through it. The reasons below are internal: a planned
+/// foreign key is reported as the existing foreign-route skip, and the owner
+/// skip is not reported until the owner goes on the wire.
 extension RouteSlicePlan {
     /// Installed helper routes of every kind across all leases.
     static let maximumHelperRoutes = 2_048

@@ -78,6 +78,10 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     func protectionRoutes(leaseID: LeaseID, attemptID: AttemptID) -> [LeaseJournalSnapshot.ProtectionRoute]
     /// Every journaled engine's protection routes.
     func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute]
+    /// The attempt the lease's engine record names; nil without a record.
+    func journaledAttempt(leaseID: LeaseID) -> AttemptID?
+    /// Every journaled engine record: lease, attempt and interface unit.
+    func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)]
     /// Marks an engine whose teardown or protection cleanup is unproven.
     /// Route-slice builds then refuse new engines and reactivation until
     /// its record is cleared. Memory only: every startup re-derives it.

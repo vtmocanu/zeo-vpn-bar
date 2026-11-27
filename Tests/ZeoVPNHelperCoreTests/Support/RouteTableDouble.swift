@@ -18,6 +18,8 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     /// Runs inside every add, before it takes effect, outside the lock: a
     /// test can block, stop or race the caller there.
     var onAdd: (@Sendable (RouteRequest) -> Void)?
+    /// Runs before every dump, outside the lock.
+    var onRoutes: (@Sendable () -> Void)?
 
     init(rows: [KernelRoute] = []) { self.rows = rows }
 
@@ -31,6 +33,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func routes(of family: IPAddressLiteral.Family) throws -> [KernelRoute] {
         try record(.routes)
+        lock.withLock { onRoutes }?()
         return lock.withLock { rows.filter { $0.prefix.address.family == family } }
     }
 

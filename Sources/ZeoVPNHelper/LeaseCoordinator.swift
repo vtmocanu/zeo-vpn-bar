@@ -783,6 +783,18 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return leases.flatMap { $0.engine?.network?.protectionRoutes ?? [] }
     }
 
+    func journaledAttempt(leaseID: LeaseID) -> AttemptID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.first(where: { $0.leaseID == leaseID })?.engine?.attemptID
+    }
+
+    func journaledEngines() -> [(leaseID: LeaseID, attemptID: AttemptID, interfaceUnit: Int)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.compactMap { lease in lease.engine.map { (lease.leaseID, $0.attemptID, $0.interfaceUnit) } }
+    }
+
     func markCleanupPending(leaseID: LeaseID, attemptID: AttemptID) {
         lock.lock()
         defer { lock.unlock() }
