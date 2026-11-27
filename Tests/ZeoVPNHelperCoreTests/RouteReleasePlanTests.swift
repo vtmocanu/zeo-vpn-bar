@@ -447,3 +447,70 @@ struct RouteSliceClaimsDifferentialTests {
         #expect(observed.isSuperset(of: scenario.exercises), "\(scenario.name): exercised \(observed)")
     }
 }
+
+// M2 step 4: the release's re-points are simulated as done, so a takeover
+// planned after them shares the target instead of re-pointing again.
+
+private func record(_ destination: String, via gateway: String) -> LeaseJournalSnapshot.ProtectionRoute {
+    .init(destination: destination, gatewayKind: .address, gateway: gateway, gatewayIndex: nil, gatewayScope: 0,
+          interfaceIndex: 4, scoped: false, phase: .applied)
+}
+
+@Suite("Route slice: release plan re-points")
+struct RouteReleasePlanRepointTests {
+    /// A holds the resolver's protection, B and C share it; then the
+    /// physical default moves to another next hop of the same kind or to an
+    /// on-link route.
+    private func roamed(onLink: Bool) throws -> F.Network {
+        var net = F.Network()
+        net.resolvers = [F.address("203.0.113.53")]
+        try net.connect(a, Push(v4: ["203.0.113.0/24", "198.51.100.0/24"]))
+        try net.connect(b, Push(v4: ["203.0.113.0/25"]))
+        try net.connect(c, Push(v4: ["198.51.100.0/24"]))
+        net.baseRows[0] = onLink
+            ? KernelRoute(prefix: F.prefix("0.0.0.0/0"), gateway: .link(index: 4), interfaceIndex: 4, flags: UInt32(RTF_UP | RTF_STATIC))
+            : KernelRoute(prefix: F.prefix("0.0.0.0/0"), gateway: .address(F.address("192.0.2.254"), scope: 0), interfaceIndex: 4,
+                          flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_STATIC))
+        return net
+    }
+
+    @Test("a retained record whose next hop changed is re-pointed under its new holder, and the takeovers assume the target")
+    func sameKindSimulated() throws {
+        var net = try roamed(onLink: false)
+        let plan = try net.release(a)
+        let target = record("203.0.113.53/32", via: "192.0.2.254")
+        #expect(plan.transfers.map(\.to) == [b.id])
+        #expect(plan.repoints.map(\.holder) == [b.id] && plan.repoints.map(\.applied) == [target])
+        // C takes the freed prefix; no takeover plans the record again.
+        let assumed = plan.takeovers.map { $0.assumes.protections.map(\.record) }
+        #expect(assumed == [[target], [target]])
+        for takeover in plan.takeovers {
+            guard case .added(let added) = takeover.outcome else { continue }
+            #expect(added.plan.crossLease?.repoints.isEmpty == true)
+        }
+        #expect(plan.takeovers.map(\.leaseID) == [b.id, c.id])
+        #expect(plan.ownership.protections.map(\.record) == [target])
+    }
+
+    @Test("a gateway kind change is named but never simulated: the takeover whose installed route needs the record is refused")
+    func kindChangeNotSimulated() throws {
+        var net = try roamed(onLink: true)
+        let plan = try net.release(a)
+        let current = record("203.0.113.53/32", via: "192.0.2.1")
+        #expect(plan.repoints.count == 1 && plan.repoints.allSatisfy(\.changesKind))
+        let first = try #require(plan.takeovers.first)
+        #expect(first.leaseID == b.id && first.assumes.protections.map(\.record) == [current])
+        #expect(first.outcome == .refused(.plan(.invalidInput)))
+    }
+
+    @Test("with re-pointing off, nothing is simulated and the takeover needing the record is refused")
+    func disabledNotSimulated() throws {
+        var net = try roamed(onLink: false)
+        net.repointsEnabled = false
+        let plan = try net.release(a)
+        let current = record("203.0.113.53/32", via: "192.0.2.1")
+        #expect(plan.repoints.count == 1 && !plan.repoints[0].changesKind)
+        #expect(plan.takeovers.first?.assumes.protections.map(\.record) == [current])
+        #expect(plan.takeovers.first?.outcome == .refused(.plan(.invalidInput)))
+    }
+}

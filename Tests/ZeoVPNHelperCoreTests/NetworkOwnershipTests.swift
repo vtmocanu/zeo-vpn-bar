@@ -578,7 +578,7 @@ private let profileC = ProfileID(rawValue: "cccccccc-0000-4000-8000-0000000000c3
 /// leases are registered in the table directly, never as engines.
 private final class ReleaseRig {
     let fixture: EngineFixture
-    let network = NetworkOwnership()
+    let network: NetworkOwnership
     private(set) var leases: [F.Lease] = []
     private var attempts: [LeaseID: AttemptID] = [:]
     private var pushes: [LeaseID: F.Push] = [:]
@@ -592,7 +592,9 @@ private final class ReleaseRig {
         .init(quiesced: { [self] in quiesced }, interfaceAbsent: { [self] unit in onPoll?(unit) ?? true })
     }
 
-    init(resolvers: [String] = []) throws {
+    /// Re-pointing stays off unless a test turns it on, as in production.
+    init(resolvers: [String] = [], repointsEnabled: Bool = false) throws {
+        network = NetworkOwnership(repointsEnabled: repointsEnabled)
         fixture = try EngineFixture()
         fixture.harness.snapshot.resolvers = resolvers.map(address)
         try fixture.harness.routes.add(defaultRoute)
@@ -640,11 +642,16 @@ private final class ReleaseRig {
                 },
                 deadline: ContinuousClock.now.advanced(by: .seconds(10)), now: { ContinuousClock.now }, stopRequested: { false })
             applier.crossLease = table.context(planning: lease.id, gateway: lease.gateway)
+            // As the supervisor wires it: holders' attempts, and verified re-points kept on failure.
+            applier.repointsEnabled = network.repointsEnabled
+            applier.holderAttempts = Dictionary(table.attempts.map { ($0.leaseID, $0.attemptID) }, uniquingKeysWith: { first, _ in first })
+            var repointed: [RouteSliceApplier.Repoint] = []
             do throws(RouteSliceApplier.Failure) {
-                let report = try applier.apply()
+                let report = try applier.apply(repointed: &repointed)
                 table.commitConnect(leaseID: lease.id, attemptID: attemptID, tunnelIndex: lease.tunnel, metadata: metadata, report: report)
                 return .success(report)
             } catch {
+                table.adopt(repointed: repointed, planned: false)
                 return .failure(error)
             }
         }!
@@ -963,7 +970,8 @@ private func record(_ destination: String, phase: Route.Phase = .applied) -> Rou
 }
 
 private func routeJSON(_ route: Route) -> String {
-    "{\"destination\":\"\(route.destination)\",\"gateway\":\"192.0.2.1\",\"gatewayKind\":\"address\",\"gatewayScope\":0,"
+    if route.phase == .changing { return String(decoding: try! JSONEncoder().encode(route), as: UTF8.self) }
+    return "{\"destination\":\"\(route.destination)\",\"gateway\":\"192.0.2.1\",\"gatewayKind\":\"address\",\"gatewayScope\":0,"
         + "\"interfaceIndex\":4,\"phase\":\"\(route.phase.rawValue)\",\"scoped\":false}"
 }
 
@@ -1088,6 +1096,454 @@ struct TwoPhaseRecoveryTests {
         #expect(harness.routes.rows.isEmpty)
         #expect(try engine(sandbox, 1) == nil && engine(sandbox, 2) == nil)
         #expect(coordinator.currentHealth().mode == .active)
+    }
+}
+// MARK: Re-pointing a shared protection in place
+
+/// A value captured inside a route-double hook.
+private final class Captured<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value?
+    func set(_ value: Value) { lock.withLock { stored = value } }
+    var value: Value? { lock.withLock { stored } }
+}
+
+private let resolver = "203.0.113.53"
+/// The resolver's protection after the physical default moved to
+/// 192.0.2.254 on interface 5: same gateway kind, new next hop and interface.
+private let repointedResolver = RouteRequest(prefix: prefix(resolver + "/32"), gateway: .address(address("192.0.2.254")), interfaceIndex: 5,
+                                             scoped: false)
+
+private func record(for request: RouteRequest, phase: Route.Phase) -> Route {
+    guard case .address(let gateway, let scope) = request.gateway else { fatalError("address next hops only") }
+    return Route(destination: request.prefix.rawValue, gatewayKind: .address, gateway: gateway.rawValue, gatewayIndex: nil,
+                 gatewayScope: scope, interfaceIndex: request.interfaceIndex, scoped: false, phase: phase)
+}
+
+private func writes(_ routes: RouteTableDouble, from start: Int) -> [RouteTableDouble.Operation] {
+    routes.operations.dropFirst(start).filter {
+        switch $0 {
+        case .add, .change, .delete: true
+        case .get, .routes: false
+        }
+    }
+}
+
+/// The physical default moves: to 192.0.2.254 on interface 5, or to an
+/// on-link route on interface 4 (a gateway kind change).
+private func roam(_ rig: ReleaseRig, onLink: Bool = false) throws {
+    try rig.routes.delete(defaultRoute)
+    try rig.routes.add(onLink
+        ? RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .link(index: 4), interfaceIndex: 4, scoped: false)
+        : RouteRequest(prefix: prefix("0.0.0.0/0"), gateway: .address(address("192.0.2.254")), interfaceIndex: 5, scoped: false))
+}
+
+@Suite("Network section: re-pointing a shared protection")
+struct NetworkRepointTests {
+    /// A holds the resolver's protection; the default then moves, so B's
+    /// connect finds it needing a re-point. C is a third registered lease.
+    private func roamedBeforeB(onLink: Bool = false) throws -> (ReleaseRig, F.Lease, F.Lease, F.Lease, Route) {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB), c = try rig.lease(3, profileC)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        let current = try #require(rig.journaled(a).first)
+        #expect(rig.journaled(a) == [record(for: hostProtection(resolver), phase: .applied)])
+        try roam(rig, onLink: onLink)
+        return (rig, a, b, c, current)
+    }
+
+    @Test("a connect re-points the holder's record in place: changing (both identities) before RTM_CHANGE, a matching readback, then applied")
+    func connectRepoints() throws {
+        let (rig, a, b, _, current) = try roamedBeforeB()
+        let target = record(for: repointedResolver, phase: .applied)
+        let ledger = rig.fixture.coordinator, attemptA = rig.attemptID(a)
+        let during = Captured<[Route]>()
+        rig.routes.onChange = { _ in during.set(ledger.protectionRoutes(leaseID: a.id, attemptID: attemptA)) }
+        let mark = rig.routes.operations.count
+        let report = try rig.connect(b, .init(v4: ["203.0.113.0/25"]))
+        #expect(report.plan.crossLease?.repoints == [.init(current: current, target: target.settled(.intent), holder: a.id, references: [a.id, b.id])])
+        #expect(report.plan.protections.isEmpty)
+        // Journaled before the change, with the previous identity.
+        #expect(during.value == [target.changing(from: current)])
+        #expect(during.value?.first?.previous == current)
+        #expect(rig.journaled(a) == [target])
+        // One kernel change and no delete-add window; B's tunnel route only after it.
+        #expect(writes(rig.routes, from: mark) == [.change(repointedResolver), .add(link("203.0.113.0/25", b))])
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: repointedResolver)))
+        #expect(!rig.routes.rows.contains(RouteTableDouble.row(for: hostProtection(resolver))))
+        #expect(rig.network.snapshot.view.protections == [.init(holder: a.id, record: target, references: [a.id, b.id])])
+        #expect(rig.fixture.coordinator.currentHealth().mode == .active)
+    }
+
+    /// The failed re-point's common outcome: `changing` stays journaled
+    /// under A, A is pending, B's tunnel route was never added, and a later
+    /// transaction (C's connect) is refused before any write.
+    private func expectStuck(_ rig: ReleaseRig, _ a: F.Lease, _ b: F.Lease, _ c: F.Lease, current: Route, mark: Int,
+                             sourceLocation: SourceLocation = #_sourceLocation) {
+        let changing = record(for: repointedResolver, phase: .intent).changing(from: current)
+        #expect(rig.journaled(a) == [changing], sourceLocation: sourceLocation)
+        #expect(!writes(rig.routes, from: mark).contains(.add(link("203.0.113.0/25", b))), sourceLocation: sourceLocation)
+        #expect(rig.fixture.coordinator.currentHealth().mode == .quiescing, sourceLocation: sourceLocation)
+        // The table still names the last verified identity; the journal disagrees, so no plan proceeds.
+        #expect(rig.network.snapshot.view.protections.map(\.record) == [current], sourceLocation: sourceLocation)
+        let later = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.refused(.invalidInput), sourceLocation: sourceLocation) {
+            try rig.connect(c, .init(v4: ["198.51.100.0/24"]))
+        }
+        #expect(writes(rig.routes, from: later).isEmpty, sourceLocation: sourceLocation)
+    }
+
+    @Test("a refused RTM_CHANGE keeps changing journaled, marks the holder pending and writes nothing more")
+    func changeRefused() throws {
+        let (rig, a, b, c, current) = try roamedBeforeB()
+        rig.routes.failures[.change(repointedResolver)] = .unavailable(errno: EPERM)
+        let mark = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.routeWrite(.unavailable(errno: EPERM))) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        #expect(writes(rig.routes, from: mark) == [.change(repointedResolver)])
+        #expect(rig.routes.rows.contains(RouteTableDouble.row(for: hostProtection(resolver))))
+        expectStuck(rig, a, b, c, current: current, mark: mark)
+    }
+
+    @Test("a readback that does not show exactly the target keeps changing journaled, marks the holder pending and writes nothing more")
+    func readbackAmbiguous() throws {
+        let (rig, a, b, c, current) = try roamedBeforeB()
+        let routes = rig.routes
+        let other = RouteRequest(prefix: repointedResolver.prefix, gateway: .address(address("192.0.2.77")), interfaceIndex: 5, scoped: false)
+        // The change succeeds, but the row is replaced before the readback.
+        let armed = Flag()
+        routes.onChange = { _ in armed.set(true) }
+        routes.onRoutes = {
+            guard armed.take() else { return }
+            try? routes.delete(repointedResolver)
+            try? routes.add(other)
+        }
+        let mark = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.changed) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        // The change, then only the injected replacement.
+        #expect(writes(rig.routes, from: mark) == [.change(repointedResolver), .delete(repointedResolver), .add(other)])
+        expectStuck(rig, a, b, c, current: current, mark: mark)
+    }
+
+    @Test("a re-point verified before a later failure stands: the table names the target and the next connect shares it")
+    func verifiedRepointKeptOnLaterFailure() throws {
+        let (rig, a, b, c, _) = try roamedBeforeB()
+        rig.routes.failures[.add(link("203.0.113.0/25", b))] = .unavailable(errno: EPERM)
+        #expect(throws: RouteSliceApplier.Failure.routeWrite(.unavailable(errno: EPERM))) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        let target = record(for: repointedResolver, phase: .applied)
+        #expect(rig.journaled(a) == [target])
+        #expect(rig.network.snapshot.view.protections == [.init(holder: a.id, record: target, references: [a.id])])
+        #expect(rig.fixture.coordinator.currentHealth().mode == .active)
+        let report = try rig.connect(c, .init(v4: ["203.0.113.0/26"]))
+        #expect(report.plan.crossLease?.sharedProtections.map(\.record) == [target] && report.plan.crossLease?.repoints.isEmpty == true)
+    }
+
+    @Test("a lease re-pointing its own admission record keeps the target when it then journals a new protection")
+    func ownRecordRepointedThenExtended() throws {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let b = try rig.lease(2, profileB, gateway: "203.0.113.20")
+        let attemptB = rig.attemptID(b)
+        // B was admitted with its gateway protected, as admission does.
+        let admitted = record(for: hostProtection("203.0.113.20"), phase: .applied)
+        #expect(rig.fixture.coordinator.updateProtectionRoutes(leaseID: b.id, attemptID: attemptB, routes: [admitted]))
+        try rig.routes.add(hostProtection("203.0.113.20"))
+        _ = rig.network.withSection { table in
+            table.admit(.init(leaseID: b.id, attemptID: attemptB, tunnelIndex: b.tunnel, gateway: b.gateway))
+            table.view.protections.append(.init(holder: b.id, record: admitted, references: [b.id]))
+        }
+        try roam(rig)
+        let report = try rig.connect(b, .init(v4: ["203.0.113.0/24"]))
+        let gatewayTarget = RouteRequest(prefix: prefix("203.0.113.20/32"), gateway: .address(address("192.0.2.254")), interfaceIndex: 5,
+                                         scoped: false)
+        #expect(report.plan.crossLease?.repoints.map(\.holder) == [b.id])
+        #expect(rig.journaled(b) == [record(for: gatewayTarget, phase: .applied), record(for: repointedResolver, phase: .applied)])
+    }
+
+    @Test("a gateway kind change is refused before any write: no RTM_CHANGE, the record and admission untouched")
+    func kindChangeRefused() throws {
+        let (rig, a, b, _, current) = try roamedBeforeB(onLink: true)
+        let mark = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.refused(.invalidInput)) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        #expect(writes(rig.routes, from: mark).isEmpty)
+        #expect(rig.journaled(a) == [current])
+        #expect(rig.fixture.coordinator.currentHealth().mode == .active)
+    }
+
+    @Test("a re-point left changing is resolved by the holder's release only once every other journaled engine is quiesced: either identity is deleted",
+          arguments: [false, true])
+    func changingReleasedBehindBarrier(changeTookEffect: Bool) throws {
+        let (rig, a, b, c, _) = try roamedBeforeB()
+        let routes = rig.routes, fileSystem = rig.fixture.sandbox.fileSystem
+        if changeTookEffect {
+            // The kernel change lands; the `applied` write that follows does not commit.
+            routes.onChange = { _ in fileSystem.inject(.rename, times: 1) }
+        } else {
+            routes.failures[.change(repointedResolver)] = .unavailable(errno: EPERM)
+        }
+        #expect(throws: (any Error).self) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        routes.onChange = nil
+        let standing = changeTookEffect ? repointedResolver : hostProtection(resolver)
+        #expect(routes.rows.contains(RouteTableDouble.row(for: standing)))
+        #expect(rig.journaled(a).map(\.phase) == [.changing])
+        // B and C are journaled and not proven quiesced: nothing is deleted.
+        let mark = routes.operations.count
+        #expect(try rig.release(a) == .init(clean: false, takeovers: []))
+        #expect(deletes(routes, from: mark) == [link("203.0.113.0/24", a)])
+        #expect(rig.journaled(a).map(\.phase) == [.changing])
+        rig.quiesced = [rig.pending(b)]
+        #expect(rig.release(a, attempt: rig.attemptID(a)) == .init(clean: false, takeovers: []))
+        #expect(deletes(routes, from: mark).count == 1)
+        // With every other journaled engine proven quiesced, the identity that stands goes.
+        rig.quiesced = [rig.pending(b), rig.pending(c)]
+        #expect(rig.release(a, attempt: rig.attemptID(a)) == .init(clean: true, takeovers: []))
+        #expect(deletes(routes, from: mark).dropFirst() == [standing])
+        #expect(rig.journaled(a).isEmpty && !routes.rows.contains { $0.prefix == standing.prefix })
+    }
+
+    @Test("a release transfers the shared record, then re-points it under the new holder; the takeover shares the target unplanned again")
+    func releaseRepoints() throws {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        try rig.connect(b, .init(v4: ["203.0.113.0/25"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig)
+        let target = record(for: repointedResolver, phase: .applied)
+        let ledger = rig.fixture.coordinator, attemptB = rig.attemptID(b)
+        let during = Captured<[Route]>()
+        rig.routes.onChange = { _ in during.set(ledger.protectionRoutes(leaseID: b.id, attemptID: attemptB)) }
+        let mark = rig.routes.operations.count
+        #expect(try rig.release(a) == .init(clean: true, takeovers: [.unchanged(b.id)]))
+        #expect(during.value == [target.changing(from: current)])
+        #expect(writes(rig.routes, from: mark) == [.delete(link("203.0.113.0/24", a)), .change(repointedResolver)])
+        #expect(rig.journaled(a).isEmpty && rig.journaled(b) == [target])
+        #expect(rig.network.snapshot.view.protections == [.init(holder: b.id, record: target, references: [b.id])])
+    }
+
+    @Test("a failed re-point in a release stops it before installs and takeovers, with changing kept under the pending holder")
+    func releaseRepointFails() throws {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        try rig.connect(b, .init(v4: ["203.0.113.0/25"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig)
+        rig.routes.failures[.change(repointedResolver)] = .unavailable(errno: EPERM)
+        let mark = rig.routes.operations.count
+        #expect(try rig.release(a) == .init(clean: false, takeovers: [], pending: [rig.pending(b)]))
+        #expect(writes(rig.routes, from: mark) == [.delete(link("203.0.113.0/24", a)), .change(repointedResolver)])
+        #expect(rig.journaled(b) == [record(for: repointedResolver, phase: .intent).changing(from: current)])
+        try rig.expectBlockedAfterClearing(a)
+    }
+
+    @Test("no re-point runs while the release leaves a record pending: every record keeps its next hop")
+    func pendingDefersRepoint() throws {
+        let rig = try ReleaseRig(resolvers: [resolver, "198.51.100.53"], repointsEnabled: true)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["198.51.100.0/24", "203.0.113.0/24"]))
+        try rig.connect(b, .init(v4: ["198.51.100.0/25"]))
+        // A row on B's tunnel that no lease owns still covers the first resolver.
+        try rig.routes.add(link("203.0.113.0/25", b))
+        let records = rig.journaled(a)
+        try roam(rig)
+        let mark = rig.routes.operations.count
+        #expect(try rig.release(a) == .init(clean: false, takeovers: [.deferred(b.id)]))
+        #expect(!writes(rig.routes, from: mark).contains { if case .change = $0 { true } else { false } })
+        func sorted(_ routes: [Route]) -> [Route] { routes.sorted { $0.destination < $1.destination } }
+        #expect(records.count == 2 && sorted(rig.journaled(a) + rig.journaled(b)) == sorted(records))
+    }
+
+    @Test("a release never re-points across a gateway kind change: the record is left as it is and the takeover needing it is refused")
+    func releaseKindChangeLeft() throws {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        try rig.connect(b, .init(v4: ["203.0.113.0/25"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig, onLink: true)
+        let mark = rig.routes.operations.count
+        #expect(try rig.release(a) == .init(clean: true, takeovers: [.refused(b.id)], pending: [rig.pending(b)]))
+        #expect(writes(rig.routes, from: mark) == [.delete(link("203.0.113.0/24", a))])
+        #expect(rig.journaled(b) == [current])
+    }
+
+    @Test("with re-pointing off, a release issues no change: the stale record stays with its holder pending and the takeover needing it is refused")
+    func releaseDisabledLeavesStale() throws {
+        let rig = try ReleaseRig(resolvers: [resolver])
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        try rig.connect(b, .init(v4: ["203.0.113.0/25"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig)
+        let mark = rig.routes.operations.count
+        #expect(try rig.release(a) == .init(clean: true, takeovers: [.refused(b.id)], pending: [rig.pending(b)]))
+        #expect(writes(rig.routes, from: mark) == [.delete(link("203.0.113.0/24", a))])
+        #expect(rig.journaled(b) == [current])
+        try rig.expectBlockedAfterClearing(a)
+    }
+
+    @Test("with re-pointing off, a connect whose shared record an installed route needs is refused with no change issued")
+    func connectDisabledRefused() throws {
+        let rig = try ReleaseRig(resolvers: [resolver])
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig)
+        let mark = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.refused(.invalidInput)) { try rig.connect(b, .init(v4: ["203.0.113.0/25"])) }
+        #expect(writes(rig.routes, from: mark).isEmpty && rig.journaled(a) == [current])
+        #expect(rig.fixture.coordinator.currentHealth().mode == .active)
+    }
+
+    @Test("a re-point that cannot run, needed only by the new lease's own prefixes, skips them as unprotectable and the connect goes on",
+          arguments: ["disabled", "kindChange"])
+    func unavailableRepointSkipsNewPrefixes(cause: String) throws {
+        let rig = try ReleaseRig(repointsEnabled: cause == "kindChange")
+        let b = try rig.lease(2, profileB, gateway: "203.0.113.20")
+        let attemptB = rig.attemptID(b)
+        // B holds its gateway's protection; no installed route covers the gateway.
+        let admitted = record(for: hostProtection("203.0.113.20"), phase: .applied)
+        #expect(rig.fixture.coordinator.updateProtectionRoutes(leaseID: b.id, attemptID: attemptB, routes: [admitted]))
+        try rig.routes.add(hostProtection("203.0.113.20"))
+        _ = rig.network.withSection { table in
+            table.admit(.init(leaseID: b.id, attemptID: attemptB, tunnelIndex: b.tunnel, gateway: b.gateway))
+            table.view.protections.append(.init(holder: b.id, record: admitted, references: [b.id]))
+        }
+        try roam(rig, onLink: cause == "kindChange")
+        let mark = rig.routes.operations.count
+        let report = try rig.connect(b, .init(v4: ["203.0.113.0/24", "198.51.100.0/24"]))
+        #expect(report.plan.skipped.contains(.init(prefix: prefix("203.0.113.0/24"), reason: .unprotectable)))
+        #expect(report.installed == [link("198.51.100.0/24", b)] && report.plan.crossLease?.repoints.isEmpty == true)
+        #expect(writes(rig.routes, from: mark) == [.add(link("198.51.100.0/24", b))])
+        #expect(rig.journaled(b) == [admitted])
+    }
+}
+
+@Suite("Network section: the re-point step's own guards")
+struct RepointStepTests {
+    /// A holds the resolver's protection and the default has moved: the
+    /// re-point B's connect would plan, called directly.
+    private func roamed() throws -> (ReleaseRig, F.Lease, NetworkOwnership.Attempt, RouteSlicePlan.CrossLeasePlan.Repoint) {
+        let rig = try ReleaseRig(resolvers: [resolver], repointsEnabled: true)
+        let a = try rig.lease(1, profileA)
+        try rig.connect(a, .init(v4: ["203.0.113.0/24"]))
+        let current = try #require(rig.journaled(a).first)
+        try roam(rig)
+        let repoint = RouteSlicePlan.CrossLeasePlan.Repoint(current: current, target: record(for: repointedResolver, phase: .intent),
+                                                           holder: a.id, references: [a.id])
+        return (rig, a, rig.pending(a), repoint)
+    }
+
+    private func run(_ rig: ReleaseRig, _ holder: NetworkOwnership.Attempt, _ repoint: RouteSlicePlan.CrossLeasePlan.Repoint,
+                     proceed: @escaping () -> Bool = { true }) -> NetworkOwnership.RepointFailure? {
+        NetworkOwnership.repoint(repoint, holder: holder, ledger: rig.fixture.coordinator, routes: rig.routes, proceed: proceed)
+    }
+
+    @Test("refused with nothing written: a kind change, a record the holder no longer journals, a row that no longer matches")
+    func refusedBeforeAnyWrite() throws {
+        let (rig, a, holder, repoint) = try roamed()
+        let before = rig.journaled(a)
+        let mark = rig.routes.operations.count
+        let onLink = Route(destination: repoint.target.destination, gatewayKind: .link, gateway: nil, gatewayIndex: 5, gatewayScope: 0,
+                           interfaceIndex: 5, scoped: false, phase: .intent)
+        #expect(run(rig, holder, .init(current: repoint.current, target: onLink, holder: a.id, references: [a.id])) == .kindChange)
+        var stale = repoint.current
+        stale.gateway = "192.0.2.9"
+        #expect(run(rig, holder, .init(current: stale, target: repoint.target, holder: a.id, references: [a.id])) == .notHeld)
+        // Another attempt's view of the same lease holds nothing.
+        #expect(run(rig, .init(leaseID: a.id, attemptID: attempt(9)), repoint) == .notHeld)
+        try rig.routes.delete(hostProtection(resolver))
+        try rig.routes.add(RouteRequest(prefix: repointedResolver.prefix, gateway: .address(address("192.0.2.77")), interfaceIndex: 4, scoped: false))
+        let afterSetup = rig.routes.operations.count
+        #expect(run(rig, holder, repoint) == .notMatching)
+        #expect(rig.journaled(a) == before)
+        #expect(writes(rig.routes, from: afterSetup).isEmpty && writes(rig.routes, from: mark).count == 2)
+    }
+
+    @Test("a row replaced or removed while changing is journaled gets no change: the record stays changing", arguments: [false, true])
+    func replacedDuringJournalWrite(removed: Bool) throws {
+        let (rig, a, holder, repoint) = try roamed()
+        let routes = rig.routes, fileSystem = rig.fixture.sandbox.fileSystem
+        let foreign = RouteRequest(prefix: repointedResolver.prefix, gateway: .address(address("192.0.2.77")), interfaceIndex: 4, scoped: false)
+        let armed = Flag()
+        armed.set(true)
+        // Once the `changing` write commits, before the step reads again.
+        fileSystem.onRenamed = {
+            guard armed.take() else { return }
+            try? routes.delete(hostProtection(resolver))
+            if !removed { try? routes.add(foreign) }
+        }
+        let mark = routes.operations.count
+        #expect(run(rig, holder, repoint) == .replacedBeforeChange)
+        fileSystem.onRenamed = nil
+        #expect(!routes.operations.dropFirst(mark).contains { if case .change = $0 { true } else { false } })
+        #expect(rig.journaled(a) == [repoint.target.changing(from: repoint.current)])
+    }
+
+    @Test("a stop after changing is journaled leaves it journaled with no kernel change; an uncommitted changing write changes nothing")
+    func stopsAndJournalFailures() throws {
+        let (rig, a, holder, repoint) = try roamed()
+        let before = rig.journaled(a)
+        let mark = rig.routes.operations.count
+        rig.fixture.sandbox.fileSystem.inject(.rename, times: 1)
+        #expect(run(rig, holder, repoint) == .journalWrite)
+        #expect(rig.journaled(a) == before && writes(rig.routes, from: mark).isEmpty)
+        // The first check passes, the second (before RTM_CHANGE) does not.
+        var checks = 0
+        #expect(run(rig, holder, repoint, proceed: { checks += 1; return checks < 2 }) == .stopped)
+        #expect(rig.journaled(a) == [repoint.target.changing(from: repoint.current)] && writes(rig.routes, from: mark).isEmpty)
+    }
+}
+
+// MARK: Startup recovery of a re-point that did not finish
+
+/// A `changing` record re-pointing `record(destination)` (via 192.0.2.1 on
+/// interface 4) to 192.0.2.254 on interface 5.
+private func changingRecord(_ destination: String) -> (record: Route, previous: RouteRequest, target: RouteRequest) {
+    let target = RouteRequest(prefix: prefix(destination), gateway: .address(address("192.0.2.254")), interfaceIndex: 5, scoped: false)
+    let current = record(destination)
+    return (record(for: target, phase: .intent).changing(from: current), current.request!, target)
+}
+
+@Suite("Network section: startup recovery of a changing record")
+struct ChangingRecoveryTests {
+    enum Standing: String, CaseIterable { case nothing, previous, target, conflicting }
+
+    @Test("with every interface gone: an empty key is pruned, either identity is deleted, anything else is held", arguments: Standing.allCases)
+    func everyInterfaceGone(standing: Standing) throws {
+        let harness = EngineHarness()
+        let (changing, previous, target) = changingRecord("203.0.113.9/32")
+        let conflicting = RouteRequest(prefix: previous.prefix, gateway: .address(address("192.0.2.77")), interfaceIndex: 4, scoped: false)
+        let written: RouteRequest? = switch standing {
+        case .nothing: nil
+        case .previous: previous
+        case .target: target
+        case .conflicting: conflicting
+        }
+        if let written { try harness.routes.add(written) }
+        let (sandbox, coordinator) = try startHelper(journal([(1, profileA, [changing])]), harness, leases: [1])
+        switch standing {
+        case .nothing, .previous, .target:
+            #expect(deletes(harness.routes) == [written].compactMap { $0 })
+            #expect(harness.routes.rows.isEmpty)
+            #expect(try engine(sandbox, 1) == nil)
+            #expect(coordinator.currentHealth().mode == .active)
+        case .conflicting:
+            #expect(deletes(harness.routes).isEmpty && harness.routes.rows == [RouteTableDouble.row(for: conflicting)])
+            #expect(try engine(sandbox, 1)?.network?.protectionRoutes == [changing])
+            #expect(coordinator.currentHealth().mode == .quiescing)
+        }
+    }
+
+    @Test("while another journaled interface survives, a changing record is kept whichever identity stands", arguments: [false, true])
+    func survivingInterfaceKeeps(targetWritten: Bool) throws {
+        let harness = EngineHarness()
+        harness.presence.answer { name in name == "utun257" ? .present : .absent }
+        let (changing, previous, target) = changingRecord("203.0.113.9/32")
+        try harness.routes.add(targetWritten ? target : previous)
+        let (sandbox, coordinator) = try startHelper(journal([(1, profileA, [changing]), (2, profileB, [])]), harness, leases: [1, 2])
+        #expect(deletes(harness.routes).isEmpty && harness.routes.rows.count == 1)
+        #expect(try engine(sandbox, 1)?.network?.protectionRoutes == [changing])
+        #expect(coordinator.currentHealth().mode == .quiescing)
     }
 }
 #endif

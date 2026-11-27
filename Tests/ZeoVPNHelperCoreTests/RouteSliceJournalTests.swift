@@ -392,3 +392,139 @@ struct RouteSliceJournalVersionFiveTests {
         #expect(source == original && invalid == invalidOriginal)
     }
 }
+
+// M2 step 4: the `changing` record of an in-place re-point. Only v5 may
+// carry it; every format is named explicitly, so these run in both builds.
+
+private typealias ProtectionRoute = LeaseJournalSnapshot.ProtectionRoute
+
+/// `protection(scoped: false)` (via 192.0.2.1 on interface 4) re-pointed to
+/// 192.0.2.254 on interface 5.
+private func changingRecord(_ destination: String = "203.0.113.9/32") -> ProtectionRoute {
+    let target = ProtectionRoute(destination: destination, gatewayKind: .address, gateway: "192.0.2.254", gatewayIndex: nil,
+                                 gatewayScope: 0, interfaceIndex: 5, scoped: false, phase: .intent)
+    return target.changing(from: protection(destination, scoped: false))
+}
+
+private func json(_ route: ProtectionRoute) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return String(decoding: try encoder.encode(route), as: UTF8.self)
+}
+
+private func valid(_ route: ProtectionRoute) -> Bool {
+    (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: [route]))) != nil
+}
+
+@Suite("Route slice: the changing protection record")
+struct RouteSliceChangingJournalTests {
+    @Test("the route-slice format writes and reads a changing record in v5 with both identities; other phases carry no previous member")
+    func versionFiveRoundTrip() throws {
+        let record = changingRecord()
+        let snapshot = engineSnapshot([engine(0, routes: [record, protection("203.0.113.10/32")])])
+        let data = try LeaseJournalCodec.encode(snapshot, format: .routeSlice)
+        #expect(try writtenVersion(data) == 5)
+        let decoded = try LeaseJournalCodec.decode(data, format: .routeSlice)
+        #expect(decoded == snapshot)
+        let stored = try #require(decoded.leases.first?.engine?.network?.protectionRoutes)
+        #expect(stored[0].previous == protection(scoped: false) && stored[0].settled(.applied).gateway == "192.0.2.254")
+        #expect(stored[1].previous == nil && !stored[1].hasPreviousMembers)
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(text.components(separatedBy: "\"previousGateway\"").count == 2 && text.contains("\"phase\":\"changing\""))
+        #expect(try !json(protection()).contains("previous"))
+    }
+
+    @Test("a v3 file, the pre-M2 route slice and the v4 prototype refuse a changing record or a previous member; none writes one below v5")
+    func refusedBelowVersionFive() throws {
+        let record = changingRecord()
+        var stray = protection(scoped: false)
+        stray.previousGateway = "192.0.2.254"
+        for member in [try json(record), try json(stray)] {
+            let versionThree = Data(journal(version: 3, network: "{\"protectionRoutes\":[\(member)]}").utf8)
+            for format in [LeaseJournalFormat.routeSlice, .preM2RouteSlice, .v4Prototype] {
+                #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(versionThree, format: format) }
+            }
+            let versionFour = Data(journal(version: 4, network: "{\"protectionRoutes\":[\(member)]}").utf8)
+            #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(versionFour, format: .v4Prototype) }
+        }
+        let snapshot = engineSnapshot([engine(0, routes: [record])])
+        for format in [LeaseJournalFormat.preM2RouteSlice, .v4Prototype, .normal] {
+            #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.encode(snapshot, format: format) }
+        }
+        // The v5 file it would write is refused by version by every older reader.
+        let data = try LeaseJournalCodec.encode(snapshot, format: .routeSlice)
+        for format in [LeaseJournalFormat.preM2RouteSlice, .normal, .v4Prototype] {
+            #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try LeaseJournalCodec.decode(data, format: format) }
+        }
+    }
+
+    @Test("both identities must be valid, of the same gateway kind and kernel key, and different; previous members only on changing")
+    func validation() throws {
+        let record = changingRecord()
+        #expect(valid(record))
+        // Valid re-points: an on-link one across interfaces, and an IPv6 link-local next hop.
+        let link = ProtectionRoute(destination: "198.51.100.9/32", gatewayKind: .link, gateway: nil, gatewayIndex: 6, gatewayScope: 0,
+                                   interfaceIndex: 6, scoped: false, phase: .intent)
+            .changing(from: .init(destination: "198.51.100.9/32", gatewayKind: .link, gateway: nil, gatewayIndex: 4, gatewayScope: 0,
+                                  interfaceIndex: 4, scoped: false, phase: .applied))
+        #expect(valid(link))
+        let linkLocal = ProtectionRoute(destination: "2001:db8::9/128", gatewayKind: .address, gateway: "fe80::1", gatewayIndex: nil,
+                                        gatewayScope: 5, interfaceIndex: 5, scoped: false, phase: .intent)
+            .changing(from: .init(destination: "2001:db8::9/128", gatewayKind: .address, gateway: "2001:db8::1", gatewayIndex: nil,
+                                  gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .applied))
+        #expect(valid(linkLocal))
+        var invalid: [ProtectionRoute] = []
+        var kind = record; kind.previousGatewayKind = .link; kind.previousGateway = nil; kind.previousGatewayIndex = 4
+        invalid.append(kind)                                              // gateway kind change
+        var family = record; family.previousGateway = "2001:db8::1"; invalid.append(family)
+        var scope = record; scope.previousGatewayScope = 4; invalid.append(scope)
+        var noInterface = record; noInterface.previousInterfaceIndex = 0; invalid.append(noInterface)
+        var missing = record; missing.previousInterfaceIndex = nil; invalid.append(missing)
+        var noGateway = record; noGateway.previousGateway = nil; invalid.append(noGateway)
+        var indexOnAddress = record; indexOnAddress.previousGatewayIndex = 4; invalid.append(indexOnAddress)
+        var badLink = link; badLink.previousGatewayIndex = 9; invalid.append(badLink)   // link index names another interface
+        var unscopedLinkLocal = linkLocal; unscopedLinkLocal.previousGateway = "fe80::1"; invalid.append(unscopedLinkLocal)
+        // A scoped route's key includes its interface: a re-point keeps it.
+        let scoped = ProtectionRoute(destination: "203.0.113.9/32", gatewayKind: .address, gateway: "192.0.2.254", gatewayIndex: nil,
+                                     gatewayScope: 0, interfaceIndex: 5, scoped: true, phase: .intent).changing(from: protection(interface: 4))
+        invalid.append(scoped)
+        let sameInterface = ProtectionRoute(destination: "203.0.113.9/32", gatewayKind: .address, gateway: "192.0.2.254", gatewayIndex: nil,
+                                            gatewayScope: 0, interfaceIndex: 4, scoped: true, phase: .intent).changing(from: protection(interface: 4))
+        #expect(valid(sameInterface))
+        invalid.append(protection(scoped: false).changing(from: protection(scoped: false)))   // no change at all
+        for phase in [ProtectionRoute.Phase.intent, .applied, .removing] {
+            var carrying = record; carrying.phase = phase; invalid.append(carrying)
+        }
+        for (index, route) in invalid.enumerated() { #expect(!valid(route), "case \(index)") }
+    }
+
+    @Test("a journal at the worst case, every record changing with both identities at their longest, stays under 1 MiB")
+    func worstCaseSize() throws {
+        let leases = (1...LeaseJournalSnapshot.maximumLeases).map { index in
+            let routes = (1...LeaseJournalSnapshot.maximumProtectionRoutesPerEngine).map { slot in
+                let destination = "2001:db8:ffff:ffff:ffff:ffff:\(String(0xf000 + index, radix: 16)):\(String(0xffe0 + slot, radix: 16))/128"
+                let previous = ProtectionRoute(destination: destination, gatewayKind: .address, gateway: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe",
+                                               gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 65_534, scoped: false, phase: .applied)
+                return ProtectionRoute(destination: destination, gatewayKind: .address, gateway: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+                                       gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 65_535, scoped: false, phase: .intent)
+                    .changing(from: previous)
+            }
+            let engine = LeaseJournalSnapshot.Engine(
+                attemptID: AttemptID(rawValue: String(format: "0000feed-0000-4000-8000-%012d", index))!,
+                interfaceUnit: 256 + index, engineUID: 34_000 + UInt32(index - 1), engineGID: 34_000 + UInt32(index - 1),
+                processID: 100_000 + Int32(index), processStartSeconds: Int64(Int32.max), processStartMicroseconds: 999_999,
+                network: .init(protectionRoutes: routes))
+            return LeaseJournalSnapshot.Lease(leaseID: syntheticLeaseID(index), profileID: profileA,
+                                              createOperationID: operationID(index), phase: .removing, engine: engine)
+        }
+        let tombstones = (1...LeaseJournalSnapshot.maximumTombstones).map {
+            LeaseJournalSnapshot.Tombstone(createOperationID: operationID(1_000 + $0), profileID: profileA)
+        }
+        let snapshot = LeaseJournalSnapshot(schemaVersion: 5, mode: .quiescing, leases: leases, tombstones: tombstones,
+                                            quarantinedIdentities: [])
+        try LeaseJournalCodec.validate(snapshot)
+        let data = try LeaseJournalCodec.encode(snapshot, format: .routeSlice)
+        #expect(data.count < LeaseJournalSnapshot.maximumByteCount, "\(data.count) bytes")
+        #expect(try LeaseJournalCodec.decode(data, format: .routeSlice) == snapshot)
+    }
+}

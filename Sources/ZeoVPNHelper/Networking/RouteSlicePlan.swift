@@ -184,8 +184,9 @@ enum RouteSlicePlan {
         var requests: [RouteRequest] = []
         for protection in journaled {
             guard (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: [protection]))) != nil,
-                  let request = protection.request else { throw .invalidInput }
-            requests.append(request)
+                  protection.request != nil else { throw .invalidInput }
+            // A re-point that did not finish: either identity is the helper's.
+            requests += protection.writtenRequests
         }
         return requests
     }

@@ -31,7 +31,9 @@ import VPNCore
 /// memory. Route-slice builds from before M2 read only up to v3, so they
 /// refuse a v5 file by its version before interpreting it, and records added
 /// later in M2 can be gated on v5 alone. An engine-free journal is still
-/// written as v2 and stays readable by every build.
+/// written as v2 and stays readable by every build. The first such record
+/// is the `changing` protection phase with its previous members: only a v5
+/// file may carry it, and no format below v5 writes it.
 struct LeaseJournalSnapshot: Codable, Equatable {
     static let currentSchemaVersion = LeaseJournalFormat.production.current
     static let readableSchemaVersions = LeaseJournalFormat.production.readable
@@ -59,12 +61,18 @@ struct LeaseJournalSnapshot: Codable, Equatable {
     /// A host route the helper adds on the physical path so a gateway or
     /// system resolver stays reachable while a tunnel prefix covers it.
     /// Journaled before every change: `intent` before the add, `applied` after
-    /// a verified add, `removing` before the delete. The next hop is either an
+    /// a verified add, `removing` before the delete, and (schema v5 only)
+    /// `changing` before an in-place re-point. The next hop is either an
     /// address gateway (with a scope only for an IPv6 link-local one) or an
     /// on-link interface route (`gatewayIndex`). Addresses are stored as their
     /// canonical text and validated on decode; unknown keys are refused.
+    ///
+    /// A `changing` record names both route identities at its key: the
+    /// target next hop in the ordinary members and the previous, last
+    /// verified one in the `previous` members, which every other phase omits.
+    /// Both have the same gateway kind and the same kernel key.
     struct ProtectionRoute: Codable, Equatable {
-        enum Phase: String, Codable { case intent, applied, removing }
+        enum Phase: String, Codable { case intent, applied, removing, changing }
         enum GatewayKind: String, Codable { case address, link }
         var destination: String
         var gatewayKind: GatewayKind
@@ -74,9 +82,16 @@ struct LeaseJournalSnapshot: Codable, Equatable {
         var interfaceIndex: UInt32
         var scoped: Bool
         var phase: Phase
+        /// The previous identity of a `changing` record; nil otherwise.
+        var previousGatewayKind: GatewayKind?
+        var previousGateway: String?
+        var previousGatewayIndex: UInt32?
+        var previousGatewayScope: UInt32?
+        var previousInterfaceIndex: UInt32?
 
         enum CodingKeys: String, CodingKey, CaseIterable {
             case destination, gatewayKind, gateway, gatewayIndex, gatewayScope, interfaceIndex, scoped, phase
+            case previousGatewayKind, previousGateway, previousGatewayIndex, previousGatewayScope, previousInterfaceIndex
         }
 
         init(destination: String, gatewayKind: GatewayKind, gateway: String?, gatewayIndex: UInt32?, gatewayScope: UInt32,
@@ -96,10 +111,50 @@ struct LeaseJournalSnapshot: Codable, Equatable {
                       gatewayScope: try c.decode(UInt32.self, forKey: .gatewayScope),
                       interfaceIndex: try c.decode(UInt32.self, forKey: .interfaceIndex),
                       scoped: try c.decode(Bool.self, forKey: .scoped), phase: try c.decode(Phase.self, forKey: .phase))
+            previousGatewayKind = try c.decodeIfPresent(GatewayKind.self, forKey: .previousGatewayKind)
+            previousGateway = try c.decodeIfPresent(String.self, forKey: .previousGateway)
+            previousGatewayIndex = try c.decodeIfPresent(UInt32.self, forKey: .previousGatewayIndex)
+            previousGatewayScope = try c.decodeIfPresent(UInt32.self, forKey: .previousGatewayScope)
+            previousInterfaceIndex = try c.decodeIfPresent(UInt32.self, forKey: .previousInterfaceIndex)
         }
 
         /// The kernel key: destination plus scope.
         var key: String { "\(destination)|\(scoped ? interfaceIndex : 0)" }
+
+        /// Whether any previous member is present.
+        var hasPreviousMembers: Bool {
+            previousGatewayKind != nil || previousGateway != nil || previousGatewayIndex != nil
+                || previousGatewayScope != nil || previousInterfaceIndex != nil
+        }
+
+        /// The previous identity of a `changing` record, as the `applied`
+        /// record it was; nil for every other record.
+        var previous: ProtectionRoute? {
+            guard phase == .changing, let previousGatewayKind, let previousGatewayScope, let previousInterfaceIndex else { return nil }
+            return ProtectionRoute(destination: destination, gatewayKind: previousGatewayKind, gateway: previousGateway,
+                                   gatewayIndex: previousGatewayIndex, gatewayScope: previousGatewayScope,
+                                   interfaceIndex: previousInterfaceIndex, scoped: scoped, phase: .applied)
+        }
+
+        /// This record's identity (its ordinary members) with `phase` and no
+        /// previous members.
+        func settled(_ phase: Phase) -> ProtectionRoute {
+            ProtectionRoute(destination: destination, gatewayKind: gatewayKind, gateway: gateway, gatewayIndex: gatewayIndex,
+                            gatewayScope: gatewayScope, interfaceIndex: interfaceIndex, scoped: scoped, phase: phase)
+        }
+
+        /// The `changing` record for re-pointing `current` to this record's
+        /// identity: the target in the ordinary members, `current`'s next hop
+        /// in the previous ones. Validation decides whether it is allowed.
+        func changing(from current: ProtectionRoute) -> ProtectionRoute {
+            var record = settled(.changing)
+            record.previousGatewayKind = current.gatewayKind
+            record.previousGateway = current.gateway
+            record.previousGatewayIndex = current.gatewayIndex
+            record.previousGatewayScope = current.gatewayScope
+            record.previousInterfaceIndex = current.interfaceIndex
+            return record
+        }
     }
 
     /// One resolver ownership record (v4 prototype): the key's token, the
@@ -445,6 +500,8 @@ enum LeaseJournalCodec {
         guard format.allowsResolvers || current.leases.allSatisfy({ $0.engine?.network?.resolvers == nil }) else {
             throw LeaseJournalError.invalidContents
         }
+        // A re-point record exists only in v5.
+        guard current.schemaVersion >= 5 || !carriesChange(current) else { throw LeaseJournalError.invalidContents }
         // The prototype never writes what its own decoder would refuse.
         // Production encoding keeps its existing behaviour.
         if format == .v4Prototype { try validate(current) }
@@ -455,6 +512,13 @@ enum LeaseJournalCodec {
 
     static func writtenSchemaVersion(_ snapshot: LeaseJournalSnapshot, format: LeaseJournalFormat = .production) -> Int {
         snapshot.leases.contains { $0.engine != nil } ? format.current : 2
+    }
+
+    /// Whether any protection route is `changing` or carries a previous member.
+    private static func carriesChange(_ snapshot: LeaseJournalSnapshot) -> Bool {
+        snapshot.leases.contains { lease in
+            lease.engine?.network?.protectionRoutes.contains { $0.phase == .changing || $0.hasPreviousMembers } ?? false
+        }
     }
 
     /// Decodes a snapshot and validates its contents: canonical identifiers,
@@ -496,6 +560,11 @@ enum LeaseJournalCodec {
         // prototype carries resolver records, so neither v3 nor v5 may.
         if probe.schemaVersion != 4 {
             guard keys.leases.allSatisfy({ !($0.engine?.hasResolvers ?? false) }) else { throw LeaseJournalError.invalidContents }
+        }
+        // Gated by the file's own version, before migration: only v5 may
+        // carry a re-point record, so a v3 (or v4 prototype) file may not.
+        if probe.schemaVersion != 5 {
+            guard !carriesChange(snapshot) else { throw LeaseJournalError.invalidContents }
         }
         if probe.schemaVersion < format.current {
             snapshot.schemaVersion = format.current
@@ -579,7 +648,9 @@ enum LeaseJournalCodec {
 
     /// Every protection route a host prefix with a same-family gateway, a
     /// scope only on an IPv6 link-local gateway (matching a nonzero interface
-    /// when one is set), a nonzero interface, bounded and unique by key.
+    /// when one is set), a nonzero interface, bounded and unique by key; a
+    /// `changing` record's previous identity valid by the same rules, and
+    /// previous members on no other phase.
     static func validateNetwork(_ network: LeaseJournalSnapshot.Network?) throws {
         if let resolvers = network?.resolvers {
             guard resolvers.count <= LeaseJournalSnapshot.maximumResolversPerEngine else { throw LeaseJournalError.invalidContents }
@@ -593,25 +664,42 @@ enum LeaseJournalCodec {
         guard routes.count <= LeaseJournalSnapshot.maximumProtectionRoutesPerEngine,
               Set(routes.map(\.key)).count == routes.count else { throw LeaseJournalError.invalidContents }
         for route in routes {
-            guard let destination = IPPrefix(rawValue: route.destination), destination.rawValue == route.destination,
-                  destination.length == destination.address.bitWidth, route.interfaceIndex != 0,
-                  route.interfaceIndex <= UInt32(UInt16.max)
-            else { throw LeaseJournalError.invalidContents }
-            if route.gatewayKind == .link {
-                // An on-link interface route: the link index names the outgoing interface.
-                guard route.gateway == nil, route.gatewayScope == 0, let index = route.gatewayIndex, index == route.interfaceIndex else {
-                    throw LeaseJournalError.invalidContents
-                }
+            try validateIdentity(route)
+            guard route.phase == .changing else {
+                guard !route.hasPreviousMembers else { throw LeaseJournalError.invalidContents }
                 continue
             }
-            guard route.gatewayIndex == nil, let text = route.gateway, let gateway = IPAddressLiteral(rawValue: text),
-                  gateway.rawValue == text, gateway.family == destination.address.family
+            // A re-point: both identities valid, the same gateway kind and
+            // kernel key (a scoped route keeps its interface), and different.
+            guard let previous = route.previous, previous.gatewayKind == route.gatewayKind,
+                  !route.scoped || previous.interfaceIndex == route.interfaceIndex,
+                  previous != route.settled(.applied)
             else { throw LeaseJournalError.invalidContents }
-            let bytes = gateway.bytes
-            let linkLocal = gateway.family == .ipv6 && bytes.count == 16 && bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
-            guard linkLocal ? route.gatewayScope != 0 && route.gatewayScope == route.interfaceIndex : route.gatewayScope == 0 else {
+            try validateIdentity(previous)
+        }
+    }
+
+    /// One route identity: a canonical host destination, a nonzero
+    /// interface, and a next hop consistent with its gateway kind.
+    private static func validateIdentity(_ route: LeaseJournalSnapshot.ProtectionRoute) throws {
+        guard let destination = IPPrefix(rawValue: route.destination), destination.rawValue == route.destination,
+              destination.length == destination.address.bitWidth, route.interfaceIndex != 0,
+              route.interfaceIndex <= UInt32(UInt16.max)
+        else { throw LeaseJournalError.invalidContents }
+        if route.gatewayKind == .link {
+            // An on-link interface route: the link index names the outgoing interface.
+            guard route.gateway == nil, route.gatewayScope == 0, let index = route.gatewayIndex, index == route.interfaceIndex else {
                 throw LeaseJournalError.invalidContents
             }
+            return
+        }
+        guard route.gatewayIndex == nil, let text = route.gateway, let gateway = IPAddressLiteral(rawValue: text),
+              gateway.rawValue == text, gateway.family == destination.address.family
+        else { throw LeaseJournalError.invalidContents }
+        let bytes = gateway.bytes
+        let linkLocal = gateway.family == .ipv6 && bytes.count == 16 && bytes[0] == 0xfe && bytes[1] & 0xc0 == 0x80
+        guard linkLocal ? route.gatewayScope != 0 && route.gatewayScope == route.interfaceIndex : route.gatewayScope == 0 else {
+            throw LeaseJournalError.invalidContents
         }
     }
 }

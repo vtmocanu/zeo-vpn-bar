@@ -210,9 +210,17 @@ final class FaultyLeaseFileSystem: LeaseFileSystem, @unchecked Sendable {
         try real.synchronize(descriptor)
     }
 
+    /// Runs after every committed rename (a journal write), outside the lock.
+    var onRenamed: (@Sendable () -> Void)? {
+        get { lock.withLock { renamed } }
+        set { lock.withLock { renamed = newValue } }
+    }
+    private var renamed: (@Sendable () -> Void)?
+
     func rename(in directory: Int32, from source: String, to destination: String) throws {
         try check(.rename)
         try real.rename(in: directory, from: source, to: destination)
+        onRenamed?()
     }
 
     func removeDirectory(in directory: Int32, name: String) throws {

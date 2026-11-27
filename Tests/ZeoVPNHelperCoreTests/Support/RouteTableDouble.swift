@@ -20,6 +20,8 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     var onAdd: (@Sendable (RouteRequest) -> Void)?
     /// Runs before every dump, outside the lock.
     var onRoutes: (@Sendable () -> Void)?
+    /// Runs inside every change, before it takes effect, outside the lock.
+    var onChange: (@Sendable (RouteRequest) -> Void)?
 
     init(rows: [KernelRoute] = []) { self.rows = rows }
 
@@ -54,6 +56,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func change(_ request: RouteRequest) throws {
         try record(.change(request))
+        lock.withLock { onChange }?(request)
         try lock.withLock {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
             guard let index = rows.firstIndex(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.notFound }

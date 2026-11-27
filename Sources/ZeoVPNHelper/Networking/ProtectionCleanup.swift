@@ -18,6 +18,14 @@ extension LeaseJournalSnapshot.ProtectionRoute {
         }
         return RouteRequest(prefix: prefix, gateway: gateway, interfaceIndex: interfaceIndex, scoped: scoped)
     }
+
+    /// The previous identity's request of a `changing` record; nil for
+    /// every other record.
+    var previousRequest: RouteRequest? { previous?.request }
+
+    /// Every identity the helper may have written at this record's key: the
+    /// record's own, and a `changing` record's previous one.
+    var writtenRequests: [RouteRequest] { [request, previousRequest].compactMap { $0 } }
 }
 
 /// What one complete family dump shows at a protection route's exact kernel
@@ -90,7 +98,12 @@ enum ProtectionRouteMatcher {
 /// record whose route still matches may be deleted. An `intent` or
 /// `removing` record is ambiguous whoever calls (a crash may have followed
 /// the add or delete, and a matching route may be a replacement), so it is
-/// pruned when absent and otherwise held. The list is validated as the
+/// pruned when absent and otherwise held. A `changing` record (a re-point
+/// that did not finish) names both identities the helper wrote at the key:
+/// pruned when absent, deleted through the same guarded path when exactly
+/// one row stands there matching either identity exactly, held otherwise.
+/// Callers run this only once every tunnel route that may cover the record
+/// is proven gone (the release barrier). The list is validated as the
 /// journal would validate it before any kernel call; an operational error
 /// (an unreadable dump, a route that changed after `removing` was committed,
 /// a refused delete, a failed commit) stops the run with the committed list.
@@ -100,7 +113,9 @@ enum ProtectionCleanup {
     enum Hold: Equatable, Sendable {
         /// An `intent` or `removing` record with something at its key.
         case ambiguous
-        /// An `applied` record whose key holds a route the helper did not write.
+        /// An `applied` record whose key holds a route the helper did not
+        /// write, or a `changing` record whose key holds anything but exactly
+        /// one row matching one of its two identities.
         case foreign
         /// A dump could not be read or parsed, or the route changed between
         /// journaling `removing` and the delete.
@@ -134,8 +149,12 @@ enum ProtectionCleanup {
             return true
         }
         func observe(_ request: RouteRequest) -> ProtectionRouteObservation? {
-            guard let rows = try? table.routes(of: request.prefix.address.family) else { return nil }
-            return ProtectionRouteMatcher.observe(request, in: rows)
+            observe([request])?.first
+        }
+        /// Several identities at one key, from one dump.
+        func observe(_ requests: [RouteRequest]) -> [ProtectionRouteObservation]? {
+            guard let family = requests.first?.prefix.address.family, let rows = try? table.routes(of: family) else { return nil }
+            return requests.map { ProtectionRouteMatcher.observe($0, in: rows) }
         }
         func stop(_ key: String, _ reason: Hold) -> Outcome {
             holds[key] = reason
@@ -146,17 +165,36 @@ enum ProtectionCleanup {
         guard (try? LeaseJournalCodec.validateNetwork(.init(protectionRoutes: routes))) != nil, !requests.contains(nil) else {
             return Outcome(remaining: routes, holds: Dictionary(routes.map { ($0.key, Hold.invalid) }, uniquingKeysWith: { first, _ in first }))
         }
-        for (route, request) in zip(routes, requests.compactMap { $0 }) {
+        for route in routes {
             let key = route.key
-            guard let seen = observe(request) else { return stop(key, .unobservable) }
-            if seen == .absent {
+            // Validated above: a `changing` record has both identities.
+            let identities = route.writtenRequests
+            guard let seen = observe(identities) else { return stop(key, .unobservable) }
+            // Both identities share the key: absent for one is absent for both.
+            if seen[0] == .absent {
                 guard commit(committed.filter { $0.key != key }) else { return stop(key, .notPersisted) }
                 continue
             }
-            guard route.phase == .applied else { holds[key] = .ambiguous; continue }
-            guard seen == .matching else { holds[key] = .foreign; continue }
-            var removing = route
-            removing.phase = .removing
+            let request: RouteRequest
+            let removing: Route
+            switch route.phase {
+            case .intent, .removing:
+                holds[key] = .ambiguous
+                continue
+            case .applied:
+                guard seen[0] == .matching else { holds[key] = .foreign; continue }
+                request = identities[0]
+                removing = route.settled(.removing)
+            case .changing:
+                // Either identity was written by the helper: the target, or
+                // the previous one last verified as applied.
+                guard let index = seen.firstIndex(of: .matching), let identity = index == 0 ? route : route.previous else {
+                    holds[key] = .foreign
+                    continue
+                }
+                request = identities[index]
+                removing = identity.settled(.removing)
+            }
             guard commit(committed.map { $0.key == key ? removing : $0 }) else { return stop(key, .notPersisted) }
             guard observe(request) == .matching else { return stop(key, .unobservable) }
             do { try table.delete(request) } catch RouteTableError.notFound {} catch {

@@ -257,3 +257,92 @@ private final class FailingTable: RouteTable, @unchecked Sendable {
         try base.delete(request)
     }
 }
+
+// M2 step 4: a `changing` record (a re-point that did not finish) names
+// both identities the helper wrote at its key; the cleanup runs only once
+// every covering tunnel route is gone (the callers' barrier).
+
+/// The re-point of `route(scoped: false)` (via 192.0.2.1 on interface 4) to
+/// 192.0.2.254 on interface 5, as journaled before the change.
+private func changing(_ destination: String = "203.0.113.9/32") -> (record: Route, previous: RouteRequest, target: RouteRequest) {
+    let current = route(destination, scoped: false)
+    let target = Route(destination: destination, gatewayKind: .address, gateway: "192.0.2.254", gatewayIndex: nil, gatewayScope: 0,
+                       interfaceIndex: 5, scoped: false, phase: .intent)
+    let record = target.changing(from: current)
+    return (record, current.request!, target.request!)
+}
+
+@Suite("Route slice: guarded cleanup of a changing record")
+struct RouteSliceChangingCleanupTests {
+    @Test("an empty key prunes the record with no kernel write")
+    func absentPruned() throws {
+        let (record, _, _) = changing()
+        let table = RouteTableDouble()
+        let (outcome, journal) = run([record], table)
+        #expect(outcome.isClean && journal.commits.map(\.routes) == [[]])
+        #expect(table.operations == [.routes])
+    }
+
+    @Test("exactly one row matching either identity is journaled removing as that identity, deleted, verified absent and pruned",
+          arguments: [false, true])
+    func eitherIdentityDeleted(targetWritten: Bool) throws {
+        let (record, previous, target) = changing()
+        let standing = targetWritten ? target : previous
+        let table = RouteTableDouble()
+        try table.add(standing)
+        let (outcome, journal) = run([record], table)
+        #expect(outcome.isClean && table.rows.isEmpty)
+        #expect(journal.commits.map { $0.routes.map(\.phase) } == [[.removing], []])
+        // The removing record names only the identity that stood, with no previous member.
+        let removing = try #require(journal.commits.first?.routes.first)
+        #expect(removing.request == standing && !removing.hasPreviousMembers)
+        #expect(table.operations.filter { if case .delete = $0 { true } else { false } } == [.delete(standing)])
+    }
+
+    @Test("a conflicting, duplicated or foreign-looking row is held and nothing is deleted",
+          arguments: ["conflicting", "duplicated", "unmarked"])
+    func ambiguousHeld(kind: String) throws {
+        let (record, previous, target) = changing()
+        let rows: [KernelRoute]
+        switch kind {
+        case "conflicting":
+            let other = RouteRequest(prefix: previous.prefix, gateway: .address(IPAddressLiteral(rawValue: "192.0.2.77")!), interfaceIndex: 4,
+                                     scoped: false)
+            rows = [RouteTableDouble.row(for: other)]
+        case "duplicated":
+            rows = [RouteTableDouble.row(for: previous), RouteTableDouble.row(for: target)]
+        default:
+            // The target's next hop without the helper's marker.
+            let row = RouteTableDouble.row(for: target)
+            rows = [KernelRoute(prefix: row.prefix, gateway: row.gateway, interfaceIndex: row.interfaceIndex, flags: row.flags & ~UInt32(RTF_PROTO1))]
+        }
+        let table = RouteTableDouble(rows: rows)
+        let (outcome, journal) = run([record], table)
+        #expect(outcome.remaining == [record] && outcome.holds == [record.key: .foreign])
+        #expect(journal.commits.isEmpty && table.rows == rows)
+        #expect(table.operations == [.routes])
+    }
+
+    @Test("an unreadable dump stops the run with the record kept")
+    func unreadableKept() throws {
+        let (record, previous, _) = changing()
+        let table = RouteTableDouble()
+        try table.add(previous)
+        table.failures[.routes] = .malformed
+        let (outcome, journal) = run([record], table)
+        #expect(outcome.remaining == [record] && outcome.holds == [record.key: .unobservable])
+        #expect(journal.commits.isEmpty && table.rows.count == 1)
+    }
+
+    @Test("an invalid changing record (a gateway kind change) is held as invalid before any kernel call")
+    func kindChangeInvalid() throws {
+        var (record, previous, _) = changing()
+        record.previousGatewayKind = .link
+        record.previousGateway = nil
+        record.previousGatewayIndex = 4
+        let table = RouteTableDouble()
+        try table.add(previous)
+        let (outcome, _) = run([record], table)
+        #expect(outcome.holds == [record.key: .invalid] && table.operations.count == 1)
+    }
+}

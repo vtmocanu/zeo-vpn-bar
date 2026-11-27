@@ -54,6 +54,11 @@ extension RouteSlicePlan {
         /// This lease's tunnel routes added by the current attempt and not yet
         /// committed to the table (a checkpoint re-plan); each on its tunnel.
         var inFlight: [RouteRequest] = []
+        /// Whether the caller will execute a same-kind re-point
+        /// (`NetworkOwnership.repointsEnabled`). When it will not, or for a
+        /// gateway kind change, the plan never names a re-point: see
+        /// `crossLeasePlan`.
+        var repointsEnabled = false
     }
 
     struct CrossLeasePlan: Equatable, Sendable {
@@ -79,13 +84,22 @@ extension RouteSlicePlan {
         }
 
         /// A needed protection whose journaled next hop differs from the fresh
-        /// underlying selection. Re-pointing is a later step; the plan only
-        /// names it.
+        /// underlying selection. Executed in place with a kernel route change
+        /// (`NetworkOwnership.repoint`) only when the gateway kind stays the
+        /// same; a kind change is refused, never re-pointed.
         struct Repoint: Equatable, Sendable {
             let current: LeaseJournalSnapshot.ProtectionRoute
             let target: LeaseJournalSnapshot.ProtectionRoute
             let holder: LeaseID
             let references: [LeaseID]
+
+            /// An address next hop becoming on-link, or the reverse: the
+            /// change message leaves the flag mask empty, so `RTF_GATEWAY`
+            /// would not toggle and the readback could not match.
+            var changesKind: Bool { current.gatewayKind != target.gatewayKind }
+
+            /// The record the holder journals once the change is verified.
+            var applied: LeaseJournalSnapshot.ProtectionRoute { target.settled(.applied) }
         }
 
         let skipped: [Skipped]
@@ -123,9 +137,53 @@ extension RouteSlicePlan {
     /// Stages after preprocessing: owned and foreign exact keys, protection
     /// over the global candidate set (others' installed routes plus this
     /// lease's survivors), caps counting protections, holder assignment.
+    ///
+    /// A re-point the caller cannot execute (re-pointing disabled, or a
+    /// gateway kind change) is never planned. When no installed route of any
+    /// lease, and no row on a helper tunnel, covers its target, only this
+    /// lease's new candidates need it: those covering the target are skipped
+    /// as `unprotectable`, the plan is made again without them, and the
+    /// existing record is left as it is. Otherwise existing state depends on
+    /// it, and the plan is refused (`invalidInput`) with nothing written.
     static func crossLeasePlan(
         _ input: Input, context: CrossLeaseContext, candidates: [IPPrefix], skipped preprocessed: [Skipped],
         facts: CrossLeaseFacts, cap: Int, helperRouteLimit: HelperRouteLimit,
+        budget: inout ProtectedRouteModel.OperationBudget
+    ) throws(Refusal) -> Plan {
+        func pass(withholding blocked: [IPAddressLiteral], budget: inout ProtectedRouteModel.OperationBudget) throws(Refusal) -> Plan {
+            try crossLeasePass(input, context: context, candidates: candidates, skipped: preprocessed, facts: facts, cap: cap,
+                               helperRouteLimit: helperRouteLimit, withholding: blocked, budget: &budget)
+        }
+        func executable(_ repoint: CrossLeasePlan.Repoint) -> Bool { context.repointsEnabled && !repoint.changesKind }
+        let first = try pass(withholding: [], budget: &budget)
+        let unavailable = (first.crossLease?.repoints ?? []).filter { !executable($0) }
+        guard !unavailable.isEmpty else { return first }
+        var blocked: [IPAddressLiteral] = []
+        for repoint in unavailable {
+            guard let target = repoint.current.request?.prefix.address else { throw .invalidInput }
+            do { try budget.consume(context.ownership.tunnelRoutes.count + context.inFlight.count + facts.kernelRoutes.count) } catch {
+                throw .limitExceeded
+            }
+            // Installed (or still journaled in the table) routes of any
+            // lease, this attempt's in-flight ones, and any row on a helper
+            // tunnel: if one covers the target, existing state needs the record.
+            let installed = context.ownership.tunnelRoutes.map(\.route) + context.inFlight
+            let tunnelRows = facts.kernelRoutes.filter { !$0.isScoped && input.helperTunnelInterfaces.contains($0.interfaceIndex) }
+            guard !installed.contains(where: { RoutePrefixArithmetic.contains($0.prefix, address: target) }),
+                  !tunnelRows.contains(where: { RoutePrefixArithmetic.contains($0.prefix, address: target) }) else { throw .invalidInput }
+            blocked.append(target)
+        }
+        let second = try pass(withholding: blocked, budget: &budget)
+        // Without those candidates nothing may still need such a re-point.
+        guard (second.crossLease?.repoints ?? []).allSatisfy(executable) else { throw .invalidInput }
+        return second
+    }
+
+    /// One planning pass; candidates covering a `withholding` target are
+    /// skipped as `unprotectable` before protection is evaluated.
+    private static func crossLeasePass(
+        _ input: Input, context: CrossLeaseContext, candidates: [IPPrefix], skipped preprocessed: [Skipped],
+        facts: CrossLeaseFacts, cap: Int, helperRouteLimit: HelperRouteLimit, withholding blocked: [IPAddressLiteral],
         budget: inout ProtectedRouteModel.OperationBudget
     ) throws(Refusal) -> Plan {
         func charge(_ count: Int = 1) throws(Refusal) {
@@ -167,6 +225,9 @@ extension RouteSlicePlan {
                 crossSkipped.append(.init(prefix: candidate, reason: .foreignRoute))
             }
         }
+        try charge(kept.count * blocked.count)
+        let withheld = kept.filter { prefix in blocked.contains { RoutePrefixArithmetic.contains(prefix, address: $0) } }
+        kept.removeAll { withheld.contains($0) }
 
         // 2. Protection over the global set, with every live gateway. Only
         // other leases' routes whose rows are present count as covering: a
@@ -208,6 +269,7 @@ extension RouteSlicePlan {
         }
         let first = try evaluate(kept, budget: &budget)
         var skipped = preprocessed
+        for prefix in withheld { skipped.append(Skipped(prefix: prefix, reason: .unprotectable)) }
         for candidate in first.unprotectable { skipped.append(Skipped(prefix: candidate.prefix, reason: .unprotectable)) }
         let survivors = first.routes.map(\.prefix)
 

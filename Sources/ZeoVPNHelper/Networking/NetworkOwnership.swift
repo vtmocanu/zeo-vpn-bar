@@ -96,7 +96,21 @@ final class NetworkOwnership: @unchecked Sendable {
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
             guard let cross = report.plan.crossLease else { return }
+            adopt(repointed: cross.repoints, planned: true)
             adopt(shared: cross.sharedProtections, new: cross.newProtections)
+        }
+
+        /// Verified re-points: each record the table holds as `current` now
+        /// holds the target as `applied`, with the plan's references when
+        /// `planned` (a committed apply) and its own otherwise (an apply that
+        /// failed after them). A record no longer `current` is left alone.
+        mutating func adopt(repointed: [RouteSlicePlan.CrossLeasePlan.Repoint], planned: Bool) {
+            for repoint in repointed {
+                guard let index = view.protections.firstIndex(where: { $0.record == repoint.current }) else { continue }
+                let installed = view.protections[index]
+                view.protections[index] = .init(holder: installed.holder, record: repoint.applied,
+                                                references: planned ? repoint.references : installed.references)
+            }
         }
 
         /// Shared protections take the plan's references; new ones are
@@ -150,6 +164,17 @@ final class NetworkOwnership: @unchecked Sendable {
             nextOrder += 1
         }
     }
+
+    /// The one switch for live re-pointing: whether connect applies and
+    /// releases execute a same-kind re-point with a kernel route change. Off
+    /// in every production helper until the lane readback of that change
+    /// passes; tests turn it on here. Off, no re-point is ever issued: a
+    /// connect skips or refuses as `RouteSlicePlan.crossLeasePlan`
+    /// describes, and a release keeps the stale record with its holder
+    /// pending. Recovery of an existing `changing` record is not affected.
+    let repointsEnabled: Bool
+
+    init(repointsEnabled: Bool = false) { self.repointsEnabled = repointsEnabled }
 
     private let condition = NSCondition()
     private var busy = false
@@ -222,6 +247,8 @@ extension NetworkOwnership {
         let ledger: any EngineLeaseLedger
         let routes: any RouteTable
         let snapshot: any NetworkSnapshotReader
+        /// Set from `NetworkOwnership.repointsEnabled` by `release`.
+        var repointsEnabled = false
     }
 
     /// What happened to one remaining lease's takeover.
@@ -277,6 +304,80 @@ extension NetworkOwnership {
         return ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed)
     }
 
+    /// Why a re-point stopped. Before `changing` is journaled (`kindChange`,
+    /// `notHeld`, `unreadable`, `notMatching`, a first `stopped` or
+    /// `journalWrite`) nothing was written; after it, the record stays
+    /// `changing` until the guarded cleanup resolves it.
+    enum RepointFailure: Error, Equatable, Sendable {
+        /// The gateway kind would change: never re-pointed.
+        case kindChange
+        /// The holder's journal no longer holds `current` exactly.
+        case notHeld
+        case unreadable
+        /// The kernel row at the key is not exactly `current`.
+        case notMatching
+        /// After `changing` was journaled, and before any change, the row at
+        /// the key was no longer exactly `current`: no change was issued.
+        case replacedBeforeChange
+        case stopped
+        case journalWrite
+        case routeWrite(RouteTableError)
+        /// The fresh dump after the change does not show exactly the target.
+        case notVerified
+    }
+
+    /// Re-points one installed protection in place under its holder's
+    /// record: verify the row still matches `current`; journal `changing`
+    /// (target and previous identities); verify again, from a fresh dump,
+    /// that exactly `current` stands (a row replaced during the journal
+    /// write is never changed); a kernel route change to the target; a fresh
+    /// dump must show exactly the target (next hop, interface and the
+    /// helper's flags); journal the target as `applied`. Nil when every step
+    /// succeeded. `proceed` (stop, deadline, attempt identity) is checked
+    /// before each journal and route write. On any failure the record is
+    /// left as last committed; the caller marks the holder cleanup pending
+    /// and makes no further change in its transaction.
+    ///
+    /// A `changing` record left behind is resolved only by the guarded
+    /// cleanup, behind the release barrier: every tunnel route that may
+    /// cover it must be gone first. Until then the table keeps naming the
+    /// last verified record while the journal holds `changing`, so every
+    /// later plan refuses and the holder stays pending. Releasing the holder
+    /// alone is not always enough: while other leases stay connected, or
+    /// another journaled engine is not proven quiesced, the record is kept,
+    /// and it clears only once they are gone too (or on a restart that
+    /// proves every interface absent).
+    static func repoint(_ repoint: RouteSlicePlan.CrossLeasePlan.Repoint, holder: Attempt, ledger: any EngineLeaseLedger,
+                        routes: any RouteTable, proceed: () -> Bool = { true }) -> RepointFailure? {
+        guard !repoint.changesKind else { return .kindChange }
+        let current = repoint.current
+        guard current.phase == .applied, let previousRequest = current.request, let targetRequest = repoint.target.request,
+              previousRequest.prefix == targetRequest.prefix else { return .notHeld }
+        var committed = ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
+        guard let index = committed.firstIndex(of: current) else { return .notHeld }
+        let family = targetRequest.prefix.address.family
+        guard let before = try? routes.routes(of: family) else { return .unreadable }
+        guard ProtectionRouteMatcher.observe(previousRequest, in: before) == .matching else { return .notMatching }
+        guard proceed() else { return .stopped }
+        committed[index] = repoint.target.changing(from: current)
+        guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed) else {
+            return .journalWrite
+        }
+        guard let fresh = try? routes.routes(of: family),
+              ProtectionRouteMatcher.observe(previousRequest, in: fresh) == .matching else { return .replacedBeforeChange }
+        guard proceed() else { return .stopped }
+        do { try routes.change(targetRequest) } catch { return .routeWrite(error as? RouteTableError ?? .malformed) }
+        guard let after = try? routes.routes(of: family), ProtectionRouteMatcher.observe(targetRequest, in: after) == .matching else {
+            return .notVerified
+        }
+        guard proceed() else { return .stopped }
+        committed[index] = repoint.applied
+        guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed) else {
+            return .journalWrite
+        }
+        return nil
+    }
+
     /// The recovery barrier's evidence, supplied by the supervisor.
     struct Evidence {
         /// Journaled attempts proven quiesced in this helper (reaped, UID
@@ -303,6 +404,8 @@ extension NetworkOwnership {
     /// the quiesced set are checked again before any change; anything that
     /// no longer holds keeps every record, cleanup pending.
     func release(leaseID: LeaseID, attemptID: AttemptID, facts: ReleaseFacts, evidence: Evidence? = nil) -> ReleaseOutcome {
+        var facts = facts
+        facts.repointsEnabled = repointsEnabled
         let ledger = facts.ledger
         let refused = ReleaseOutcome(clean: false, takeovers: [])
         func mayWrite(_ table: Table) -> Bool {
@@ -355,7 +458,8 @@ extension NetworkOwnership.Table {
     /// Ownership is dropped first. Alone in the table, every record it
     /// holds goes through the guarded cleanup, exactly as a single-lease
     /// teardown always did. Beside other leases, the release plan is
-    /// executed in order: transfers, deletions, installs, then takeovers in
+    /// executed in order: transfers, deletions, re-points (same gateway kind
+    /// only, and only with no record pending), installs, then takeovers in
     /// connection order. The first failed or unverified journal or kernel
     /// step, a takeover's included, stops the release with cleanup pending
     /// and no further change; a failed takeover never ends a lease.
@@ -399,7 +503,7 @@ extension NetworkOwnership.Table {
             remaining: others.map { .init(leaseID: $0.leaseID, metadata: $0.metadata, tunnelIndex: $0.tunnelIndex) },
             helperTunnelInterfaces: otherTunnels, helperTunnelHosts: others.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
-            kernelRoutes: kernel, journaledProtections: ledger.allProtectionRoutes())
+            kernelRoutes: kernel, journaledProtections: ledger.allProtectionRoutes(), executesRepoints: facts.repointsEnabled)
         guard let plan = try? RouteReleasePlan.make(input) else { return .init(clean: false, takeovers: []) }
         return execute(plan, releasing: .init(leaseID: leaseID, attemptID: attemptID), facts: facts)
     }
@@ -438,10 +542,34 @@ extension NetworkOwnership.Table {
             view.protections.removeAll { $0.holder == holder && keys.contains($0.record.key) && !kept.contains($0.record.key) }
             guard outcome.isClean else { return stoppedAffecting(holder) }
         }
-        // 3. Installs, each verified before the plan's view is adopted.
+        // 3. Re-points of retained records, each verified before the table
+        // names the target. Not while a record stays pending (as takeovers
+        // are deferred then), and never across a gateway kind change: that
+        // record is left as it is.
+        // One not executed (re-pointing disabled, or a kind change) keeps its
+        // stale next hop, fail closed: its holder stays cleanup pending.
+        var repointed: [RouteSlicePlan.CrossLeasePlan.Repoint] = []
+        var stale: [NetworkOwnership.Attempt] = []
+        for repoint in plan.cleanupPending ? [] : plan.repoints where !facts.repointsEnabled || repoint.changesKind {
+            guard let attempt = attempt(of: repoint.holder), repoint.holder != releasing.leaseID else { return stopped }
+            let holder = NetworkOwnership.Attempt(leaseID: repoint.holder, attemptID: attempt)
+            if !stale.contains(holder) { stale.append(holder) }
+        }
+        for repoint in plan.cleanupPending ? [] : plan.repoints where facts.repointsEnabled && !repoint.changesKind {
+            guard let attempt = attempt(of: repoint.holder), repoint.holder != releasing.leaseID else { return stopped }
+            if NetworkOwnership.repoint(repoint, holder: .init(leaseID: repoint.holder, attemptID: attempt),
+                                        ledger: ledger, routes: facts.routes) != nil {
+                adopt(repointed: repointed, planned: false)
+                return stoppedAffecting(repoint.holder)
+            }
+            repointed.append(repoint)
+        }
+        func settled(_ record: Route) -> Route { repointed.first { $0.current == record }?.applied ?? record }
+        // 4. Installs, each verified before the plan's view is adopted.
         var installed: [RouteSlicePlan.CrossLeasePlan.PlannedProtection] = []
         for planned in plan.installs {
             guard install(planned, facts: facts) else {
+                adopt(repointed: repointed, planned: false)
                 adopt(shared: [], new: installed)
                 return stoppedAffecting(planned.holder)
             }
@@ -449,9 +577,9 @@ extension NetworkOwnership.Table {
         }
         view = RouteSlicePlan.OwnershipView(
             tunnelRoutes: view.tunnelRoutes,
-            protections: plan.retained.map { .init(holder: $0.holder, record: $0.record, references: $0.references) })
+            protections: plan.retained.map { .init(holder: $0.holder, record: settled($0.record), references: $0.references) })
         adopt(shared: [], new: plan.installs)
-        // 4. Takeovers in connection order, each from verified state.
+        // 5. Takeovers in connection order, each from verified state.
         var results: [NetworkOwnership.TakeoverResult] = []
         for takeover in plan.takeovers {
             guard let lease = lease(takeover.leaseID) else { results.append(.refused(takeover.leaseID)); continue }
@@ -484,10 +612,11 @@ extension NetworkOwnership.Table {
             // failed or did not read back) stops every further change until
             // a reconciliation verifies the state: cleanup stays pending.
             if let affected = applied.unresolved {
-                return .init(clean: false, takeovers: results, pending: affected.leaseID == releasing.leaseID ? [] : [affected])
+                let unresolved = affected.leaseID == releasing.leaseID || stale.contains(affected) ? [] : [affected]
+                return .init(clean: false, takeovers: results, pending: stale + unresolved)
             }
         }
-        return .init(clean: !plan.cleanupPending, takeovers: results)
+        return .init(clean: !plan.cleanupPending, takeovers: results, pending: stale)
     }
 
     private func install(_ planned: RouteSlicePlan.CrossLeasePlan.PlannedProtection, facts: NetworkOwnership.ReleaseFacts) -> Bool {
@@ -505,7 +634,7 @@ extension NetworkOwnership.Table {
             helperTunnelInterfaces: tunnelIndices, helperTunnelHosts: leases.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: v4 + v6, journaledProtections: facts.ledger.allProtectionRoutes(),
-            crossLease: .init(leases: live, ownership: view))
+            crossLease: .init(leases: live, ownership: view, repointsEnabled: facts.repointsEnabled))
         return try? RouteSlicePlan.make(input, helperRouteLimit: .skip)
     }
 
@@ -513,7 +642,8 @@ extension NetworkOwnership.Table {
     /// routes (`EEXIST` is a foreign key, never adopted), each addition read
     /// back on the lease's tunnel before the table names it as owned. A
     /// re-plan that would drop an installed route, or that needs a re-point
-    /// (a later step), is refused with nothing written. `unresolved` names
+    /// (the release's own re-points run before any takeover, and a takeover
+    /// never re-points), is refused with nothing written. `unresolved` names
     /// the attempt left with a failed or unverified write (the protection's
     /// holder, or the lease for a tunnel addition): what was verified is
     /// published, the rest is left as written, and the caller stops.

@@ -792,13 +792,18 @@ final class EngineSupervisor: @unchecked Sendable {
                 leaseID: leaseID, attemptID: attemptID, table: routes, ledger: ledger, inputs: inputs,
                 deadline: deadline, now: now, stopRequested: { engine.shouldAbandon })
             applier.crossLease = table.context(planning: leaseID, gateway: metadata.gatewayAddress)
+            applier.repointsEnabled = network.repointsEnabled
+            applier.holderAttempts = Dictionary(table.attempts.map { ($0.leaseID, $0.attemptID) }, uniquingKeysWith: { first, _ in first })
             // Revalidated after the wait and before every write.
             applier.revalidate = { ledger.journaledAttempt(leaseID: leaseID) == attemptID }
+            var repointed: [RouteSliceApplier.Repoint] = []
             do throws(RouteSliceApplier.Failure) {
-                let report = try applier.apply()
+                let report = try applier.apply(repointed: &repointed)
                 table.commitConnect(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, report: report)
                 return .success(report)
             } catch {
+                // Verified re-points stand whatever failed after them.
+                table.adopt(repointed: repointed, planned: false)
                 return .failure(error)
             }
         }

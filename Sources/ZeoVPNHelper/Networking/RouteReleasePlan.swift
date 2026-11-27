@@ -44,6 +44,9 @@ enum RouteReleasePlan {
         let kernelRoutes: [KernelRoute]?
         /// Every journaled protection of every engine, as before the release.
         let journaledProtections: [LeaseJournalSnapshot.ProtectionRoute]
+        /// Whether the executor runs same-kind re-points
+        /// (`NetworkOwnership.repointsEnabled`); takeover plans follow it.
+        var executesRepoints = false
     }
 
     /// A record the releasing lease holds that another lease still needs.
@@ -133,7 +136,11 @@ enum RouteReleasePlan {
         let pending: [Pending]
         var cleanupPending: Bool { !pending.isEmpty }
         /// Retained protections whose fresh underlying selection differs from
-        /// the journaled next hop (re-pointing is a later step).
+        /// the journaled next hop. Executed before the installs, only while
+        /// re-pointing is enabled and no record is pending; a gateway kind
+        /// change is never executed. An unexecuted one keeps its stale next
+        /// hop, its holder stays cleanup pending, and a takeover needing it
+        /// is refused.
         let repoints: [RouteSlicePlan.CrossLeasePlan.Repoint]
         /// Protections the remaining table needs that no record holds yet.
         let installs: [RouteSlicePlan.CrossLeasePlan.PlannedProtection]
@@ -300,9 +307,22 @@ enum RouteReleasePlan {
         // Planned routes are simulated as present, so later leases see them
         // as installed (covering), not as stale entries.
         var simulatedRows = kernelRoutes
+        // The re-points the executor runs (same gateway kind, nothing
+        // pending) are simulated as done: the holder's record and its row
+        // carry the target, so no takeover plans them again.
+        let executed = input.executesRepoints && pending.isEmpty ? repoints.filter { !$0.changesKind } : []
+        func settled(_ record: LeaseJournalSnapshot.ProtectionRoute) -> LeaseJournalSnapshot.ProtectionRoute {
+            executed.first { $0.current == record }?.applied ?? record
+        }
+        for repoint in executed {
+            guard let current = repoint.current.request, let target = repoint.target.request else { throw .invalidInput }
+            do { try budget.consume(simulatedRows.count + simulatedJournal.count) } catch { throw .limitExceeded }
+            simulatedJournal = simulatedJournal.filter { $0 != repoint.current } + [repoint.applied]
+            simulatedRows = simulatedRows.map { ProtectionRouteMatcher.observe(current, in: [$0]) == .matching ? expectedRow(target) : $0 }
+        }
         var view = RouteSlicePlan.OwnershipView(
             tunnelRoutes: routes,
-            protections: retained.map { .init(holder: $0.holder, record: $0.record, references: $0.references) })
+            protections: retained.map { .init(holder: $0.holder, record: settled($0.record), references: $0.references) })
         for install in installs {
             var record = install.record
             record.phase = .applied
@@ -322,7 +342,8 @@ enum RouteReleasePlan {
                 leaseID: lease.leaseID, metadata: lease.metadata, tunnelIndex: lease.tunnelIndex,
                 helperTunnelInterfaces: input.helperTunnelInterfaces, helperTunnelHosts: input.helperTunnelHosts,
                 localNetworks: localNetworks, systemResolvers: resolvers, kernelRoutes: simulatedRows,
-                journaledProtections: simulatedJournal, crossLease: .init(leases: leases, ownership: view))
+                journaledProtections: simulatedJournal,
+                crossLease: .init(leases: leases, ownership: view, repointsEnabled: input.executesRepoints))
             let assumes = view
             let plan: RouteSlicePlan.Plan
             // Each re-plan is bounded like a connect plan, with its own budget.

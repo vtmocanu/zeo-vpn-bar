@@ -102,7 +102,7 @@ enum RouteSliceAdmission {
         guard !protection.reusesForeignHost else { return .unprotectable }
         let record = try RouteSlicePlan.record(protection)
         if let existing {
-            // A record that differs would need a re-point (a later step). One
+            // A record that differs is not re-pointed at admission. One
             // to share must still be journaled as applied and stand in the
             // fresh dump as exactly one matching row; otherwise the table
             // names a protection that is not there.

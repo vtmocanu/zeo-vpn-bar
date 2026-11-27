@@ -66,6 +66,8 @@ enum CrossLeaseFixture {
         var resolvers: [IPAddressLiteral] = []
         /// Table entries whose kernel row is gone (a stale owner entry).
         var missingRows: Set<RouteRequest> = []
+        /// What the planned section executes: same-kind re-points on.
+        var repointsEnabled = true
 
         private var tunnelRows: [KernelRoute] {
             view.tunnelRoutes.filter { !missingRows.contains($0.route) }.map { tunnelRow($0.route) }
@@ -84,7 +86,7 @@ enum CrossLeaseFixture {
                 leaseID: lease.id, metadata: try metadata(lease, pushes[lease.id] ?? Push()), tunnelIndex: lease.tunnel,
                 helperTunnelInterfaces: Set(leases.map(\.tunnel)), helperTunnelHosts: leases.flatMap { [$0.hostV4, $0.hostV6] },
                 localNetworks: lans, systemResolvers: resolvers, kernelRoutes: kernelRoutes, journaledProtections: journal,
-                crossLease: .init(leases: leases.map(\.live), ownership: view))
+                crossLease: .init(leases: leases.map(\.live), ownership: view, repointsEnabled: repointsEnabled))
         }
 
         /// Makes a lease live (its gateway counts) without connecting it.
@@ -135,7 +137,8 @@ enum CrossLeaseFixture {
                     .init(leaseID: $0.id, metadata: try metadata($0, pushes[$0.id] ?? Push()), tunnelIndex: $0.tunnel)
                 },
                 helperTunnelInterfaces: Set(remaining.map(\.tunnel)), helperTunnelHosts: remaining.flatMap { [$0.hostV4, $0.hostV6] },
-                localNetworks: lans, systemResolvers: resolvers, kernelRoutes: rows, journaledProtections: journal)
+                localNetworks: lans, systemResolvers: resolvers, kernelRoutes: rows, journaledProtections: journal,
+                executesRepoints: repointsEnabled)
         }
 
         /// Plans the release and adopts the table it leaves.

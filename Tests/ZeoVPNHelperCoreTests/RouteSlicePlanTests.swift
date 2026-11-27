@@ -102,6 +102,20 @@ struct RouteSlicePlanTests {
         #expect(plan.protections.map(\.gateway) == ["192.0.2.1"])
     }
 
+    @Test("both identities of a changing record are the helper's: neither row is reused as a foreign host or taken as underlying",
+          arguments: [false, true])
+    func changingRowsExcluded(targetStands: Bool) throws {
+        let previous = LeaseJournalSnapshot.ProtectionRoute(destination: "203.0.113.50/32", gatewayKind: .address, gateway: "192.0.2.254",
+                                                             gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .applied)
+        let target = LeaseJournalSnapshot.ProtectionRoute(destination: "203.0.113.50/32", gatewayKind: .address, gateway: "192.0.2.253",
+                                                           gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .intent)
+        let changing = target.changing(from: previous)
+        let row = RouteTableDouble.row(for: try #require((targetStands ? target : previous).request))
+        let plan = try RouteSlicePlan.make(input(try metadata(v4: ["203.0.113.0/24"]), routes: [defaultV4, row], journaled: [changing]))
+        #expect(plan.reusedHostRoutes.isEmpty)
+        #expect(plan.protections.map(\.gateway) == ["192.0.2.1"])
+    }
+
     @Test("the cap keeps the first routes, and a capped-away route needs no protection")
     func capPrunesProtections() throws {
         let plan = try RouteSlicePlan.make(input(try metadata(v4: ["198.51.100.0/24", "203.0.113.0/24"])), maximumTunnelRoutes: 1)
