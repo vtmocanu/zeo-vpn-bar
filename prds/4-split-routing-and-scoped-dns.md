@@ -113,6 +113,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-11-26 | Accept readiness evidence from one host for **New lookups protected** | No second Mac is available | Result (a) for the narrower label needs every covered resolver API on one host, with the single-environment limit recorded; the broad **DNS protected** label keeps its two-environment requirement | User |
 | 2026-11-26 | Let a receipt-backed answer with a bounded start stand in for a measured probe start in result (a) | `dscacheutil` runs as its own lookup process and reports no start time, so its start is known only between the spawn and the observed completion. A process bounded only by its stop is never counted, because it may not have looked anything up | Result (a) is met on this host: the separated two-pass rule was quiet in all five cases under each of `getaddrinfo`, `dscacheutil` and `multiResolver` at 451a7e6, with valid controls and a clean full window. Port-53 interception was inactive: the extension's content filter, DNS proxy and transparent proxy sessions logged their disconnects at 15:54:57, 15:55:00 and 15:55:03 that day, with no reconnect logged through the end of the run; as corroboration, its agent was disabled, its process was not running, the preflight logged no accepted flow, and neither did the run. The label stays off until results (b) and (c) cover `dscacheutil` | Lead and peer reviewer, under the user's delegation |
 | 2026-11-27 | Count only a new TCP connection attempt as the unguarded positive control for result (b); a UDP-only control leaves the pair incomplete, with no further window extension | Measurement 12i extended `dscacheutil`'s withdrawal window to 90 s: its unguarded phase sent six matching physical UDP queries after the fault but no new TCP segment or SYN, and the generic grader still emitted `tcpConfined`. Relaxing (b) after seeing that result would weaken the claim on the data that failed it | Result (c) is met on this host and build for `getaddrinfo`, `dscacheutil` and `multiResolver` after both faults: both `dscacheutil` pairs completed within the extended deadline with matching unguarded physical egress and none guarded. Result (b) is met except for `dscacheutil` after route withdrawal, so the label stays off. Port-53 interception stayed inactive for the run: the extension's agent stayed disabled with no process running, and the preflight and the whole run window logged no accepted flow; the stop evidence is the disconnect recorded on 2026-11-26 | Lead and peer reviewer, under the user's delegation |
+| 2026-11-27 | Widen the route-only slice to M2's routing parts before M1a closes | The open M1a results (offline publication, default-resolver shape) concern DNS publication, not routes; the single-profile slice passed live and lane checks; the user wants long build stretches with rare combined test sessions | Cross-lease route ownership and takeover, protection routes shared by reference count with `RTM_CHANGE`, pushed excludes by subtraction and foreign-route skips may be built behind the route-slice flag. DNS publication, M1b's DNS contracts, M3 and every DNS label stay held. Live and lane checks are queued for one combined session | User |
 
 ## Modules and seams
 
@@ -297,6 +298,17 @@ since spike preflight refuses a registered or live helper; frozen spike
 products stay separate from app builds. M1a, M1b and every later milestone
 remain incomplete until their stated gates pass. The lead implements and runs
 tests; the peer brainstorms and reviews only.
+
+**Approved sequencing exception (2026-11-27): M2 routing before M1a closes.**
+The user widened the route-only slice to M2's routing parts: cross-lease route
+ownership with takeover on release, protection routes for every live gateway
+covered by any lease shared by reference count with `RTM_CHANGE`, pushed
+excludes by subtraction and foreign-route skips. The work stays behind the
+route-slice flag and inside the 2026-11-19 slice's limits: no resolver
+publication, DNS-server host routes, DNS health probes or frozen DNS contracts.
+M2 stays incomplete until its acceptance runs (`network-two-profiles`,
+`network-takeover`, `network-protection-routes` and the live checks), which
+are queued for one combined user session with the remaining M1a batches.
 
 **Approved sequencing exception (2026-10-27):** while M1a's privileged runs are
 deferred, pure single-lease IPv4/IPv6 prefix arithmetic may be implemented and
@@ -857,13 +869,18 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 on 2026-11-20 and 2026-11-27 (connect, disconnect and helper-crash recovery,
 IPv4, one profile). Next, in order:
 
-1. Run the remaining M1a batches with the user: `offline-publication`,
-   `empty-default` and `unmatched-default`, with port-53 interception
-   verified absent. Record the results under External facts and amend any
-   contradicted decision.
-2. Amend the decisions listed under Open questions that the measurements
-   already contradicted, then close M1a once `task gate` passes at that head.
-3. Design measurement 7's prevention and recovery before M5.
+1. Amend the decisions listed under Open questions that the measurements
+   already contradicted, and design measurement 7's prevention and recovery
+   before M5.
+2. Build M2's routing parts under the 2026-11-27 exception (no user runs).
+3. Then one combined user session: the remaining M1a batches
+   (`offline-publication`, `empty-default`, `unmatched-default`; script
+   reviewed and parked), M2's lane cases and a live two-profile check.
+   Record the results, amend any contradicted decision, and close M1a once
+   `task gate` passes at that head.
+
+Pending user tests are queued, not run one at a time: the user asked on
+2026-11-27 for long build stretches and rare combined sessions.
 
 Open items beyond M1a are listed under Open questions. The dated checkpoints
 below are history: their "next" steps and their lists of unresolved
