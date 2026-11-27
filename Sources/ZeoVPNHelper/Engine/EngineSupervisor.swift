@@ -469,6 +469,31 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         defer { Darwin.close(tunnelDescriptor) }
         guard !engine.shouldAbandon else { return false }
+        #if ZEOVPN_ROUTE_SLICE
+        // The gateway is protected (or the start refused) before the runner
+        // gets anything it could send toward the gateway.
+        if engine.routeSlice {
+            switch admitGateway(engine, interface: interface, ledger: ledger) {
+            case .abandoned:
+                if !engine.shouldAbandon { engine.decide(.helperStopped) }
+                return false
+            case .refused(let reason):
+                engine.decide(reason)
+                return false
+            case .admitted(let deadline):
+                // Again immediately before the launch.
+                guard !engine.shouldAbandon else { return false }
+                guard ledger.journaledAttempt(leaseID: engine.leaseID) == engine.attemptID else {
+                    engine.decide(.helperStopped)
+                    return false
+                }
+                guard environment.now() < deadline else {
+                    engine.decide(.launchFailed)
+                    return false
+                }
+            }
+        }
+        #endif
 
         let processID: Int32
         do {
@@ -787,6 +812,84 @@ final class EngineSupervisor: @unchecked Sendable {
             engine.recordNetworkFailure(.deadline)
             return nil
         }
+    }
+
+    /// Admission of a route-slice engine, in one network-section
+    /// transaction before its launch: the lease becomes a connecting, live
+    /// gateway in the table; if a helper route covers its gateway (another
+    /// lease's tunnel route, or any row on a helper tunnel), the gateway's
+    /// protection is installed under this lease, or an identical installed
+    /// one referenced. Returns the refusal when the gateway cannot be
+    /// protected (`gatewayRouteUnusable`); the earlier leases' routes are
+    /// never touched. Anything written is released by this engine's teardown.
+    enum Admission {
+        /// Admitted; the launch must still happen before `deadline`.
+        case admitted(deadline: ContinuousClock.Instant)
+        case refused(EngineExitReason)
+        /// A stop arrived (or the attempt is no longer its record's): the
+        /// start is abandoned like any other stopped start.
+        case abandoned
+    }
+
+    private func admitGateway(_ engine: SupervisedEngine, interface: any TunnelInterface, ledger: any EngineLeaseLedger) -> Admission {
+        let leaseID = engine.leaseID, attemptID = engine.attemptID, gateway = engine.gatewayAddress
+        let routes = environment.routes, presence = environment.interfacePresence, now = environment.now
+        let ownIndex = presence.index(of: interface.name.rawValue)
+        let ownUnit = engine.currentReservation?.interfaceUnit ?? -1
+        let deadline = now().advanced(by: environment.networkApplyTimeout)
+        // Stop, attempt identity and deadline: on entry, after the reads
+        // (before any write) and after the writes.
+        func current() -> Admission? {
+            if engine.shouldAbandon || ledger.journaledAttempt(leaseID: leaseID) != attemptID { return .abandoned }
+            return now() < deadline ? nil : .refused(.launchFailed)
+        }
+        let outcome: Admission? = network.withSection(until: deadline, now: now) { table in
+            if let stale = current() { return stale }
+            table.admit(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: ownIndex, gateway: gateway))
+            guard let tunnels = RouteSliceAdmission.helperTunnels(
+                table: table.tunnelIndices, ownIndex: ownIndex, ownUnit: ownUnit,
+                journaledUnits: ledger.journaledEngines().map(\.interfaceUnit), presence: presence) else { return .refused(.gatewayRouteUnusable) }
+            let v4 = try? routes.routes(of: .ipv4), v6 = try? routes.routes(of: .ipv6)
+            let input = RouteSliceAdmission.Input(
+                leaseID: leaseID, gateway: gateway, helperTunnelInterfaces: tunnels, kernelRoutes: v4.flatMap { a in v6.map { a + $0 } },
+                journaledProtections: ledger.allProtectionRoutes(), ownership: table.view)
+            // An unknown read cannot show the gateway uncovered: refuse.
+            guard let decision = try? RouteSliceAdmission.decide(input) else { return .refused(.gatewayRouteUnusable) }
+            if let stale = current() { return stale }
+            switch decision {
+            case .notCovered, .reusesForeignHost:
+                return .admitted(deadline: deadline)
+            case .share(let existing):
+                // The holder's own record, applied, as the table names it.
+                guard let holderAttempt = table.attempt(of: existing.holder),
+                      ledger.protectionRoutes(leaseID: existing.holder, attemptID: holderAttempt).contains(existing.record) else {
+                    return .refused(.gatewayRouteUnusable)
+                }
+                table.reference(existing.record, by: leaseID)
+                return .admitted(deadline: deadline)
+            case .unprotectable:
+                return .refused(.gatewayRouteUnusable)
+            case .install(let record):
+                guard NetworkOwnership.install(record, holder: .init(leaseID: leaseID, attemptID: attemptID), ledger: ledger, routes: routes) else {
+                    // The record is this attempt's own and nothing depends on
+                    // it yet: the guarded cleanup prunes it at once (an
+                    // ambiguous one is kept for teardown, fail closed).
+                    let held = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
+                    _ = ProtectionCleanup.run(held, keys: [record.key], table: routes) {
+                        ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
+                    }
+                    return .refused(.gatewayRouteUnusable)
+                }
+                // Applied and journaled: tracked before any later check, so
+                // the normal release removes it whatever happens next.
+                var applied = record
+                applied.phase = .applied
+                table.view.protections.append(.init(holder: leaseID, record: applied, references: [leaseID]))
+                return current() ?? .admitted(deadline: deadline)
+            }
+        }
+        // The section stayed busy past the deadline.
+        return outcome ?? .refused(.launchFailed)
     }
 
     /// The wire report for a route-slice engine: the historical apply counts

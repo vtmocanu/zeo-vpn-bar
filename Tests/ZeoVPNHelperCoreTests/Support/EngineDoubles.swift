@@ -652,8 +652,11 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
     func observe(_ name: String) -> InterfacePresence {
         lock.withLock { observed.append(name); return rule(name) }
     }
-    /// Every fake tunnel is interface index 9.
-    func index(of name: String) -> UInt32? { 9 }
+    /// Names whose index cannot be read.
+    private var unreadable: Set<String> = []
+    func unreadableIndex(_ names: Set<String>) { lock.withLock { unreadable = names } }
+    /// Every fake tunnel is interface index 9, unless it is unreadable.
+    func index(of name: String) -> UInt32? { lock.withLock { unreadable.contains(name) ? nil : 9 } }
 }
 
 /// Known-empty local networks and resolvers unless a test says otherwise;

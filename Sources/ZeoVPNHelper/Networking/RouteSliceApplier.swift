@@ -25,6 +25,7 @@ struct UnknownNetworkSnapshotReader: NetworkSnapshotReader {
 /// shows it matching; then the tunnel routes. At every checkpoint (before
 /// each protection, before the tunnel routes, and before the engine is
 /// reported up) it requires: the deadline not passed and no stop requested;
+/// every shared protection's row still matching;
 /// a fresh replan equal to the original (with a cross-lease context, except
 /// that a planned key not yet added may now be held by a foreign row: that
 /// route is skipped as foreign, as an add refused with EEXIST is); every
@@ -91,7 +92,11 @@ struct RouteSliceApplier {
         }
         let witnesses = try reusedWitnesses(original.reusedHostRoutes, rows: firstInput.kernelRoutes ?? [])
         var committed: [Route] = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
-        guard committed.isEmpty else { throw .changed }
+        // The attempt may already hold only what the table says it holds
+        // (its gateway's protection from admission); anything else is not
+        // this apply's to build on.
+        let held = (crossLease?.ownership.protections ?? []).filter { $0.holder == leaseID }.map(\.record)
+        guard committed.allSatisfy(held.contains) else { throw .changed }
         var installed: [RouteRequest] = []
         // Planned tunnel routes whose key a foreign row now holds, found at a
         // checkpoint before their add or refused with EEXIST: never added,
@@ -185,6 +190,10 @@ struct RouteSliceApplier {
         }
         for route in pending {
             guard let request = route.request, ProtectionRouteMatcher.observe(request, in: rows) == .absent else { throw .changed }
+        }
+        // A shared protection is reused, not written: its row must still match.
+        for shared in original.crossLease?.sharedProtections ?? [] {
+            guard let request = shared.record.request, ProtectionRouteMatcher.observe(request, in: rows) == .matching else { throw .changed }
         }
         for route in tunnelRoutes where ProtectionRouteMatcher.observeTunnelRoute(route, in: rows) != .matching { throw .changed }
         for (address, witness) in witnesses {

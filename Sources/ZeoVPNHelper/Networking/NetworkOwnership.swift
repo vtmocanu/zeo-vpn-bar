@@ -32,9 +32,23 @@ final class NetworkOwnership: @unchecked Sendable {
         var live: RouteSlicePlan.LiveLease { .init(leaseID: leaseID, gatewayAddress: metadata.gatewayAddress) }
     }
 
+    /// A route-slice lease admitted but not connected yet: its gateway is
+    /// live from `engine.start`, and it may hold its gateway's protection.
+    struct Connecting: Equatable, Sendable {
+        let leaseID: LeaseID
+        let attemptID: AttemptID
+        /// Nil when the interface index could not be read at admission.
+        let tunnelIndex: UInt32?
+        let gateway: IPAddressLiteral
+
+        var live: RouteSlicePlan.LiveLease { .init(leaseID: leaseID, gatewayAddress: gateway) }
+    }
+
     struct Table: Equatable, Sendable {
         /// Connected leases in connection order.
         private(set) var leases: [Lease] = []
+        /// Admitted leases still connecting, in admission order.
+        private(set) var connecting: [Connecting] = []
         /// Installed tunnel routes with their owners, and installed
         /// protections (phase `applied`, as journaled under the holder) with
         /// their references. The same shape the plans take.
@@ -43,20 +57,41 @@ final class NetworkOwnership: @unchecked Sendable {
 
         func lease(_ leaseID: LeaseID) -> Lease? { leases.first { $0.leaseID == leaseID } }
 
-        /// The context for planning `leaseID`: every connected lease in
-        /// connection order, then the planned lease when it is not one of
+        /// The attempt the table holds for a connected or connecting lease.
+        func attempt(of leaseID: LeaseID) -> AttemptID? {
+            lease(leaseID)?.attemptID ?? connecting.first { $0.leaseID == leaseID }?.attemptID
+        }
+
+        /// Every live lease: the connected ones in connection order, then the
+        /// connecting ones in admission order.
+        var live: [RouteSlicePlan.LiveLease] { leases.map(\.live) + connecting.map(\.live) }
+
+        /// Every attempt the table accounts for, connected or connecting.
+        var attempts: Set<NetworkOwnership.Attempt> {
+            Set(leases.map { .init(leaseID: $0.leaseID, attemptID: $0.attemptID) }
+                + connecting.map { .init(leaseID: $0.leaseID, attemptID: $0.attemptID) })
+        }
+
+        /// Helper tunnels of every lease in the table whose index is known.
+        var tunnelIndices: Set<UInt32> { Set(leases.map(\.tunnelIndex) + connecting.compactMap(\.tunnelIndex)) }
+
+        /// The context for planning `leaseID`: every live lease (connected,
+        /// then connecting), then the planned lease when it is not one of
         /// them yet.
         func context(planning leaseID: LeaseID, gateway: IPAddressLiteral) -> RouteSlicePlan.CrossLeaseContext {
-            var live = leases.map(\.live)
+            var live = self.live
             if !live.contains(where: { $0.leaseID == leaseID }) { live.append(.init(leaseID: leaseID, gatewayAddress: gateway)) }
             return .init(leases: live, ownership: view)
         }
 
         /// Records a successful connect apply: the lease, its installed
         /// tunnel routes, and the protections its plan installed or shared.
+        /// Protections it already holds (its admission's) are kept.
         mutating func commitConnect(leaseID: LeaseID, attemptID: AttemptID, tunnelIndex: UInt32, metadata: EngineNetworkMetadata,
                                     report: RouteSliceApplier.Report) {
-            drop(leaseID)
+            leases.removeAll { $0.leaseID == leaseID }
+            connecting.removeAll { $0.leaseID == leaseID }
+            view.tunnelRoutes.removeAll { $0.owner == leaseID }
             leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, order: nextOrder))
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
@@ -84,6 +119,7 @@ final class NetworkOwnership: @unchecked Sendable {
         /// and its references. Records it held stay in the journal.
         mutating func drop(_ leaseID: LeaseID) {
             leases.removeAll { $0.leaseID == leaseID }
+            connecting.removeAll { $0.leaseID == leaseID }
             view.tunnelRoutes.removeAll { $0.owner == leaseID }
             view.protections.removeAll { $0.holder == leaseID }
             for index in view.protections.indices {
@@ -91,6 +127,20 @@ final class NetworkOwnership: @unchecked Sendable {
                 view.protections[index] = .init(holder: installed.holder, record: installed.record,
                                                 references: installed.references.filter { $0 != leaseID })
             }
+        }
+
+        /// Records an admitted route-slice lease as connecting.
+        mutating func admit(_ admitted: Connecting) {
+            drop(admitted.leaseID)
+            connecting.append(admitted)
+        }
+
+        /// Adds a lease to an installed protection's references.
+        mutating func reference(_ record: LeaseJournalSnapshot.ProtectionRoute, by leaseID: LeaseID) {
+            guard let index = view.protections.firstIndex(where: { $0.record == record }) else { return }
+            let installed = view.protections[index]
+            guard !installed.references.contains(leaseID) else { return }
+            view.protections[index] = .init(holder: installed.holder, record: installed.record, references: installed.references + [leaseID])
         }
 
         /// Test seam: a connected lease with nothing installed yet.
@@ -206,6 +256,27 @@ extension NetworkOwnership {
         var pending: [Attempt] = []
     }
 
+    /// The guarded install of one protection under its holder's record:
+    /// journal `intent`, add, verify a fresh match, journal `applied`. Any
+    /// failure stops with the record as last committed (an `intent` record
+    /// stays for the guarded cleanup).
+    static func install(_ planned: LeaseJournalSnapshot.ProtectionRoute, holder: Attempt, ledger: any EngineLeaseLedger,
+                        routes: any RouteTable) -> Bool {
+        guard let request = planned.request else { return false }
+        var committed = ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
+        var record = planned
+        record.phase = .intent
+        guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed + [record]) else {
+            return false
+        }
+        committed.append(record)
+        guard (try? routes.add(request)) != nil,
+              let rows = try? routes.routes(of: request.prefix.address.family),
+              ProtectionRouteMatcher.observe(request, in: rows) == .matching else { return false }
+        committed[committed.count - 1].phase = .applied
+        return ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed)
+    }
+
     /// The recovery barrier's evidence, supplied by the supervisor.
     struct Evidence {
         /// Journaled attempts proven quiesced in this helper (reaped, UID
@@ -224,7 +295,7 @@ extension NetworkOwnership {
     ///
     /// The recovery barrier (with `evidence`; route-slice builds): when the
     /// release may write any protection (the releasing attempt holds one, or
-    /// another lease is in the table, so the plan may delete, transfer or
+    /// another lease, connected or connecting, is in the table, so the plan may delete, transfer or
     /// install records others hold), every other journaled attempt must be
     /// in the table with a matching attempt (the planner accounts for it) or
     /// proven quiesced with its interface absent, polled before entering.
@@ -235,9 +306,9 @@ extension NetworkOwnership {
         let ledger = facts.ledger
         let refused = ReleaseOutcome(clean: false, takeovers: [])
         func mayWrite(_ table: Table) -> Bool {
-            !ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).isEmpty || table.leases.contains { $0.leaseID != leaseID }
+            !ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).isEmpty || table.live.contains { $0.leaseID != leaseID }
         }
-        func planned(_ table: Table) -> Set<Attempt> { Set(table.leases.map { .init(leaseID: $0.leaseID, attemptID: $0.attemptID) }) }
+        func planned(_ table: Table) -> Set<Attempt> { table.attempts }
         func others() -> [Attempt] {
             ledger.journaledEngines().filter { $0.leaseID != leaseID }.map { .init(leaseID: $0.leaseID, attemptID: $0.attemptID) }
         }
@@ -291,15 +362,19 @@ extension NetworkOwnership.Table {
     mutating func release(leaseID: LeaseID, attemptID: AttemptID, facts: NetworkOwnership.ReleaseFacts) -> NetworkOwnership.ReleaseOutcome {
         // A release for another attempt than the one the table holds is
         // stale: it changes nothing here.
-        if let entry = lease(leaseID), entry.attemptID != attemptID { return .init(clean: false, takeovers: []) }
+        if let held = attempt(of: leaseID), held != attemptID { return .init(clean: false, takeovers: []) }
         let ledger = facts.ledger
         let records = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID)
-        let releasing = lease(leaseID)
+        // The releasing lease, connected or still connecting.
+        let connected = lease(leaseID)
+        let admitted = connecting.first { $0.leaseID == leaseID }
         let others = leases.filter { $0.leaseID != leaseID }
+        let live = self.live
+        let otherTunnels = tunnelIndices.subtracting([connected?.tunnelIndex, admitted?.tunnelIndex].compactMap { $0 })
         let before = view
         let tracked = Set(before.protections.filter { $0.holder == leaseID }.map(\.record.key))
         drop(leaseID)
-        guard !others.isEmpty else {
+        guard live.contains(where: { $0.leaseID != leaseID }) else {
             guard !records.isEmpty else { return .init(clean: true, takeovers: []) }
             let outcome = ProtectionCleanup.run(records, table: facts.routes) {
                 ledger.updateProtectionRoutes(leaseID: leaseID, attemptID: attemptID, routes: $0)
@@ -309,7 +384,7 @@ extension NetworkOwnership.Table {
         // Beside other leases, a record the table does not track (an apply
         // that failed before its commit, or an engine known only from the
         // journal) may cover what they need: keep it, fail closed.
-        guard let releasing, records.allSatisfy({ tracked.contains($0.key) }) else {
+        guard connected != nil || admitted != nil, records.allSatisfy({ tracked.contains($0.key) }) else {
             return .init(clean: records.isEmpty, takeovers: [])
         }
         let routes = facts.routes
@@ -317,23 +392,24 @@ extension NetworkOwnership.Table {
             guard let v4 = try? routes.routes(of: .ipv4), let v6 = try? routes.routes(of: .ipv6) else { return nil }
             return v4 + v6
         }()
+        // A connecting lease added no tunnel route; an unknown index names
+        // no row (0 is never a tunnel's).
         let input = RouteReleasePlan.Input(
-            releasing: leaseID, releasedTunnelIndex: releasing.tunnelIndex,
-            leases: ([releasing] + others).sorted { $0.order < $1.order }.map(\.live), ownership: before,
+            releasing: leaseID, releasedTunnelIndex: connected?.tunnelIndex ?? admitted?.tunnelIndex ?? 0, leases: live, ownership: before,
             remaining: others.map { .init(leaseID: $0.leaseID, metadata: $0.metadata, tunnelIndex: $0.tunnelIndex) },
-            helperTunnelInterfaces: Set(others.map(\.tunnelIndex)), helperTunnelHosts: others.flatMap(\.hosts),
+            helperTunnelInterfaces: otherTunnels, helperTunnelHosts: others.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: kernel, journaledProtections: ledger.allProtectionRoutes())
         guard let plan = try? RouteReleasePlan.make(input) else { return .init(clean: false, takeovers: []) }
-        return execute(plan, releasing: releasing, facts: facts)
+        return execute(plan, releasing: .init(leaseID: leaseID, attemptID: attemptID), facts: facts)
     }
 
-    private mutating func execute(_ plan: RouteReleasePlan.Plan, releasing: NetworkOwnership.Lease,
+    private mutating func execute(_ plan: RouteReleasePlan.Plan, releasing: NetworkOwnership.Attempt,
                                   facts: NetworkOwnership.ReleaseFacts) -> NetworkOwnership.ReleaseOutcome {
         let ledger = facts.ledger
         let stopped = NetworkOwnership.ReleaseOutcome(clean: false, takeovers: [])
         func stoppedAffecting(_ holder: LeaseID) -> NetworkOwnership.ReleaseOutcome {
-            guard holder != releasing.leaseID, let attempt = lease(holder)?.attemptID else { return stopped }
+            guard holder != releasing.leaseID, let attempt = attempt(of: holder) else { return stopped }
             return .init(clean: false, takeovers: [], pending: [.init(leaseID: holder, attemptID: attempt)])
         }
         // The table follows each verified step, so a stop leaves it naming
@@ -341,16 +417,16 @@ extension NetworkOwnership.Table {
         func references(_ record: Route) -> [LeaseID] { plan.retained.first { $0.record == record }?.references ?? [] }
         // 1. Transfers, one journal write each.
         for transfer in plan.transfers {
-            guard let target = lease(transfer.to), transfer.from == releasing.leaseID,
+            guard let target = attempt(of: transfer.to), transfer.from == releasing.leaseID,
                   ledger.transferProtectionRoute(key: transfer.record.key, from: releasing.leaseID, attempt: releasing.attemptID,
-                                                 to: target.leaseID, attempt: target.attemptID) else { return stopped }
-            view.protections.append(.init(holder: target.leaseID, record: transfer.record, references: references(transfer.record)))
+                                                 to: transfer.to, attempt: target) else { return stopped }
+            view.protections.append(.init(holder: transfer.to, record: transfer.record, references: references(transfer.record)))
         }
         // 2. Deletions, per holder, through the guarded cleanup.
         var holders: [LeaseID] = []
         for deletion in plan.deletions where !holders.contains(deletion.holder) { holders.append(deletion.holder) }
         for holder in holders {
-            let attempt = holder == releasing.leaseID ? releasing.attemptID : lease(holder)?.attemptID
+            let attempt = holder == releasing.leaseID ? releasing.attemptID : attempt(of: holder)
             guard let attempt else { return stopped }
             let keys = Set(plan.deletions.filter { $0.holder == holder }.map(\.record.key))
             let all = ledger.protectionRoutes(leaseID: holder, attemptID: attempt)
@@ -414,23 +490,10 @@ extension NetworkOwnership.Table {
         return .init(clean: !plan.cleanupPending, takeovers: results)
     }
 
-    /// Journals `intent` under the holder, adds, verifies a match, journals
-    /// `applied`. Any failure stops with the record as last committed.
     private func install(_ planned: RouteSlicePlan.CrossLeasePlan.PlannedProtection, facts: NetworkOwnership.ReleaseFacts) -> Bool {
-        guard let holder = lease(planned.holder), let request = planned.record.request else { return false }
-        let ledger = facts.ledger
-        var committed = ledger.protectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID)
-        var record = planned.record
-        record.phase = .intent
-        guard ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed + [record]) else {
-            return false
-        }
-        committed.append(record)
-        guard (try? facts.routes.add(request)) != nil,
-              let rows = try? facts.routes.routes(of: request.prefix.address.family),
-              ProtectionRouteMatcher.observe(request, in: rows) == .matching else { return false }
-        committed[committed.count - 1].phase = .applied
-        return ledger.updateProtectionRoutes(leaseID: holder.leaseID, attemptID: holder.attemptID, routes: committed)
+        guard let attempt = attempt(of: planned.holder) else { return false }
+        return NetworkOwnership.install(planned.record, holder: .init(leaseID: planned.holder, attemptID: attempt),
+                                        ledger: facts.ledger, routes: facts.routes)
     }
 
     /// The lease's takeover re-planned against the verified table and a
@@ -439,10 +502,10 @@ extension NetworkOwnership.Table {
         guard let v4 = try? facts.routes.routes(of: .ipv4), let v6 = try? facts.routes.routes(of: .ipv6) else { return nil }
         let input = RouteSlicePlan.Input(
             leaseID: lease.leaseID, metadata: lease.metadata, tunnelIndex: lease.tunnelIndex,
-            helperTunnelInterfaces: Set(leases.map(\.tunnelIndex)), helperTunnelHosts: leases.flatMap(\.hosts),
+            helperTunnelInterfaces: tunnelIndices, helperTunnelHosts: leases.flatMap(\.hosts),
             localNetworks: facts.snapshot.localNetworks(), systemResolvers: facts.snapshot.systemResolvers(),
             kernelRoutes: v4 + v6, journaledProtections: facts.ledger.allProtectionRoutes(),
-            crossLease: .init(leases: leases.map(\.live), ownership: view))
+            crossLease: .init(leases: live, ownership: view))
         return try? RouteSlicePlan.make(input, helperRouteLimit: .skip)
     }
 
@@ -467,8 +530,9 @@ extension NetworkOwnership.Table {
         func unresolved(_ owner: LeaseID) -> (result: NetworkOwnership.TakeoverResult, unresolved: NetworkOwnership.Attempt?) {
             view.tunnelRoutes += added.map { .init(owner: lease.leaseID, route: $0) }
             adopt(shared: [], new: verified)
-            let attempt = self.lease(owner)?.attemptID ?? lease.attemptID
-            return (.failed(lease.leaseID, replanned: replanned), .init(leaseID: self.lease(owner) == nil ? lease.leaseID : owner, attemptID: attempt))
+            let affected: NetworkOwnership.Attempt = attempt(of: owner).map { .init(leaseID: owner, attemptID: $0) }
+                ?? .init(leaseID: lease.leaseID, attemptID: lease.attemptID)
+            return (.failed(lease.leaseID, replanned: replanned), affected)
         }
         for protection in new {
             guard install(protection, facts: facts) else { return unresolved(protection.holder) }

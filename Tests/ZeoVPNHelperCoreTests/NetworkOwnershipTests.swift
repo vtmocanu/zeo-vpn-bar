@@ -129,13 +129,15 @@ private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease) -> Eng
 }
 
 /// Starts a route-slice engine and pushes `up`; does not wait for the apply.
-private func startSlice(_ fixture: EngineFixture, _ lease: CreatedLease) async throws -> FakeRunner {
+/// `beforeUp` runs once the runner is launched (admission is over).
+private func startSlice(_ fixture: EngineFixture, _ lease: CreatedLease, beforeUp: () async -> Void = {}) async throws -> FakeRunner {
     guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
                                                    connection: fixture.connection, routeSlice: true) else {
         throw LeaseTestError.unexpectedBody
     }
     let runner = try #require(await fixture.launchedRunner())
     _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+    await beforeUp()
     runner.push(.tlsConnected)
     runner.push(.up(try routedMetadata()))
     return runner
@@ -161,9 +163,8 @@ struct NetworkSectionSingleLeaseTests {
     func deadlineWhileWaiting() async throws {
         let fixture = try routedFixture(networkApplyTimeout: .milliseconds(600))
         let gate = Gate()
-        await holdSection(fixture.supervisor.network, until: gate)
         let lease = try fixture.lease(profileA, 1)
-        _ = try await startSlice(fixture, lease)
+        _ = try await startSlice(fixture, lease) { await holdSection(fixture.supervisor.network, until: gate) }
         #expect(await eventually { sliceStatus(fixture, lease)?.network?.failure == .deadline })
         #expect(adds(fixture.harness.routes) == [defaultRoute])
         #expect(sliceStatus(fixture, lease)?.engineState != .exited)
@@ -178,9 +179,8 @@ struct NetworkSectionSingleLeaseTests {
         let fixture = try routedFixture()
         let network = fixture.supervisor.network
         let gate = Gate()
-        await holdSection(network, until: gate)
         let lease = try fixture.lease(profileA, 1)
-        _ = try await startSlice(fixture, lease)
+        _ = try await startSlice(fixture, lease) { await holdSection(network, until: gate) }
         #expect(await eventually { network.waitingCount == 1 })
         // The record is gone (for example, a cleanup retry cleared it): this
         // attempt no longer owns anything it could write under.
@@ -258,6 +258,307 @@ struct NetworkSectionSingleLeaseTests {
         #expect(adds(routes) == [defaultRoute, foreign, protection, gatewayNet])
         #expect(routes.rows.contains(RouteTableDouble.row(for: foreign)))
         #expect(fixture.supervisor.network.snapshot.view.tunnelRoutes == [.init(owner: lease.leaseID, route: gatewayNet)])
+    }
+}
+
+// MARK: Gateway protection at admission
+
+/// A connected lease in the table only (no engine, no journal record) whose
+/// tunnel route on tunnel 20 covers the fixture gateway 203.0.113.1.
+private let coverLease = syntheticLeaseID(77)
+private let cover = RouteRequest(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 20), interfaceIndex: 20, scoped: false)
+
+private func coveredFixture(underlying: Bool = true, networkApplyTimeout: Duration = .seconds(10)) throws -> EngineFixture {
+    let fixture = try EngineFixture(networkApplyTimeout: networkApplyTimeout)
+    if underlying { try fixture.harness.routes.add(defaultRoute) }
+    try fixture.harness.routes.add(cover)
+    let metadata = try EngineNetworkMetadata(
+        ipv4: IPv4Assignment(address: address("198.51.100.220"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+        dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [cover.prefix], ipv4SplitExclude: [],
+        ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("198.51.100.177"), overflow: false)
+    _ = fixture.supervisor.network.withSection { table in
+        table.register(leaseID: coverLease, attemptID: attempt(77), tunnelIndex: 20, metadata: metadata)
+        table.view.tunnelRoutes.append(.init(owner: coverLease, route: cover))
+    }
+    return fixture
+}
+
+/// The covering lease's table entry and row, as a test set them up.
+private func expectCoverUntouched(_ fixture: EngineFixture, sourceLocation: SourceLocation = #_sourceLocation) {
+    let table = fixture.supervisor.network.snapshot
+    #expect(table.leases.map(\.leaseID) == [coverLease], sourceLocation: sourceLocation)
+    #expect(table.view.tunnelRoutes == [.init(owner: coverLease, route: cover)], sourceLocation: sourceLocation)
+    #expect(fixture.harness.routes.rows.contains(RouteTableDouble.row(for: cover)), sourceLocation: sourceLocation)
+    #expect(!fixture.harness.routes.operations.contains(.delete(cover)), sourceLocation: sourceLocation)
+}
+
+private func startOnly(_ fixture: EngineFixture, _ lease: CreatedLease) throws {
+    guard case .success = fixture.supervisor.start(try startRequest(lease, profile: profileA, attempt: attempt(1)),
+                                                   connection: fixture.connection, routeSlice: true) else {
+        throw LeaseTestError.unexpectedBody
+    }
+}
+
+private func gatewayRecord() -> Route {
+    Route(destination: "203.0.113.1/32", gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0,
+          interfaceIndex: 4, scoped: false, phase: .applied)
+}
+
+/// Lets a stop's interface check find the tunnel gone, removing its routes
+/// with it as the kernel would.
+private func purgeTunnelOnClose(_ fixture: EngineFixture, _ routes: [RouteRequest]) {
+    let table = fixture.harness.routes
+    fixture.harness.presence.answer { _ in
+        for route in routes { try? table.delete(route) }
+        return .absent
+    }
+}
+
+@Suite("Network section: gateway protection at admission")
+struct AdmissionGatewayTests {
+    @Test("a gateway another lease's route covers is protected under the new lease before its runner launches")
+    func coveredGatewayProtectedBeforeLaunch() async throws {
+        let fixture = try coveredFixture()
+        let processes = fixture.harness.processes
+        let launchesAtAdd = Flag()
+        fixture.harness.routes.onAdd = { request in if request == protection { launchesAtAdd.set(processes.launches.isEmpty) } }
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        _ = try #require(await fixture.launchedRunner())
+        #expect(launchesAtAdd.take())
+        #expect(try fixture.journalEngine(lease)?.network?.protectionRoutes == [gatewayRecord()])
+        let table = fixture.supervisor.network.snapshot
+        #expect(table.connecting.map(\.leaseID) == [lease.leaseID])
+        #expect(table.view.protections == [.init(holder: lease.leaseID, record: gatewayRecord(), references: [lease.leaseID])])
+
+        // Stopped before up: the normal release deletes it; the other lease is untouched.
+        _ = fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(fixture.harness.routes.operations.contains(.delete(protection)))
+        #expect(!fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
+        expectCoverUntouched(fixture)
+        #expect(fixture.supervisor.network.snapshot.view.protections.isEmpty)
+    }
+
+    @Test("an unprotectable covered gateway refuses the start: nothing launched, nothing written, the earlier lease untouched")
+    func unprotectableRefused() async throws {
+        let fixture = try coveredFixture(underlying: false)
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .gatewayRouteUnusable })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(adds(fixture.harness.routes) == [cover])
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        expectCoverUntouched(fixture)
+        #expect(fixture.supervisor.network.snapshot.connecting.isEmpty)
+    }
+
+    @Test("an uncovered gateway is admitted as before: launched, no route written, nothing journaled")
+    func uncoveredUnchanged() async throws {
+        let fixture = try routedFixture()
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        _ = try #require(await fixture.launchedRunner())
+        #expect(adds(fixture.harness.routes) == [defaultRoute])
+        #expect(try fixture.journalEngine(lease)?.network == nil)
+        #expect(fixture.supervisor.network.snapshot.view == .empty)
+    }
+
+    @Test("the connect plan shares the admission protection (one add), and the connected lease's release removes it")
+    func admissionProtectionReusedAndReleased() async throws {
+        let fixture = try coveredFixture()
+        let routes = fixture.harness.routes
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+            dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [otherNet.prefix], ipv4SplitExclude: [],
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: false)))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .up })
+        #expect(adds(routes) == [defaultRoute, cover, protection, otherNet])
+        let network = try #require(sliceStatus(fixture, lease)?.network)
+        #expect(network.installedRouteCount == 1 && network.protectionRouteCount == 0 && network.retainedProtectionCount == 1)
+        let table = fixture.supervisor.network.snapshot
+        #expect(table.connecting.isEmpty && table.leases.map(\.leaseID) == [coverLease, lease.leaseID])
+        #expect(table.view.protections == [.init(holder: lease.leaseID, record: gatewayRecord(), references: [lease.leaseID])])
+
+        purgeTunnelOnClose(fixture, [otherNet])
+        _ = fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(deletes(routes).contains(protection) && !routes.rows.contains(RouteTableDouble.row(for: protection)))
+        expectCoverUntouched(fixture)
+        #expect(fixture.coordinator.currentHealth().mode == .active)
+    }
+
+    @Test("a shared admission protection removed during the connect apply fails it, though the re-plan is unchanged")
+    func sharedProtectionRemovedFailsApply() async throws {
+        let fixture = try coveredFixture()
+        let routes = fixture.harness.routes
+        // Reads: 1 the plan, 2 the checkpoint before the tunnel routes.
+        fixture.harness.snapshot.onRead = { read in if read == 2 { try? routes.delete(protection) } }
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        let runner = try #require(await fixture.launchedRunner())
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+            dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [otherNet.prefix], ipv4SplitExclude: [],
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: false)))
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
+        #expect(sliceStatus(fixture, lease)?.network?.failure == .changed)
+        #expect(!routes.operations.contains(.add(otherNet)))
+    }
+
+    @Test("a gateway protection whose install fails refuses the start before launch; teardown prunes its intent record")
+    func failedInstallRefuses() async throws {
+        let fixture = try coveredFixture()
+        fixture.harness.routes.failures[.add(protection)] = .unavailable(errno: EPERM)
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .gatewayRouteUnusable })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        expectCoverUntouched(fixture)
+    }
+
+    @Test("an unreadable index for the new tunnel refuses the start before launch, covered or not")
+    func ownIndexUnreadableRefuses() async throws {
+        let fixture = try routedFixture()
+        fixture.harness.presence.unreadableIndex(["utun256"])
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .gatewayRouteUnusable })
+        #expect(fixture.harness.processes.launches.isEmpty && adds(fixture.harness.routes) == [defaultRoute])
+    }
+
+    @Test("a stop arriving after the reads and before the protection write: nothing written, nothing launched")
+    func stopBeforeWrite() async throws {
+        let fixture = try coveredFixture()
+        let routes = fixture.harness.routes
+        let lease = try fixture.lease(profileA, 1)
+        let supervisor = fixture.supervisor, leaseID = lease.leaseID, bytes = lease.capabilityBytes
+        let armed = Flag()
+        armed.set(true)
+        // The admission's first dump: the stop lands while the reads run.
+        routes.onRoutes = {
+            guard armed.take() else { return }
+            _ = bytes.withUnsafeBytes { supervisor.stop(profileID: profileA, leaseID: leaseID, attemptID: attempt(1), capability: $0) }
+        }
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(adds(routes) == [defaultRoute, cover])
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        expectCoverUntouched(fixture)
+    }
+
+    @Test("a stop arriving during the protection write cancels the launch; the record stays journaled and the normal release removes it")
+    func stopAfterWrite() async throws {
+        let fixture = try coveredFixture()
+        let routes = fixture.harness.routes
+        let lease = try fixture.lease(profileA, 1)
+        let supervisor = fixture.supervisor, leaseID = lease.leaseID, bytes = lease.capabilityBytes
+        routes.onAdd = { request in
+            guard request == protection else { return }
+            _ = bytes.withUnsafeBytes { supervisor.stop(profileID: profileA, leaseID: leaseID, attemptID: attempt(1), capability: $0) }
+        }
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(routes.operations.contains(.add(protection)) && routes.operations.contains(.delete(protection)))
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(!routes.rows.contains(RouteTableDouble.row(for: protection)))
+        expectCoverUntouched(fixture)
+    }
+
+    @Test("a deadline passing during the protection write cancels the launch; the record is released by the normal path")
+    func deadlineAfterWrite() async throws {
+        let fixture = try coveredFixture(networkApplyTimeout: .milliseconds(300))
+        let routes = fixture.harness.routes
+        routes.onAdd = { request in if request == protection { Thread.sleep(forTimeInterval: 0.5) } }
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .launchFailed })
+        #expect(fixture.harness.processes.launches.isEmpty)
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(routes.operations.contains(.delete(protection)) && !routes.rows.contains(RouteTableDouble.row(for: protection)))
+        expectCoverUntouched(fixture)
+    }
+
+    @Test("a start that fails after its gateway was protected releases the protection through the normal release")
+    func failedStartReleases() async throws {
+        let fixture = try coveredFixture()
+        fixture.harness.processes.launchFailure = true
+        let lease = try fixture.lease(profileA, 1)
+        try startOnly(fixture, lease)
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .launchFailed })
+        #expect(adds(fixture.harness.routes).contains(protection))
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(!fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
+        expectCoverUntouched(fixture)
+        #expect(fixture.supervisor.network.snapshot.connecting.isEmpty)
+    }
+}
+
+@Suite("Route slice: the admission gateway check")
+struct RouteSliceAdmissionTests {
+    private let me = syntheticLeaseID(1), holder = syntheticLeaseID(2)
+    private let coverRow = RouteTableDouble.row(for: cover)
+    private let underlyingRow = RouteTableDouble.row(for: defaultRoute)
+
+    private func input(rows: [KernelRoute], journaled: [Route], installed: [Route]) -> RouteSliceAdmission.Input {
+        .init(leaseID: me, gateway: fixtureGateway, helperTunnelInterfaces: [9, 20], kernelRoutes: rows, journaledProtections: journaled,
+              ownership: .init(tunnelRoutes: [], protections: installed.map { .init(holder: holder, record: $0, references: [holder]) }))
+    }
+
+    @Test("an installed protection is shared only while it is journaled as applied and exactly one matching row stands at its key")
+    func sharePreconditions() throws {
+        let record = gatewayRecord(), row = RouteTableDouble.row(for: protection)
+        let shared = try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, row], journaled: [record], installed: [record]))
+        #expect(shared == .share(.init(holder: holder, record: record, references: [holder])))
+        // Its row is gone.
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow], journaled: [record], installed: [record])) == .unprotectable)
+        // Its row changed: another next hop, or another interface.
+        let otherHop = RouteTableDouble.row(for: RouteRequest(prefix: protection.prefix, gateway: .address(address("192.0.2.9")), interfaceIndex: 4, scoped: false))
+        let otherInterface = RouteTableDouble.row(for: RouteRequest(prefix: protection.prefix, gateway: .address(address("192.0.2.1")), interfaceIndex: 5, scoped: false))
+        for changed in [otherHop, otherInterface] {
+            #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, changed], journaled: [record], installed: [record])) == .unprotectable)
+        }
+        // Not journaled any more.
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, row], journaled: [], installed: [record])) == .unprotectable)
+    }
+
+    @Test("a journaled record no live lease holds blocks the key: neither reused as a foreign host nor written over")
+    func untrackedRecordAtKey() throws {
+        let record = gatewayRecord(), matching = RouteTableDouble.row(for: protection)
+        let mismatched = RouteTableDouble.row(for: RouteRequest(prefix: protection.prefix, gateway: .address(address("192.0.2.9")), interfaceIndex: 4, scoped: false))
+        // Mismatched host row: without the record it would be a foreign host to reuse.
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, mismatched], journaled: [], installed: [])) == .reusesForeignHost)
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, mismatched], journaled: [record], installed: [])) == .unprotectable)
+        // Matching row, record journaled, no live holder.
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow, matching], journaled: [record], installed: [])) == .unprotectable)
+        // No record, no row at the key: installed as usual.
+        #expect(try RouteSliceAdmission.decide(input(rows: [underlyingRow, coverRow], journaled: [], installed: [])) == .install(
+            Route(destination: "203.0.113.1/32", gatewayKind: .address, gateway: "192.0.2.1", gatewayIndex: nil, gatewayScope: 0,
+                  interfaceIndex: 4, scoped: false, phase: .intent)))
+    }
+
+    @Test("helper tunnels: an absent interface is skipped; a present or unknown one with an unreadable index, or an unreadable own index, refuses")
+    func helperTunnelIndices() {
+        let presence = FakeInterfacePresence()
+        presence.answer { name in name == "utun258" ? .absent : name == "utun259" ? .unknown(errno: EIO) : .present }
+        presence.unreadableIndex(["utun258"])
+        // Own unit 256 (index 9), another journaled 257 present and readable, 258 absent and unreadable.
+        #expect(RouteSliceAdmission.helperTunnels(table: [20], ownIndex: 9, ownUnit: 256, journaledUnits: [256, 257, 258], presence: presence) == [9, 20])
+        #expect(RouteSliceAdmission.helperTunnels(table: [20], ownIndex: nil, ownUnit: 256, journaledUnits: [256], presence: presence) == nil)
+        presence.unreadableIndex(["utun257"])
+        #expect(RouteSliceAdmission.helperTunnels(table: [20], ownIndex: 9, ownUnit: 256, journaledUnits: [256, 257], presence: presence) == nil)
+        presence.unreadableIndex(["utun259"])
+        #expect(RouteSliceAdmission.helperTunnels(table: [20], ownIndex: 9, ownUnit: 256, journaledUnits: [256, 259], presence: presence) == nil)
     }
 }
 
