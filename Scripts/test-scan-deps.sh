@@ -74,7 +74,7 @@ High nettle 3.7.2 CVE-2021-3580
 Critical libtasn1 4.18.0 CVE-2021-46848
 High gnutls 3.6.13 CVE-2020-13777
 Critical openconnect 8.09 CVE-2020-12823
-Critical gnutls 3.6.13 CVE-2026-42010'
+Critical gnutls 3.6.13 CVE-2026-33845'
 
 # Writes the clean answers for every scan into $1.
 write_clean() {
@@ -141,10 +141,10 @@ run_scan "$case_dir"
 expect stale-rule 1 'ignore rule gnutls 3.8.13 CVE-2026-1584 no longer matches'
 
 new_case missing-probe
-grep -v -F 'CVE-2026-42010' "$case_dir/control.out" >"$case_dir/control.tmp"
+grep -v -F 'CVE-2026-33845' "$case_dir/control.out" >"$case_dir/control.tmp"
 mv "$case_dir/control.tmp" "$case_dir/control.out"
 run_scan "$case_dir"
-expect missing-probe 1 'CVE-2026-42010 was not reported on gnutls 3.6.13'
+expect missing-probe 1 'CVE-2026-33845 was not reported on gnutls 3.6.13'
 
 new_case named-high
 printf 'match High openconnect 9.21 CVE-2099-1234\nmatch Medium gmp 6.3.0 CVE-2099-0002\n' >>"$case_dir/sbom.out"
