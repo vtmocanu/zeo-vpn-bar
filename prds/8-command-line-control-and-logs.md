@@ -2,7 +2,7 @@
 
 - **Issue:** [#8](https://github.com/vtmocanu/zeo-vpn-bar/issues/8)
 - **Priority:** Medium
-- **Status:** In progress. M1 implemented (d8a5c0d); M2 next. Live acceptance is tracked in #10.
+- **Status:** Implementation complete. M1 (d8a5c0d) and M2 (f5ef6a2) implemented; live acceptance is tracked in #10.
 - **Depends on:** nothing unfinished for M1. Route and DNS fields in `status` follow whatever PRD #4 has shipped when this starts.
 
 ## Problem
@@ -53,6 +53,9 @@ The control endpoint (transport chosen and recorded) plus `zeovpn status [--json
 Blocked by: M1.
 `zeovpn connect` and `zeovpn disconnect`, including the "input needed in the app" path and final-state exit statuses, with docs and tests. Acceptance: example 2.
 
+- [x] Implementation: `zeovpn connect|disconnect [--json] PROFILE` through the menu's own gates, owned-attempt progress, input-needed notices, the deletion hold, cleanup summaries in results, exit statuses 0/2/3/4/5/6 (75 when the app stopped first), docs and tests (f5ef6a2). Gate green on the committed tree.
+- Live check against the installed signed app: tracked in #10.
+
 ## Decision Log
 
 | Decision | Reason | Rejected alternative |
@@ -70,5 +73,6 @@ Blocked by: M1.
 | Route and DNS reports are not in `status` until PRD #4 merges | PRD #4's route report is not on `main`; this PRD does not pull it in | A placeholder field |
 | The tool writes to the terminal only from `App/ZeoVPNCLI/main.swift`, allowlisted by exact path and token in the repository source scan; all text passes a renderer that replaces C0/C1 controls | The repository bans stdio APIs in production sources; one audited sink keeps that ban meaningful, and terminal escapes in profile names or gateway text cannot reach the terminal | Exempting the tool's whole directory |
 | M2 authorization: same-user only, no peer code-signing check, for connect and disconnect too (user ruling 2026-11-28) | Any process that can run as the user can exec the bundled `zeovpn`, so a code requirement on the socket peer proves only which binary spoke, not who drove it; that process can already quit or kill the app. Documented: same-user processes can start or stop saved profiles | A signed-peer requirement with an unsigned-build refusal path; an opt-in setting; per-action confirmation in the app |
-| An action follows only the attempt it owns: the connect call returns its own `AttemptID` (or the exact refusal), earlier events are held until then; a disconnect names the attempt from the mirror and the runtime refuses it as stale if another attempt is current | A profile-wide subscription could claim a concurrent UI or CLI attempt, and a stale mirror could end a newer attempt | Watching the profile's state; reading the shared UI message for the result |
+| An action follows only the attempt it owns: a connect passes its own `AttemptID` to the runtime, so the attempt is known before any engine work runs; a disconnect names the attempt from the mirror and the runtime refuses it as stale unless that attempt is current or its own teardown is under way | A profile-wide subscription could claim a concurrent UI or CLI attempt, and a stale mirror could end a newer attempt | Watching the profile's state; reading the shared UI message for the result |
 | The final result is held outside the bounded stream queue and sent last, then `followEnd`; exit statuses come from the observed final state (`failed(.userCancelled)` is a failure), with `deleted` its own status | A lossy progress queue must never drop the one frame that ends the exchange; the PRD asks for a distinct status per final state | One status for every non-success |
+| A deletion in the app holds an action's first final state: the action ends `deleted` as soon as a delete returns with the profile gone from the catalog; while it stays listed, the held result goes out only after every outstanding delete of that profile has returned | A successful delete first publishes `disconnected`, which would read as `endedDisconnected`; a later state must not overwrite a reached connect | Ending the actions before the delete starts (wrong when the delete fails) |
