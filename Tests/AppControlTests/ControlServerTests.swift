@@ -72,6 +72,8 @@ private final class FollowLedger: @unchecked Sendable {
             switch request.operation {
             case .status:
                 return ControlAnswer(frames: Fixture.statusFrames([Fixture.profile(1), Fixture.profile(2)]))
+            case .connect, .disconnect:
+                return .refusal(ControlError(.unknownProfile))
             case .logs:
                 guard request.follow else { return ControlAnswer(frames: Fixture.emptyLogsFrames) }
                 let queue = ControlFollowQueue(capacity: capacity)
@@ -162,7 +164,7 @@ struct ControlServerTests {
         let running = try RunningServer(handler: handler)
         let fd = try running.connectRaw()
         defer { close(fd) }
-        try ControlFrameIO.write(rawBody(#"{"version":1,"operation":"connect"}"#), to: fd, deadline: .after(seconds: 2))
+        try ControlFrameIO.write(rawBody(#"{"version":1,"operation":"reconnect"}"#), to: fd, deadline: .after(seconds: 2))
         #expect(try readResponse(from: fd) == .error(ControlError(.unknownOperation)))
         #expect(handler.requests.get().isEmpty)
     }

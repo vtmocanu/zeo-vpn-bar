@@ -224,7 +224,7 @@ public final class ControlServer: @unchecked Sendable {
             return
         }
 
-        if request.follow {
+        if request.isStream {
             let admitted: Bool = state.withLock {
                 guard followers < limits.maximumFollowers else { return false }
                 followers += 1
@@ -236,7 +236,7 @@ public final class ControlServer: @unchecked Sendable {
             }
         }
         defer {
-            if request.follow { state.withLock { followers -= 1 } }
+            if request.isStream { state.withLock { followers -= 1 } }
         }
 
         guard let answer = awaitAnswer(request) else {
@@ -244,7 +244,7 @@ public final class ControlServer: @unchecked Sendable {
             return
         }
         defer { answer.unsubscribe?() }
-        guard request.follow, let queue = answer.follow else {
+        guard request.isStream, let queue = answer.follow else {
             for frame in answer.frames {
                 guard send(frame, to: fd) else { return }
             }
@@ -283,6 +283,8 @@ public final class ControlServer: @unchecked Sendable {
             switch queue.next(timeout: limits.followIdleCheckSeconds) {
             case .event(let event):
                 guard send(.logEvent(event), to: fd) else { return }
+            case .frame(let frame):
+                guard send(frame, to: fd) else { return }
             case .finished:
                 send(.followEnd, to: fd)
                 return

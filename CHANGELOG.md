@@ -15,7 +15,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - Every CI job triggers on push to `main`, on pull requests, and on manual dispatch; push and pull-request runs are skipped while the repository is private, since private-repository Actions minutes are billed; the jobs run automatically once it is public, and `task gate` runs the same checks locally in the meantime.
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
-- A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]` and `zeovpn logs [--follow] [--json] [PROFILE]`, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
+- A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 

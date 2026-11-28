@@ -83,6 +83,11 @@ final class AppModel {
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
     /// Open `logs --follow` connections, keyed by registration identity.
     @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
+    /// `zeovpn connect` and `disconnect` calls waiting for a final state.
+    @ObservationIgnored var controlActions: [ObjectIdentifier: ControlActionWatch] = [:]
+    /// Deletion calls in progress per profile (they can overlap), so the
+    /// profile's actions hold until the last one returns.
+    @ObservationIgnored var controlDeletions: [ProfileID: Int] = [:]
     /// The latest action error per profile.
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
@@ -219,6 +224,7 @@ final class AppModel {
             state = value
         }
         apply(profileID, state)
+        notifyControlActions(profileID, state)
         switch state {
         case .connected, .connectedWithPersistenceWarning, .failed, .disconnected, .cleanupPending:
             await refreshCredentialStates(profileID)

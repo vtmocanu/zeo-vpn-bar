@@ -8,6 +8,20 @@ final class M8EngineAdapter: EngineAdapter, @unchecked Sendable {
     private var expectedCredentials: [CredentialSlotID: [UInt8]]
     private let lock = NSLock()
     private var sessions: [AttemptID: M8EngineSession] = [:]
+    private var startHook: (@Sendable (M8EngineSession) async -> Void)?
+    private var stopHook: (@Sendable () async -> Void)?
+
+    /// Runs inside every later session's `stop`, before it finishes, so a
+    /// test can hold a teardown in progress.
+    func onStop(_ hook: @escaping @Sendable () async -> Void) {
+        lock.withLock { stopHook = hook }
+    }
+
+    /// Runs at the end of every later session's `start`, inside it, as a real
+    /// engine does when it relays a challenge and waits for the answer.
+    func onStart(_ hook: @escaping @Sendable (M8EngineSession) async -> Void) {
+        lock.withLock { startHook = hook }
+    }
 
     init(slots: [CredentialSlotDescriptor] = [], expectedCredentials: [CredentialSlotID: [UInt8]] = [:]) {
         self.slots = slots
@@ -20,7 +34,10 @@ final class M8EngineAdapter: EngineAdapter, @unchecked Sendable {
     }
     func makeSession(profile: VPNProfile, attemptID: AttemptID, lease: EngineLeaseHandle) -> any EngineSession {
         let expectations = lock.withLock { expectedCredentials }
-        let session = M8EngineSession(attemptID: attemptID, expectedCredentials: expectations)
+        let session = M8EngineSession(
+            attemptID: attemptID, expectedCredentials: expectations, startHook: lock.withLock { startHook },
+            stopHook: lock.withLock { stopHook }
+        )
         lock.withLock { sessions[attemptID] = session }
         return session
     }
@@ -47,10 +64,18 @@ final class M8EngineSession: EngineSession, @unchecked Sendable {
     private var credentialSlots: Set<CredentialSlotID> = []
     private let expectedCredentials: [CredentialSlotID: [UInt8]]
     private var credentialMatches: [CredentialSlotID: Bool] = [:]
+    private let startHook: (@Sendable (M8EngineSession) async -> Void)?
+    private let stopHook: (@Sendable () async -> Void)?
 
-    init(attemptID: AttemptID, expectedCredentials: [CredentialSlotID: [UInt8]] = [:]) {
+    init(
+        attemptID: AttemptID, expectedCredentials: [CredentialSlotID: [UInt8]] = [:],
+        startHook: (@Sendable (M8EngineSession) async -> Void)? = nil,
+        stopHook: (@Sendable () async -> Void)? = nil
+    ) {
         self.attemptID = attemptID
         self.expectedCredentials = expectedCredentials
+        self.startHook = startHook
+        self.stopHook = stopHook
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -78,6 +103,7 @@ final class M8EngineSession: EngineSession, @unchecked Sendable {
             } ?? false
         }
         lock.withLock { credentialSlots = slots; credentialMatches = matches }
+        await startHook?(self)
     }
 
     func submitChallengeResponse(_ response: consuming ChallengeResponse) async -> ChallengeDelivery {
@@ -101,5 +127,8 @@ final class M8EngineSession: EngineSession, @unchecked Sendable {
     }
 
     func cancelChallenge(promptID: ChallengePromptID) async { lock.withLock { cancelled.append(promptID) } }
-    func stop() async { continuation.finish() }
+    func stop() async {
+        await stopHook?()
+        continuation.finish()
+    }
 }

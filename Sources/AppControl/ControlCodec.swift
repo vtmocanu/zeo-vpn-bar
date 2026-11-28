@@ -47,6 +47,9 @@ public enum ControlCodec {
         guard let operation = ControlRequest.Operation(rawValue: body.operation) else {
             throw ControlDecodeError.unknownOperation
         }
+        // A connect or disconnect names one profile and is never a log
+        // follow; anything else is malformed.
+        if operation.requiresProfile, body.profile == nil || body.follow == true { throw ControlDecodeError.malformed }
         if let profile = body.profile {
             guard !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes else {
                 throw ControlDecodeError.malformed
@@ -62,7 +65,8 @@ public enum ControlCodec {
     }
 
     private enum Kind: String, Codable {
-        case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, followEnd, error
+        case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
+        case followEnd, error
     }
 
     private struct ResponseBody: Codable {
@@ -73,6 +77,8 @@ public enum ControlCodec {
         var profile: ControlProfileStatus?
         var log: ControlProfileLog?
         var event: ControlLogEvent?
+        var state: ControlStateEvent?
+        var result: ControlActionResult?
         var error: ControlError?
 
         init(_ kind: Kind) {
@@ -103,6 +109,15 @@ public enum ControlCodec {
         case .logEvent(let event):
             body = ResponseBody(.logEvent)
             body.event = event
+        case .actionBegin(let state):
+            body = ResponseBody(.actionBegin)
+            body.state = state
+        case .stateEvent(let state):
+            body = ResponseBody(.stateEvent)
+            body.state = state
+        case .actionResult(let result):
+            body = ResponseBody(.actionResult)
+            body.result = result
         case .followEnd:
             body = ResponseBody(.followEnd)
         case .error(let error):
@@ -142,6 +157,15 @@ public enum ControlCodec {
         case .logEvent:
             guard let event = body.event else { throw ControlDecodeError.malformed }
             return .logEvent(event)
+        case .actionBegin:
+            guard let state = body.state else { throw ControlDecodeError.malformed }
+            return .actionBegin(state)
+        case .stateEvent:
+            guard let state = body.state else { throw ControlDecodeError.malformed }
+            return .stateEvent(state)
+        case .actionResult:
+            guard let result = body.result else { throw ControlDecodeError.malformed }
+            return .actionResult(result)
         case .followEnd:
             return .followEnd
         case .error:

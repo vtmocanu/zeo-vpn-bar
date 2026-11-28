@@ -93,6 +93,7 @@ extension AppModel {
         }
         do {
             profiles = try await profileStore.profiles()
+            endControlActionsForRemovedProfiles()
         } catch let error as ProfileStoreError {
             storeMessage = .profileStore(error)
         } catch {
@@ -295,6 +296,10 @@ extension AppModel {
             return
         }
         let name = namesSeen[id]
+        // A waiting `zeovpn connect` or `disconnect` holds its final state
+        // until the outcome is known: deleted if the profile is removed, its
+        // real result otherwise.
+        beginControlDeletion(id)
         do {
             try await coordinator.deleteProfile(id: id)
             profileMessages[id] = nil
@@ -304,6 +309,7 @@ extension AppModel {
             profileMessages[id] = .unexpected
         }
         await reloadLists()
+        endControlDeletion(id)
         if isConfirmedGone(id) {
             notice = .profileDeleted(name: name)
         }

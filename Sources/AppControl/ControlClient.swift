@@ -19,6 +19,9 @@ public enum ControlClientError: Error, Equatable, Sendable {
     case versionMismatch
     /// The app refused the request.
     case refused(ControlError)
+    /// The app stopped (quit) before the action reached a final state; the
+    /// attempt's outcome is unknown to the tool.
+    case appStoppedFirst
     /// A system call failed with this errno.
     case posix(Int32)
 }
@@ -35,6 +38,14 @@ public protocol ControlTransport: Sendable {
         initial: (ControlLogs) -> Void,
         event: (ControlLogEvent) -> Void
     ) throws(ControlClientError)
+    /// Starts a connect or disconnect and reports each state through
+    /// `progress`, the first being the state when the action was taken,
+    /// until the final result. Ctrl-C only stops the waiting.
+    func action(
+        _ operation: ControlRequest.Operation,
+        profile: String,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult
 }
 
 /// The production transport over the Unix socket.
@@ -94,6 +105,32 @@ public struct ControlSocketClient: ControlTransport {
             switch try receiveFollowFrame(from: connection) {
             case .logEvent(let update): event(update)
             case .followEnd: return
+            default: throw .protocolFailure
+            }
+        }
+    }
+
+    public func action(
+        _ operation: ControlRequest.Operation,
+        profile: String,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        guard operation.requiresProfile else { throw .protocolFailure }
+        let connection = try open()
+        defer { close(connection) }
+        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        try send(ControlRequest(operation: operation, profile: profile), to: connection, deadline: deadline)
+        guard case .actionBegin(let begin) = try receive(from: connection, deadline: deadline) else {
+            throw .protocolFailure
+        }
+        progress(begin)
+        // The wait for a final state may be long (a password the user types
+        // in the app); each frame must complete once it starts.
+        while true {
+            switch try receiveFollowFrame(from: connection) {
+            case .stateEvent(let state): progress(state)
+            case .actionResult(let result): return result
+            case .followEnd: throw .appStoppedFirst
             default: throw .protocolFailure
             }
         }

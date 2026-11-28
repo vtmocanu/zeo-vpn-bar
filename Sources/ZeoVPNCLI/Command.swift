@@ -6,12 +6,24 @@ public enum CLICommand: Equatable, Sendable {
     case help
     case status(json: Bool)
     case logs(profile: String?, follow: Bool, json: Bool)
+    case connect(profile: String, json: Bool)
+    case disconnect(profile: String, json: Bool)
 }
 
 /// The tool's exit statuses, from sysexits(3) where one fits, so scripts can
 /// tell the failures apart.
 public enum CLIExit: Int32, CaseIterable, Sendable {
     case success = 0
+    /// connect or disconnect: the attempt ended failed.
+    case actionFailed = 2
+    /// connect or disconnect: cleanup is still owed (see the app).
+    case cleanupPending = 3
+    /// connect: the attempt ended disconnected without connecting.
+    case endedDisconnected = 4
+    /// connect or disconnect: the app would not start the action.
+    case actionRefused = 5
+    /// connect or disconnect: the profile was deleted while waiting.
+    case profileDeleted = 6
     /// The command line was wrong (EX_USAGE).
     case usage = 64
     /// No profile has that name or ID, or the name is ambiguous (EX_DATAERR).
@@ -67,6 +79,22 @@ public enum CLIParser {
                 }
             }
             return .success(.logs(profile: rest.first, follow: follow, json: json))
+        case "connect", "disconnect":
+            let separator = rest.firstIndex(of: "--")
+            let operands = separator.map { Array(rest[($0 + 1)...]) } ?? []
+            if let separator { rest = Array(rest[..<separator]) }
+            let json = take("--json", from: &rest)
+            if let option = rest.first(where: { $0.hasPrefix("-") }) {
+                return .failure(CLIUsageError("unknown option: " + CLIText.clean(option)))
+            }
+            rest += operands
+            guard rest.count == 1, let profile = rest.first else {
+                return .failure(CLIUsageError(verb + " takes exactly one profile"))
+            }
+            guard !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes else {
+                return .failure(CLIUsageError("profile name or ID is empty or too long"))
+            }
+            return .success(verb == "connect" ? .connect(profile: profile, json: json) : .disconnect(profile: profile, json: json))
         default:
             return .failure(CLIUsageError("unknown command: " + CLIText.clean(verb)))
         }
@@ -89,9 +117,12 @@ public enum CLIRunner {
     public static let usage = """
     usage: zeovpn status [--json]
            zeovpn logs [--follow] [--json] [PROFILE]
+           zeovpn connect [--json] PROFILE
+           zeovpn disconnect [--json] PROFILE
 
-    PROFILE is a profile ID or its exact display name. The app must be running;
-    the tool reads its state and never handles a password or other secret.
+    PROFILE is a profile ID or its exact display name. The app must be running.
+    connect and disconnect wait for the final state; any password or sign-in
+    answer is entered in the app, never here. Ctrl-C stops waiting only.
     """
 
     public static func run(_ arguments: [String], transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
@@ -120,6 +151,18 @@ public enum CLIRunner {
                     let logs = try transport.logs(profile: profile)
                     output.out(json ? CLIRender.json(logs) : CLIRender.text(logs, following: false))
                 }
+            case .connect(let profile, let json), .disconnect(let profile, let json):
+                let operation: ControlRequest.Operation
+                if case .connect = command { operation = .connect } else { operation = .disconnect }
+                var noticed = Set<String>()
+                let result = try transport.action(operation, profile: profile) { state in
+                    if !json { output.out(CLIRender.progress(state)) }
+                    if let request = state.inputRequest, noticed.insert(request).inserted {
+                        output.err(CLIRender.inputNotice(state))
+                    }
+                }
+                if json { output.out(CLIRender.json(result)) } else { output.out(CLIRender.text(result)) }
+                return exit(for: result.outcome)
             }
             return .success
         } catch {
@@ -129,8 +172,21 @@ public enum CLIRunner {
         }
     }
 
+    static func exit(for outcome: ControlActionOutcome) -> CLIExit {
+        switch outcome {
+        case .reached: return .success
+        case .failed: return .actionFailed
+        case .cleanupPending: return .cleanupPending
+        case .endedDisconnected: return .endedDisconnected
+        case .refused: return .actionRefused
+        case .deleted: return .profileDeleted
+        }
+    }
+
     static func describe(_ error: ControlClientError) -> (CLIExit, String) {
         switch error {
+        case .appStoppedFirst:
+            return (.tryAgain, "the app quit before the action finished; open the app to see its state.")
         case .appNotRunning:
             return (.appNotRunning, "Zeo VPN Bar is not running. Start the app and try again.")
         case .untrustedEndpoint:

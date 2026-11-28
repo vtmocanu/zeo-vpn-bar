@@ -22,7 +22,9 @@ enum CLIText {
 }
 
 /// Text and JSON renderings. JSON is the wire model itself with sorted keys,
-/// so it is stable for scripts; JSON escaping already neutralizes controls.
+/// so it is stable for scripts. The encoder escapes only C0 controls, so the
+/// JSON boundary below also escapes DEL, the C1 controls and the line and
+/// paragraph separators: a terminal reading the output sees no raw control.
 public enum CLIRender {
     // MARK: JSON
 
@@ -30,13 +32,29 @@ public enum CLIRender {
         let encoder = ControlCodec.encoder()
         encoder.outputFormatting.insert(.prettyPrinted)
         guard let data = try? encoder.encode(value) else { return "{}\n" }
-        return String(decoding: data, as: UTF8.self) + "\n"
+        return escapeTerminalControls(String(decoding: data, as: UTF8.self)) + "\n"
     }
 
     /// One compact JSON document per line, for following.
     static func jsonLine<Value: Encodable>(_ value: Value) -> String {
         guard let data = try? ControlCodec.encoder().encode(value) else { return "{}\n" }
-        return String(decoding: data, as: UTF8.self) + "\n"
+        return escapeTerminalControls(String(decoding: data, as: UTF8.self)) + "\n"
+    }
+
+    /// Rewrites each such scalar as a `\uXXXX` escape. They can occur only
+    /// inside JSON strings (the encoder's own syntax is ASCII), where the
+    /// escape decodes to the same value, so the document's data is unchanged.
+    static func escapeTerminalControls(_ json: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in json.unicodeScalars {
+            switch scalar.value {
+            case 0x7F...0x9F, 0x2028, 0x2029:
+                for unit in String(format: "\\u%04x", scalar.value).unicodeScalars { out.append(unit) }
+            default:
+                out.append(scalar)
+            }
+        }
+        return String(out)
     }
 
     // MARK: Text
@@ -97,6 +115,34 @@ public enum CLIRender {
         }
         if event.helperLinesMayBeMissing { out += prefix + "-- some helper lines may be missing --\n" }
         for line in event.lines { out += prefix + CLIText.clean(line) + "\n" }
+        return out
+    }
+
+    // MARK: Actions
+
+    public static func progress(_ state: ControlStateEvent) -> String {
+        CLIText.clean(state.name) + ": " + CLIText.clean(state.stateText) + "\n"
+    }
+
+    /// Printed once per distinct input request, to the error stream, so a script
+    /// reading the output stream is not confused by it.
+    public static func inputNotice(_ state: ControlStateEvent) -> String {
+        let name = CLIText.clean(state.name)
+        return "zeovpn: " + name + " needs input in the app: open Zeo VPN Bar and select " + name + ".\n"
+    }
+
+    public static func text(_ result: ControlActionResult) -> String {
+        var out = ""
+        switch result.outcome {
+        case .reached, .failed, .cleanupPending, .endedDisconnected: out += progress(result.state)
+        case .refused: out += CLIText.clean(result.state.name) + ": not started\n"
+        case .deleted: out += CLIText.clean(result.state.name) + ": deleted\n"
+        }
+        if let message = result.message { out += "  " + CLIText.clean(message) + "\n" }
+        if let cleanup = result.cleanup {
+            for failure in cleanup.failures { out += "  cleanup: " + CLIText.clean(failure) + "\n" }
+            out += cleanup.retryable ? "  cleanup can be retried in the app\n" : "  cleanup needs attention in the app\n"
+        }
         return out
     }
 }

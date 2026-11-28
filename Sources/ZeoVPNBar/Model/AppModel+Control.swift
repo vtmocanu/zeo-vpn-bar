@@ -29,6 +29,12 @@ extension AppModel {
         switch request.operation {
         case .status:
             return statusAnswer()
+        case .connect, .disconnect:
+            guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
+            switch resolveControlProfile(selector) {
+            case .found(let profile): return controlAction(request, profile: profile)
+            case .refused(let error): return .refusal(error)
+            }
         case .logs:
             let selected: [VPNProfile]
             if let selector = request.profile {
@@ -81,11 +87,7 @@ extension AppModel {
         switch state {
         case .failed(let failure): cause = Self.controlToken(failure)
         case .cleanupPending(let summary):
-            cleanup = ControlCleanup(
-                scope: summary.scope == .leaseRelease ? "leaseRelease" : "profileDeletion",
-                retryable: summary.retryable,
-                failures: summary.failures.map(UIText.cleanupFailure)
-            )
+            cleanup = Self.controlCleanup(summary)
         default: break
         }
         return ControlProfileStatus(
@@ -97,6 +99,14 @@ extension AppModel {
             failureCause: cause,
             cleanup: cleanup,
             connection: connectionDetails[profile.id].flatMap(Self.controlConnection)
+        )
+    }
+
+    static func controlCleanup(_ summary: CleanupSummary) -> ControlCleanup {
+        ControlCleanup(
+            scope: summary.scope == .leaseRelease ? "leaseRelease" : "profileDeletion",
+            retryable: summary.retryable,
+            failures: summary.failures.map(UIText.cleanupFailure)
         )
     }
 
@@ -181,6 +191,7 @@ extension AppModel {
     func finishControlFollows() {
         for registration in controlFollows.values { registration.queue.finish() }
         controlFollows = [:]
+        finishControlActions()
     }
 
     // MARK: Tokens

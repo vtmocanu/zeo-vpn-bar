@@ -108,7 +108,7 @@ struct ControlFrameIOTests {
     @Test("a frame trickling in byte by byte still times out at its absolute deadline")
     func tricklingFrameTimesOut() throws {
         let (a, b) = try makeSocketPair()
-        defer { close(a) }  // b is hung up below; closing it twice could close a reused descriptor
+        defer { close(a) }  // b is closed below, once its writer has stopped
         let bytes = lengthPrefix(16) + Array(repeating: UInt8(0x61), count: 16)
         let writer = BackgroundRun {
             for var byte in bytes {
@@ -122,8 +122,14 @@ struct ControlFrameIOTests {
             try ControlFrameIO.read(from: a, maximumBytes: 64, deadline: .after(seconds: 1))
         }
         #expect(Date().timeIntervalSince(start) < 1.6)
-        hangUp(b)
-        _ = writer.wait(seconds: 6)
+        // Shut down first, so the writer's next send fails and it stops;
+        // close only after it has. Closing under a running writer let its
+        // next send reach whatever socket reused the number, in a parallel
+        // test.
+        shutdown(b, SHUT_RDWR)
+        let stopped = writer.wait(seconds: 2)
+        #expect(stopped)
+        if stopped { close(b) }  // a writer still running keeps the number
     }
 
     @Test("a follow read waits indefinitely for a frame to start, then gives the frame its own deadline")

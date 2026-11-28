@@ -69,11 +69,11 @@ struct ControlCodecTests {
     @Test("a well-formed request naming an unknown operation is refused as unknownOperation")
     func unknownOperation() {
         #expect(throws: ControlDecodeError.unknownOperation) {
-            try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"connect"}"#))
+            try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"reconnect"}"#))
         }
         // The operation is checked before the selector.
         #expect(throws: ControlDecodeError.unknownOperation) {
-            try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"connect","profile":""}"#))
+            try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"reconnect","profile":""}"#))
         }
     }
 

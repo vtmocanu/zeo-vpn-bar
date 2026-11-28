@@ -4,6 +4,15 @@ public struct ControlRequest: Equatable, Sendable {
     public enum Operation: String, CaseIterable, Sendable {
         case status
         case logs
+        /// Starts an attempt exactly as the menu's Connect does, then streams
+        /// state until it is final.
+        case connect
+        /// Cancels or disconnects exactly as the menu does, then streams
+        /// state until it is final.
+        case disconnect
+
+        /// Whether the operation names exactly one profile.
+        public var requiresProfile: Bool { self == .connect || self == .disconnect }
     }
 
     public let operation: Operation
@@ -11,6 +20,11 @@ public struct ControlRequest: Equatable, Sendable {
     public let profile: String?
     /// For `logs`: keep the connection open and stream new lines.
     public let follow: Bool
+
+    /// Whether the connection stays open after the first answer: a follow,
+    /// or a connect or disconnect waiting for a final state. These share the
+    /// follower slots.
+    public var isStream: Bool { follow || operation.requiresProfile }
 
     public init(operation: Operation, profile: String? = nil, follow: Bool = false) {
         self.operation = operation
@@ -40,6 +54,81 @@ public enum ControlErrorCode: String, CaseIterable, Codable, Sendable {
     case notReady
     /// The request timed out before it was complete.
     case timedOut
+}
+
+/// One profile's runtime state as an action reports it.
+public struct ControlStateEvent: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// The same machine token as ``ControlProfileStatus/state``.
+    public let state: String
+    /// The menu's wording for the state.
+    public let stateText: String
+    public let failureCause: String?
+    /// Set while the attempt waits for something only the app can collect,
+    /// and distinct per request: `credentials`, `keychain`, or
+    /// `challenge-<prompt>` for each gateway prompt. The tool prints its
+    /// notice once per distinct value.
+    public let inputRequest: String?
+    /// State updates dropped because the reader fell behind.
+    public let droppedFrames: Int
+
+    public init(
+        id: String, name: String, state: String, stateText: String,
+        failureCause: String? = nil, inputRequest: String? = nil, droppedFrames: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.stateText = stateText
+        self.failureCause = failureCause
+        self.inputRequest = inputRequest
+        self.droppedFrames = droppedFrames
+    }
+
+    func dropping(_ frames: Int) -> ControlStateEvent {
+        ControlStateEvent(
+            id: id, name: name, state: state, stateText: stateText, failureCause: failureCause,
+            inputRequest: inputRequest, droppedFrames: droppedFrames + frames
+        )
+    }
+}
+
+/// How a connect or disconnect ended.
+public enum ControlActionOutcome: String, CaseIterable, Codable, Sendable {
+    /// The requested state was reached: connected for a connect,
+    /// disconnected for a disconnect.
+    case reached
+    /// The attempt failed.
+    case failed
+    /// Cleanup is still owed.
+    case cleanupPending
+    /// A connect ended disconnected without connecting, for example
+    /// cancelled from the app.
+    case endedDisconnected
+    /// The app would not start the action; `message` says why, in the
+    /// menu's wording.
+    case refused
+    /// The profile left the catalog while the action waited (deleted in the
+    /// app); its own deletion cleanup continues there.
+    case deleted
+}
+
+public struct ControlActionResult: Codable, Equatable, Sendable {
+    public let outcome: ControlActionOutcome
+    public let state: ControlStateEvent
+    /// Why the action was refused, or a warning that came with success
+    /// (a credential that could not be saved).
+    public let message: String?
+    /// For `cleanupPending`: what is owed, as `status` reports it.
+    public let cleanup: ControlCleanup?
+
+    public init(outcome: ControlActionOutcome, state: ControlStateEvent, message: String? = nil, cleanup: ControlCleanup? = nil) {
+        self.outcome = outcome
+        self.state = state
+        self.message = message
+        self.cleanup = cleanup
+    }
 }
 
 /// The app-wide part of a status answer.
@@ -247,6 +336,13 @@ public enum ControlResponse: Equatable, Sendable {
     /// Closes a status or logs answer. When following, log events follow it.
     case end(profileCount: Int)
     case logEvent(ControlLogEvent)
+    /// Opens a connect or disconnect answer with the profile's state when
+    /// the action was taken.
+    case actionBegin(ControlStateEvent)
+    /// A later state of that profile.
+    case stateEvent(ControlStateEvent)
+    /// The final state; the stream then ends with ``followEnd``.
+    case actionResult(ControlActionResult)
     /// Ends a follow in order (the app is quitting or stopped the endpoint).
     /// A follow whose connection closes without it ended abnormally.
     case followEnd

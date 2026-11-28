@@ -16,6 +16,11 @@ private struct FakeTransport: ControlTransport {
     var statusAnswer = ControlStatus(app: Fixture.app, profiles: [])
     var logsAnswer = ControlLogs(profiles: [])
     var events: [ControlLogEvent] = []
+    var progress: [ControlStateEvent] = []
+    var actionAnswer = ControlActionResult(
+        outcome: .reached,
+        state: ControlStateEvent(id: "p-1", name: "Profile 1", state: "connected", stateText: "Connected")
+    )
     var error: ControlClientError?
 
     func status() throws(ControlClientError) -> ControlStatus {
@@ -34,6 +39,14 @@ private struct FakeTransport: ControlTransport {
         if let error { throw error }
         initial(logsAnswer)
         events.forEach(event)
+    }
+
+    func action(
+        _ operation: ControlRequest.Operation, profile: String, progress report: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        if let error { throw error }
+        progress.forEach(report)
+        return actionAnswer
     }
 }
 
@@ -82,7 +95,7 @@ struct CLITests {
         ["logs", String(repeating: "a", count: ControlContract.maximumSelectorBytes + 1)],
         ["status", "extra"],
         ["status", "--follow"],
-        ["connect"],
+        ["reconnect"],
         ["help", "status"],
     ])
     func usageErrors(_ arguments: [String]) {
@@ -94,11 +107,11 @@ struct CLITests {
 
     @Test("a usage error exits 64 and writes the usage to stderr only")
     func usageExit() {
-        let (exit, output) = run(["connect"], FakeTransport())
+        let (exit, output) = run(["reconnect"], FakeTransport())
         #expect(exit == .usage)
         #expect(exit.rawValue == 64)
         #expect(output.outText.isEmpty)
-        #expect(output.errText.hasPrefix("zeovpn: unknown command: connect\n"))
+        #expect(output.errText.hasPrefix("zeovpn: unknown command: reconnect\n"))
         #expect(output.errText.contains(CLIRunner.usage))
     }
 
