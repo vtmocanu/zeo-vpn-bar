@@ -9,6 +9,8 @@ public struct RuntimeConnectionDetails: Equatable, Sendable {
     public internal(set) var metadata: EngineNetworkMetadata?
     public internal(set) var isReconnecting = false
     public internal(set) var diagnostics: [EngineDiagnosticLine] = []
+    /// The same diagnostics split by producer, for `logs --follow`.
+    public internal(set) var diagnosticSources = EngineDiagnostics.empty
 
     public static let empty = RuntimeConnectionDetails(attemptID: nil)
 

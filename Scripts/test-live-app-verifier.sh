@@ -100,6 +100,7 @@ mkdir -p "$toy/Contents/MacOS" "$toy/Contents/Resources" "$toy/Contents/Helpers"
 cp "$temp_dir/live" "$toy/Contents/MacOS/ZeoVPNBar"
 cp "$temp_dir/live" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 cp "$temp_dir/live" "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+cp "$temp_dir/live" "$toy/Contents/Helpers/zeovpn"
 plutil -create xml1 "$toy/Contents/Info.plist"
 plutil -insert CFBundleExecutable -string ZeoVPNBar "$toy/Contents/Info.plist"
 plutil -insert CFBundleIdentifier -string io.example.live-control "$toy/Contents/Info.plist"
@@ -152,7 +153,7 @@ env PATH="$temp_dir/tools:$PATH" LH2_MODE=xml LH2_XML="$temp_dir/empty.xml" \
 env PATH="$temp_dir/tools:$PATH" LH2_MODE=absent \
     "$entrypoint" --live "$toy" "$temp_dir/build.log" >/dev/null
 for binary in "$toy" "$toy/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper" \
-    "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"; do
+    "$toy/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner" "$toy/Contents/Helpers/zeovpn"; do
     expect_failure "$binary entitlement output is not a plist" \
         env PATH="$temp_dir/tools:$PATH" LH2_MODE=human LH2_TARGET="$binary" \
         "$entrypoint" --live "$toy" "$temp_dir/build.log"

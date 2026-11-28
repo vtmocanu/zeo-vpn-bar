@@ -167,18 +167,22 @@ else
 fi
 helper="$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+cli="$app/Contents/Helpers/zeovpn"
 
 [[ -d "$app" ]] || fail 'app bundle is missing'
 [[ -x "$helper" ]] || fail 'embedded helper is missing'
 [[ -x "$runner" ]] || fail 'embedded runner is missing'
+[[ -x "$cli" ]] || fail 'embedded command-line tool is missing'
 codesign --verify --strict "$app"
 codesign --verify --strict "$helper"
 require_signing_order "$app" "$runner"
+require_signing_order "$app" "$cli"
 
 app_details="$(signature_details "$app")"
 helper_details="$(signature_details "$helper")"
 runner_details="$(signature_details "$runner")"
-for details in "$app_details" "$helper_details" "$runner_details"; do
+cli_details="$(signature_details "$cli")"
+for details in "$app_details" "$helper_details" "$runner_details" "$cli_details"; do
     [[ "$details" != *'Signature=adhoc'* ]] || fail 'ad hoc signatures are not accepted'
     [[ "$details" == *'flags='*'runtime'* ]] || fail 'hardened runtime flag is missing'
     [[ "$details" == *'Authority=Apple Development:'* ]] \
@@ -190,11 +194,13 @@ helper_team="$(team_identifier "$helper_details")"
 [[ "$app_team" =~ ^[A-Z0-9]{10}$ ]] || fail 'app Team ID is missing or invalid'
 [[ "$helper_team" == "$app_team" ]] || fail 'app and helper Team IDs differ'
 [[ "$(team_identifier "$runner_details")" == "$app_team" ]] || fail 'app and runner Team IDs differ'
+[[ "$(team_identifier "$cli_details")" == "$app_team" ]] || fail 'app and command-line tool Team IDs differ'
 
 "$script_dir/verify-app-bundle.sh" --signed "$app_team" "$app"
 verify_effective_entitlements "$app"
 verify_effective_entitlements "$helper"
 verify_effective_entitlements "$runner"
+verify_effective_entitlements "$cli"
 if [[ -n "$live_log" ]]; then
     verify_live_build_log "$live_log"
     verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource

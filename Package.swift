@@ -21,6 +21,8 @@ let package = Package(
         .library(name: "VPNRuntime", targets: ["VPNRuntime"]),
         .library(name: "OpenConnectEngine", targets: ["OpenConnectEngine"]),
         .library(name: "ZeoVPNBarUI", targets: ["ZeoVPNBarUI"]),
+        .library(name: "AppControl", targets: ["AppControl"]),
+        .library(name: "ZeoVPNCLICore", targets: ["ZeoVPNCLICore"]),
     ],
     dependencies: [
         .package(path: "Tests/OpenConnectRunnerTests/FakeGateway"),
@@ -44,6 +46,23 @@ let package = Package(
             path: "Tests/AccessibilityLane"
         ),
         .target(name: "VPNCore"),
+        // The app control channel (PRD #8): frames, socket, server and
+        // client. Foundation only, so the command-line tool stays small.
+        .target(name: "AppControl"),
+        // The command-line tool's parsing, rendering and exit statuses; no
+        // business logic. The Xcode tool target links it into the bundle.
+        .target(
+            name: "ZeoVPNCLICore",
+            dependencies: ["AppControl"],
+            path: "Sources/ZeoVPNCLI"
+        ),
+        // The tool itself, for package-level end-to-end tests; the shipped
+        // copy is built by the Xcode project.
+        .executableTarget(
+            name: "zeovpn",
+            dependencies: ["AppControl", "ZeoVPNCLICore"],
+            path: "App/ZeoVPNCLI"
+        ),
         .target(
             name: "PrivilegedIPC",
             dependencies: ["VPNCore"]
@@ -129,9 +148,13 @@ let package = Package(
             name: "ZeoVPNBarUI",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "HelperClient", "VPNRuntime",
-                "OpenConnectEngine",
+                "OpenConnectEngine", "AppControl",
             ],
             path: "Sources/ZeoVPNBar"
+        ),
+        .testTarget(
+            name: "AppControlTests",
+            dependencies: ["AppControl", "ZeoVPNCLICore"]
         ),
         .testTarget(
             name: "VPNCoreTests",
@@ -196,7 +219,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ZeoVPNBarUITests",
-            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime"]
+            dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl"]
         ),
         .testTarget(
             name: "IntegrationTests",

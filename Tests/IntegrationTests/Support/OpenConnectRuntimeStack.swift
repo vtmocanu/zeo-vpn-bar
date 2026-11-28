@@ -239,7 +239,7 @@ struct OpenConnectRuntimeStack {
         try SentinelScanner.check(SentinelScanner.text((model.runtimeStates, model.connectionDetails)),
                                   absent: all, name: "app view-state mirrors")
         let diagnosticEvents = events.events.compactMap { event -> [EngineDiagnosticLine]? in
-            if case .diagnosticsUpdated(let lines) = event.kind { return lines }
+            if case .diagnosticsUpdated(let diagnostics) = event.kind { return diagnostics.localWindow + diagnostics.helperWindow }
             return nil
         }
         if !diagnosticEvents.isEmpty {

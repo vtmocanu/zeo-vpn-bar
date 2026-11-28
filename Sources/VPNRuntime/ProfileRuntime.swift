@@ -517,8 +517,9 @@ actor ProfileRuntime {
             connectionDetails.isReconnecting = true
             publishDetails()
 
-        case .diagnosticsUpdated(let lines):
-            connectionDetails.diagnostics = Array(lines.suffix(16))
+        case .diagnosticsUpdated(let diagnostics):
+            connectionDetails.diagnostics = diagnostics.lines
+            connectionDetails.diagnosticSources = diagnostics
             publishDetails()
 
         case .failed(let reason):

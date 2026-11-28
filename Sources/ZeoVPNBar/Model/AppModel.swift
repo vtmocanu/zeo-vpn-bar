@@ -81,6 +81,8 @@ final class AppModel {
     var runtimeStates: [ProfileID: ProfileRuntimeState] = [:]
     var connectionDetails: [ProfileID: RuntimeConnectionDetails] = [:]
     @ObservationIgnored var detailsGeneration: [ProfileID: UInt64] = [:]
+    /// Open `logs --follow` connections, keyed by registration identity.
+    @ObservationIgnored var controlFollows: [ObjectIdentifier: ControlFollowRegistration] = [:]
     /// The latest action error per profile.
     var profileMessages: [ProfileID: UIMessage] = [:]
     var profileReadiness: [ProfileID: ProfileReadinessDisplay] = [:]
@@ -210,6 +212,7 @@ final class AppModel {
         case .details(let id, let details):
             detailsGeneration[id, default: 0] &+= 1
             connectionDetails[id] = details
+            notifyControlFollowers(id, details)
             return
         case .state(let id, let value):
             profileID = id

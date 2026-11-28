@@ -45,7 +45,7 @@ struct ConnectionDetailsTests {
         session.emit(.metadataReceived(metadata))
         #expect(await eventually { !(await coordinator.connectionDetails(profileID: profile.id).isReconnecting) })
         let lines = (1...20).map { EngineDiagnosticLine(rawValue: "diagnostic \($0)")! }
-        session.emit(.diagnosticsUpdated(lines))
+        session.emit(.diagnosticsUpdated(EngineDiagnostics(lines)))
         #expect(await eventually { await coordinator.connectionDetails(profileID: profile.id).diagnostics == Array(lines.suffix(16)) })
         await coordinator.disconnect(profileID: profile.id)
         #expect(await coordinator.connectionDetails(profileID: profile.id) == .empty)

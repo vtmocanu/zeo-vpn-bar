@@ -32,13 +32,14 @@ struct RepositorySourceScanTests {
         let patterns: [String]
     }
 
+    static let stdioRule = "console or stdio stream output"
     static let launchRule = "process or app launch"
     static let adHocRule = "debug-only verifier condition"
     static let reflectiveRule = "reflective lookup"
 
     static let rules: [Rule] = [
         Rule(
-            name: "console or stdio stream output",
+            name: stdioRule,
             patterns: [#"\b(print|debugPrint|dump)\(|\bFileHandle\.standard(Error|Output)\b|\b(stderr|stdout|STDERR_FILENO|STDOUT_FILENO)\b|\b(fputs|fprintf|vfprintf|printf|vprintf|puts|putchar|fwrite|perror)\(|\bwrite\(\s*[12]\s*,|\bFileHandle\(\s*fileDescriptor:\s*[12]\b|\bv?dprintf\("#]
         ),
         Rule(
@@ -98,6 +99,12 @@ struct RepositorySourceScanTests {
         ],
         adHocRule: [
             "Sources/RunnerTrust/RunnerVerifier.swift": ["ZEOVPN_ADHOC_RUNNER"],
+        ],
+        // PRD #8: the command-line tool must write to a terminal. Exactly its
+        // entry point may name the standard streams; it handles no secret,
+        // and everything it writes has passed its render layer.
+        stdioRule: [
+            "App/ZeoVPNCLI/main.swift": ["FileHandle.standardOutput", "FileHandle.standardError"],
         ],
     ]
 
@@ -169,6 +176,7 @@ struct RepositorySourceScanTests {
             "Sources/EngineRunnerProtocol", "Sources/RunnerTrust", "Sources/ZeoVPNHelperLaunch",
             "Sources/COpenConnect", "Sources/OpenConnectRunner", "Sources/OpenConnectEngine",
             "App/ZeoVPNBarApp", "App/ZeoVPNHelperDaemon", "App/OpenConnectRunner",
+            "Sources/AppControl", "Sources/ZeoVPNCLI", "App/ZeoVPNCLI",
         ]))
         #expect(files.keys.contains { $0.hasSuffix(".c") }, "no C source was scanned")
         #expect(files.keys.contains { $0.hasSuffix(".h") }, "no header was scanned")
@@ -186,6 +194,21 @@ struct RepositorySourceScanTests {
         let rule = try #require(Self.rules.first { $0.name == Self.launchRule })
         let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
         #expect(found == Self.allowlist[Self.launchRule]?[path])
+    }
+
+    /// PRD #8: the tool's entry point exists and names exactly its two
+    /// allowlisted streams, so the entry is live; any other stdio API there,
+    /// or the same tokens in any other file, is still a violation.
+    @Test("the command-line entry point matches exactly its stdio allowlist")
+    func commandLineEntryMatchesItsAllowlist() throws {
+        let path = "App/ZeoVPNCLI/main.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.stdioRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.stdioRule]?[path])
+        #expect(Self.violations([path: "print(value)\n"]) == ["\(path): \(Self.stdioRule)"])
+        #expect(Self.violations(["Sources/ZeoVPNCLI/Render.swift": "FileHandle.standardOutput.write(d)\n"])
+            == ["Sources/ZeoVPNCLI/Render.swift: \(Self.stdioRule)"])
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")
