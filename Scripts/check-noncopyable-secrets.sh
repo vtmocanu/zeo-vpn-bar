@@ -198,6 +198,7 @@ computed_members=(
 # Every production module, so a conformance added anywhere is seen. Must equal
 # the package's product targets.
 production_modules=(
+    AppControl
     CredentialStore
     EngineRunnerProtocol
     HelperClient
@@ -210,6 +211,7 @@ production_modules=(
     VPNCore
     VPNRuntime
     ZeoVPNBarUI
+    ZeoVPNCLICore
     ZeoVPNHelperCore
 )
 

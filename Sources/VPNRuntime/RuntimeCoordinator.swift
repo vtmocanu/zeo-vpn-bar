@@ -117,7 +117,11 @@ public actor RuntimeCoordinator {
     /// for a profile its adapter reports incomplete `profileIncomplete`, both
     /// before any CredentialStore or helper call.
     @discardableResult
-    public func connect(profileID: ProfileID, promptingFor: Set<CredentialSlotID> = []) async throws -> AttemptID {
+    /// `attemptID` names the attempt this call creates, so a caller can
+    /// follow it before the call returns; a fresh one by default.
+    public func connect(
+        profileID: ProfileID, promptingFor: Set<CredentialSlotID> = [], attemptID: AttemptID = AttemptID()
+    ) async throws -> AttemptID {
         // Defence in depth that returns the typed error before any store read.
         // The load-bearing gate is ProfileRuntime.connect's own check, which
         // also covers a connect that reaches the runtime mid-deletion.
@@ -131,7 +135,9 @@ public actor RuntimeCoordinator {
         guard adapter.readiness(for: profile) == .ready else {
             throw RuntimeError.profileIncomplete
         }
-        return try await runtime(for: profileID).connect(profile: profile, adapter: adapter, promptingFor: promptingFor)
+        return try await runtime(for: profileID).connect(
+            profile: profile, adapter: adapter, promptingFor: promptingFor, attemptID: attemptID
+        )
     }
 
     /// Supplies a secret for a prompted slot of the current attempt. With
@@ -185,6 +191,14 @@ public actor RuntimeCoordinator {
     /// connected one. Returns once the attempt has fully ended.
     public func disconnect(profileID: ProfileID) async {
         await runtimes[profileID]?.disconnect()
+    }
+
+    /// ``disconnect(profileID:)`` for a caller that names the attempt it
+    /// means: throws ``RuntimeError/staleAttempt`` when another attempt (or
+    /// none) is current, without touching it.
+    public func disconnect(profileID: ProfileID, expectedAttempt: AttemptID) async throws {
+        guard let runtime = runtimes[profileID] else { throw RuntimeError.staleAttempt }
+        try await runtime.disconnect(expectedAttempt: expectedAttempt)
     }
 
     // MARK: Cleanup

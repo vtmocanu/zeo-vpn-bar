@@ -1,0 +1,350 @@
+/// One request from the command-line tool. The operation set is closed: an
+/// operation this build does not know is refused, never ignored.
+public struct ControlRequest: Equatable, Sendable {
+    public enum Operation: String, CaseIterable, Sendable {
+        case status
+        case logs
+        /// Starts an attempt exactly as the menu's Connect does, then streams
+        /// state until it is final.
+        case connect
+        /// Cancels or disconnects exactly as the menu does, then streams
+        /// state until it is final.
+        case disconnect
+
+        /// Whether the operation names exactly one profile.
+        public var requiresProfile: Bool { self == .connect || self == .disconnect }
+    }
+
+    public let operation: Operation
+    /// A profile ID or exact display name, for operations that take one.
+    public let profile: String?
+    /// For `logs`: keep the connection open and stream new lines.
+    public let follow: Bool
+
+    /// Whether the connection stays open after the first answer: a follow,
+    /// or a connect or disconnect waiting for a final state. These share the
+    /// follower slots.
+    public var isStream: Bool { follow || operation.requiresProfile }
+
+    public init(operation: Operation, profile: String? = nil, follow: Bool = false) {
+        self.operation = operation
+        self.profile = profile
+        self.follow = follow
+    }
+}
+
+/// Why the app refused or could not answer a request. Closed values; the
+/// tool maps each to its own message and exit status.
+public enum ControlErrorCode: String, CaseIterable, Codable, Sendable {
+    /// The frame was not a well-formed request.
+    case malformedRequest
+    /// The request frame was larger than ``ControlContract/maximumRequestBytes``.
+    case requestTooLarge
+    /// The request named a protocol version this build does not speak.
+    case unsupportedVersion
+    /// The request named an operation this build does not know.
+    case unknownOperation
+    /// The app is serving as many connections as it allows.
+    case busy
+    /// No profile has that ID or display name.
+    case unknownProfile
+    /// More than one profile has that display name; use the ID.
+    case ambiguousProfile
+    /// The app has not finished loading its profiles.
+    case notReady
+    /// The request timed out before it was complete.
+    case timedOut
+}
+
+/// One profile's runtime state as an action reports it.
+public struct ControlStateEvent: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// The same machine token as ``ControlProfileStatus/state``.
+    public let state: String
+    /// The menu's wording for the state.
+    public let stateText: String
+    public let failureCause: String?
+    /// Set while the attempt waits for something only the app can collect,
+    /// and distinct per request: `credentials`, `keychain`, or
+    /// `challenge-<prompt>` for each gateway prompt. The tool prints its
+    /// notice once per distinct value.
+    public let inputRequest: String?
+    /// State updates dropped because the reader fell behind.
+    public let droppedFrames: Int
+
+    public init(
+        id: String, name: String, state: String, stateText: String,
+        failureCause: String? = nil, inputRequest: String? = nil, droppedFrames: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.stateText = stateText
+        self.failureCause = failureCause
+        self.inputRequest = inputRequest
+        self.droppedFrames = droppedFrames
+    }
+
+    func dropping(_ frames: Int) -> ControlStateEvent {
+        ControlStateEvent(
+            id: id, name: name, state: state, stateText: stateText, failureCause: failureCause,
+            inputRequest: inputRequest, droppedFrames: droppedFrames + frames
+        )
+    }
+}
+
+/// How a connect or disconnect ended.
+public enum ControlActionOutcome: String, CaseIterable, Codable, Sendable {
+    /// The requested state was reached: connected for a connect,
+    /// disconnected for a disconnect.
+    case reached
+    /// The attempt failed.
+    case failed
+    /// Cleanup is still owed.
+    case cleanupPending
+    /// A connect ended disconnected without connecting, for example
+    /// cancelled from the app.
+    case endedDisconnected
+    /// The app would not start the action; `message` says why, in the
+    /// menu's wording.
+    case refused
+    /// The profile left the catalog while the action waited (deleted in the
+    /// app); its own deletion cleanup continues there.
+    case deleted
+}
+
+public struct ControlActionResult: Codable, Equatable, Sendable {
+    public let outcome: ControlActionOutcome
+    public let state: ControlStateEvent
+    /// Why the action was refused, or a warning that came with success
+    /// (a credential that could not be saved).
+    public let message: String?
+    /// For `cleanupPending`: what is owed, as `status` reports it.
+    public let cleanup: ControlCleanup?
+
+    public init(outcome: ControlActionOutcome, state: ControlStateEvent, message: String? = nil, cleanup: ControlCleanup? = nil) {
+        self.outcome = outcome
+        self.state = state
+        self.message = message
+        self.cleanup = cleanup
+    }
+}
+
+/// The app-wide part of a status answer.
+public struct ControlAppStatus: Codable, Equatable, Sendable {
+    /// `loading`, `ready`, `recovery` or `unreadable`.
+    public let store: String
+    /// The helper status in the app's own wording.
+    public let helperText: String
+
+    public init(store: String, helperText: String) {
+        self.store = store
+        self.helperText = helperText
+    }
+}
+
+/// One row of pushed or applied connection settings, as the details view
+/// shows it.
+public struct ControlSettingRow: Codable, Equatable, Sendable {
+    /// `host` (applied to the tunnel interface) or `received` (pushed by the
+    /// gateway).
+    public let group: String
+    public let id: String
+    public let title: String
+    public let values: [String]
+
+    public init(group: String, id: String, title: String, values: [String]) {
+        self.group = group
+        self.id = id
+        self.title = title
+        self.values = values
+    }
+}
+
+/// The current attempt's connection details. Present only while an attempt
+/// has reported any.
+public struct ControlConnection: Codable, Equatable, Sendable {
+    public let interface: String?
+    public let reconnecting: Bool
+    public let settings: [ControlSettingRow]
+    /// The gateway sent more settings than the app keeps.
+    public let settingsOverflow: Bool
+
+    public init(interface: String?, reconnecting: Bool, settings: [ControlSettingRow], settingsOverflow: Bool) {
+        self.interface = interface
+        self.reconnecting = reconnecting
+        self.settings = settings
+        self.settingsOverflow = settingsOverflow
+    }
+}
+
+/// Cleanup still owed for a profile.
+public struct ControlCleanup: Codable, Equatable, Sendable {
+    /// `leaseRelease` or `profileDeletion`.
+    public let scope: String
+    public let retryable: Bool
+    /// Each outstanding failure in the app's own wording.
+    public let failures: [String]
+
+    public init(scope: String, retryable: Bool, failures: [String]) {
+        self.scope = scope
+        self.retryable = retryable
+        self.failures = failures
+    }
+}
+
+/// One profile's runtime state.
+public struct ControlProfileStatus: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// `openConnect` or `openVPN`.
+    public let backend: String
+    /// A stable machine token, for example `connected` or `failed`.
+    public let state: String
+    /// The state in the app's own wording, as the menu shows it.
+    public let stateText: String
+    /// For `failed`: a stable machine token for the cause.
+    public let failureCause: String?
+    public let cleanup: ControlCleanup?
+    public let connection: ControlConnection?
+
+    public init(
+        id: String,
+        name: String,
+        backend: String,
+        state: String,
+        stateText: String,
+        failureCause: String? = nil,
+        cleanup: ControlCleanup? = nil,
+        connection: ControlConnection? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.backend = backend
+        self.state = state
+        self.stateText = stateText
+        self.failureCause = failureCause
+        self.cleanup = cleanup
+        self.connection = connection
+    }
+}
+
+public struct ControlStatus: Codable, Equatable, Sendable {
+    public let app: ControlAppStatus
+    public let profiles: [ControlProfileStatus]
+
+    public init(app: ControlAppStatus, profiles: [ControlProfileStatus]) {
+        self.app = app
+        self.profiles = profiles
+    }
+}
+
+/// The retained diagnostic lines of one profile's current attempt.
+public struct ControlProfileLog: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let lines: [String]
+
+    public init(id: String, name: String, lines: [String]) {
+        self.id = id
+        self.name = name
+        self.lines = lines
+    }
+}
+
+public struct ControlLogs: Codable, Equatable, Sendable {
+    public let profiles: [ControlProfileLog]
+
+    public init(profiles: [ControlProfileLog]) {
+        self.profiles = profiles
+    }
+}
+
+/// One streamed `logs --follow` update for one profile.
+public struct ControlLogEvent: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// Lines that arrived since the previous event for this profile, oldest
+    /// first.
+    public let lines: [String]
+    /// App-side lines that arrived but left the retained window before this
+    /// event could carry them. Exact.
+    public let skippedLines: Int
+    /// The helper's retained window moved past every line already sent, so
+    /// an unknown number of helper lines may be missing before `lines`.
+    public let helperLinesMayBeMissing: Bool
+    /// Follow frames the app dropped for this connection because the reader
+    /// fell behind, since the previous delivered frame.
+    public let droppedFrames: Int
+    /// The previous attempt's diagnostics ended (the attempt finished or a
+    /// new one replaced it); earlier lines belong to it.
+    public let attemptEnded: Bool
+    /// A new attempt began; `lines` are its first lines.
+    public let attemptStarted: Bool
+
+    public init(
+        id: String,
+        name: String,
+        lines: [String],
+        skippedLines: Int = 0,
+        helperLinesMayBeMissing: Bool = false,
+        droppedFrames: Int = 0,
+        attemptEnded: Bool = false,
+        attemptStarted: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.lines = lines
+        self.skippedLines = skippedLines
+        self.helperLinesMayBeMissing = helperLinesMayBeMissing
+        self.droppedFrames = droppedFrames
+        self.attemptEnded = attemptEnded
+        self.attemptStarted = attemptStarted
+    }
+
+    /// The same event with the connection's dropped-frame count attached.
+    public func dropping(_ frames: Int) -> ControlLogEvent {
+        ControlLogEvent(
+            id: id, name: name, lines: lines, skippedLines: skippedLines,
+            helperLinesMayBeMissing: helperLinesMayBeMissing, droppedFrames: droppedFrames + frames,
+            attemptEnded: attemptEnded, attemptStarted: attemptStarted
+        )
+    }
+}
+
+/// A refusal, with the profile IDs a caller can use instead when the name
+/// was ambiguous.
+public struct ControlError: Codable, Equatable, Sendable {
+    public let code: ControlErrorCode
+    public let candidates: [String]
+
+    public init(_ code: ControlErrorCode, candidates: [String] = []) {
+        self.code = code
+        self.candidates = candidates
+    }
+}
+
+/// Every frame the app sends. A status or logs answer is chunked so no frame
+/// grows with the catalog: a begin frame, one frame per profile, then an end
+/// frame repeating the count, all taken from one snapshot.
+public enum ControlResponse: Equatable, Sendable {
+    case statusBegin(ControlAppStatus, profileCount: Int)
+    case profileStatus(ControlProfileStatus)
+    case logsBegin(profileCount: Int)
+    case profileLog(ControlProfileLog)
+    /// Closes a status or logs answer. When following, log events follow it.
+    case end(profileCount: Int)
+    case logEvent(ControlLogEvent)
+    /// Opens a connect or disconnect answer with the profile's state when
+    /// the action was taken.
+    case actionBegin(ControlStateEvent)
+    /// A later state of that profile.
+    case stateEvent(ControlStateEvent)
+    /// The final state; the stream then ends with ``followEnd``.
+    case actionResult(ControlActionResult)
+    /// Ends a follow in order (the app is quitting or stopped the endpoint).
+    /// A follow whose connection closes without it ended abnormally.
+    case followEnd
+    case error(ControlError)
+}

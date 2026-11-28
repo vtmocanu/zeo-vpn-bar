@@ -1,3 +1,4 @@
+import AppControl
 import AppKit
 import SwiftUI
 
@@ -29,9 +30,16 @@ enum MainWindow {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel(dependencies: AppComposition.production())
+    private var control: AppControlEndpoint?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
         Task { await model.start() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.finishControlFollows()
+        control?.stop()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
