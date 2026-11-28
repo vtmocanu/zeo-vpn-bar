@@ -73,7 +73,7 @@ fail_on=high
 # grype's exit status when a match reaches --fail-on.
 found_status=2
 # An ignored vulnerability the control's old GnuTLS must still report.
-scoped_ignore_probe=CVE-2026-42010
+scoped_ignore_probe=CVE-2026-33845
 # The threshold control's component: at its control release its worst match
 # is High (gmp 6.2.1: CVE-2021-43618, its only High or Critical match).
 threshold_component=gmp
