@@ -2,7 +2,7 @@
 
 - **Issue:** [#8](https://github.com/vtmocanu/zeo-vpn-bar/issues/8)
 - **Priority:** Medium
-- **Status:** In progress (M1 implementation on `feature/prd-8-command-line-control`).
+- **Status:** In progress. M1 implemented (d8a5c0d); M2 next. Live acceptance is tracked in #10.
 - **Depends on:** nothing unfinished for M1. Route and DNS fields in `status` follow whatever PRD #4 has shipped when this starts.
 
 ## Problem
@@ -45,6 +45,9 @@ Acceptance examples (neutral profile names):
 ### M1: Read-only status and logs from the terminal
 Blocked by: none.
 The control endpoint (transport chosen and recorded) plus `zeovpn status [--json]` and `zeovpn logs [--follow] [PROFILE]`, in both the unsigned Development and the signed live builds, with docs (`docs/usage.md`) and the tests above. Acceptance: examples 1, 3 and 4.
+
+- [x] Implementation: control endpoint (Unix socket, decision below), `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, Xcode tool target embedded at `Contents/Helpers/zeovpn`, bundle and signed verifiers, docs and tests (d8a5c0d). Gate green on the committed tree.
+- Live check against the installed signed app: tracked in #10. Exact helper-line follow is a follow-up (#11).
 
 ### M2: Connect and disconnect
 Blocked by: M1.
