@@ -753,6 +753,7 @@
 			baseConfigurationReference = A10000000000000000000007 /* Development.xcconfig */;
 			buildSettings = {
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENTITLEMENTS_REQUIRED = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNCLI-Info.plist";
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.cli";
 				PRODUCT_NAME = zeovpn;
@@ -765,6 +766,7 @@
 			baseConfigurationReference = A10000000000000000000008 /* Integration.xcconfig */;
 			buildSettings = {
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENTITLEMENTS_REQUIRED = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNCLI-Info.plist";
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.cli";
 				PRODUCT_NAME = zeovpn;
@@ -777,6 +779,7 @@
 			baseConfigurationReference = A10000000000000000000009 /* Release.xcconfig */;
 			buildSettings = {
 				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				ENTITLEMENTS_REQUIRED = NO;
 				INFOPLIST_FILE = "Resources/ZeoVPNCLI-Info.plist";
 				PRODUCT_BUNDLE_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.cli";
 				PRODUCT_NAME = zeovpn;

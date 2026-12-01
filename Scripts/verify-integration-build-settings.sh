@@ -138,6 +138,28 @@ for configuration in Development Integration Release; do
         || fail "ZeoVPNBarApp $configuration configuration strips copied binaries"
 done
 
+# The command-line tool signs with its embedded identifier and no entitlement
+# blob. Without an embedded Info.plist codesign names it after the file; with
+# ENTITLEMENTS_REQUIRED, Xcode's Development signing adds an
+# application-identifier entitlement even with base injection off.
+for configuration in Development Integration Release; do
+    cli_settings="$(xcodebuild \
+        -project "$project" \
+        -target ZeoVPNCLI \
+        -configuration "$configuration" \
+        -showBuildSettings \
+        DEVELOPMENT_TEAM="$fixture_team_id" ZEO_APP_PROVISIONING_PROFILE=11111111-2222-3333-4444-555555555555)"
+    [[ "$(setting_value "$cli_settings" PRODUCT_BUNDLE_IDENTIFIER)" == io.github.vtmocanu.zeo-vpn-bar.cli ]] \
+        || fail "ZeoVPNCLI $configuration has an unexpected bundle identifier"
+    [[ "$(setting_value "$cli_settings" CREATE_INFOPLIST_SECTION_IN_BINARY)" == YES \
+        && "$(setting_value "$cli_settings" INFOPLIST_FILE)" == Resources/ZeoVPNCLI-Info.plist ]] \
+        || fail "ZeoVPNCLI $configuration does not embed its Info.plist"
+    [[ "$(setting_value "$cli_settings" ENTITLEMENTS_REQUIRED)" == NO \
+        && -z "$(setting_value "$cli_settings" CODE_SIGN_ENTITLEMENTS)" \
+        && "$(setting_value "$cli_settings" CODE_SIGN_INJECT_BASE_ENTITLEMENTS)" == NO ]] \
+        || fail "ZeoVPNCLI $configuration may sign with entitlements"
+done
+
 signed_scheme="$root/ZeoVPNBar.xcodeproj/xcshareddata/xcschemes/ZeoVPNBar-SignedIntegration.xcscheme"
 if grep -F 'LLDB' "$signed_scheme" >/dev/null; then
     fail 'signed Integration scheme enables LLDB'
