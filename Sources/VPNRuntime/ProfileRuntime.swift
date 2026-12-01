@@ -89,7 +89,7 @@ actor ProfileRuntime {
 
     /// Per-attempt record. Only this actor touches it.
     private final class Attempt {
-        let id = AttemptID()
+        let id: AttemptID
         /// Snapshot taken at attempt start; only handed to the adapter. The
         /// display name is never read from it.
         let profile: VPNProfile
@@ -124,7 +124,8 @@ actor ProfileRuntime {
         /// is wiped when `start` returns, never underneath it.
         var starting = false
 
-        init(profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
+        init(id: AttemptID, profile: VPNProfile, adapter: any EngineAdapter, prompting: Set<CredentialSlotID>) {
+            self.id = id
             self.profile = profile
             self.adapter = adapter
             descriptors = adapter.credentialSlots(for: profile)
@@ -146,6 +147,8 @@ actor ProfileRuntime {
     private var endedNetworkOperation: (attemptID: AttemptID, operationID: OperationID)?
     #endif
     private var tearingDown = false
+    /// The attempt the teardown in progress belongs to.
+    private var tearingDownAttempt: AttemptID?
     private var teardownWaiters: [CheckedContinuation<Void, Never>] = []
     /// Set first by deletion; refuses connect, submit, and staging for this ID.
     private(set) var deleting = false
@@ -183,10 +186,14 @@ actor ProfileRuntime {
 
     // MARK: Connect
 
+    /// `attemptID` lets a caller know the attempt before any of its work
+    /// runs (a sign-in prompt can keep this call suspended for as long as the
+    /// user takes); it must be fresh.
     func connect(
         profile: VPNProfile,
         adapter: any EngineAdapter,
-        promptingFor prompting: Set<CredentialSlotID>
+        promptingFor prompting: Set<CredentialSlotID>,
+        attemptID: AttemptID = AttemptID()
     ) async throws -> AttemptID {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
         guard !dependencies.removalGate.isClosed else { throw RuntimeError.helperRemovalInProgress }
@@ -202,7 +209,7 @@ actor ProfileRuntime {
             throw RuntimeError.attemptInProgress
         }
 
-        let attempt = Attempt(profile: profile, adapter: adapter, prompting: prompting)
+        let attempt = Attempt(id: attemptID, profile: profile, adapter: adapter, prompting: prompting)
         current = attempt
         // A new attempt replaces any ended summary, so a late cleanup
         // completion for the earlier attempt finds nothing to confirm.
@@ -356,6 +363,18 @@ actor ProfileRuntime {
 
     /// Cancels an in-progress attempt or disconnects a connected one, returning
     /// once the attempt has fully ended.
+    /// Disconnects only if `expected` is still the current attempt (or a
+    /// teardown of it is in progress, which this joins), so a caller holding
+    /// a stale view cannot end a newer attempt.
+    func disconnect(expectedAttempt expected: AttemptID) async throws {
+        if let attempt = current {
+            guard attempt.id == expected else { throw RuntimeError.staleAttempt }
+        } else {
+            guard tearingDown, tearingDownAttempt == expected else { throw RuntimeError.staleAttempt }
+        }
+        await disconnect()
+    }
+
     func disconnect() async {
         if let attempt = current {
             switch attempt.phase {
@@ -527,8 +546,9 @@ actor ProfileRuntime {
             connectionDetails.isReconnecting = true
             publishDetails()
 
-        case .diagnosticsUpdated(let lines):
-            connectionDetails.diagnostics = Array(lines.suffix(16))
+        case .diagnosticsUpdated(let diagnostics):
+            connectionDetails.diagnostics = diagnostics.lines
+            connectionDetails.diagnosticSources = diagnostics
             publishDetails()
 
         #if ZEOVPN_ROUTE_SLICE
@@ -628,6 +648,7 @@ actor ProfileRuntime {
         connectionDetails = .empty
         publishDetails()
         tearingDown = true
+        tearingDownAttempt = attempt.id
         cancelConnectTimer(attempt)
         publish(.disconnecting(attempt.id))
 
@@ -680,6 +701,7 @@ actor ProfileRuntime {
             final = .disconnected
         }
         tearingDown = false
+        tearingDownAttempt = nil
         if deleting {
             // Deletion owns the next state unless it is abandoned.
             deferredFinalState = final

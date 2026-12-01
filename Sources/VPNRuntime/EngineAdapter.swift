@@ -31,6 +31,40 @@ public enum EngineFailureReason: String, CaseIterable, Sendable {
     #endif
 }
 
+/// An engine's redacted diagnostics for the current attempt: the merged
+/// window the details view shows, plus each producer's own window so a
+/// follower can tell new lines from old ones. Lines produced in the app carry
+/// an exact append count; the helper's window is replaced on each status
+/// poll and has no count, so following it is best-effort.
+public struct EngineDiagnostics: Equatable, Sendable {
+    /// The most lines any window holds.
+    public static let windowLines = 16
+
+    /// The merged window, oldest first: app-side lines, then helper lines.
+    public let lines: [EngineDiagnosticLine]
+    /// App-side lines appended this attempt, including those that have left
+    /// ``localWindow``.
+    public let localAppended: UInt64
+    public let localWindow: [EngineDiagnosticLine]
+    public let helperWindow: [EngineDiagnosticLine]
+
+    public init(localAppended: UInt64, localWindow: [EngineDiagnosticLine], helperWindow: [EngineDiagnosticLine]) {
+        let local = Array(localWindow.suffix(Self.windowLines))
+        let helper = Array(helperWindow.suffix(Self.windowLines))
+        self.localAppended = max(localAppended, UInt64(local.count))
+        self.localWindow = local
+        self.helperWindow = helper
+        lines = Array((local + helper).suffix(Self.windowLines))
+    }
+
+    /// A single app-side window whose lines are all the producer appended.
+    public init(_ lines: [EngineDiagnosticLine]) {
+        self.init(localAppended: UInt64(lines.count), localWindow: lines, helperWindow: [])
+    }
+
+    public static let empty = EngineDiagnostics([])
+}
+
 /// What an engine reported for one attempt. Fixed codes and validated values
 /// only: redacted bounded diagnostics, no secrets or profile fields, so an event
 /// cannot be routed by content.
@@ -46,7 +80,7 @@ public enum EngineEventKind: Equatable, Sendable {
     case tunnelUp(interfaceName: TunnelInterfaceName)
     case metadataReceived(EngineNetworkMetadata)
     case reconnecting
-    case diagnosticsUpdated([EngineDiagnosticLine])
+    case diagnosticsUpdated(EngineDiagnostics)
     #if ZEOVPN_ROUTE_SLICE
     /// The helper's route report changed.
     case networkReported(EngineNetworkReport)

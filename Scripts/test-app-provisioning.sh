@@ -116,6 +116,7 @@ printf 'fixture app\n' >"$app/Contents/MacOS/ZeoVPNBar"
 cp "$profile" "$app/Contents/embedded.provisionprofile"
 printf 'fixture helper\n' >"$app/Contents/Resources/io.github.vtmocanu.zeo-vpn-bar.helper"
 printf 'fixture runner\n' >"$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+printf 'fixture command-line tool\n' >"$app/Contents/Helpers/zeovpn"
 chmod +x "$app/Contents/Resources/"* "$app/Contents/Helpers/"* "$temporary/verifier/"*.sh
 export APP_DISPATCH_APP="$app" APP_DISPATCH_ENTITLEMENTS="$temporary/required.original"
 cat >"$temporary/dispatch-tools/codesign" <<'STUB'

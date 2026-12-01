@@ -186,7 +186,56 @@ expect_rejected "$candidate" 'OpenConnect runner is missing from Contents/Helper
 
 candidate="$(mutant ExtraHelper)"
 cp "$candidate/$runner_path" "$candidate/Contents/Helpers/extra"
-expect_rejected "$candidate" 'Contents/Helpers holds more than the runner' 'extra file beside the runner'
+expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'extra file beside the runner'
+
+# Command-line tool controls (PRD #8).
+cli_path='Contents/Helpers/zeovpn'
+# A universal ad hoc binary holding the given strings, standing in for the
+# tool.
+planted_cli() {
+    local destination="$1"
+    shift
+    local arch
+    local declarations=''
+    local index=0
+    local value
+    for value in "$@"; do
+        declarations+="__attribute__((used)) static const char planted_$index[] = \"$value\";"$'\n'
+        index=$((index + 1))
+    done
+    for arch in arm64 x86_64; do
+        printf '%s\nint main(void) { return 0; }\n' "$declarations" >"$temp_dir/cli-$arch.c"
+        xcrun clang -arch "$arch" -o "$temp_dir/cli-$arch" "$temp_dir/cli-$arch.c"
+    done
+    lipo -create "$temp_dir/cli-arm64" "$temp_dir/cli-x86_64" -output "$destination"
+    codesign -f -s - "$destination" 2>/dev/null
+}
+
+candidate="$(mutant NoCLI)"
+rm "$candidate/$cli_path"
+expect_rejected "$candidate" 'Contents/Helpers holds something other than the runner and the command-line tool' 'missing command-line tool'
+
+candidate="$(mutant ThinCLI)"
+lipo -thin arm64 "$app/$cli_path" -output "$candidate/$cli_path"
+expect_rejected "$candidate" "$candidate/$cli_path does not contain exactly two architectures" 'single-architecture command-line tool'
+
+candidate="$(mutant HelperClientCLI)"
+planted_cli "$candidate/$cli_path" ControlSocketClient PrivilegedHelperClient
+expect_rejected "$candidate" "contains PrivilegedHelperClient" 'command-line tool linking the helper client'
+
+candidate="$(mutant KeychainCLI)"
+planted_cli "$candidate/$cli_path" ControlSocketClient SystemKeychainBackend
+expect_rejected "$candidate" "contains SystemKeychainBackend" 'command-line tool linking the Keychain backend'
+
+candidate="$(mutant UnrelatedCLI)"
+planted_cli "$candidate/$cli_path" 'an unrelated tool'
+expect_rejected "$candidate" 'lacks positive control ControlSocketClient' 'command-line tool that is not the control client'
+
+candidate="$(mutant EntitledCLI)"
+plutil -create xml1 "$temp_dir/cli.entitlements"
+plutil -insert 'com\.apple\.security\.cs\.allow-jit' -bool YES "$temp_dir/cli.entitlements"
+codesign -f -s - --entitlements "$temp_dir/cli.entitlements" "$candidate/$cli_path" 2>/dev/null
+expect_rejected "$candidate" 'command-line tool arm64 slice has entitlements' 'command-line tool with entitlements'
 
 candidate="$(mutant ThinRunner)"
 lipo -thin arm64 "$app/$runner_path" -output "$candidate/$runner_path"
@@ -338,4 +387,4 @@ for arch in arm64 x86_64; do
         || fail "$arch inspection failed outside the entitlement-status assertion"
 done
 
-printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, slice string, runner, licence and release marker controls passed.'
+printf '%s\n' 'Bundle verifier hostile requirement, daemon environment, slice string, runner, command-line tool, licence and release marker controls passed.'

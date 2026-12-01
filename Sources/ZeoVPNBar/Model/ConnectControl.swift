@@ -38,6 +38,12 @@ enum ProfileReadinessDisplay: Equatable, Sendable {
     case unavailable
 }
 
+/// What one connect call did: the attempt it started, or why it was refused.
+enum AttemptStart: Equatable, Sendable {
+    case started(AttemptID)
+    case refused(UIMessage)
+}
+
 /// The one connection control a profile shows. With no engine installed for
 /// the backend it is a noninteractive "not installed" state.
 enum ConnectControl: Equatable, Sendable {
@@ -79,17 +85,20 @@ extension AppModel {
         return .connect
     }
 
-    /// Starts an attempt when the control offers Connect.
-    func connect(_ profileID: ProfileID) async {
-        guard let profile = profiles.first(where: { $0.id == profileID }) else { return }
+    /// Starts an attempt when the control offers Connect. Returns this
+    /// call's own outcome (the attempt it started, or why the runtime
+    /// refused), or nil when the control did not offer Connect.
+    @discardableResult
+    func connect(_ profileID: ProfileID, attemptID: AttemptID = AttemptID()) async -> AttemptStart? {
+        guard let profile = profiles.first(where: { $0.id == profileID }) else { return nil }
         let control = connectControl(for: profile)
         guard control == .connect else {
             if case .unavailable(.checkingSettings) = control {
                 profileMessages[profileID] = .connectUnavailable(.checkingSettings)
             }
-            return
+            return nil
         }
-        await startAttempt(profileID, promptingFor: [])
+        return await startAttempt(profileID, promptingFor: [], attemptID: attemptID)
     }
 
     /// Cancels an attempt in progress or disconnects a connected one.
@@ -97,12 +106,15 @@ extension AppModel {
         await coordinator.disconnect(profileID: profileID)
     }
 
-    func startAttempt(_ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>) async {
+    @discardableResult
+    func startAttempt(
+        _ profileID: ProfileID, promptingFor slots: Set<CredentialSlotID>, attemptID: AttemptID = AttemptID()
+    ) async -> AttemptStart {
         // Defence in depth for future callers; the current public Connect
         // path rejects this marker before entering startAttempt.
         guard !identitySaves.contains(profileID) else {
             profileMessages[profileID] = .connectUnavailable(.profileSaveBusy)
-            return
+            return .refused(.connectUnavailable(.profileSaveBusy))
         }
         connectionStarts[profileID, default: 0] += 1
         defer {
@@ -110,14 +122,17 @@ extension AppModel {
             connectionStarts[profileID] = remaining > 0 ? remaining : nil
         }
         do {
-            try await coordinator.connect(profileID: profileID, promptingFor: slots)
+            let attempt = try await coordinator.connect(profileID: profileID, promptingFor: slots, attemptID: attemptID)
             profileMessages[profileID] = nil
+            return .started(attempt)
         } catch let error as RuntimeError {
             rememberPresets[profileID] = nil
             profileMessages[profileID] = .runtime(error)
+            return .refused(.runtime(error))
         } catch {
             rememberPresets[profileID] = nil
             profileMessages[profileID] = .unexpected
+            return .refused(.unexpected)
         }
     }
 }

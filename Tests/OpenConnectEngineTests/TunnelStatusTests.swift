@@ -96,7 +96,7 @@ struct TunnelStatusTests {
         let atReconnect = await world.service.statusCalls
         #expect(await eventually { await world.service.statusCalls >= atReconnect + 2 })
         #expect(world.recorder.kinds.filter { $0 == .reconnecting }.count == 1)
-        #expect(world.recorder.kinds.filter { $0 == .diagnosticsUpdated([line]) }.count == 1)
+        #expect(world.recorder.kinds.filter { if case .diagnosticsUpdated(let d) = $0 { d.lines == [line] } else { false } }.count == 1)
         await world.service.setStatus(try EngineStatusResult(engineState: .up, interfaceName: .init(rawValue: "utun256"), metadata: initial, exitReason: nil, diagnostics: [line]))
         #expect(await eventually { world.recorder.kinds.filter { if case .metadataReceived = $0 { true } else { false } }.count == 2 })
         #expect(world.recorder.kinds.filter { if case .tunnelUp = $0 { true } else { false } }.count == 1)
@@ -143,8 +143,8 @@ struct TunnelStatusTests {
         let metadata = try #require(world.recorder.kinds.compactMap { if case .metadataReceived(let m) = $0 { m } else { nil } }.first)
         let lines = (1...16).map { EngineDiagnosticLine(rawValue: "tunnel diagnostic \($0)")! }
         await service.setStatus(try EngineStatusResult(engineState: .up, interfaceName: .init(rawValue: "utun256"), metadata: metadata, exitReason: nil, diagnostics: lines))
-        #expect(await eventually { world.recorder.kinds.contains(.diagnosticsUpdated(lines)) })
-        #expect(world.recorder.kinds.allSatisfy { if case .diagnosticsUpdated(let lines) = $0 { lines.count <= 16 } else { true } })
+        #expect(await eventually { world.recorder.kinds.contains { if case .diagnosticsUpdated(let d) = $0 { d.lines == lines && d.helperWindow == lines } else { false } } })
+        #expect(world.recorder.kinds.allSatisfy { if case .diagnosticsUpdated(let d) = $0 { d.lines.count <= 16 } else { true } })
         try await world.close()
     }
 }

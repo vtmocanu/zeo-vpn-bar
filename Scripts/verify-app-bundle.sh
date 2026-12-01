@@ -70,6 +70,8 @@ helper="$app/Contents/Resources/$helper_id"
 daemon_plist="$app/Contents/Library/LaunchDaemons/$helper_id.plist"
 runner_id='io.github.vtmocanu.zeo-vpn-bar.openconnect-runner'
 runner="$app/Contents/Helpers/$runner_id"
+cli_id='io.github.vtmocanu.zeo-vpn-bar.cli'
+cli="$app/Contents/Helpers/zeovpn"
 forbidden_entitlements=(
     com.apple.security.get-task-allow
     com.apple.security.cs.disable-library-validation
@@ -251,11 +253,14 @@ signature_field() {
     return 0
 }
 
-# The OpenConnect runner: the only file in Contents/Helpers, universal, and
-# per slice signed with the hardened runtime, no entitlements and a 40-hex
-# CDHash; ad hoc with no Team ID when unsigned, the Team ID when signed.
+# The OpenConnect runner: universal, and per slice signed with the hardened
+# runtime, no entitlements and a 40-hex CDHash; ad hoc with no Team ID when
+# unsigned, the Team ID when signed.
 [[ -f "$runner" && -x "$runner" && ! -L "$runner" ]] || fail 'OpenConnect runner is missing from Contents/Helpers'
-[[ "$(ls -A "$app/Contents/Helpers")" == "$runner_id" ]] || fail 'Contents/Helpers holds more than the runner'
+# Contents/Helpers holds exactly the OpenConnect runner and the command-line
+# tool.
+[[ "$(ls -A "$app/Contents/Helpers" | LC_ALL=C sort | tr '\n' ' ')" == "$runner_id zeovpn " ]] \
+    || fail 'Contents/Helpers holds something other than the runner and the command-line tool'
 require_universal "$runner"
 codesign --verify --strict "$runner" 2>/dev/null || fail 'runner signature does not verify'
 if [[ "$signature_mode" == 'unsigned' ]]; then
@@ -297,6 +302,40 @@ done
 if perl -0777 -ne 'exit(m{(?<![A-Za-z0-9._/-])/(?:Users|Volumes|opt|usr/local|nix/store|private/var/folders|var/folders|private/tmp|tmp)/} ? 0 : 1)' "$runner"; then
     fail 'runner contains a build-machine path (a non-system directory)'
 fi
+
+# The command-line tool (PRD #8): universal, never entitled, and when signed
+# carries its own identifier and the app's Team ID with the hardened runtime.
+# It talks only to the running app: neither the helper client nor the
+# Keychain backend may be linked into it.
+[[ -f "$cli" && -x "$cli" && ! -L "$cli" ]] || fail 'command-line tool is missing from Contents/Helpers'
+require_universal "$cli"
+if [[ "$signature_mode" == 'unsigned' ]]; then
+    require_unsigned_or_adhoc "$cli"
+else
+    codesign --verify --strict "$cli" 2>/dev/null || fail 'command-line tool signature does not verify'
+    for arch in arm64 x86_64; do
+        details="$(codesign -d --verbose=4 --arch "$arch" "$cli" 2>&1)" || fail "command-line tool $arch slice is not signed"
+        [[ "$(signature_field "$details" Identifier)" == "$cli_id" ]] \
+            || fail "command-line tool $arch slice has an unexpected identifier"
+        [[ "$(signature_field "$details" TeamIdentifier)" == "$expected_team_id" ]] \
+            || fail "command-line tool $arch slice has an unexpected Team ID"
+        code_directory="$(grep '^CodeDirectory ' <<<"$details" || true)"
+        [[ "$code_directory" =~ flags=0x[0-9a-f]+(\([a-z,-]*\)) && "${BASH_REMATCH[1]}" == *runtime* ]] \
+            || fail "command-line tool $arch slice lacks the hardened runtime"
+    done
+fi
+# Inspection must succeed for any signed slice; only an unsigned slice in an
+# unsigned build has nothing to inspect.
+for arch in arm64 x86_64; do
+    if cli_entitlements="$(codesign -d --entitlements - --xml --arch "$arch" "$cli" 2>/dev/null)"; then
+        [[ -z "$cli_entitlements" ]] || fail "command-line tool $arch slice has entitlements"
+    elif [[ "$signature_mode" == 'signed' ]] || codesign -d --arch "$arch" "$cli" >/dev/null 2>&1; then
+        fail "command-line tool $arch entitlement inspection failed"
+    fi
+done
+for absent in PrivilegedHelperClient SystemKeychainBackend; do
+    require_slice_strings "$cli" "$absent" ControlSocketClient
+done
 
 # The licence inventory and texts ship verbatim.
 bundled_licenses="$app/Contents/Resources/ThirdPartyLicenses"

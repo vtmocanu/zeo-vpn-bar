@@ -29,8 +29,10 @@ actor OpenConnectSession: EngineSession {
     private var polling: Task<Void, Never>?
     private var lastStatus: EngineStatusResult?
     private var helperDiagnostics: [EngineDiagnosticLine] = []
-    private var lastPublishedDiagnostics: [EngineDiagnosticLine] = []
+    private var lastPublishedDiagnostics = EngineDiagnostics.empty
     private var diagnostics: [EngineDiagnosticLine] = []
+    /// Every app-side line appended this attempt, retained or not.
+    private var diagnosticsAppended: UInt64 = 0
     private var diagnosticBudget: RunnerStreamBudget
     #if ZEOVPN_ROUTE_SLICE
     private nonisolated let network = NetworkSnapshotBox()
@@ -137,6 +139,7 @@ actor OpenConnectSession: EngineSession {
                 case .diagnostic(let line):
                     do { try diagnosticBudget.charge() } catch { continue }
                     diagnostics.append(line)
+                    diagnosticsAppended += 1
                     if diagnostics.count > EngineRunnerProtocolContract.diagnosticRetainedLines { diagnostics.removeFirst() }
                     publishDiagnostics()
                 case .failed(let code):
@@ -191,6 +194,7 @@ actor OpenConnectSession: EngineSession {
             if !stopping {
                 if let line = Self.rejectionDiagnostic(error) {
                     diagnostics.append(line)
+                    diagnosticsAppended += 1
                     diagnostics = Array(diagnostics.suffix(16))
                     publishDiagnostics()
                 }
@@ -345,7 +349,11 @@ actor OpenConnectSession: EngineSession {
     private func emit(_ kind: EngineEventKind) { output.yield(EngineEvent(attemptID: attemptID, kind: kind)) }
 
     private func publishDiagnostics() {
-        let snapshot = Array((diagnostics + helperDiagnostics).suffix(16))
+        // The count is part of the comparison: a repeated line that leaves
+        // both windows unchanged is still a new line.
+        let snapshot = EngineDiagnostics(
+            localAppended: diagnosticsAppended, localWindow: diagnostics, helperWindow: helperDiagnostics
+        )
         guard snapshot != lastPublishedDiagnostics else { return }
         lastPublishedDiagnostics = snapshot
         emit(.diagnosticsUpdated(snapshot))

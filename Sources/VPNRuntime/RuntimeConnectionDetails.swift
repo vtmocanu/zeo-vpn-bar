@@ -9,6 +9,8 @@ public struct RuntimeConnectionDetails: Equatable, Sendable {
     public internal(set) var metadata: EngineNetworkMetadata?
     public internal(set) var isReconnecting = false
     public internal(set) var diagnostics: [EngineDiagnosticLine] = []
+    /// The same diagnostics split by producer, for `logs --follow`.
+    public internal(set) var diagnosticSources = EngineDiagnostics.empty
     #if ZEOVPN_ROUTE_SLICE
     /// The current attempt's latest route report (route-only slice).
     public internal(set) var network: EngineNetworkReport?
