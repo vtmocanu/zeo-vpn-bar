@@ -18,7 +18,7 @@ struct ConnectionDetailsTests {
             ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.2")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
             ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-            gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!, overflow: false)
+            gatewayAddress: IPAddressLiteral(rawValue: "192.0.2.1")!, overflow: [])
     }
 
     @Test func detailsAreUpdatedBoundedAndClearedWithoutNewLifecycleStates() async throws {

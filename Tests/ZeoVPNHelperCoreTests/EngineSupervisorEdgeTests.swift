@@ -25,7 +25,7 @@ private func metadata(ipv4: String, ipv6: String) throws -> EngineNetworkMetadat
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: fixtureGateway,
-        overflow: false
+        overflow: []
     )
 }
 

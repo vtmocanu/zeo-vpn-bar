@@ -95,7 +95,10 @@ enum RouteSliceDNSPlan {
 
     static func make(_ input: Input) throws(Refusal) -> Plan {
         let metadata = input.metadata
-        guard !metadata.overflow else { throw .invalidInput }
+        // Server routes use the pushed excludes, so truncated routes refuse
+        // too. Only an extra search suffix (never used: search domains are
+        // user-specified) leaves the DNS input complete.
+        guard metadata.overflow.subtracting(.searchDomains).isEmpty else { throw .invalidInput }
         guard input.kernelRoutes.count <= RouteSlicePlan.maximumKernelRoutes,
               input.tunnelRoutes.count <= RouteSlicePlan.maximumTunnelRoutes,
               input.helperTunnelHosts.count <= RouteSlicePlan.maximumHelperTunnelHosts,

@@ -5,11 +5,14 @@ import Foundation
 /// helper and the tunnel runner.
 ///
 /// A frame is a 4-byte unsigned big-endian length N followed by N bytes of
-/// strict JSON `{"body":{…},"frameVersion":1,"type":"<token>"}`, with the same
+/// strict JSON `{"body":{…},"frameVersion":2,"type":"<token>"}`, with the same
 /// parser limits as the XPC envelope and exact key sets everywhere. N is
 /// checked against the stream's cap before any allocation.
 public enum EngineRunnerProtocolContract {
-    public static let frameVersion: UInt16 = 1
+    /// 2: tunnel metadata `overflow` names the kinds dropped instead of one
+    /// Boolean. Only this version is accepted, so a runner and helper from
+    /// different builds never exchange frames.
+    public static let frameVersion: UInt16 = 2
     public static let lengthPrefixBytes = 4
     /// Absolute ceiling; every stream cap is lower.
     public static let maximumFrameBytes = 65_536

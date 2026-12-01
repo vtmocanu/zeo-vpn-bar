@@ -24,6 +24,8 @@ struct RouteReportDisplayTests {
         #expect(reasons.allSatisfy { !$0.isEmpty } && Set(reasons).count == reasons.count)
         let failures = EngineNetworkReport.Failure.allCases.map(RouteReportDisplay.failure)
         #expect(failures.allSatisfy { !$0.isEmpty } && Set(failures).count == failures.count)
+        // The plan refuses only truncated routes, and says so.
+        #expect(RouteReportDisplay.failure(.metadataOverflow) == "the gateway sent more routes than supported")
     }
 
     @Test("live and ended wording, skipped lines with overflow, DNS not applied, failure")

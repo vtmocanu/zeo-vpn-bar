@@ -331,7 +331,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     #expect(try tunnelEvent(runner) == .tlsConnected)
     guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
     #expect(metadata.dnsServers.count == 3)
-    #expect(metadata.overflow)
+    #expect(metadata.overflow == .dnsServers)
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
@@ -350,7 +350,7 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
         defaultDomain: domain, splitDNSDomains: Array(repeating: domain, count: 32),
         ipv4SplitInclude: Array(repeating: v4, count: 64), ipv4SplitExclude: Array(repeating: v4, count: 64),
         ipv6SplitInclude: Array(repeating: v6, count: 64), ipv6SplitExclude: Array(repeating: v6, count: 64),
-        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: true
+        gatewayAddress: IPAddressLiteral(rawValue: "2001:db8:ffff:ffff:ffff:ffff:ffff:fffe")!, overflow: [.dnsServers, .routePrefixes, .searchDomains, .splitDNSDomains]
     )
     for event in [TunnelRunnerEvent.up(metadata), .metadata(metadata)] {
         let frame = try RunnerFrameCodec.encode(event)
@@ -573,7 +573,7 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
     #expect(metadata.ipv6SplitInclude.count == 64)
     #expect(metadata.ipv6SplitExclude.count == 64)
     #expect(metadata.splitDNSDomains.count == 32)
-    #expect(metadata.overflow)
+    #expect(metadata.overflow == [.routePrefixes, .splitDNSDomains])
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()
@@ -600,6 +600,90 @@ func stressImmediateIdentityPreflightAndWatcherJoin() async {
             }
         }
     }
+}
+
+/// C lists for direct mapper calls; every string and node is freed by `free`.
+private final class PushedLists {
+    private var strings: [UnsafeMutablePointer<CChar>] = []
+    private var splits: [UnsafeMutablePointer<oc_split_include>] = []
+    private var options: [UnsafeMutablePointer<oc_vpn_option>] = []
+
+    func string(_ value: String) -> UnsafeMutablePointer<CChar> {
+        let pointer = strdup(value)!
+        strings.append(pointer)
+        return pointer
+    }
+
+    func split(_ routes: [String]) -> UnsafeMutablePointer<oc_split_include>? {
+        var head: UnsafeMutablePointer<oc_split_include>?
+        for route in routes.reversed() {
+            let node = UnsafeMutablePointer<oc_split_include>.allocate(capacity: 1)
+            node.initialize(to: oc_split_include(route: UnsafePointer(string(route)), next: head))
+            splits.append(node)
+            head = node
+        }
+        return head
+    }
+
+    func options(_ names: [String]) -> UnsafePointer<oc_vpn_option>? {
+        var head: UnsafeMutablePointer<oc_vpn_option>?
+        for name in names.reversed() {
+            let node = UnsafeMutablePointer<oc_vpn_option>.allocate(capacity: 1)
+            node.initialize(to: oc_vpn_option(option: string(name), value: string("x"), next: head))
+            options.append(node)
+            head = node
+        }
+        return head.map { UnsafePointer($0) }
+    }
+
+    deinit {
+        splits.forEach { $0.deallocate() }
+        options.forEach { $0.deallocate() }
+        strings.forEach { free($0) }
+    }
+}
+
+/// Maps pushed IPv4 settings directly, with the given lists and options.
+private func mapPushed(
+    _ lists: PushedLists, domain: String? = nil, splitDNS: [String] = [], includes: [String] = [], excludes: [String] = [],
+    options: [String] = [], engineProtocol: OpenConnectProtocol = .anyConnect
+) throws -> EngineNetworkMetadata {
+    var info = oc_ip_info()
+    info.addr = UnsafePointer(lists.string("192.0.2.10"))
+    info.netmask = UnsafePointer(lists.string("255.255.255.0"))
+    info.mtu = 1400
+    info.domain = domain.map { UnsafePointer(lists.string($0)) }
+    info.split_dns = lists.split(splitDNS)
+    info.split_includes = lists.split(includes)
+    info.split_excludes = lists.split(excludes)
+    return try NetworkMetadataMapper.copy(info, gateway: IPAddressLiteral(rawValue: "203.0.113.1")!,
+                                          options: lists.options(options), engineProtocol: engineProtocol)
+}
+
+@Test func overflowNamesOnlyTheKindThatWasTruncated() throws {
+    let lists = PushedLists()
+    let routes = (includes: ["198.51.100.0/24"], excludes: ["198.51.100.128/25"])
+    // GlobalProtect gateways routinely push several search suffixes: only
+    // the search-domain kind is set, and the routes stay complete.
+    let suffixes = try mapPushed(lists, domain: "example.com vpn.example.com", includes: routes.includes,
+                                 excludes: routes.excludes, engineProtocol: .globalProtect)
+    #expect(suffixes.overflow == .searchDomains)
+    #expect(suffixes.ipv4SplitInclude.count == 1 && suffixes.ipv4SplitExclude.count == 1)
+    // The option scan counts only DNS headers: its bound is a DNS kind.
+    let scan = try mapPushed(lists, includes: routes.includes, excludes: routes.excludes,
+                             options: Array(repeating: "X-CSTP-MTU", count: 1_025))
+    #expect(scan.overflow == .dnsServers)
+    let dns = try mapPushed(lists, options: Array(repeating: "X-CSTP-DNS", count: 4))
+    #expect(dns.overflow == .dnsServers)
+    let domains = try mapPushed(lists, splitDNS: (0..<33).map { "d\($0).example.com" })
+    #expect(domains.overflow == .splitDNSDomains)
+    // A truncated exclude list alone marks the routes incomplete.
+    let excludes = try mapPushed(lists, includes: routes.includes, excludes: (0..<65).map { "198.51.100.\($0)/32" })
+    #expect(excludes.overflow == .routePrefixes)
+    #expect(excludes.ipv4SplitExclude.count == EngineNetworkMetadata.maximumPrefixesPerList)
+    let complete = try mapPushed(lists, domain: "example.com", includes: routes.includes, excludes: routes.excludes,
+                                 options: ["X-CSTP-DNS"], engineProtocol: .globalProtect)
+    #expect(complete.overflow.isEmpty)
 }
 
 @Test func reconnectSenderAllowsSixteenCyclesAndCrashesBeforeSeventeen() throws {
@@ -643,7 +727,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
         ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "192.0.2.10")!, netmask: IPAddressLiteral(rawValue: "255.255.255.0")!),
         ipv6: nil, mtu: 1400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
         ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: false
+        gatewayAddress: IPAddressLiteral(rawValue: "203.0.113.1")!, overflow: []
     )
     context.progress(Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue))
     #expect(context.reconnecting == (engineProtocol == .anyConnect))
@@ -747,7 +831,7 @@ func tlsNegotiationStartsAReconnectOnlyForAnyConnect(engineProtocol: OpenConnect
     guard case .up(let metadata) = try tunnelEvent(runner) else { Issue.record("expected up"); return }
     #expect(metadata.defaultDomain?.rawValue == "example.com")
     #expect(metadata.splitDNSDomains.isEmpty)
-    #expect(metadata.overflow)
+    #expect(metadata.overflow == .searchDomains)
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()

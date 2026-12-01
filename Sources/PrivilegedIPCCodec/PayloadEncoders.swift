@@ -138,7 +138,7 @@ public enum PayloadEncoders {
             "engineState": .string(result.engineState.rawValue),
             "exitReason": result.exitReason.map { .string($0.rawValue) } ?? .null,
             "interfaceName": result.interfaceName.map { .string($0.rawValue) } ?? .null,
-            "metadata": result.metadata.map(EngineMetadataCodec.payload) ?? .null,
+            "metadata": result.metadata.map { EngineMetadataCodec.payload($0, overflow: .aggregate) } ?? .null,
         ]
         if routeSlice { members["network"] = result.network.map(EngineNetworkReportCodec.payload) ?? .null }
         return .object(members)

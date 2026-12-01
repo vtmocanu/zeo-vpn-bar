@@ -156,7 +156,7 @@ func engineResultGrammar() throws {
         ipv4: IPv4Assignment(address: IPAddressLiteral(rawValue: "198.51.100.7")!, netmask: IPAddressLiteral(rawValue: "255.255.255.255")!),
         ipv6: nil, mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
         ipv4SplitInclude: [], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: gateway, overflow: false
+        gatewayAddress: gateway, overflow: []
     )
     #expect(throws: EngineResultError.inconsistentStatus) {
         try EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: metadata, exitReason: nil, diagnostics: [])

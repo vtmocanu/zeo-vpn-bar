@@ -145,7 +145,7 @@ public enum ResultPayloadDecoders {
               let reasonValue = value.member("exitReason"),
               let exitReason = nullable(reasonValue, { CodecScalars.string(from: $0).flatMap(EngineExitReason.init(rawValue:)) }),
               let metadataValue = value.member("metadata"),
-              let metadata = nullable(metadataValue, EngineMetadataCodec.decode),
+              let metadata = nullable(metadataValue, { EngineMetadataCodec.decode($0, overflow: .aggregate) }),
               case .array(let rawDiagnostics)? = value.member("diagnostics"),
               rawDiagnostics.count <= EngineWireLimits.diagnosticsMaximumLines
         else {

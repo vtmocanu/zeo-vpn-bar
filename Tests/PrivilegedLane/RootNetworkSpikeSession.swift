@@ -133,6 +133,9 @@ private func spikeForeground() throws {
 
 private func spikeChoice(_ text: String, cancellation: LaneCancellation) throws -> String {
     try spikeForeground()
+    // Discard input typed before the prompt, so a stray buffered Return
+    // cannot answer it.
+    guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { throw RootNetworkSpikeFailure.worker }
     networkSpikeProgress(.waitingForInput)
     print(text); fflush(stdout)
     var bytes: [UInt8] = []
@@ -361,7 +364,10 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
     }
     var skipRemaining = false
     if offline {
-        guard try RootNetworkSpikeBaseline.physicalInterfaceNames().isEmpty else { throw RootNetworkSpikeFailure.baseline }
+        if let stillUp = NetworkSpikeOfflinePhase.interfacesStillUp(try RootNetworkSpikeBaseline.physicalInterfaceNames()) {
+            print(stillUp); fflush(stdout)
+            throw RootNetworkSpikeFailure.baseline
+        }
         do { try run(selection.offline) }
         catch {
             print("Offline phase stopped. Recover and verify affected cases in the offline phase, then restore physical networking and run the overall online verify command."); throw error

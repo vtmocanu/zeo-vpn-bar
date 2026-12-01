@@ -65,7 +65,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .resolversUnknown: "system resolvers could not be read"
         case .routesUnknown: "the routing table could not be read"
         case .unreadable: "the network state could not be read"
-        case .metadataOverflow: "the gateway sent more settings than supported"
+        case .metadataOverflow: "the gateway sent more routes than supported"
         case .invalidInput: "the network settings were inconsistent"
         case .tooManyProtections: "too many gateway or resolver protections"
         case .limitExceeded: "the route policy is too large"

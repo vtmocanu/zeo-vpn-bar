@@ -9,8 +9,22 @@ import VPNCore
 /// assignment or domain is `null`. Decoding enforces the exact key sets, the
 /// JSON types and every value grammar, then the structural rules of
 /// ``EngineNetworkMetadata/init(ipv4:ipv6:mtu:dnsServers:defaultDomain:splitDNSDomains:ipv4SplitInclude:ipv4SplitExclude:ipv6SplitInclude:ipv6SplitExclude:gatewayAddress:overflow:)``.
+///
+/// `overflow` has one form per boundary (see ``OverflowForm``).
 public enum EngineMetadataCodec {
-    public static func payload(_ metadata: EngineNetworkMetadata) -> JSONValue {
+    public enum OverflowForm: Sendable {
+        /// Runner frames (frame version 2 and later): a strictly sorted array
+        /// of ``EngineNetworkOverflow`` tokens; anything else is refused.
+        case kinds
+        /// `engine.status`: a Boolean, true when any kind is set, so an app
+        /// that reads only the aggregate decodes every helper reply. Decoding
+        /// cannot tell which kind it was: true becomes the conservative
+        /// ``EngineNetworkOverflow/routePrefixes``, which no route or DNS
+        /// plan accepts.
+        case aggregate
+    }
+
+    public static func payload(_ metadata: EngineNetworkMetadata, overflow form: OverflowForm) -> JSONValue {
         .object([
             "defaultDomain": metadata.defaultDomain.map { .string($0.rawValue) } ?? .null,
             "dnsServers": .array(metadata.dnsServers.map { .string($0.rawValue) }),
@@ -32,18 +46,18 @@ public enum EngineMetadataCodec {
             "ipv6SplitExclude": prefixes(metadata.ipv6SplitExclude),
             "ipv6SplitInclude": prefixes(metadata.ipv6SplitInclude),
             "mtu": CodecScalars.numberToken(metadata.mtu),
-            "overflow": .bool(metadata.overflow),
+            "overflow": overflowPayload(metadata.overflow, form),
             "splitDNSDomains": .array(metadata.splitDNSDomains.map { .string($0.rawValue) }),
         ])
     }
 
     /// The metadata a wire value carries, or nil when any key, type, grammar or
     /// structural rule fails.
-    public static func decode(_ value: JSONValue) -> EngineNetworkMetadata? {
+    public static func decode(_ value: JSONValue, overflow form: OverflowForm) -> EngineNetworkMetadata? {
         guard value.objectKeys == Set(EngineNetworkMetadata.wireKeys),
               let gatewayAddress = value.member("gatewayAddress").flatMap(literal),
               let mtu = value.member("mtu").flatMap(CodecScalars.uint16(from:)),
-              case .bool(let overflow)? = value.member("overflow"),
+              let overflow = value.member("overflow").flatMap({ decodeOverflow($0, form) }),
               let dnsServers = value.member("dnsServers").flatMap({ list($0, literal) }),
               let splitDNSDomains = value.member("splitDNSDomains").flatMap({ list($0, domain) }),
               let ipv4SplitInclude = value.member("ipv4SplitInclude").flatMap({ list($0, prefix) }),
@@ -73,6 +87,26 @@ public enum EngineMetadataCodec {
     }
 
     // MARK: Helpers
+
+    private static func overflowPayload(_ overflow: EngineNetworkOverflow, _ form: OverflowForm) -> JSONValue {
+        switch form {
+        case .kinds: .array(overflow.tokens.map { .string($0) })
+        case .aggregate: .bool(!overflow.isEmpty)
+        }
+    }
+
+    private static func decodeOverflow(_ value: JSONValue, _ form: OverflowForm) -> EngineNetworkOverflow? {
+        switch (form, value) {
+        case (.kinds, .array(let elements)):
+            guard elements.count <= EngineNetworkOverflow.wireTokens.count,
+                  let tokens = list(value, CodecScalars.string(from:)) else { return nil }
+            return EngineNetworkOverflow(tokens: tokens)
+        case (.aggregate, .bool(let any)):
+            return any ? .routePrefixes : []
+        default:
+            return nil
+        }
+    }
 
     private static func prefixes(_ prefixes: [IPPrefix]) -> JSONValue {
         .array(prefixes.map { .string($0.rawValue) })

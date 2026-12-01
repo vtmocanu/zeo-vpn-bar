@@ -272,3 +272,20 @@ public enum NetworkSpikeSelectionPlan {
         try .init(server: .second, order: 30_000, matchOrder: reversed ? 30_000 : 10_000)
     }
 }
+
+/// The offline phase needs every physical interface down.
+public enum NetworkSpikeOfflinePhase {
+    /// What to print when interfaces are still up, or nil when none are.
+    /// Names are sorted; bytes outside `[A-Za-z0-9._-]` print as `?`, so a
+    /// name never writes terminal control text.
+    public static func interfacesStillUp(_ names: Set<String>) -> String? {
+        guard !names.isEmpty else { return nil }
+        let printable = names.sorted().map { name in
+            String(name.unicodeScalars.map { scalar in
+                scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || "._-".unicodeScalars.contains(scalar))
+                    ? Character(scalar) : "?"
+            })
+        }
+        return "Offline phase needs physical networking down; still up: " + printable.joined(separator: ", ")
+    }
+}

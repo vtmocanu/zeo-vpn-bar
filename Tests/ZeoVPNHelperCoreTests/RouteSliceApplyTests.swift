@@ -16,12 +16,13 @@ private let protection = RouteRequest(prefix: prefix("203.0.113.1/32"), gateway:
 private let gatewayNet = RouteRequest(prefix: prefix("203.0.113.0/24"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
 private let otherNet = RouteRequest(prefix: prefix("198.51.100.0/25"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
 
-private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.0/25"], dns: [String] = ["198.51.100.53"]) throws -> EngineNetworkMetadata {
+private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.0/25"], dns: [String] = ["198.51.100.53"],
+                            overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
         dnsServers: dns.map(address), defaultDomain: nil, splitDNSDomains: [],
         ipv4SplitInclude: includes.map(prefix), ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
-        gatewayAddress: fixtureGateway, overflow: false)
+        gatewayAddress: fixtureGateway, overflow: overflow)
 }
 
 private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease) -> EngineStatusResult? {
@@ -170,7 +171,7 @@ struct RouteSliceApplyTests {
         #expect(!fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
     }
 
-    @Test("metadata without includes comes up with no route writes even when the snapshot is unknown; overflow is refused")
+    @Test("metadata without includes comes up with no route writes even when the snapshot is unknown; route overflow is refused, DNS overflow is not")
     func noIncludesAndOverflow() async throws {
         let empty = try routedFixture()
         empty.harness.snapshot.lans = nil
@@ -181,9 +182,20 @@ struct RouteSliceApplyTests {
         let metadata = try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
             dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [prefix("203.0.113.0/24")], ipv4SplitExclude: [],
-            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: true)
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: .routePrefixes)
         let (second, _) = try await startSlice(overflow, metadata: metadata)
         #expect(await eventually { sliceStatus(overflow, second)?.exitReason == .networkApplyFailed })
+        #expect(sliceStatus(overflow, second)?.network?.failure == .metadataOverflow)
+        // Extra search suffixes and DNS servers leave the routes complete.
+        let search = try routedFixture()
+        let searchMetadata = try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+            dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [prefix("203.0.113.0/24")], ipv4SplitExclude: [],
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: [.searchDomains, .dnsServers])
+        let (third, _) = try await startSlice(search, metadata: searchMetadata)
+        #expect(await eventually { sliceStatus(search, third)?.network?.installedRouteCount == 1 })
+        #expect(sliceStatus(search, third)?.engineState == .up)
+        #expect(sliceStatus(search, third)?.network?.failure == nil)
     }
 
     @Test("a stop arriving during a blocked protection add ends the attempt; nothing else is written and the protection is removed")
@@ -336,6 +348,28 @@ struct RouteSliceApplyTests {
         let ended = try #require(sliceStatus(fixture, lease)?.network)
         #expect(ended.failure == .changed && ended.installedRouteCount == 2 && ended.protectionRouteCount == 1)
         #expect(ended.dnsServersNotApplied == 0)
+    }
+
+    @Test("a reconnect changing only overflow: DNS or search kinds keep the engine up; route truncation ends it with identical prefix lists")
+    func reconnectOverflowOnly() async throws {
+        let fixture = try routedFixture()
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        for kinds: EngineNetworkOverflow in [.searchDomains, .dnsServers, [.dnsServers, .searchDomains, .splitDNSDomains], []] {
+            runner.push(.reconnecting)
+            runner.push(.metadata(try routedMetadata(overflow: kinds)))
+            #expect(await eventually {
+                let status = sliceStatus(fixture, lease)
+                return status?.metadata?.overflow == kinds && status?.engineState == .up
+            })
+            let kept = try #require(sliceStatus(fixture, lease))
+            #expect(kept.network?.failure == nil && kept.network?.installedRouteCount == 2 && kept.exitReason == nil)
+        }
+        // The same prefix lists, now reported truncated: the installed plan no
+        // longer matches complete routes.
+        runner.push(.reconnecting)
+        runner.push(.metadata(try routedMetadata(overflow: [.routePrefixes, .searchDomains])))
+        #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
+        #expect(sliceStatus(fixture, lease)?.network?.failure == .changed)
     }
 }
 #endif

@@ -17,7 +17,7 @@ private let defaultV6 = KernelRoute(prefix: prefix("::/0"), gateway: .address(ad
                                     flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_STATIC))
 
 private func metadata(v4: [String] = [], v4Exclude: [String] = [], v6: [String] = [], v6Exclude: [String] = [], gateway: IPAddressLiteral = gateway,
-                      ipv6: Bool = true, overflow: Bool = false) throws -> EngineNetworkMetadata {
+                      ipv6: Bool = true, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
@@ -123,13 +123,27 @@ struct RouteSlicePlanTests {
         #expect(plan.skipped == [.init(prefix: prefix("203.0.113.0/24"), reason: .overCap)] && plan.protections.isEmpty)
     }
 
-    @Test("unknown reads, overflow, inconsistent tunnel facts and oversized tables refuse the plan; known-empty reads do not")
+    @Test("unknown reads, route overflow, inconsistent tunnel facts and oversized tables refuse the plan; known-empty reads do not")
     func refusals() throws {
         let m = try metadata(v4: ["198.51.100.0/24"])
         #expect(throws: RouteSlicePlan.Refusal.localNetworksUnknown) { try RouteSlicePlan.make(input(m, lans: nil)) }
         #expect(throws: RouteSlicePlan.Refusal.resolversUnknown) { try RouteSlicePlan.make(input(m, resolvers: nil)) }
         #expect(throws: RouteSlicePlan.Refusal.routesUnknown) { try RouteSlicePlan.make(input(m, routes: nil)) }
-        #expect(throws: RouteSlicePlan.Refusal.metadataOverflow) { try RouteSlicePlan.make(input(try metadata(v4: ["198.51.100.0/24"], overflow: true))) }
+        // Truncated include or exclude lists refuse: a dropped exclude could
+        // route excluded traffic into the tunnel.
+        #expect(throws: RouteSlicePlan.Refusal.metadataOverflow) {
+            try RouteSlicePlan.make(input(try metadata(v4: ["198.51.100.0/24"], v4Exclude: ["198.51.100.128/25"], overflow: .routePrefixes)))
+        }
+        #expect(throws: RouteSlicePlan.Refusal.metadataOverflow) {
+            try RouteSlicePlan.make(input(try metadata(v4: ["198.51.100.0/24"], overflow: [.routePrefixes, .searchDomains])))
+        }
+        // DNS and search-domain overflow, the option-scan bound included
+        // (a DNS kind), never refuse complete route lists.
+        for kinds: EngineNetworkOverflow in [.searchDomains, .dnsServers, .splitDNSDomains, [.dnsServers, .splitDNSDomains, .searchDomains]] {
+            let plan = try RouteSlicePlan.make(input(try metadata(v4: ["198.51.100.0/24"], v4Exclude: ["198.51.100.128/25"], overflow: kinds)))
+            #expect(plan.outcome == .planned)
+            #expect(plan.tunnelRoutes.map(\.prefix) == [prefix("198.51.100.0/25")])
+        }
         #expect(throws: RouteSlicePlan.Refusal.invalidInput) { try RouteSlicePlan.make(input(m, hosts: [])) }
         #expect(throws: RouteSlicePlan.Refusal.limitExceeded) {
             try RouteSlicePlan.make(input(m, routes: Array(repeating: defaultV4, count: RouteSlicePlan.maximumKernelRoutes + 1)))

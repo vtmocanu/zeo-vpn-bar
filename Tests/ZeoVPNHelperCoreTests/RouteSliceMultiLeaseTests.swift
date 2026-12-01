@@ -96,7 +96,7 @@ private final class MultiLeaseRig {
             ipv6: v6.isEmpty ? nil : IPv6Assignment(address: address("2001:db8:ffff::\(member.n)"), prefixLength: 64),
             mtu: 1_400, dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: v4.map(prefix), ipv4SplitExclude: [], ipv6SplitInclude: v6.map(prefix), ipv6SplitExclude: v6Excludes.map(prefix),
-            gatewayAddress: member.gateway, overflow: false)
+            gatewayAddress: member.gateway, overflow: [])
     }
 
     private(set) var runners: [LeaseID: FakeRunner] = [:]

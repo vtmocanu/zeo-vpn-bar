@@ -1017,12 +1017,13 @@ final class EngineSupervisor: @unchecked Sendable {
     }
 
     /// Whether two metadata values would yield the same route plan inputs
-    /// (includes, excludes, assignments, gateway). DNS-only changes are not
-    /// route-affecting.
+    /// (includes, excludes, assignments, gateway, route truncation). DNS-only
+    /// changes, DNS overflow included, are not route-affecting.
     static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
         Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
             && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
-            && a.ipv4 == b.ipv4 && a.ipv6 == b.ipv6 && a.gatewayAddress == b.gatewayAddress && a.overflow == b.overflow
+            && a.ipv4 == b.ipv4 && a.ipv6 == b.ipv6 && a.gatewayAddress == b.gatewayAddress
+            && a.overflow.contains(.routePrefixes) == b.overflow.contains(.routePrefixes)
     }
     #endif
 

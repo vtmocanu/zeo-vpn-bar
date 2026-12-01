@@ -49,7 +49,7 @@ enum CrossLeaseFixture {
             dnsServers: [], defaultDomain: nil, splitDNSDomains: [],
             ipv4SplitInclude: push.v4.map(prefix), ipv4SplitExclude: push.v4Exclude.map(prefix),
             ipv6SplitInclude: push.v6.map(prefix), ipv6SplitExclude: push.v6Exclude.map(prefix),
-            gatewayAddress: lease.gateway, overflow: false)
+            gatewayAddress: lease.gateway, overflow: [])
     }
 
     static func tunnelRow(_ route: RouteRequest) -> KernelRoute { RouteTableDouble.row(for: route) }

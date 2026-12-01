@@ -20,7 +20,7 @@ private func tunnelRoute(_ text: String) -> RouteRequest {
 }
 
 private func metadata(servers: [String], domains: [String] = ["a.test"], defaultDomain: String? = nil,
-                      excludes: [String] = [], ipv6: Bool = false, overflow: Bool = false) throws -> EngineNetworkMetadata {
+                      excludes: [String] = [], ipv6: Bool = false, overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")),
         ipv6: ipv6 ? IPv6Assignment(address: address("2001:db8:9::2"), prefixLength: 64) : nil, mtu: 1_400,
@@ -138,10 +138,17 @@ struct RouteSliceDNSPlanTests {
         #expect(plan.serverRoutes == [tunnelRoute("2001:db8:6::53/128")])
     }
 
-    @Test("invalid tunnel facts, overflow and out-of-range capacity are refused")
+    @Test("invalid tunnel facts, non-search overflow and out-of-range capacity are refused")
     func invariants() throws {
         let m = try metadata(servers: ["198.51.100.53"])
-        #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], overflow: true))) }
+        // Truncated routes (server routes use the pushed excludes), split DNS
+        // domains or servers refuse; only an extra search suffix does not.
+        for kinds: EngineNetworkOverflow in [.routePrefixes, .splitDNSDomains, .dnsServers, [.dnsServers, .searchDomains]] {
+            #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], overflow: kinds))) }
+        }
+        let searchOnly = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], overflow: .searchDomains)))
+        #expect(searchOnly == (try RouteSliceDNSPlan.make(input(m))))
+        #expect(searchOnly.publishes)
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, helperTunnels: [8])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, tunnelIndex: 0, helperTunnels: [0])) }
         #expect(throws: RouteSliceDNSPlan.Refusal.invalidInput) { try RouteSliceDNSPlan.make(input(m, hosts: ["198.51.100.201"])) }

@@ -36,14 +36,16 @@ enum NetworkMetadataMapper {
         let dns = try [info.dns.0, info.dns.1, info.dns.2].compactMap { pointer in
             try pointer.map { try address($0) }
         }
-        var overflow = false
+        var overflow: EngineNetworkOverflow = []
         // ip_info stores only three DNS slots; the option list retains the
         // excess pushed headers, so inspect it to preserve overflow evidence.
+        // The scan counts only DNS headers: hitting its bound means the DNS
+        // count is unknown, never that routes are missing.
         var option = options
         var dnsCount = 0
         var scannedOptions = 0
         while let current = option {
-            guard scannedOptions < 1_024 else { overflow = true; break }
+            guard scannedOptions < 1_024 else { overflow.insert(.dnsServers); break }
             scannedOptions += 1
             if let name = current.pointee.option,
                strcmp(name, "X-CSTP-DNS") == 0 || strcmp(name, "X-CSTP-DNS-IP6") == 0 {
@@ -51,7 +53,7 @@ enum NetworkMetadataMapper {
             }
             option = current.pointee.next.map { UnsafePointer($0) }
         }
-        overflow = overflow || dnsCount > EngineNetworkMetadata.maximumDNSServers
+        if dnsCount > EngineNetworkMetadata.maximumDNSServers { overflow.insert(.dnsServers) }
         let domains = try domainList(info.split_dns, overflow: &overflow)
         let include = try prefixes(info.split_includes, overflow: &overflow)
         let exclude = try prefixes(info.split_excludes, overflow: &overflow)
@@ -72,7 +74,7 @@ enum NetworkMetadataMapper {
                 if first == nil { first = validated }
             }
             defaultDomain = first
-            overflow = overflow || suffixes.count > 1
+            if suffixes.count > 1 { overflow.insert(.searchDomains) }
         } else { defaultDomain = try info.domain.map { try domain($0) } }
         return try EngineNetworkMetadata(
             ipv4: ipv4, ipv6: ipv6, mtu: mtu, dnsServers: dns,
@@ -133,11 +135,11 @@ enum NetworkMetadataMapper {
         return value
     }
 
-    private static func domainList(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout Bool) throws -> [DNSDomain] {
+    private static func domainList(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout EngineNetworkOverflow) throws -> [DNSDomain] {
         var values: [DNSDomain] = []
         var current = first
         while let entry = current {
-            guard values.count < EngineNetworkMetadata.maximumSplitDNSDomains else { overflow = true; break }
+            guard values.count < EngineNetworkMetadata.maximumSplitDNSDomains else { overflow.insert(.splitDNSDomains); break }
             guard let route = entry.pointee.route else { throw EngineNetworkMetadataError.invalidDNSServer }
             values.append(try domain(route))
             current = entry.pointee.next
@@ -145,21 +147,21 @@ enum NetworkMetadataMapper {
         return values
     }
 
-    private static func prefixes(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout Bool) throws -> [IPPrefix] {
+    private static func prefixes(_ first: UnsafeMutablePointer<oc_split_include>?, overflow: inout EngineNetworkOverflow) throws -> [IPPrefix] {
         var values: [IPPrefix] = []
         var counts = [0, 0]
         var current = first
         var scanned = 0
         while let entry = current {
             // At most two bounded family lists plus the first overflow entry.
-            guard scanned < 2 * EngineNetworkMetadata.maximumPrefixesPerList + 1 else { overflow = true; break }
+            guard scanned < 2 * EngineNetworkMetadata.maximumPrefixesPerList + 1 else { overflow.insert(.routePrefixes); break }
             scanned += 1
             guard let route = entry.pointee.route else { throw EngineNetworkMetadataError.familyMismatch }
             let value = try prefix(route)
             let family = value.address.family == .ipv4 ? 0 : 1
             if counts[family] < EngineNetworkMetadata.maximumPrefixesPerList {
                 values.append(value); counts[family] += 1
-            } else { overflow = true }
+            } else { overflow.insert(.routePrefixes) }
             current = entry.pointee.next
         }
         return values

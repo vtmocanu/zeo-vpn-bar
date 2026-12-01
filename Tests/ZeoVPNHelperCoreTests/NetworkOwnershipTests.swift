@@ -118,7 +118,7 @@ private func routedMetadata() throws -> EngineNetworkMetadata {
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
         dnsServers: [address("198.51.100.53")], defaultDomain: nil, splitDNSDomains: [],
         ipv4SplitInclude: [prefix("203.0.113.0/24"), prefix("198.51.100.0/25")], ipv4SplitExclude: [], ipv6SplitInclude: [],
-        ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: false)
+        ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: [])
 }
 
 private func sliceStatus(_ fixture: EngineFixture, _ lease: CreatedLease) -> EngineStatusResult? {
@@ -276,7 +276,7 @@ private func coveredFixture(underlying: Bool = true, networkApplyTimeout: Durati
     let metadata = try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.220"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
         dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [cover.prefix], ipv4SplitExclude: [],
-        ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("198.51.100.177"), overflow: false)
+        ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: address("198.51.100.177"), overflow: [])
     _ = fixture.supervisor.network.withSection { table in
         table.register(leaseID: coverLease, attemptID: attempt(77), tunnelIndex: 20, metadata: metadata)
         table.view.tunnelRoutes.append(.init(owner: coverLease, route: cover))
@@ -377,7 +377,7 @@ struct AdmissionGatewayTests {
         runner.push(.up(try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
             dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [otherNet.prefix], ipv4SplitExclude: [],
-            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: false)))
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: [])))
         #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .up })
         #expect(adds(routes) == [defaultRoute, cover, protection, otherNet])
         let network = try #require(sliceStatus(fixture, lease)?.network)
@@ -408,7 +408,7 @@ struct AdmissionGatewayTests {
         runner.push(.up(try EngineNetworkMetadata(
             ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
             dnsServers: [], defaultDomain: nil, splitDNSDomains: [], ipv4SplitInclude: [otherNet.prefix], ipv4SplitExclude: [],
-            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: false)))
+            ipv6SplitInclude: [], ipv6SplitExclude: [], gatewayAddress: fixtureGateway, overflow: [])))
         #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
         #expect(sliceStatus(fixture, lease)?.network?.failure == .changed)
         #expect(!routes.operations.contains(.add(otherNet)))

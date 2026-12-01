@@ -3,6 +3,15 @@ import PrivilegedLaneProtocol
 import Testing
 
 struct NetworkSpikePlanTests {
+    @Test("the offline check names the interfaces still up, sorted, with only safe characters")
+    func offlineInterfacesStillUp() {
+        #expect(NetworkSpikeOfflinePhase.interfacesStillUp([]) == nil)
+        #expect(NetworkSpikeOfflinePhase.interfacesStillUp(["en5", "bridge0", "en0"])
+            == "Offline phase needs physical networking down; still up: bridge0, en0, en5")
+        #expect(NetworkSpikeOfflinePhase.interfacesStillUp(["en\u{1B}[2J", "\u{E9}n1"])
+            == "Offline phase needs physical networking down; still up: en??2J, ?n1")
+    }
+
     @Test("sanitizer recipe retains both sequential instrumented phases and one exact shared selector")
     func sanitizerRecipeUsesSharedExactPartition() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

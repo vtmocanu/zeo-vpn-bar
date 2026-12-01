@@ -659,7 +659,7 @@ func metadata(
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: gateway,
-        overflow: false
+        overflow: []
     )
 }
 

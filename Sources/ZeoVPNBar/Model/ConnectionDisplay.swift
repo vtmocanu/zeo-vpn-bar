@@ -80,7 +80,7 @@ struct ConnectionDetailsDisplay: Equatable, Sendable {
         received.append(row("ipv6-exclude", "IPv6 split exclude", metadata.ipv6SplitExclude.map(\.rawValue)))
         hostRows = hosts
         receivedRows = received
-        overflow = metadata.overflow
+        overflow = !metadata.overflow.isEmpty
     }
 }
 

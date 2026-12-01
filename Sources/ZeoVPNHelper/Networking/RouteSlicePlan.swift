@@ -19,6 +19,9 @@ enum RouteSlicePlan {
 
     enum Refusal: Error, Equatable, Sendable {
         case localNetworksUnknown, resolversUnknown, routesUnknown
+        /// The engine truncated a split include or exclude list: a dropped
+        /// exclude could send excluded traffic into the tunnel. DNS and
+        /// search-domain overflow never refuse routes.
         case metadataOverflow
         /// The caller's tunnel facts are inconsistent (for example the
         /// lease's own addresses are missing from the helper's host list).
@@ -95,7 +98,7 @@ enum RouteSlicePlan {
                      helperRouteLimit: HelperRouteLimit = .refuse) throws(Refusal) -> Plan {
         guard (0...maximumTunnelRoutes).contains(cap), operationLimit >= 0 else { throw .invalidInput }
         let metadata = input.metadata
-        guard !metadata.overflow else { throw .metadataOverflow }
+        guard !metadata.overflow.contains(.routePrefixes) else { throw .metadataOverflow }
         let (dnsServers, dnsDomains) = dnsNotApplied(metadata)
         let includes = metadata.ipv4SplitInclude + metadata.ipv6SplitInclude
         guard !includes.isEmpty else {

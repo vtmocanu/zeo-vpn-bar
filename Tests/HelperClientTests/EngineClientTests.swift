@@ -312,6 +312,6 @@ private func sampleMetadata() throws -> EngineNetworkMetadata {
         ipv6SplitInclude: [],
         ipv6SplitExclude: [],
         gatewayAddress: #require(IPAddressLiteral(rawValue: "203.0.113.1")),
-        overflow: false
+        overflow: []
     )
 }

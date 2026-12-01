@@ -96,7 +96,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-10-07 | Protect covered system resolvers with a physical-path host route rather than skipping the covering route | Keeps both the VPN subnet and system DNS working | A pushed server equal to a system resolver is unusable for the tunnel | Lead and buddy |
 | 2026-10-07 | Health probe in the app, as a connection detail | Keeps network-response parsing out of root; details are not lifecycle states (PRD #3, 2026-10-03) | Helper reports no `degraded` | Lead, architect review |
 | 2026-10-07 | Health never tears down | A probe cannot tell a connect in progress from a dead tunnel; removing state mid-connect broke live tunnels | Disconnect and engine exit still clean up | Lead |
-| 2026-10-07 | User-specified search domains only | Metadata keeps only one default domain (GlobalProtect extras are dropped with `overflow`); pushed search lists caused slow short-name lookups | `dns.searchDomains` list, default empty | Lead and buddy |
+| 2026-10-07 | User-specified search domains only | Metadata keeps only one default domain (GlobalProtect extras are dropped and reported as the `searchDomains` overflow kind, which blocks neither routes nor DNS; amended 2026-12-01); pushed search lists caused slow short-name lookups | `dns.searchDomains` list, default empty | Lead and buddy |
 | 2026-10-07 | Measurements first | Results change the journal record and PRD #5's feasibility | M1 starts with a root-lane spike | Lead, architect review |
 | 2026-11-19 | Route-only slice may start before M1a closes (partial reversal of "Measurements first") | Routing from the app depends on measurement 6, now recorded on the current build; the DNS contracts depend on measurements still open | Route applier, actor, single-profile route plan, protection routes and recovery proceed; DNS contracts, M3 and M5 acceptance keep their measurement gates | User, proposed by lead and peer reviewer |
 | 2026-10-07 | Reconnect needs no gateway re-resolution check | `TunnelSession.swift` installs `openconnect_override_getaddrinfo` returning the pinned numeric address | Regression test only | Lead, buddy and architect |
@@ -120,6 +120,9 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-11-27 | Accept for M2 that the sign-in traffic before `engine.start` is not protected | The helper learns the gateway at `engine.start`; carrying it at lease creation is a wire change outside the M2 routing exception | Matters only when another connected lease's routes cover the new profile's gateway. Recorded as a known gap; the start itself is refused before launch when its gateway cannot be protected | User, recommended by lead and peer reviewer |
 | 2026-11-27 | A failed takeover or a route-cap overflow never ends a connected lease | Tearing down working routes for a partial failure is more disruptive than a visible skip | The lease stays connected; its details list each prefix not routed and why. Protection routes count toward the per-lease 512-route limit, as the policy limits already state | User, recommended by lead and peer reviewer |
 | 2026-11-27 | M2 routing is built in this order, with several concurrent route-slice leases admitted only in the last step | The safeguards for concurrent leases (gateway protection before launch, release ordering, multi-lease crash recovery, re-pointing) must exist before a second lease can start | Steps: journal key uniqueness and atomic transfer behind an on-disk format that pre-M2 helpers refuse; the pure cross-lease and release plans; ownership, gateway protection at admission, release order and two-phase recovery on the single-lease path; re-pointing with both route identities journaled before the kernel change; then admission of several leases, the owner on the wire and a route-slice protocol bump. The `RTM_CHANGE` lane case is queued for the combined session; live re-pointing waits for its readback | Lead and peer reviewer, under the user's delegation |
+| 2026-12-01 | Engine metadata overflow is typed: `dnsServers`, `splitDNSDomains`, `routePrefixes`, `searchDomains`. The route plan refuses only `routePrefixes`; the DNS plan accepts an empty overflow set or `searchDomains` alone | A live GlobalProtect connect failed with "the gateway sent more settings than supported" and no routes. The likely cause, to be confirmed by the typed flags on the live rerun: gateways routinely push several search suffixes, and any overflow refused the whole plan. A truncated include or exclude list must still refuse, since a dropped exclude could send excluded traffic into the tunnel. The 1,024-option scan counts only DNS headers, so hitting it is a DNS kind | Route refusal text reads "the gateway sent more routes than supported" (wire token `metadataOverflow` unchanged). DNS and search overflow never block routes. The DNS plan still refuses on `routePrefixes` (server routes use the pushed excludes), `splitDNSDomains` and `dnsServers`. The details' omitted-entries notice shows for any kind. A reconnect whose metadata differs only in DNS or search overflow keeps the same route policy | User (chose the fix), design by lead and peer reviewer |
+| 2026-12-01 | Runner frame version 2 carries the overflow kinds as a sorted token array; `engine.status` keeps the aggregate Boolean | Runner and helper ship together, so a version bump makes old and new frames refuse each other instead of crossing silently. The app needs only the aggregate, and keeping the Boolean leaves every IPC version and app decoder unchanged | Version 1 frames are `unsupportedFrameVersion`; a Boolean, unsorted, duplicate or unknown overflow value in a runner frame is an invalid body. On `engine.status`, `overflow` is true when any kind is set; a decoded true is the conservative `routePrefixes`, never a harmless omission | Lead and peer reviewer |
+| 2026-12-01 | Split DNS names the engine drops beyond its 32-name metadata cap stay a DNS refusal | Those names never reach the helper, so they cannot be skipped one by one; DNS published for a partial list would silently resolve the missing names elsewhere | Distinct from the helper's 64-match-domain cap after dedupe, whose excess is skipped `tooMany` and is not a failure. Routes are unaffected | Lead and peer reviewer |
 
 ## Modules and seams
 
@@ -890,6 +893,17 @@ IPv4, one profile). Next, in order:
 
 Pending user tests are queued, not run one at a time: the user asked on
 2026-11-27 for long build stretches and rare combined sessions.
+
+**Combined session (2026-12-01).** Run A: the online M1a batches passed; the
+offline cases were skipped by the user's choice and stay open. Run B:
+measurement 7b and the lane-only `SupplementalMatchDomainsNoSearch` case
+passed. Run C: the route-slice lane cases passed (pass record
+`s7-and-m2-cases-and-owned-resource-cleanup`). The live two-profile check
+stopped when a GlobalProtect profile's connect failed with "the gateway sent
+more settings than supported" and no routes. The likely cause is extra
+GlobalProtect search suffixes, to be confirmed by the typed overflow flags on
+the live rerun; the typed-overflow fix (2026-12-01 decisions) targets it, and
+the live check is pending that rerun.
 
 Open items beyond M1a are listed under Open questions. The dated checkpoints
 below are history: their "next" steps and their lists of unresolved
@@ -2314,7 +2328,8 @@ fixture. Still open:
 - **Queued measurements.** Measurement 7b (equal-prefix LAN collisions in
   both orders and with covering and more specific tunnel prefixes) before
   measurement 7's recovery design, and a lane-only
-  `SupplementalMatchDomainsNoSearch` case. The search-domain, measurement 2
+  `SupplementalMatchDomainsNoSearch` case; both passed on 2026-12-01 (Run B),
+  and amending any decision they affect is pending. The search-domain, measurement 2
   and M3 acceptance contradictions were amended on 2026-11-27.
 - **Publisher activation.** Established-stream confinement (measurements
   12d-12g: no unguarded held-data control has shown egress), production
