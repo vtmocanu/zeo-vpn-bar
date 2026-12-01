@@ -336,6 +336,14 @@ done
 for absent in PrivilegedHelperClient SystemKeychainBackend; do
     require_slice_strings "$cli" "$absent" ControlSocketClient
 done
+# Every slice embeds its identifier in an Info.plist section: codesign takes
+# the identifier from it, and without it names the signature after the file.
+# Checked in every mode, so an unsigned build catches its loss.
+for arch in arm64 x86_64; do
+    embedded_id="$(otool -arch "$arch" -X -P "$cli" 2>/dev/null | plutil -extract CFBundleIdentifier raw -o - - 2>/dev/null)" \
+        || embedded_id=''
+    [[ "$embedded_id" == "$cli_id" ]] || fail "command-line tool $arch slice does not embed identifier $cli_id"
+done
 
 # The licence inventory and texts ship verbatim.
 bundled_licenses="$app/Contents/Resources/ThirdPartyLicenses"

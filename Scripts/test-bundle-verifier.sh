@@ -191,7 +191,7 @@ expect_rejected "$candidate" 'Contents/Helpers holds something other than the ru
 # Command-line tool controls (PRD #8).
 cli_path='Contents/Helpers/zeovpn'
 # A universal ad hoc binary holding the given strings, standing in for the
-# tool.
+# tool. PLANTED_CLI_PLIST, when set, is embedded as its Info.plist section.
 planted_cli() {
     local destination="$1"
     shift
@@ -205,7 +205,8 @@ planted_cli() {
     done
     for arch in arm64 x86_64; do
         printf '%s\nint main(void) { return 0; }\n' "$declarations" >"$temp_dir/cli-$arch.c"
-        xcrun clang -arch "$arch" -o "$temp_dir/cli-$arch" "$temp_dir/cli-$arch.c"
+        xcrun clang -arch "$arch" -o "$temp_dir/cli-$arch" "$temp_dir/cli-$arch.c" \
+            ${PLANTED_CLI_PLIST:+"-Wl,-sectcreate,__TEXT,__info_plist,$PLANTED_CLI_PLIST"}
     done
     lipo -create "$temp_dir/cli-arm64" "$temp_dir/cli-x86_64" -output "$destination"
     codesign -f -s - "$destination" 2>/dev/null
@@ -236,6 +237,17 @@ plutil -create xml1 "$temp_dir/cli.entitlements"
 plutil -insert 'com\.apple\.security\.cs\.allow-jit' -bool YES "$temp_dir/cli.entitlements"
 codesign -f -s - --entitlements "$temp_dir/cli.entitlements" "$candidate/$cli_path" 2>/dev/null
 expect_rejected "$candidate" 'command-line tool arm64 slice has entitlements' 'command-line tool with entitlements'
+
+# Without an embedded identifier, codesign names the signature after the file.
+candidate="$(mutant UnidentifiedCLI)"
+planted_cli "$candidate/$cli_path" ControlSocketClient
+expect_rejected "$candidate" 'command-line tool arm64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool without an embedded identifier'
+
+candidate="$(mutant MisidentifiedCLI)"
+plutil -create xml1 "$temp_dir/cli-info.plist"
+plutil -insert CFBundleIdentifier -string io.github.vtmocanu.zeo-vpn-bar.other "$temp_dir/cli-info.plist"
+PLANTED_CLI_PLIST="$temp_dir/cli-info.plist" planted_cli "$candidate/$cli_path" ControlSocketClient
+expect_rejected "$candidate" 'command-line tool arm64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool embedding another identifier'
 
 candidate="$(mutant ThinRunner)"
 lipo -thin arm64 "$app/$runner_path" -output "$candidate/$runner_path"
