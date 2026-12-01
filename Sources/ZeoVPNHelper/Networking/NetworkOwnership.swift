@@ -184,9 +184,11 @@ final class NetworkOwnership: @unchecked Sendable {
     }
 
     /// The one switch for live re-pointing: whether connect applies and
-    /// releases execute a same-kind re-point with a kernel route change. Off
-    /// in every production helper until the lane readback of that change
-    /// passes; tests turn it on here. Off, no re-point is ever issued: a
+    /// releases execute a `Repoint.executable` re-point (same kind, unscoped
+    /// IPv4, address next hop) with a kernel route change. On in production
+    /// helpers since the lane readback passed (2026-12-01), through
+    /// `EngineEnvironment.networkRepointsEnabled`. A re-point that is not
+    /// executable, or any re-point while this is off, is never issued: a
     /// connect skips or refuses as `RouteSlicePlan.crossLeasePlan`
     /// describes, and a release keeps the stale record with its holder
     /// pending. Recovery of an existing `changing` record is not affected.
@@ -345,12 +347,15 @@ extension NetworkOwnership {
     }
 
     /// Why a re-point stopped. Before `changing` is journaled (`kindChange`,
-    /// `notHeld`, `unreadable`, `notMatching`, a first `stopped` or
-    /// `journalWrite`) nothing was written; after it, the record stays
+    /// `outsideVerifiedScope`, `notHeld`, `unreadable`, `notMatching`, a first
+    /// `stopped` or `journalWrite`) nothing was written; after it, the record stays
     /// `changing` until the guarded cleanup resolves it.
     enum RepointFailure: Error, Equatable, Sendable {
         /// The gateway kind would change: never re-pointed.
         case kindChange
+        /// Outside `Repoint.inVerifiedScope` (IPv6, on-link or scoped): never
+        /// re-pointed.
+        case outsideVerifiedScope
         /// The holder's journal no longer holds `current` exactly.
         case notHeld
         case unreadable
@@ -390,6 +395,7 @@ extension NetworkOwnership {
     static func repoint(_ repoint: RouteSlicePlan.CrossLeasePlan.Repoint, holder: Attempt, ledger: any EngineLeaseLedger,
                         routes: any RouteTable, proceed: () -> Bool = { true }) -> RepointFailure? {
         guard !repoint.changesKind else { return .kindChange }
+        guard repoint.inVerifiedScope else { return .outsideVerifiedScope }
         let current = repoint.current
         guard current.phase == .applied, let previousRequest = current.request, let targetRequest = repoint.target.request,
               previousRequest.prefix == targetRequest.prefix else { return .notHeld }
@@ -579,7 +585,7 @@ extension NetworkOwnership.Table {
     /// Ownership is dropped first. Alone in the table, every record it
     /// holds goes through the guarded cleanup, exactly as a single-lease
     /// teardown always did. Beside other leases, the release plan is
-    /// executed in order: transfers, deletions, re-points (same gateway kind
+    /// executed in order: transfers, deletions, re-points (`Repoint.executable`
     /// only, and only with no record pending), installs, then takeovers in
     /// connection order. The first failed or unverified journal or kernel
     /// step, a takeover's included, stops the release with cleanup pending
@@ -665,18 +671,18 @@ extension NetworkOwnership.Table {
         }
         // 3. Re-points of retained records, each verified before the table
         // names the target. Not while a record stays pending (as takeovers
-        // are deferred then), and never across a gateway kind change: that
-        // record is left as it is.
-        // One not executed (re-pointing disabled, or a kind change) keeps its
-        // stale next hop, fail closed: its holder stays cleanup pending.
+        // are deferred then), and never one that is not `Repoint.executable`
+        // (a gateway kind change, IPv6, on-link): that record is left as it is.
+        // One not executed (re-pointing disabled, or not executable) keeps
+        // its stale next hop, fail closed: its holder stays cleanup pending.
         var repointed: [RouteSlicePlan.CrossLeasePlan.Repoint] = []
         var stale: [NetworkOwnership.Attempt] = []
-        for repoint in plan.cleanupPending ? [] : plan.repoints where !facts.repointsEnabled || repoint.changesKind {
+        for repoint in plan.cleanupPending ? [] : plan.repoints where !facts.repointsEnabled || !repoint.executable {
             guard let attempt = attempt(of: repoint.holder), repoint.holder != releasing.leaseID else { return stopped }
             let holder = NetworkOwnership.Attempt(leaseID: repoint.holder, attemptID: attempt)
             if !stale.contains(holder) { stale.append(holder) }
         }
-        for repoint in plan.cleanupPending ? [] : plan.repoints where facts.repointsEnabled && !repoint.changesKind {
+        for repoint in plan.cleanupPending ? [] : plan.repoints where facts.repointsEnabled && repoint.executable {
             guard let attempt = attempt(of: repoint.holder), repoint.holder != releasing.leaseID else { return stopped }
             if NetworkOwnership.repoint(repoint, holder: .init(leaseID: repoint.holder, attemptID: attempt),
                                         ledger: ledger, routes: facts.routes) != nil {

@@ -593,7 +593,9 @@ private final class ReleaseRig {
         .init(quiesced: { [self] in quiesced }, interfaceAbsent: { [self] unit in onPoll?(unit) ?? true })
     }
 
-    /// Re-pointing stays off unless a test turns it on, as in production.
+    /// Re-pointing stays off unless a test turns it on (production turns it on
+    /// for `Repoint.executable` re-points), so the default exercises the path
+    /// for re-points that cannot run.
     init(resolvers: [String] = [], repointsEnabled: Bool = false) throws {
         network = NetworkOwnership(repointsEnabled: repointsEnabled)
         fixture = try EngineFixture()
@@ -1384,6 +1386,23 @@ struct NetworkRepointTests {
         try rig.expectBlockedAfterClearing(a)
     }
 
+    @Test("an IPv6 shared record needing a re-point is refused as with re-pointing off, even when re-pointing is on")
+    func connectIPv6Refused() throws {
+        let v6Resolver = "2001:db8:5::53"
+        let rig = try ReleaseRig(resolvers: [v6Resolver], repointsEnabled: true)
+        let v6Default = RouteRequest(prefix: prefix("::/0"), gateway: .address(address("2001:db8:fffe::1")), interfaceIndex: 4, scoped: false)
+        try rig.routes.add(v6Default)
+        let a = try rig.lease(1, profileA), b = try rig.lease(2, profileB)
+        try rig.connect(a, .init(v6: ["2001:db8:5::/64"]))
+        let current = try #require(rig.journaled(a).first)
+        #expect(current.destination == v6Resolver + "/128")
+        try rig.routes.delete(v6Default)
+        try rig.routes.add(RouteRequest(prefix: prefix("::/0"), gateway: .address(address("2001:db8:fffe::2")), interfaceIndex: 5, scoped: false))
+        let mark = rig.routes.operations.count
+        #expect(throws: RouteSliceApplier.Failure.refused(.invalidInput)) { try rig.connect(b, .init(v6: ["2001:db8:5::/80"])) }
+        #expect(writes(rig.routes, from: mark).isEmpty && rig.journaled(a) == [current])
+    }
+
     @Test("with re-pointing off, a connect whose shared record an installed route needs is refused with no change issued")
     func connectDisabledRefused() throws {
         let rig = try ReleaseRig(resolvers: [resolver])
@@ -1449,6 +1468,18 @@ struct RepointStepTests {
         let onLink = Route(destination: repoint.target.destination, gatewayKind: .link, gateway: nil, gatewayIndex: 5, gatewayScope: 0,
                            interfaceIndex: 5, scoped: false, phase: .intent)
         #expect(run(rig, holder, .init(current: repoint.current, target: onLink, holder: a.id, references: [a.id])) == .kindChange)
+        // Same kind but outside the verified scope (on-link, IPv6, scoped): never re-pointed.
+        let onLinkHeld = Route(destination: repoint.current.destination, gatewayKind: .link, gateway: nil, gatewayIndex: 4, gatewayScope: 0,
+                               interfaceIndex: 4, scoped: false, phase: .applied)
+        #expect(run(rig, holder, .init(current: onLinkHeld, target: onLink, holder: a.id, references: [a.id])) == .outsideVerifiedScope)
+        let v6Held = Route(destination: "2001:db8:5::53/128", gatewayKind: .address, gateway: "2001:db8:fffe::1", gatewayIndex: nil,
+                           gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .applied)
+        var v6Target = v6Held
+        v6Target.gateway = "2001:db8:fffe::2"; v6Target.interfaceIndex = 5; v6Target.phase = .intent
+        #expect(run(rig, holder, .init(current: v6Held, target: v6Target, holder: a.id, references: [a.id])) == .outsideVerifiedScope)
+        var scopedHeld = repoint.current, scopedTarget = repoint.target
+        scopedHeld.scoped = true; scopedTarget.scoped = true; scopedTarget.interfaceIndex = scopedHeld.interfaceIndex
+        #expect(run(rig, holder, .init(current: scopedHeld, target: scopedTarget, holder: a.id, references: [a.id])) == .outsideVerifiedScope)
         var stale = repoint.current
         stale.gateway = "192.0.2.9"
         #expect(run(rig, holder, .init(current: stale, target: repoint.target, holder: a.id, references: [a.id])) == .notHeld)
@@ -1460,6 +1491,29 @@ struct RepointStepTests {
         #expect(run(rig, holder, repoint) == .notMatching)
         #expect(rig.journaled(a) == before)
         #expect(writes(rig.routes, from: afterSetup).isEmpty && writes(rig.routes, from: mark).count == 2)
+    }
+
+    @Test("only an unscoped IPv4 address-to-address re-point, on the same or another interface, is executable")
+    func executableScope() throws {
+        let (_, a, _, repoint) = try roamed()
+        #expect(repoint.executable && repoint.inVerifiedScope)
+        var sameInterface = repoint.target
+        sameInterface.interfaceIndex = repoint.current.interfaceIndex; sameInterface.gateway = "192.0.2.2"
+        #expect(RouteSlicePlan.CrossLeasePlan.Repoint(current: repoint.current, target: sameInterface, holder: a.id, references: [a.id]).executable)
+        let onLink = Route(destination: repoint.current.destination, gatewayKind: .link, gateway: nil, gatewayIndex: 5, gatewayScope: 0,
+                           interfaceIndex: 5, scoped: false, phase: .intent)
+        var onLinkHeld = onLink
+        onLinkHeld.gatewayIndex = 4; onLinkHeld.interfaceIndex = 4; onLinkHeld.phase = .applied
+        let kind = RouteSlicePlan.CrossLeasePlan.Repoint(current: repoint.current, target: onLink, holder: a.id, references: [a.id])
+        let linkToLink = RouteSlicePlan.CrossLeasePlan.Repoint(current: onLinkHeld, target: onLink, holder: a.id, references: [a.id])
+        #expect(kind.changesKind && !kind.executable)
+        #expect(!linkToLink.changesKind && !linkToLink.inVerifiedScope && !linkToLink.executable)
+        let v6Held = Route(destination: "2001:db8:5::53/128", gatewayKind: .address, gateway: "2001:db8:fffe::1", gatewayIndex: nil,
+                           gatewayScope: 0, interfaceIndex: 4, scoped: false, phase: .applied)
+        var v6Target = v6Held
+        v6Target.gateway = "2001:db8:fffe::2"; v6Target.phase = .intent
+        let v6 = RouteSlicePlan.CrossLeasePlan.Repoint(current: v6Held, target: v6Target, holder: a.id, references: [a.id])
+        #expect(!v6.changesKind && !v6.executable)
     }
 
     @Test("a row replaced or removed while changing is journaled gets no change: the record stays changing", arguments: [false, true])

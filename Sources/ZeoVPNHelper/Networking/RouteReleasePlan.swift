@@ -307,10 +307,10 @@ enum RouteReleasePlan {
         // Planned routes are simulated as present, so later leases see them
         // as installed (covering), not as stale entries.
         var simulatedRows = kernelRoutes
-        // The re-points the executor runs (same gateway kind, nothing
+        // The re-points the executor runs (`Repoint.executable`, nothing
         // pending) are simulated as done: the holder's record and its row
         // carry the target, so no takeover plans them again.
-        let executed = input.executesRepoints && pending.isEmpty ? repoints.filter { !$0.changesKind } : []
+        let executed = input.executesRepoints && pending.isEmpty ? repoints.filter(\.executable) : []
         func settled(_ record: LeaseJournalSnapshot.ProtectionRoute) -> LeaseJournalSnapshot.ProtectionRoute {
             executed.first { $0.current == record }?.applied ?? record
         }

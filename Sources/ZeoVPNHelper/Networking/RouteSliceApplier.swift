@@ -122,10 +122,10 @@ struct RouteSliceApplier {
         // A new record goes under its holder's engine record (the holder
         // rule); a holder the table names no attempt for is refused before
         // any write. The plan never names a re-point that cannot run
-        // (disabled, or a gateway kind change); one that does is refused
+        // (disabled, or not `Repoint.executable`); one that does is refused
         // before any write all the same.
         let holders = try newHolders(original)
-        if let cross = original.crossLease, cross.repoints.contains(where: { $0.changesKind || !repointsEnabled }) {
+        if let cross = original.crossLease, cross.repoints.contains(where: { !$0.executable || !repointsEnabled }) {
             throw .refused(.invalidInput)
         }
         // No includes: nothing to install, nothing else to read.
@@ -249,7 +249,7 @@ struct RouteSliceApplier {
     /// reports the stop or deadline as `checkTime` sees it now.
     private static func failure(_ failure: NetworkOwnership.RepointFailure, time: () throws(Failure) -> Void) throws(Failure) -> Failure {
         switch failure {
-        case .kindChange: return .refused(.invalidInput)
+        case .kindChange, .outsideVerifiedScope: return .refused(.invalidInput)
         case .notHeld, .notMatching, .replacedBeforeChange, .notVerified: return .changed
         case .unreadable: return .unreadable
         case .journalWrite: return .journalWrite

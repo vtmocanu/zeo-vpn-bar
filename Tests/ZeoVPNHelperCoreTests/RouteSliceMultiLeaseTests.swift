@@ -71,7 +71,8 @@ private final class MultiLeaseRig {
     /// What the publication probe does, set once the members exist.
     let probe = ProbeAction()
 
-    init(resolvers: [String] = [], repointsEnabled: Bool = false) throws {
+    /// `repointsEnabled` nil keeps the production default.
+    init(resolvers: [String] = [], repointsEnabled: Bool? = false) throws {
         let probe = self.probe
         fixture = try EngineFixture(repointsEnabled: repointsEnabled, publicationProbe: { probe.run() })
         fixture.harness.snapshot.resolvers = resolvers.map(address)
@@ -335,10 +336,10 @@ struct RouteSliceMultiLeaseTests {
         #expect(rig.status(c)?.network?.installedRouteCount == 2 && rig.health == .active)
     }
 
-    @Test("with re-pointing turned on (tests only), B's connect re-points A's resolver protection in place before B's tunnel route")
+    @Test("by default (IPv4, same gateway kind, unscoped), B's connect re-points A's resolver protection in place before B's tunnel route")
     func repointThroughSupervisor() async throws {
-        #expect(EngineSupervisor(environment: EngineHarness().environment()).network.repointsEnabled == false)
-        let rig = try MultiLeaseRig(resolvers: [resolver], repointsEnabled: true)
+        #expect(EngineSupervisor(environment: EngineHarness().environment()).network.repointsEnabled)
+        let rig = try MultiLeaseRig(resolvers: [resolver], repointsEnabled: nil)
         #expect(rig.network.repointsEnabled)
         let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
         try await rig.connect(a, v4: ["198.51.100.0/24"])
@@ -357,6 +358,27 @@ struct RouteSliceMultiLeaseTests {
         #expect(try rig.journaled(a) == [record(target)])
         #expect(rig.network.snapshot.view.protections.map(\.record) == [record(target)])
         #expect(rig.health == .active)
+    }
+
+    @Test("by default an IPv6 protection needing a re-point is not re-pointed: B's connect fails as with re-pointing off, nothing changed")
+    func ipv6RepointStaysOff() async throws {
+        let v6Resolver = "2001:db8:5::53"
+        let rig = try MultiLeaseRig(resolvers: [v6Resolver], repointsEnabled: nil)
+        let v6Default = RouteRequest(prefix: prefix("::/0"), gateway: .address(address("2001:db8:fffe::1")), interfaceIndex: 4, scoped: false)
+        try rig.routes.add(v6Default)
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: [], v6: ["2001:db8:5::/64"])
+        #expect(rig.status(a)?.engineState == .up)
+        let held = try rig.journaled(a)
+        #expect(held.map(\.destination) == [v6Resolver + "/128"])
+        // The IPv6 physical default moves (same gateway kind).
+        try rig.routes.delete(v6Default)
+        try rig.routes.add(RouteRequest(prefix: prefix("::/0"), gateway: .address(address("2001:db8:fffe::2")), interfaceIndex: 5, scoped: false))
+        let mark = rig.routes.operations.count
+        try await rig.connect(b, v4: [], v6: ["2001:db8:5::/80"])
+        #expect(await eventually { rig.status(b)?.exitReason == .networkApplyFailed })
+        #expect(!rig.routes.operations.dropFirst(mark).contains { if case .change = $0 { true } else { false } })
+        #expect(try rig.journaled(a) == held && rig.status(a)?.engineState == .up)
     }
 
     @Test("B's protection intent under A whose add fails stays journaled under A, A pending: clearing B does not reopen admission")

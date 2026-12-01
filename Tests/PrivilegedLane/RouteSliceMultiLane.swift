@@ -402,7 +402,7 @@ enum RootRouteSliceMultiCases {
                              RootRouteSliceMember(slot: 2, includes: ["203.0.113.0/26"], tunnelAddress: "192.0.2.11")]
 }
 
-/// `network-repoint-readback`: the kernel facts live re-pointing waits on,
+/// `network-repoint-readback`: the kernel facts live IPv4 re-pointing rests on,
 /// on two owned, paired feth interfaces (192.0.2.20/24 and 198.51.100.20/24).
 /// The production route table adds the host route 203.0.113.99/32 through
 /// 192.0.2.1 on the first feth, exactly as a protection is written, and the

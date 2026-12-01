@@ -216,10 +216,12 @@ struct EngineEnvironment: Sendable {
     /// The progress deadline for applying one engine's route plan, checked
     /// between operations and at publication.
     var networkApplyTimeout: Duration = .seconds(10)
-    /// `NetworkOwnership.repointsEnabled` for this helper's network section.
-    /// A test seam: every production environment leaves it off until the
-    /// lane readback of the kernel route change passes.
-    var networkRepointsEnabled = false
+    /// `NetworkOwnership.repointsEnabled` for this helper's network section:
+    /// on in production since the lane readback of the kernel route change
+    /// passed (2026-12-01), for `Repoint.executable` re-points only. A test
+    /// seam: tests turn it off to exercise the path for re-points that
+    /// cannot run.
+    var networkRepointsEnabled = true
     /// A test seam: runs inside the network section after a connect apply
     /// succeeded and right before its publication. Nil in production.
     var routePublicationProbe: (@Sendable () -> Void)? = nil

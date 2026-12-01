@@ -54,10 +54,10 @@ extension RouteSlicePlan {
         /// This lease's tunnel routes added by the current attempt and not yet
         /// committed to the table (a checkpoint re-plan); each on its tunnel.
         var inFlight: [RouteRequest] = []
-        /// Whether the caller will execute a same-kind re-point
-        /// (`NetworkOwnership.repointsEnabled`). When it will not, or for a
-        /// gateway kind change, the plan never names a re-point: see
-        /// `crossLeasePlan`.
+        /// Whether the caller will execute an executable re-point
+        /// (`NetworkOwnership.repointsEnabled`; see `Repoint.executable`).
+        /// When it will not, or for any other re-point, the plan never names
+        /// it: see `crossLeasePlan`.
         var repointsEnabled = false
     }
 
@@ -85,8 +85,8 @@ extension RouteSlicePlan {
 
         /// A needed protection whose journaled next hop differs from the fresh
         /// underlying selection. Executed in place with a kernel route change
-        /// (`NetworkOwnership.repoint`) only when the gateway kind stays the
-        /// same; a kind change is refused, never re-pointed.
+        /// (`NetworkOwnership.repoint`) only when `executable`; any other is
+        /// refused, never re-pointed.
         struct Repoint: Equatable, Sendable {
             let current: LeaseJournalSnapshot.ProtectionRoute
             let target: LeaseJournalSnapshot.ProtectionRoute
@@ -97,6 +97,21 @@ extension RouteSlicePlan {
             /// change message leaves the flag mask empty, so `RTF_GATEWAY`
             /// would not toggle and the readback could not match.
             var changesKind: Bool { current.gatewayKind != target.gatewayKind }
+
+            /// Inside the scope the lane's `network-repoint-readback` verified
+            /// on 2026-12-01: an unscoped IPv4 host route whose address next
+            /// hop changes to another address next hop, on the same or
+            /// another interface. IPv6 and on-link next hops were not
+            /// exercised and keep the path for re-points that cannot run.
+            var inVerifiedScope: Bool {
+                guard let previous = current.request, let next = target.request else { return false }
+                return previous.prefix.address.family == .ipv4 && next.prefix.address.family == .ipv4
+                    && current.gatewayKind == .address && target.gatewayKind == .address
+                    && !current.scoped && !target.scoped
+            }
+
+            /// Executed in place when re-pointing is enabled.
+            var executable: Bool { !changesKind && inVerifiedScope }
 
             /// The record the holder journals once the change is verified.
             var applied: LeaseJournalSnapshot.ProtectionRoute { target.settled(.applied) }
@@ -138,8 +153,8 @@ extension RouteSlicePlan {
     /// over the global candidate set (others' installed routes plus this
     /// lease's survivors), caps counting protections, holder assignment.
     ///
-    /// A re-point the caller cannot execute (re-pointing disabled, or a
-    /// gateway kind change) is never planned. When no installed route of any
+    /// A re-point the caller cannot execute (re-pointing disabled, or not
+    /// `Repoint.executable`) is never planned. When no installed route of any
     /// lease, and no row on a helper tunnel, covers its target, only this
     /// lease's new candidates need it: those covering the target are skipped
     /// as `unprotectable`, the plan is made again without them, and the
@@ -154,7 +169,7 @@ extension RouteSlicePlan {
             try crossLeasePass(input, context: context, candidates: candidates, skipped: preprocessed, facts: facts, cap: cap,
                                helperRouteLimit: helperRouteLimit, withholding: blocked, budget: &budget)
         }
-        func executable(_ repoint: CrossLeasePlan.Repoint) -> Bool { context.repointsEnabled && !repoint.changesKind }
+        func executable(_ repoint: CrossLeasePlan.Repoint) -> Bool { context.repointsEnabled && repoint.executable }
         let first = try pass(withholding: [], budget: &budget)
         let unavailable = (first.crossLease?.repoints ?? []).filter { !executable($0) }
         guard !unavailable.isEmpty else { return first }
