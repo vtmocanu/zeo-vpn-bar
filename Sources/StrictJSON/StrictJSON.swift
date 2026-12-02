@@ -5,7 +5,7 @@ import Foundation
 /// The tree deliberately keeps numbers as their raw token so integer-only
 /// fields can reject `1.0`, `1e0`, and out-of-range values that a lossy decode
 /// would silently coerce.
-enum JSONValue: Equatable {
+public enum JSONValue: Equatable, Sendable {
     case object([String: JSONValue])
     case array([JSONValue])
     case string(String)
@@ -19,8 +19,8 @@ enum JSONValue: Equatable {
 /// Unlike `JSONDecoder`, this scanner rejects duplicate object keys (last-wins
 /// is a tamper vector), bounds nesting depth before recursing, and preserves
 /// number tokens verbatim. Callers charge the byte cap before invoking it.
-struct JSONScanner {
-    enum Failure: Error, Equatable {
+public struct JSONScanner {
+    public enum Failure: Error, Equatable, Sendable {
         case malformed
         case duplicateKey
         case depthExceeded
@@ -36,7 +36,7 @@ struct JSONScanner {
         self.maxDepth = maxDepth
     }
 
-    static func parse(_ data: Data, maxDepth: Int) throws -> JSONValue {
+    public static func parse(_ data: Data, maxDepth: Int) throws -> JSONValue {
         var scanner = JSONScanner(bytes: Array(data), maxDepth: maxDepth)
         return try scanner.parseDocument()
     }
@@ -234,7 +234,7 @@ struct JSONScanner {
 
 /// Parses a JSON number token as a strict integer, rejecting fractional and
 /// exponent forms. The scanner already forbids leading zeros.
-func integerValue(from token: String) -> Int? {
+public func integerValue(from token: String) -> Int? {
     if token.contains(".") || token.contains("e") || token.contains("E") { return nil }
     return Int(token)
 }

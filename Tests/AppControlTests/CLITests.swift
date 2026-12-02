@@ -48,6 +48,8 @@ private struct FakeTransport: ControlTransport {
         progress.forEach(report)
         return actionAnswer
     }
+
+    func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated { throw .protocolFailure }
 }
 
 private func run(_ arguments: [String], _ transport: FakeTransport) -> (CLIExit, RecordingOutput) {
@@ -144,6 +146,10 @@ struct CLITests {
         (.ambiguousProfile, .unknownProfile),
         (.notReady, .tryAgain),
         (.timedOut, .tryAgain),
+        // Create refusals, outside profile add (which maps them itself).
+        (.invalidProfile, .protocolFailure),
+        (.profileCreationRefused, .protocolFailure),
+        (.profileSaveFailed, .protocolFailure),
     ]
 
     @Test("the refusal table covers every error code")

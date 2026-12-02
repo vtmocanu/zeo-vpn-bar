@@ -1,4 +1,5 @@
 import Foundation
+import StrictJSON
 import VPNCore
 
 /// A ProfileStore-local, validated canonical-UUID wrapper for helper operation

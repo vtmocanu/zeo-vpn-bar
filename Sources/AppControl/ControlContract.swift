@@ -1,14 +1,25 @@
-/// The fixed limits and version of the app control channel (PRD #8). The
-/// channel is same-user only and read-only in this version; every value a
-/// peer sends is bounded before it is parsed.
+/// The fixed limits and version of the app control channel (PRD #8, #14).
+/// The channel is same-user only. It reads status and logs, connects and
+/// disconnects, and creates profiles (the one operation that changes
+/// persistent data); every value a peer sends is bounded before it is parsed.
 public enum ControlContract {
     /// The only protocol version this build speaks. A frame with any other
     /// version is refused with ``ControlErrorCode/unsupportedVersion``.
     public static let version = 1
 
-    /// The largest request frame body, in bytes. Requests are a few dozen
-    /// bytes; anything larger is refused before it is parsed.
-    public static let maximumRequestBytes = 4 * 1024
+    /// The largest request frame body, in bytes, refused before it is
+    /// parsed. Most requests are a few dozen bytes; a profile creation is the
+    /// largest. This cap and the create field ceilings below are independent
+    /// and both apply: a request can pass every field ceiling and still be
+    /// too large.
+    public static let maximumRequestBytes = 64 * 1024
+    /// Profile creation transport ceilings. They only bound memory and are
+    /// looser than the profile rules, which the app applies after
+    /// normalization, so every rule violation still comes back as a field
+    /// error rather than a malformed request.
+    public static let maximumSpecFieldBytes = 1024
+    public static let maximumSpecEndpoints = 32
+    public static let maximumSpecPins = 8
 
     /// The largest response frame body, in bytes.
     public static let maximumResponseBytes = 1024 * 1024

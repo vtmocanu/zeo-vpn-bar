@@ -159,7 +159,7 @@ extension AppModel {
                 watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
                 register(watch)
             }
-        case .status, .logs:
+        case .status, .logs, .createProfile:
             return .refusal(ControlError(.malformedRequest))
         }
         let key = ObjectIdentifier(watch)

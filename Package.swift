@@ -47,9 +47,12 @@ let package = Package(
             path: "Tests/AccessibilityLane"
         ),
         .target(name: "VPNCore"),
+        // A strict, bounded JSON scanner that rejects duplicate keys: the
+        // profile store and the control channel's create request. Foundation only.
+        .target(name: "StrictJSON"),
         // The app control channel (PRD #8): frames, socket, server and
         // client. Foundation only, so the command-line tool stays small.
-        .target(name: "AppControl"),
+        .target(name: "AppControl", dependencies: ["StrictJSON"]),
         // The command-line tool's parsing, rendering and exit statuses; no
         // business logic. The Xcode tool target links it into the bundle.
         .target(
@@ -112,7 +115,7 @@ let package = Package(
         ),
         .target(
             name: "ProfileStore",
-            dependencies: ["VPNCore"]
+            dependencies: ["VPNCore", "StrictJSON"]
         ),
         .target(
             name: "CredentialStore",
@@ -190,7 +193,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProfileStoreTests",
-            dependencies: ["ProfileStore", "VPNCore"]
+            dependencies: ["ProfileStore", "VPNCore", "StrictJSON"]
         ),
         .testTarget(
             name: "CredentialStoreTests",

@@ -1,4 +1,5 @@
 import Foundation
+import StrictJSON
 
 /// Why a frame body could not be decoded.
 public enum ControlDecodeError: Error, Equatable, Sendable {
@@ -24,8 +25,21 @@ public enum ControlCodec {
         let follow: Bool?
     }
 
+    /// The create request has its own shape; the other operations keep theirs.
+    private struct CreateBody: Encodable {
+        let version: Int
+        let operation: String
+        let profileSpec: ControlProfileSpec
+    }
+
     public static func encode(_ request: ControlRequest) throws -> Data {
-        try encoder().encode(RequestBody(
+        if request.operation == .createProfile {
+            guard let spec = request.profileSpec else { throw ControlDecodeError.malformed }
+            return try encoder().encode(CreateBody(
+                version: ControlContract.version, operation: request.operation.rawValue, profileSpec: spec
+            ))
+        }
+        return try encoder().encode(RequestBody(
             version: ControlContract.version,
             operation: request.operation.rawValue,
             profile: request.profile,
@@ -47,6 +61,9 @@ public enum ControlCodec {
         guard let operation = ControlRequest.Operation(rawValue: body.operation) else {
             throw ControlDecodeError.unknownOperation
         }
+        if operation == .createProfile {
+            return ControlRequest(operation: .createProfile, profileSpec: try decodeCreate(data))
+        }
         // A connect or disconnect names one profile and is never a log
         // follow; anything else is malformed.
         if operation.requiresProfile, body.profile == nil || body.follow == true { throw ControlDecodeError.malformed }
@@ -58,6 +75,65 @@ public enum ControlCodec {
         return ControlRequest(operation: operation, profile: body.profile, follow: body.follow ?? false)
     }
 
+    /// A create request, decoded strictly: duplicate keys, unknown keys at any
+    /// level (so a password or certificate key is refused, never dropped),
+    /// wrong types and values over the transport ceilings are all malformed.
+    static func decodeCreate(_ data: Data) throws -> ControlProfileSpec {
+        guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 4),
+              Set(envelope.keys) == ["version", "operation", "profileSpec"],
+              case .object(let fields)? = envelope["profileSpec"],
+              Set(fields.keys).isSubset(of: ControlProfileSpec.keys),
+              let name = string(fields["name"]),
+              let engineProtocol = string(fields["engineProtocol"]),
+              let gpEntry = optionalString(fields["gpEntry"]),
+              let authGroup = optionalString(fields["authGroup"]),
+              let username = optionalString(fields["username"]),
+              case .array(let rawEndpoints)? = fields["endpoints"],
+              case .array(let rawPins)? = fields["serverPins"],
+              rawEndpoints.count <= ControlContract.maximumSpecEndpoints,
+              rawPins.count <= ControlContract.maximumSpecPins
+        else {
+            throw ControlDecodeError.malformed
+        }
+        var endpoints: [ControlProfileSpec.Endpoint] = []
+        for raw in rawEndpoints {
+            guard case .object(let endpoint) = raw,
+                  Set(endpoint.keys) == ControlProfileSpec.endpointKeys,
+                  let host = string(endpoint["host"]),
+                  let port = string(endpoint["port"])
+            else {
+                throw ControlDecodeError.malformed
+            }
+            endpoints.append(.init(host: host, port: port))
+        }
+        var pins: [String] = []
+        for raw in rawPins {
+            guard let pin = string(raw) else { throw ControlDecodeError.malformed }
+            pins.append(pin)
+        }
+        let spec = ControlProfileSpec(
+            name: name, engineProtocol: engineProtocol, gpEntry: gpEntry.value, authGroup: authGroup.value,
+            username: username.value, endpoints: endpoints, serverPins: pins
+        )
+        guard spec.isWithinTransportCeilings else { throw ControlDecodeError.malformed }
+        return spec
+    }
+
+    private static func string(_ value: JSONValue?) -> String? {
+        guard case .string(let text)? = value else { return nil }
+        return text
+    }
+
+    /// Absent and null both mean none; any other non-string is refused.
+    private struct OptionalField { let value: String? }
+    private static func optionalString(_ value: JSONValue?) -> OptionalField? {
+        switch value {
+        case nil, .null?: return OptionalField(value: nil)
+        case .string(let text)?: return OptionalField(value: text)
+        default: return nil
+        }
+    }
+
     // MARK: Responses
 
     private struct VersionOnly: Decodable {
@@ -66,7 +142,7 @@ public enum ControlCodec {
 
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
-        case followEnd, error
+        case followEnd, profileCreated, error
     }
 
     private struct ResponseBody: Codable {
@@ -79,6 +155,7 @@ public enum ControlCodec {
         var event: ControlLogEvent?
         var state: ControlStateEvent?
         var result: ControlActionResult?
+        var created: ControlProfileCreated?
         var error: ControlError?
 
         init(_ kind: Kind) {
@@ -118,6 +195,9 @@ public enum ControlCodec {
         case .actionResult(let result):
             body = ResponseBody(.actionResult)
             body.result = result
+        case .profileCreated(let created):
+            body = ResponseBody(.profileCreated)
+            body.created = created
         case .followEnd:
             body = ResponseBody(.followEnd)
         case .error(let error):
@@ -166,6 +246,9 @@ public enum ControlCodec {
         case .actionResult:
             guard let result = body.result else { throw ControlDecodeError.malformed }
             return .actionResult(result)
+        case .profileCreated:
+            guard let created = body.created else { throw ControlDecodeError.malformed }
+            return .profileCreated(created)
         case .followEnd:
             return .followEnd
         case .error:
