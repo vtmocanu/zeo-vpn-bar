@@ -46,6 +46,9 @@ public protocol ControlTransport: Sendable {
         profile: String,
         progress: (ControlStateEvent) -> Void
     ) throws(ControlClientError) -> ControlActionResult
+    /// Creates one profile, as the editor's Save does. A refusal arrives as
+    /// ``ControlClientError/refused(_:)``.
+    func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated
 }
 
 /// The production transport over the Unix socket.
@@ -134,6 +137,17 @@ public struct ControlSocketClient: ControlTransport {
             default: throw .protocolFailure
             }
         }
+    }
+
+    public func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated {
+        let connection = try open()
+        defer { close(connection) }
+        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        try send(ControlRequest(operation: .createProfile, profileSpec: spec), to: connection, deadline: deadline)
+        guard case .profileCreated(let created) = try receive(from: connection, deadline: deadline) else {
+            throw .protocolFailure
+        }
+        return created
     }
 
     private func receiveLogs(from connection: Int32, deadline: ControlDeadline) throws(ControlClientError) -> ControlLogs {

@@ -82,7 +82,9 @@ private final class ActionRun: @unchecked Sendable {
         }
     }
 
-    func waitForProgress(_ count: Int) -> Bool { eventually { progress.get().count >= count } }
+    /// Generous: returns as soon as the states arrive, and a TSan run under heavy
+    /// machine load once took over 20 s to deliver the first one.
+    func waitForProgress(_ count: Int) -> Bool { eventually(seconds: 30) { progress.get().count >= count } }
     func waitFinished(seconds: Double = 10) -> Bool { run?.wait(seconds: seconds) ?? false }
 }
 
@@ -106,6 +108,8 @@ private final class ActionLedger: @unchecked Sendable {
                 let queue = ControlFollowQueue()
                 queues.mutate { $0.append(queue) }
                 return ControlAnswer(frames: [.actionBegin(begin)], follow: queue)
+            case .createProfile:
+                return .refusal(ControlError(.malformedRequest))
             }
         }
     }

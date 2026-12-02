@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import StrictJSON
 import VPNCore
 @testable import ProfileStore
 

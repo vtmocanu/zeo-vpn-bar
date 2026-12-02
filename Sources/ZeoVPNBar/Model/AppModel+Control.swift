@@ -18,7 +18,8 @@ final class ControlFollowRegistration {
 }
 
 /// Answers the command-line tool from the model's own mirrors, the same
-/// values and wording the menu and details view show. Read-only.
+/// values and wording the menu and details view show. Creating a profile is
+/// in AppModel+ControlCreate.
 extension AppModel {
     /// `stillWanted` is checked here, on the main actor, before any model
     /// work: a request its connection abandoned while it waited for this
@@ -46,6 +47,10 @@ extension AppModel {
                 selected = profiles
             }
             return logsAnswer(selected, follow: request.follow, filter: request.profile == nil ? nil : selected.first?.id)
+        case .createProfile:
+            // Answered by ``controlCreateProfile(_:stillWanted:)``, which
+            // awaits the store; the handler routes it there.
+            return .refusal(ControlError(.malformedRequest))
         }
     }
 
@@ -258,6 +263,10 @@ struct AppControlHandler: ControlRequestHandling {
     let model: AppModel
 
     func answer(_ request: ControlRequest, stillWanted: @escaping @Sendable () -> Bool) async -> ControlAnswer {
-        await model.controlAnswer(request, stillWanted: stillWanted)
+        if request.operation == .createProfile {
+            guard let spec = request.profileSpec else { return .refusal(ControlError(.malformedRequest)) }
+            return await model.controlCreateProfile(spec, stillWanted: stillWanted)
+        }
+        return await model.controlAnswer(request, stillWanted: stillWanted)
     }
 }

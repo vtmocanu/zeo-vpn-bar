@@ -1,4 +1,5 @@
 import Foundation
+import StrictJSON
 import VPNCore
 
 /// Serializes and reconstructs the schema-v1 profiles file.

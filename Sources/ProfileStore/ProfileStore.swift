@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import StrictJSON
 import VPNCore
 
 /// The observable load state of a ``ProfileStore``.
