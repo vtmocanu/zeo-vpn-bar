@@ -108,7 +108,7 @@ private final class ActionLedger: @unchecked Sendable {
                 let queue = ControlFollowQueue()
                 queues.mutate { $0.append(queue) }
                 return ControlAnswer(frames: [.actionBegin(begin)], follow: queue)
-            case .createProfile:
+            case .createProfile, .helperInstall, .helperRemove:
                 return .refusal(ControlError(.malformedRequest))
             }
         }

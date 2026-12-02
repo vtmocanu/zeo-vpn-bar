@@ -6,17 +6,55 @@ extension AppModel {
     /// Reads the helper status. Called on start, on app activation, after a
     /// registration request, and from Check again; never on a timer. A removal
     /// phase is laid over what the helper reports.
+    ///
+    /// Reads are serialized. A call joins a read already running under the
+    /// same phase generation; a call after a phase change waits for that read,
+    /// whose result is then discarded, and starts its own. So no read started
+    /// before a phase change is published after it, and a caller that needs
+    /// the state after its own change always gets a read started after it.
     func refreshHelperStatus() async {
+        let generation = helperPhaseGeneration
+        if let running = helperRefresh, running.generation == generation {
+            await running.task.value
+            return
+        }
+        let previous = helperRefresh?.task
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            await self?.readHelperStatus(generation: generation)
+        }
+        helperRefresh = (generation, task)
+        await task.value
+        if helperRefresh?.task == task { helperRefresh = nil }
+    }
+
+    /// Reads the helper status until a read of the current phase is
+    /// published, for a caller that decides on it: a read discarded by a
+    /// phase change leaves `helperStatus` describing the helper before it.
+    func readFreshHelperStatus() async {
+        while true {
+            let generation = helperPhaseGeneration
+            await refreshHelperStatus()
+            if helperPublishedGeneration == generation, helperPhaseGeneration == generation { return }
+        }
+    }
+
+    private func readHelperStatus(generation: UInt64) async {
         let observation = await dependencies.helperStatusSource.observe()
+        // The phase changed while this read was out: it describes a helper
+        // that may no longer exist in that form.
+        guard helperPhaseGeneration == generation else { return }
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
         // Manual recovery ends when the helper is ready or explicitly not
         // registered. A transient notFound or unreachable read preserves the
         // phase for the next paused read.
         if helperRemovalPhase == .needsAttention(.manualRecovery),
            Self.endsManualRecovery(resolved, registration: observation.registration) {
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
         }
         helperStatus = HelperStatus.overlay(resolved, phase: helperRemovalPhase)
+        helperPublishedGeneration = generation
+        helperPublishedRegistration = observation.registration
         // A recorded approval or healthy service supersedes a register error,
         // including when observed later on activation or a manual refresh.
         if helperMessage == .helperRegistrationFailed {
@@ -27,27 +65,53 @@ extension AppModel {
                 break
             }
         }
+        evaluateHelperWaiters()
     }
 
     func performHelperAction(_ action: HelperAction) async {
         guard helperStatus.actions.contains(action) else { return }
         switch action {
         case .installHelper:
-            let result = await dependencies.helperStatusSource.register()
-            helperMessage = result == .failed ? .helperRegistrationFailed : nil
-            await refreshHelperStatus()
+            _ = await installHelper()
         case .openSystemSettings:
             dependencies.helperStatusSource.openSystemSettings()
         case .checkAgain:
             helperMessage = nil
             await refreshHelperStatus()
         case .removeHelper, .retryRemoval:
-            await removeHelper(ledgerPolicy: .requireEmpty)
+            _ = await removeHelper(ledgerPolicy: .requireEmpty)
         case .removeAnyway:
-            await removeHelper(ledgerPolicy: .proceedWithOutstanding)
+            _ = await removeHelper(ledgerPolicy: .proceedWithOutstanding)
         case .resumeHelper:
             await resumeHelper()
         }
+    }
+
+    /// Registers the helper, joining a registration already in flight so
+    /// the window and any command register once, then reads its status
+    /// afresh. The result is resolved by that read: a recorded approval or
+    /// a healthy helper clears a registration error.
+    @discardableResult
+    func installHelper() async -> HelperRegistrationResult {
+        if let running = helperRegistration { return await running.value }
+        // A read that started before the submit describes the helper before
+        // it, and one that overlaps it may too. The shared task owns the
+        // whole registration, through its fresh read, so a caller arriving
+        // at any point before that read is published joins it instead of
+        // registering again.
+        helperPhaseGeneration &+= 1
+        let source = dependencies.helperStatusSource
+        let registration = Task { @MainActor [weak self] in
+            let result = await source.register()
+            guard let self else { return result }
+            helperPhaseGeneration &+= 1
+            helperMessage = result == .failed ? .helperRegistrationFailed : nil
+            await readFreshHelperStatus()
+            helperRegistration = nil
+            return result
+        }
+        helperRegistration = registration
+        return await registration.value
     }
 
     /// The text the profile's lease cleanup section renders, or nil when it
@@ -102,15 +166,18 @@ extension AppModel {
         return ids.map { $0.map { id in namesSeen[id].map(DisplayText.sanitize) ?? "A deleted profile" } }
     }
 
-    private func removeHelper(ledgerPolicy: HelperRemovalLedgerPolicy) async {
+    /// Runs one removal and returns its own result, so a caller reporting it
+    /// never reads shared UI state that another action may have changed.
+    func removeHelper(ledgerPolicy: HelperRemovalLedgerPolicy) async -> HelperRemovalResult {
         guard helperRemovalPhase != .removing else {
             helperMessage = .helperRemovalBusy
-            return
+            return .refused(UIMessage.helperRemovalBusy.text)
         }
         let previous = helperRemovalPhase
-        helperRemovalPhase = .removing
+        setHelperRemovalPhase(.removing)
         helperMessage = nil
         helperStatus = .removing
+        evaluateHelperWaiters()
 
         // The runtime closes its removal gate before it reports the profiles
         // with an attempt, so no connect that already passed the UI's check
@@ -120,17 +187,18 @@ extension AppModel {
         // keeps this removal from reopening a gate a later one closed.
         guard let (token, active) = await coordinator.beginHelperRemoval() else {
             // Another removal holds the runtime's gate.
-            helperRemovalPhase = previous
+            setHelperRemovalPhase(previous)
             helperMessage = .helperRemovalBusy
             await refreshHelperStatus()
-            return
+            return .refused(UIMessage.helperRemovalBusy.text)
         }
         guard active.isEmpty else {
             await coordinator.endHelperRemoval(token)
-            helperRemovalPhase = previous
-            helperMessage = .helperRemovalBlocked(profiles: names(of: active))
+            setHelperRemovalPhase(previous)
+            let blocked = UIMessage.helperRemovalBlocked(profiles: names(of: active))
+            helperMessage = blocked
             await refreshHelperStatus()
-            return
+            return .refused(blocked.text)
         }
 
         let hooks = HelperRemovalHooks(
@@ -139,7 +207,7 @@ extension AppModel {
         )
         let outcome = await dependencies.helperRemoval.remove(ledgerPolicy: ledgerPolicy, hooks: hooks)
         await coordinator.endHelperRemoval(token)
-        await finishRemoval(outcome, previous: previous)
+        return await finishRemoval(outcome, previous: previous)
     }
 
     /// Sanitized names in catalog order; a profile no longer in the catalog
@@ -162,43 +230,59 @@ extension AppModel {
         }
     }
 
-    private func finishRemoval(_ outcome: HelperRemovalOutcome, previous: HelperRemovalPhase?) async {
+    private func finishRemoval(_ outcome: HelperRemovalOutcome, previous: HelperRemovalPhase?) async -> HelperRemovalResult {
+        let result: HelperRemovalResult
         switch outcome {
         case .removed:
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
+            result = .removed
         case .busy:
-            helperRemovalPhase = previous
+            setHelperRemovalPhase(previous)
             helperMessage = .helperRemovalBusy
+            result = .refused(UIMessage.helperRemovalBusy.text)
         case .needsAttention(let attention):
-            helperRemovalPhase = .needsAttention(HelperRemovalProblem(attention))
+            let problem = HelperRemovalProblem(attention)
+            setHelperRemovalPhase(.needsAttention(problem))
+            result = .failed(HelperStatus.removalNeedsAttention(problem).summary)
         case .ledgerOutstanding:
             if let intents = try? await profileStore.leaseIntents() {
                 var ids: [ProfileID] = []
                 for intent in intents where !ids.contains(intent.profileID) {
                     ids.append(intent.profileID)
                 }
-                helperRemovalPhase = .incomplete(ids)
+                setHelperRemovalPhase(.incomplete(ids))
+                result = .incomplete(
+                    profiles: ids.map { id in namesSeen[id].map(DisplayText.sanitize) ?? "A deleted profile" },
+                    text: HelperStatus.removalIncomplete(profiles: ids).summary
+                )
             } else {
-                helperRemovalPhase = .incomplete(nil)
+                setHelperRemovalPhase(.incomplete(nil))
+                result = .incomplete(profiles: nil, text: HelperStatus.removalIncomplete(profiles: nil).summary)
             }
         case .cleanupIncomplete(let failed, let remaining):
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalCleanupFailed(failedLeases: failed, attemptsRemaining: remaining)
+            result = .failed(UIMessage.helperRemovalCleanupFailed(failedLeases: failed, attemptsRemaining: remaining).text)
         case .helperRefused(let code, let remaining):
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalRefused(code, attemptsRemaining: remaining)
+            result = .failed(UIMessage.helperRemovalRefused(code, attemptsRemaining: remaining).text)
         case .helperUnreachable(let failure):
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = .helperUnreachable(failure)
+            result = .failed(UIMessage.helperUnreachable(failure).text)
         case .gateRefused:
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalNotConfirmed
+            result = .failed(UIMessage.helperRemovalNotConfirmed.text)
         case .serviceUnregisterFailed:
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = .helperRemovalServiceFailed
+            result = .failed(UIMessage.helperRemovalServiceFailed.text)
         }
         await refreshHelperStatus()
         await reloadCleanupLists()
+        return result
     }
 
     private func resumeHelper() async {
@@ -208,12 +292,12 @@ extension AppModel {
         }
         switch await dependencies.helperRemoval.resume() {
         case .resumed:
-            helperRemovalPhase = nil
+            setHelperRemovalPhase(nil)
             helperMessage = nil
         case .busy:
             helperMessage = .helperRemovalBusy
         case .needsManualRecovery:
-            helperRemovalPhase = .needsAttention(.manualRecovery)
+            setHelperRemovalPhase(.needsAttention(.manualRecovery))
             helperMessage = nil
         case .helperRefused(let code):
             helperMessage = .helperResumeRefused(code)
@@ -231,6 +315,20 @@ extension HelperRemovalProblem {
         case .permanentCleanupFailure: self = .permanentCleanupFailure
         }
     }
+}
+
+/// How one removal ended, owned by the call that ran it. Messages are the
+/// window's own wording.
+enum HelperRemovalResult: Equatable, Sendable {
+    case removed
+    /// Not started: not offered now, a profile has an attempt, or another
+    /// removal is running.
+    case refused(String)
+    /// The helper finished its cleanup but lease records remain for these
+    /// profiles (nil: the records could not be read); it stays paused.
+    /// `text` is the helper section's wording for those records.
+    case incomplete(profiles: [String]?, text: String)
+    case failed(String)
 }
 
 /// What a profile's lease cleanup section shows.

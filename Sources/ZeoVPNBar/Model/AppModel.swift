@@ -1,3 +1,4 @@
+import AppControl
 import AppKit
 import CredentialStore
 import Foundation
@@ -116,8 +117,40 @@ final class AppModel {
     var helperStatus: HelperStatus = .unavailable
     var helperMessage: UIMessage?
     /// The removal phase laid over every helper status read. An incomplete
-    /// removal carries the profile IDs whose lease records remain.
-    var helperRemovalPhase: HelperRemovalPhase?
+    /// removal carries the profile IDs whose lease records remain. Set it
+    /// only through ``setHelperRemovalPhase(_:)``, which advances
+    /// ``helperPhaseGeneration``.
+    private(set) var helperRemovalPhase: HelperRemovalPhase?
+    /// Advanced by every removal phase change and registration submit, so a
+    /// status read started before one is never published after it.
+    @ObservationIgnored var helperPhaseGeneration: UInt64 = 0
+    /// The phase generation of the last helper status read that was
+    /// published, so a caller can tell a fresh status from a discarded read.
+    @ObservationIgnored var helperPublishedGeneration: UInt64?
+    /// The registration seen by that published read: `unavailable` alone
+    /// does not say whether the helper is registered.
+    @ObservationIgnored var helperPublishedRegistration: HelperRegistrationObservation?
+    /// The status read in flight, if any, and the generation it started under.
+    @ObservationIgnored var helperRefresh: (generation: UInt64, task: Task<Void, Never>)?
+    /// Each `zeovpn helper remove` waiting for its result, so quit can end it.
+    @ObservationIgnored var controlHelperQueues: [ObjectIdentifier: ControlFollowQueue] = [:]
+    /// The one registration in flight; the window and every command join it.
+    @ObservationIgnored var helperRegistration: Task<HelperRegistrationResult, Never>?
+    /// Each `zeovpn helper install` waiting for the helper to become ready.
+    @ObservationIgnored var controlHelperWaiters: [ObjectIdentifier: HelperInstallWaiter] = [:]
+    /// Re-reads the helper status while any install waiter exists, and only then.
+    @ObservationIgnored var helperWaitLoop: Task<Void, Never>?
+    /// How often the wait loop re-reads the helper status.
+    @ObservationIgnored var helperWaitInterval: Duration = .seconds(2)
+    /// The longest an install waiter is kept, whatever its client asked for.
+    @ObservationIgnored var helperWaiterLifetime: Duration = .seconds(3600)
+
+    /// The one way to change the removal phase: a status read that started
+    /// under the old phase is then discarded instead of published.
+    func setHelperRemovalPhase(_ phase: HelperRemovalPhase?) {
+        helperRemovalPhase = phase
+        helperPhaseGeneration &+= 1
+    }
 
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies

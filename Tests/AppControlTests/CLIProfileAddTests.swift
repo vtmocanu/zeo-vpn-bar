@@ -35,6 +35,9 @@ private final class AddTransport: ControlTransport, @unchecked Sendable {
         if let error { throw error }
         return answer
     }
+    func helper(
+        _ operation: ControlRequest.Operation, deadline: ControlDeadline?, progress: (ControlHelperState) -> Bool
+    ) throws(ControlClientError) -> ControlHelperResult? { throw .protocolFailure }
 }
 
 private func run(_ arguments: [String], _ transport: AddTransport) -> (CLIExit, AddOutput) {

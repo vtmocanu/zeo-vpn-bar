@@ -72,7 +72,7 @@ private final class FollowLedger: @unchecked Sendable {
             switch request.operation {
             case .status:
                 return ControlAnswer(frames: Fixture.statusFrames([Fixture.profile(1), Fixture.profile(2)]))
-            case .connect, .disconnect, .createProfile:
+            case .connect, .disconnect, .createProfile, .helperInstall, .helperRemove:
                 return .refusal(ControlError(.unknownProfile))
             case .logs:
                 guard request.follow else { return ControlAnswer(frames: Fixture.emptyLogsFrames) }

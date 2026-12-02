@@ -180,3 +180,33 @@ extension CLIRender {
         }
     }
 }
+
+// MARK: Helper
+
+extension CLIRender {
+    public static func progress(_ state: ControlHelperState) -> String {
+        "Helper: " + CLIText.clean(state.text) + "\n"
+    }
+
+    public static func text(_ result: ControlHelperResult) -> String {
+        var out: String
+        switch result.outcome {
+        case .ready: out = "Helper: ready\n"
+        case .removed: out = "Helper: removed\n"
+        case .approvalRequired: out = "Helper: approval required in System Settings\n"
+        case .refused: out = "Helper: not changed\n"
+        case .failed: out = "Helper: failed\n"
+        case .incomplete: out = "Helper: removal incomplete; the helper stays paused\n"
+        case .timedOut: out = "Helper: still waiting when the time ran out\n"
+        }
+        if let message = result.message { out += "  " + CLIText.clean(message) + "\n" }
+        if result.outcome == .incomplete, let helper = result.helper {
+            if let profiles = helper.profiles {
+                out += "  lease records remain for: " + profiles.map(CLIText.clean).joined(separator: ", ") + "\n"
+            } else {
+                out += "  the app's lease records could not be read\n"
+            }
+        }
+        return out
+    }
+}
