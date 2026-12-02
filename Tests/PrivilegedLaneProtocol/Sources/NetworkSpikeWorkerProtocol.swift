@@ -87,7 +87,8 @@ public struct NetworkSpikeSupervisorProtocol {
     private let verifyPurged: (NetworkSpikeRouteIdentity) -> Bool
     /// Root-side verification that a refused route add left no owned row.
     /// Fail closed by default.
-    private let verifyNotApplied: (NetworkSpikeRouteIdentity) -> Bool
+    /// The supervisor's own key check for a refused add, for the authorized case.
+    private let verifyNotApplied: (NetworkSpikeRouteIdentity, NetworkSpikeCase) -> Bool
     /// Root-side guard observation and deletion for a live release. Without
     /// them every release is refused.
     private let releaseObserve: ((NetworkSpikeResource) -> NetworkSpikeResourceState)?
@@ -95,18 +96,24 @@ public struct NetworkSpikeSupervisorProtocol {
     /// Set by the supervisor for the guard-neighbour case only. It admits a
     /// live guard release and refuses every DNS publication for the whole case.
     public private(set) var guardReleaseAuthorized = false
-    /// Set by the supervisor for the measurement 7b cases only. Without it a
-    /// refused-add settlement is a protocol violation, whatever the verifier says.
-    public private(set) var refusedAddAuthorized = false
+    /// Set by the supervisor for a measurement 7b or 7c case only. Without it
+    /// a refused-add settlement is a protocol violation, whatever the verifier
+    /// says, and with it only the case's own collision routes settle.
+    public private(set) var refusedAddCase: NetworkSpikeCase?
+    public var refusedAddAuthorized: Bool { refusedAddCase != nil }
 
     public mutating func beginShutdown() { shuttingDown = true }
     public mutating func authorizeGuardRelease() { guardReleaseAuthorized = true }
-    public mutating func authorizeRefusedAdd() { refusedAddAuthorized = true }
+    /// Authorizes refused-add settlement for `caseID`'s own collision routes;
+    /// a case without a collision plan authorizes nothing.
+    public mutating func authorizeRefusedAdd(for caseID: NetworkSpikeCase) {
+        refusedAddCase = NetworkSpikeLANCollisionPlan(caseID) == nil ? nil : caseID
+    }
 
     public init(manifest: NetworkSpikeManifest, verifyPurged: @escaping (NetworkSpikeRouteIdentity) -> Bool = { _ in false },
                 releaseObserve: ((NetworkSpikeResource) -> NetworkSpikeResourceState)? = nil,
                 releaseRemove: ((NetworkSpikeResource) -> Bool)? = nil,
-                verifyNotApplied: @escaping (NetworkSpikeRouteIdentity) -> Bool = { _ in false }) {
+                verifyNotApplied: @escaping (NetworkSpikeRouteIdentity, NetworkSpikeCase) -> Bool = { _, _ in false }) {
         ledger = .init(manifest); self.verifyPurged = verifyPurged; self.verifyNotApplied = verifyNotApplied
         self.releaseObserve = releaseObserve; self.releaseRemove = releaseRemove
     }
@@ -201,13 +208,13 @@ public struct NetworkSpikeSupervisorProtocol {
             phase = .ready
             return .paired
         case (.awaitingApplied(let expected), .notApplied(let sequence, let resource)):
-            guard refusedAddAuthorized, sequence == expected, case .route(let route) = resource,
-                  route.scope == .unscoped, route.prefix == .lanNetwork || route.prefix == .lanLowerHalf,
+            guard let caseID = refusedAddCase, sequence == expected, case .route(let route) = resource,
+                  NetworkSpikeLANCollisionPlan.admits(route, for: caseID),
                   let entry = ledger.manifest.entries.first(where: { $0.sequence == sequence }), entry.phase == .intent,
                   entry.resource == resource else { throw NetworkSpikeOwnershipError.transition }
             // Verified by the supervisor itself; a present, ambiguous or
             // unreadable key leaves the intent for guarded cleanup.
-            guard verifyNotApplied(route) else { return .settlementRefused(sequence: sequence) }
+            guard verifyNotApplied(route, caseID) else { return .settlementRefused(sequence: sequence) }
             try ledger.notApplied(sequence: sequence, resource: resource, save: save)
             phase = .ready
             return .acknowledged(sequence: sequence)

@@ -204,6 +204,8 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
             elapsedMilliseconds: record.elapsedMilliseconds, capture: record.capture, fixture: record.fixture,
             lookup: record.lookup, variant: record.variant, resolverBaselineChanged: resolverBaselineChanged))
     }
+    // Measurement 7c: the batch-level probe controls gate later split cases' receipts.
+    var lanProbeControls = NetworkSpikeLANProbeControls()
     func skipped(_ cases: [NetworkSpikeCase]) throws {
         for caseID in cases {
             for method in NetworkSpikePlan.methods(for: caseID) {
@@ -293,7 +295,8 @@ func runRootNetworkSpike(invoking: InvokingIdentity, runner: URL, cancellation: 
                 do {
                     try supervisor.verifyBaseline()
                     networkSpikeProgress(.baselineVerificationComplete, caseID: caseID, method: method)
-                    try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation, report: emit)
+                    try supervisor.run(.init(caseID: caseID, method: method, uid: invoking.uid, gid: invoking.gid), cancellation: cancellation,
+                                       report: { try emit(lanProbeControls.gate($0)) })
                     do { try cleanup() } catch { try? replacementVerdict(cleanupVerified: false); throw error }
                     try replacementVerdict(cleanupVerified: supervisor.departedCleanly)
                     guard supervisor.departedCleanly else { throw RootNetworkSpikeFailure.worker }

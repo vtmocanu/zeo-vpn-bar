@@ -139,7 +139,8 @@ static void tunnel_names(void) {
     puts("PASS tunnel names: production unit bounds, no leading zero, closed syntax");
 }
 
-/* Measurement 7b: tunnel route id 12 is 192.0.2.0/25; guard ids stay refused. */
+/* Measurement 7b: tunnel route id 12 is 192.0.2.0/25; measurement 7c: id 13
+ * is 192.0.2.128/25; guard ids stay refused. */
 static void lan_targets(void) {
     struct target t;
     const unsigned char half[16] = {192, 0, 2, 0}, half_mask[16] = {255, 255, 255, 128};
@@ -147,10 +148,14 @@ static void lan_targets(void) {
     CHECK(!memcmp(t.address, half, 16) && !memcmp(t.mask, half_mask, 16));
     const unsigned char whole_mask[16] = {255, 255, 255, 0};
     CHECK(target_for(4, &t) == 0 && t.bits == 24 && !memcmp(t.address, half, 16) && !memcmp(t.mask, whole_mask, 16));
-    const int refused[] = {-1, 8, 9, 11, 13};
+    const unsigned char upper[16] = {192, 0, 2, 128};
+    CHECK(target_for(13, &t) == 0 && t.family == AF_INET && t.bits == 25);
+    CHECK(!memcmp(t.address, upper, 16) && !memcmp(t.mask, half_mask, 16));
+    const int refused[] = {-1, 8, 9, 11, 14};
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) CHECK(target_for(refused[i], &t) == -1 && errno == EINVAL);
     int kernel = 1;
     CHECK(zeovpn_lane_spike_lan_collision_route_add("utun800", 7, 12, 8, &kernel) == -1 && errno == EPERM && kernel == 0);
+    kernel = 1; CHECK(zeovpn_lane_spike_lan_collision_route_add("utun800", 7, 13, 8, &kernel) == -1 && errno == EPERM && kernel == 0);
     /* Only a failed write's EEXIST is the kernel's refusal; a short write
      * never reads errno, so a stale EEXIST cannot classify it. */
     kernel = 1; CHECK(route_write_outcome(-1, 96, EEXIST, &kernel) == EEXIST && kernel == 1);
@@ -161,7 +166,7 @@ static void lan_targets(void) {
     }
     kernel = 1; CHECK(route_write_outcome(96, 96, EEXIST, &kernel) == 0 && kernel == 0);
     CHECK(route_write_outcome(-1, 96, EEXIST, NULL) == EEXIST);
-    puts("PASS LAN collision targets: /24 and /25 only, guard ids refused, root required; only a failed write's EEXIST is a refusal");
+    puts("PASS LAN collision targets: the /24, lower /25 and upper /25 only, guard ids refused, root required; only a failed write's EEXIST is a refusal");
 }
 
 int main(void) {

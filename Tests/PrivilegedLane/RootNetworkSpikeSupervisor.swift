@@ -47,7 +47,7 @@ final class RootNetworkSpikeSupervisor {
             }, releaseObserve: release.observe, releaseRemove: { resource in
                 guard case .guardRoute = resource else { return false }
                 return release.remove(resource)
-            }, verifyNotApplied: { route in RootNetworkSpikeRoutes.keyHoldsNoTunnelRow(route) })
+            }, verifyNotApplied: { route, caseID in RootNetworkSpikeRoutes.keyHoldsNoTunnelRow(route, caseID: caseID) })
             do {
                 try NetworkSpikeWorkerMessage.hello(nonce).frame().write(to: pair[0])
                 let reply = try NetworkSpikeWorkerMessage.decode(LaneMessage.read(from: pair[0], deadline: .now.advanced(by: .seconds(15))))
@@ -100,8 +100,9 @@ final class RootNetworkSpikeSupervisor {
         guard state.phase == .ready else { throw RootNetworkSpikeFailure.protocolViolation }
         // Measurement 13 stage 2 only: a live guard release, and no DNS publication for the whole case.
         if request.caseID == .guardNeighbour { state.authorizeGuardRelease() }
-        // Measurement 7b only: a kernel-refused route add may be settled after the supervisor's own check.
-        if NetworkSpikeLANCollisionPlan(request.caseID) != nil { state.authorizeRefusedAdd() }
+        // Measurements 7b and 7c only: a kernel-refused add of the case's own
+        // collision route may be settled after the supervisor's own check.
+        if NetworkSpikeLANCollisionPlan(request.caseID) != nil { state.authorizeRefusedAdd(for: request.caseID) }
         try NetworkSpikeWorkerMessage.runCase(request).frame().write(to: descriptor)
         var nextProgress = ContinuousClock.now.advanced(by: .seconds(5))
         while true {

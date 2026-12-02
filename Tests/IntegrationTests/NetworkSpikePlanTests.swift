@@ -99,6 +99,8 @@ struct NetworkSpikePlanTests {
             (.helperKill, [.helperKill]), (.lanPrefix, [.equalLANPrefix]),
             (.lanPrefix7b, [.lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
                             .lanSpecificAssignFirst, .lanSpecificTunnelFirst]),
+            (.lanPrefix7c, [.lanProbeTunnelControl, .lanProbeLANControl, .lanUnsplitAssignFirst, .lanUnsplitTunnelFirst,
+                            .lanSplitAssignFirst, .lanSplitTunnelFirst, .lanSplitExactChildTunnelFirst]),
             (.confinement, [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]),
             (.trustedConfinement, [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]),

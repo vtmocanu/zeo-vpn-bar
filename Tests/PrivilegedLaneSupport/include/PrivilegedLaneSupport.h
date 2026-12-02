@@ -164,8 +164,11 @@ int zeovpn_lane_lan_route_get(unsigned scope, unsigned *index);
 /* As zeovpn_lane_lan_route_get for host id 0 (192.0.2.30, in both halves'
  * lower /25) or 1 (192.0.2.130, outside the lower /25). Any other id is EINVAL. */
 int zeovpn_lane_lan_host_route_get(int host_id, unsigned scope, unsigned *index);
-/* Measurement 7b: RTM_ADD of LAN collision tunnel route id 4 (192.0.2.0/24)
- * or 12 (192.0.2.0/25) while rows in its key may exist on the fixture LAN
+/* Measurement 7c: as zeovpn_lane_lan_host_route_get for a fresh probe
+ * address 192.0.2.<octet>, octet 40-79 or 168-207 only. Root only. */
+int zeovpn_lane_lan_probe_route_get(unsigned octet, unsigned scope, unsigned *index);
+/* Measurements 7b and 7c: RTM_ADD of LAN collision tunnel route id 4
+ * (192.0.2.0/24), 12 (192.0.2.0/25) or 13 (192.0.2.128/25) while rows in its key may exist on the fixture LAN
  * interface `lan_index` (a feth unit in 4096-4223, never the tunnel). EEXIST
  * without sending when the owned row is present; EACCES when any row in the
  * key is on another interface or not every row was seen. *kernel is set to 1
@@ -213,6 +216,15 @@ struct zeovpn_lane_capture *zeovpn_lane_capture_open_owned_tunnel(const char *na
 /* Filter 0 is "port 53" (as zeovpn_lane_capture_open); filter 1 is the
  * measurement 13 stage 2 echo network "dst net 203.0.113.48/28". Root only. */
 struct zeovpn_lane_capture *zeovpn_lane_capture_open_filtered(const char *name, int filter_id);
+/* Measurement 7c, the paired peer: inbound ARP, and UDP port 7 datagrams
+ * into 192.0.2.0/24. The interface must be a
+ * fixture feth (units 4096-4223) whose name resolves to `index`, up and
+ * running, not point-to-point; Ethernet links only. Root only. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_peer(const char *name, unsigned index);
+/* Measurement 7c, egress containment: outbound UDP port 7 datagrams into
+ * 192.0.2.0/24, on any up interface except loopback whose
+ * name resolves to `index`, point-to-point included. Root only. */
+struct zeovpn_lane_capture *zeovpn_lane_capture_open_lan_probe_egress(const char *name, unsigned index);
 /* *microseconds receives the pcap header timestamp (host wall clock). */
 int zeovpn_lane_capture_next(struct zeovpn_lane_capture *capture, unsigned char *bytes, size_t capacity, size_t *count, int *link,
                              long long *microseconds);

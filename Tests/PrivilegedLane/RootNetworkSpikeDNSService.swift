@@ -26,6 +26,10 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     private var echoArmed: NetworkSpikeNonce?
     private var echoReceipts: [(NetworkSpikeEcho.Target, NetworkSpikeNonce)] = []
     private var echoStale: UInt32 = 0
+    /// Measurement 7c: receive-only probe receipts for the fresh probe
+    /// addresses, by address and nonce; never answered. Off for every other case.
+    private var lanProbeEnabled = false
+    private var lanProbeReceipts: [(NetworkSpikeLANProbe.Target, NetworkSpikeNonce)] = []
     /// Measurement 14: when set, answers armed nonces on both servers with
     /// per-nonce, per-server receipts. Off for every other case.
     private var replacement: NetworkSpikeReplacementResponder?
@@ -53,6 +57,11 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
     }
 
     func enableEcho() { lock.withLock { echoEnabled = true } }
+    func enableLANProbe() { lock.withLock { lanProbeEnabled = true } }
+    /// The probe receipts recorded from position `start` on, in arrival order.
+    func lanProbeReceipts(from start: Int) -> [(NetworkSpikeLANProbe.Target, NetworkSpikeNonce)] {
+        lock.withLock { start < lanProbeReceipts.count ? Array(lanProbeReceipts[max(0, start)...]) : [] }
+    }
     func enableReplacement(armedLimit: Int = NetworkSpikeReplacementResponder.maximumArmed) {
         lock.withLock { replacement = NetworkSpikeReplacementResponder(armedLimit: armedLimit) }
     }
@@ -163,6 +172,11 @@ final class RootNetworkSpikeDNSService: @unchecked Sendable {
             let tag: NetworkSpikeFaultArming.ReplyTag?
             do {
                 (replies, tag) = try lock.withLock {
+                    if lanProbeEnabled, let (target, nonce) = NetworkSpikeLANProbe.tunnelReceipt(packet) {
+                        guard lanProbeReceipts.count < 256 else { throw RootNetworkSpikeFailure.worker }
+                        lanProbeReceipts.append((target, nonce))
+                        return ([], nil)
+                    }
                     if echoEnabled {
                         switch NetworkSpikeEcho.respond(packet, armed: echoArmed) {
                         case .echoed(let target, let reply):

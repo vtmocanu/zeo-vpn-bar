@@ -50,6 +50,11 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
     /// measurement 7 fixture. Shares measurement value 7.
     case lanEqualAssignFirst, lanEqualTunnelFirst, lanCoveringAssignFirst, lanCoveringTunnelFirst,
          lanSpecificAssignFirst, lanSpecificTunnelFirst
+    /// Measurement 7c: an installed tunnel prefix split into halves against
+    /// an equal LAN, with UDP delivery probes, after two positive controls.
+    /// Shares measurement value 7.
+    case lanProbeTunnelControl, lanProbeLANControl, lanUnsplitAssignFirst, lanUnsplitTunnelFirst,
+         lanSplitAssignFirst, lanSplitTunnelFirst, lanSplitExactChildTunnelFirst
     /// Lane only: measurement 3's search-domain case with the undocumented
     /// `SupplementalMatchDomainsNoSearch` key. Not a product contract. Shares measurement value 3.
     case matchDomainsNoSearch
@@ -63,7 +68,9 @@ public enum NetworkSpikeCase: String, Codable, CaseIterable, Sendable {
         case .sameSessionReplacement, .otherSessionReplacement: .temporaryStoreLifetime
         case .normalDetach, .helperKill: .interfaceRoutePurge
         case .equalLANPrefix, .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
-             .lanSpecificAssignFirst, .lanSpecificTunnelFirst: .equalLANPrefix
+             .lanSpecificAssignFirst, .lanSpecificTunnelFirst,
+             .lanProbeTunnelControl, .lanProbeLANControl, .lanUnsplitAssignFirst, .lanUnsplitTunnelFirst,
+             .lanSplitAssignFirst, .lanSplitTunnelFirst, .lanSplitExactChildTunnelFirst: .equalLANPrefix
         case .emptyMatchDefault, .unmatchedDefault, .overridePrimary: .defaultResolver
         case .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
              .scopedPublisherClosed, .scopedReplacementHandover,
@@ -94,6 +101,9 @@ extension NetworkSpikeCase {
 public enum NetworkSpikeMethod: String, Codable, Sendable {
     case getaddrinfo, dscacheutil, multiResolver, bindBypass
     case dynamicStore, resolverConfiguration, routingSocket, helperKill, fakeLAN, sourceInspection, udpEcho
+    /// Measurement 7c: a UDP delivery probe to 192.0.2.30 (inside every
+    /// tested prefix) or 192.0.2.130 (in the upper /25 only).
+    case insideProbe, outsideProbe
 }
 
 public enum NetworkSpikeConfidence: String, Codable, Sendable { case measured, inferred }
@@ -106,6 +116,19 @@ public enum NetworkSpikeObservation: String, Codable, Sendable {
     case addressAssigned, addressRejected
     /// Measurement 7b: the kernel's answer to the collision window's tunnel route add.
     case tunnelRouteInstalled, tunnelRouteRefused
+    /// Measurement 7c: one probe's send, then at most one receipt. A missing
+    /// receipt is recorded per pre-send path: tunnel or LAN.
+    case probeSent, probeSkippedNotFixture, probeSkippedNoCoverage, probeSkippedCaptureNotIntact, probeSkippedAfterLeak, deliverySendFailed
+    case deliveredTunnel, lanARPObserved, deliveredLAN, deliveryNotObservedTunnel, deliveryNotObservedLAN
+    /// The tunnel and the LAN path both saw one probe: always inconclusive.
+    case deliveryConflicting
+    /// Measurement 7c's last receipt window after a case's final probe: no
+    /// late frame for an earlier probe and every capture intact, or not.
+    case probeFinalWindowClean, probeFinalWindowNotClean
+    /// A probe's nonce captured on a non-fixture interface: fails the case.
+    case probeEgressLeak
+    /// Measurement 7c's positive control cases: every probe produced the path's receipt, or not.
+    case probeControlPassed, probeControlFailed
     case routePurged, routeRemained, routeObservationUnavailable, connectedRoutePresent, connectedRouteAbsent
     case primaryUnchanged, primaryChanged, defaultRouteChanged, defaultRouteUnchanged, routesUnchanged, routesChanged, tunnelSelected, lanSelected, otherRouteSelected, noRouteSelected, constraintDisqualification
     case resolverBaselineChanged

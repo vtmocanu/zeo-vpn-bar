@@ -27,7 +27,7 @@ struct NetworkSpikeLANContextTests {
         #expect(summary.count == 4 && summary.connected)
         #expect(summary.rows == [
             .init(host: false, interface: .tunnel, flags: "UCS1", prefixLength: 24), .init(host: false, interface: .lan, flags: "UCS", prefixLength: 24),
-            .init(host: true, interface: .lan, flags: "UHLWIi"), .init(host: true, interface: .peer, flags: "UHS"),
+            .init(host: true, interface: .lan, flags: "UHLWIi"), .init(host: true, interface: .peer, flags: "UHS", probeHost: .inside),
         ])
         // The spike's own marked route on the LAN interface is not a connected route.
         #expect(summarize("192.0.2/24         link#31            UCS1               feth4096")?.connected == false)
@@ -43,9 +43,9 @@ struct NetworkSpikeLANContextTests {
             #expect(summarize(row) == nil)
         }
         #expect(NetworkSpikeLANContext.summarize("garbage", tunnel: "utun800", lan: "feth4096", peer: "feth4097") == nil)
-        let rows = (1...12).map { "192.0.2.\($0)         link#30            UHS                feth4096" }.joined(separator: "\n")
+        let rows = (1...16).map { "192.0.2.\($0)         link#30            UHS                feth4096" }.joined(separator: "\n")
         let bounded = try #require(summarize(rows))
-        #expect(bounded.count == 12 && bounded.rows.count == NetworkSpikeLANContext.maximumRows)
+        #expect(NetworkSpikeLANContext.maximumRows == 12 && bounded.count == 16 && bounded.rows.count == NetworkSpikeLANContext.maximumRows)
     }
 
     @Test("contexts validate windows, counts, flags, errno and mask bounds, reassignment fields and lookup shapes")

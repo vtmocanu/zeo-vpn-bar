@@ -53,6 +53,8 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
     case neighbourCover
     /// 192.0.2.0/25: a tunnel route more specific than the fixture LAN's /24 (measurement 7b).
     case lanLowerHalf
+    /// 192.0.2.128/25: the upper half of a split tunnel prefix (measurement 7c only).
+    case lanUpperHalf
     public var destination: String {
         switch self {
         case .firstServer: "198.51.100.53"
@@ -65,6 +67,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6SecondServer: "2001:db8::54"
         case .neighbourCover: "203.0.113.52"
         case .lanLowerHalf: "192.0.2.0"
+        case .lanUpperHalf: "192.0.2.128"
         }
     }
     public var prefixLength: UInt8 {
@@ -74,7 +77,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .ipv6Server, .ipv6SecondServer: 128
         case .ipv6Network: 64
         case .neighbourCover: 30
-        case .lanLowerHalf: 25
+        case .lanLowerHalf, .lanUpperHalf: 25
         }
     }
     public var ipv6: Bool { self == .ipv6Server || self == .ipv6Network || self == .ipv6SecondServer }
@@ -84,6 +87,7 @@ public enum NetworkSpikeRoutePrefix: String, Codable, Sendable {
         case .lanNetwork: 4; case .ipv6Server: 5; case .ipv6Network: 6; case .ipv6SecondServer: 7
         case .neighbourCover: 10
         case .lanLowerHalf: 12
+        case .lanUpperHalf: 13
         }
     }
 }

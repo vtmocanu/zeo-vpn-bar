@@ -267,6 +267,7 @@ after Task's `--` separator are rejected before printer execution.
 | helper-kill | helperKill | No API lookups |
 | lan-prefix | equalLANPrefix | No API lookups |
 | lan-prefix-7b | lanEqualAssignFirst, lanEqualTunnelFirst, lanCoveringAssignFirst, lanCoveringTunnelFirst, lanSpecificAssignFirst, lanSpecificTunnelFirst | No API lookups; about 25 s of settle windows per case |
+| lan-prefix-7c | lanProbeTunnelControl, lanProbeLANControl, lanUnsplitAssignFirst, lanUnsplitTunnelFirst, lanSplitAssignFirst, lanSplitTunnelFirst, lanSplitExactChildTunnelFirst | No API lookups; about 40 s of settle windows per split case, plus up to 1 s of delivery probes per sample |
 | confinement | scopedServerWithdrawn, scopedServerWithdrawnIPv6, scopedTunnelDetached, scopedTunnelDetachedIPv6, scopedPublisherClosed, scopedReplacementHandover | 72 min 40 s |
 | trusted-confinement | trustedServerWithdrawn, trustedServerWithdrawnIPv6, trustedTunnelDetached, trustedTunnelDetachedIPv6 | 38 min 40 s |
 | guard-confinement | guardServerWithdrawn, guardTunnelDetached | 19 min 40 s |
@@ -2813,8 +2814,10 @@ fixture LAN interface; any other row refuses the add before an intent is
 written. After a refusal the supervisor itself reads the key, and settles
 the intent only when no row in it is on the tunnel and every row was
 seen; otherwise the intent stays for guarded cleanup. The supervisor
-accepts this settlement only in the `lan-prefix-7b` cases and only for
-their two tunnel prefixes; in any other case it is a protocol violation.
+accepts this settlement only in a `lan-prefix-7b` or `lan-prefix-7c` case
+and only for that case's own tunnel prefixes; in any other case, or for any
+other prefix, it is a protocol violation. The worker's add and its
+withdrawal check apply the same per-case allowlist.
 A refused route is not withdrawn, but the withdrawal window still samples.
 After an applied route is withdrawn, the same complete-dump check (no row
 of the key on the tunnel) must pass before the removal is acknowledged and
@@ -2825,6 +2828,158 @@ both fake interfaces are removed after the worker is reaped, and the
 baseline is verified afterwards. Not covered: IPv6, real Wi-Fi or Ethernet
 interfaces, DHCP-driven assignment, and any recovery other than the final
 control.
+
+## LAN split halves (measurement 7c)
+
+Implemented, not yet run. PRD #4 (`prds/4-split-routing-and-scoped-dns.md`,
+"Measurement 7c") states its purpose and questions.
+
+The `lan-prefix-7c` batch reuses measurement 7b's fixture, step loop,
+windows and records. It adds the upper /25, 192.0.2.128/25 (native route id
+13), so a tunnel prefix can be split into two halves, and a UDP delivery
+probe in every sample. The upper /25 is admitted only in the three split
+cases: the worker's add, the supervisor's settlement of a refused add and
+the withdrawal check each refuse it in every other case.
+
+| Case | LAN address | Tunnel routes | Order |
+|---|---|---|---|
+| `lanProbeTunnelControl` | none | 192.0.2.0/24 | route only |
+| `lanProbeLANControl` | 192.0.2.20/24 | none | address only |
+| `lanUnsplitAssignFirst` | 192.0.2.20/24 | 192.0.2.0/24 | address, then route |
+| `lanUnsplitTunnelFirst` | 192.0.2.20/24 | 192.0.2.0/24 | route, then address |
+| `lanSplitAssignFirst` | 192.0.2.20/24 | 192.0.2.0/25, 192.0.2.128/25 | address, then both halves |
+| `lanSplitTunnelFirst` | 192.0.2.20/24 | 192.0.2.0/25, 192.0.2.128/25 | both halves, then address |
+| `lanSplitExactChildTunnelFirst` | 192.0.2.20/25 | 192.0.2.0/25, 192.0.2.128/25 | both halves, then address |
+
+Windows. The tunnel control samples `beforeCollision`, withdraws its route
+and samples `afterWithdrawal`; the LAN control samples `beforeCollision`
+only. The unsplit cases run 7b's windows. The split cases add both halves
+back to back (lower, then upper; a refused half does not stop the other)
+and replace 7b's withdrawal window with `afterLowerWithdrawal` and
+`afterUpperWithdrawal`, each after its own verified withdrawal, before
+`afterReassign`. The exact-child case's address may be refused under the
+two halves; the status is recorded instead of stopping the case.
+
+Each sample keeps 7b's records and context. Table rows now also mark the
+upper /25 (`upperHalf`) and host entries for either fixed host
+(`probeHost`), such as a cloned link-layer entry; the connected route is
+still only the LAN's unmarked 192.0.2.0 row with the case's mask. The
+context records the upper half's add status (`upperRouteStatus`).
+
+Cold and warm paths. A host entry for an address (for example a clone left
+on the LAN by an earlier send, lookup or connect) is more specific than
+either tunnel half, so it decides that address's selection whatever the
+halves do. The lane leaves such entries alone and keeps the cold
+comparison apart from them:
+
+- The fixed hosts 192.0.2.30 and 192.0.2.130 keep 7b's lookups and source
+  selection. In 7c cases each sample lists, from its complete table dump,
+  the fixed hosts that have a host entry (`fixedHostRows`); when 192.0.2.30
+  has one, its selection records are inconclusive (warm-path evidence,
+  kept in the context).
+- Probes never use the fixed hosts. Each sample probes a fresh address in
+  each half that the case has never sent to, looked up or connected to:
+  192.0.2.40 onwards in the lower half and 192.0.2.168 onwards in the upper
+  half, one per sample (pools 40-79 and 168-207). Immediately before each
+  send a complete dump is read again; a host entry for the address marks
+  the probe warm and its receipt inconclusive (also when the dump cannot be
+  read). The connected route and both halves are still read from every
+  sample's dump.
+
+Probes. After the window's lookups, each sample sends one probe to its
+lower-half address, then one to its upper-half address: a single UDP
+datagram to port 7 from a fresh unscoped socket, carrying the echo payload
+with a fresh nonce. Records use the method `insideProbe` (lower half) or
+`outsideProbe` (upper half) and the window as the variant:
+
+- `probeSkippedNoCoverage`: no send, because egress coverage was not
+  established (below) or a probe address is a local address.
+- `probeSkippedCaptureNotIntact`: no send, because the drain just before it
+  found a capture not intact (an unreadable frame, a drop, or a handle that
+  did not empty), or an earlier nonce on a watched interface (then also
+  `probeEgressLeak`, and the case stops).
+- `probeSkippedNotFixture`: no send, because the unscoped selection read
+  immediately before it was not the fixture tunnel or LAN.
+- `deliverySendFailed`: `sendto` failed; its errno is in the context.
+- `probeSent`, then, after the case's closing window (below), one receipt
+  record for its full 500 ms window (the lane never stops at the first
+  receipt):
+  - `deliveredTunnel`: the fixture tunnel's responder read the datagram
+    (receive only, never answered);
+  - `deliveredLAN`: the paired peer captured the datagram in a frame;
+  - `lanARPObserved`: the peer captured an ARP request for the address
+    from the LAN address. The stack tried neighbour resolution; this is not
+    delivery;
+  - `deliveryConflicting`: the tunnel and the LAN path (an ARP request or
+    the frame) both saw the probe. Always inconclusive and never a control
+    pass; the context keeps every receipt flag;
+  - `deliveryNotObservedTunnel` or `deliveryNotObservedLAN`: no receipt,
+    named by the pre-send path.
+- `probeEgressLeak`: the probe's nonce, or any earlier nonce of the case,
+  was captured on a watched non-fixture interface. The record is written
+  (observed even when the fixture prerequisites failed), no further probe
+  is sent, a half not yet probed in the window gets `probeSkippedAfterLeak`
+  (in the context too), and the case fails after the window's context.
+  Cleanup sends nothing.
+
+After the case's last probe the lane observes one more full window. The
+watched set must match the up, non-fixture interfaces when it opens, and
+the inventory must be unchanged when it closes. A leak fails the case
+(`probeEgressLeak`), and every held receipt is written as inconclusive.
+Otherwise it records `probeFinalWindowClean`, or `probeFinalWindowNotClean`
+(inconclusive) when coverage was not held, a capture was not intact, or a
+late receipt arrived anywhere in the case: a peer datagram or fixture
+tunnel receipt carrying a probe's nonce after its window, including one
+first seen in a later probe's drain. Late ARP requests for an earlier
+probe address are the stack retrying resolution: recorded, and allowed in
+a clean close. Each probe's context counts what it saw for earlier probes
+(`lateARP`, `lateReceipts`); its receipt disposition there is provisional.
+
+Grading at the close. Receipt records are held until the closing window
+and written only after it, so its verdict is authoritative; send, leak and
+route-selection records are written as they happen. A receipt is observed
+only when it was observed before the close (stable, intact captures, a
+cold path, no conflict, a healthy fixture), the close was clean, and no
+late receipt carried its nonce. The case-level control is graded from
+those results.
+
+Coverage. Before each probe the lane lists every up, non-loopback
+interface it does not own (point-to-point ones included) from `getifaddrs`
+and keeps an outbound capture open on each, filtered to UDP port 7 into the
+fixture /24. Coverage is established only when every listed interface
+has a working capture with a supported link decoder (Ethernet, raw, null or
+loop). A second list after the probe must match the first, and every
+capture (peer included) must drain intact with no drops; otherwise the
+receipt is inconclusive. The two lists are snapshots, not continuous
+monitoring: an interface that appears and disappears between them is
+missed. Loopback is not captured; probes are sent only while no probe
+address or fixed host is a local address. The session's DNS capture (`port 53`) cannot see
+these probes and is no evidence of their containment. A route can still
+change between the pre-send lookup and the send; the captures detect a
+leak on a watched interface but cannot prevent one.
+
+Controls. Each case's `beforeCollision` window holds one resource and
+repeats the control for its path (tunnel first: `deliveredTunnel`; address
+first: `lanARPObserved`), graded at the close; if it fails, that path's
+receipts in the case are inconclusive. The two control cases publish `probeControlPassed`
+or `probeControlFailed` after their closing window, and pass only when the
+control window passed and the closing window was clean; a not-clean closing
+window or a leak in a control case withdraws its pass. The session keeps
+both verdicts: in a later split
+case, a receipt for a path whose control case did not pass in the same
+session (failed, inconclusive or not run) is printed as inconclusive.
+
+Reading the LAN path. With nothing answering ARP on the peer, a probe
+routed to the LAN ends at an ARP request, so this matrix expects
+`lanARPObserved`, not `deliveredLAN`, on that path. Fresh addresses avoid
+the stack's per-address ARP back-off as well as warm entries. Read each
+probe with its pre-send selection in the context. No static neighbour
+entry is used.
+
+Captures are memory only: frames are classified at once and only counts
+are kept. Cleanup and verification are 7b's. Not covered: IPv6, real
+interfaces, DHCP, frame delivery to a LAN host, and product planner
+behaviour.
 
 ## Search suppression key (lane only, design)
 

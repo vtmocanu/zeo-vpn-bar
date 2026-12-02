@@ -28,6 +28,8 @@ public enum NetworkSpikeVariant: String, Codable, CaseIterable, Sendable {
          boundaryReadinessVerdict
     /// Measurement 7b windows, each with its LAN-scoped lookup variant.
     case beforeCollision, afterCollision, afterWithdrawal, beforeCollisionScoped, afterCollisionScoped, afterWithdrawalScoped
+    /// Measurement 7c: the windows after each half of a split tunnel prefix is withdrawn.
+    case afterLowerWithdrawal, afterUpperWithdrawal, afterLowerWithdrawalScoped, afterUpperWithdrawalScoped
     /// The no-search case's absolute-name lookup after its short-name lookup.
     case matchControl
 }
@@ -56,7 +58,9 @@ public enum NetworkSpikePlan {
         case .normalDetach: [.routingSocket]
         case .helperKill: [.helperKill]
         case .equalLANPrefix, .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
-             .lanSpecificAssignFirst, .lanSpecificTunnelFirst: [.fakeLAN]
+             .lanSpecificAssignFirst, .lanSpecificTunnelFirst,
+             .lanProbeTunnelControl, .lanProbeLANControl, .lanUnsplitAssignFirst, .lanUnsplitTunnelFirst,
+             .lanSplitAssignFirst, .lanSplitTunnelFirst, .lanSplitExactChildTunnelFirst: [.fakeLAN]
         case .overridePrimary: [.sourceInspection]
         case .guardNeighbour: [.udpEcho]
         // The pilot runs one API.
@@ -77,6 +81,8 @@ public enum NetworkSpikePlan {
         .sameSessionReplacement, .otherSessionReplacement, .normalDetach, .helperKill, .equalLANPrefix,
         .lanEqualAssignFirst, .lanEqualTunnelFirst, .lanCoveringAssignFirst, .lanCoveringTunnelFirst,
         .lanSpecificAssignFirst, .lanSpecificTunnelFirst,
+        .lanProbeTunnelControl, .lanProbeLANControl, .lanUnsplitAssignFirst, .lanUnsplitTunnelFirst,
+        .lanSplitAssignFirst, .lanSplitTunnelFirst, .lanSplitExactChildTunnelFirst,
         .scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
         .scopedPublisherClosed, .scopedReplacementHandover,
         .trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6,
@@ -102,6 +108,8 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
     case detach, helperKill = "helper-kill", lanPrefix = "lan-prefix"
     /// Measurement 7b: both orders, equal, covering and more specific tunnel prefixes.
     case lanPrefix7b = "lan-prefix-7b"
+    /// Measurement 7c: the probe controls, then unsplit and split tunnel prefixes against an equal LAN.
+    case lanPrefix7c = "lan-prefix-7c"
     case confinement
     case trustedConfinement = "trusted-confinement"
     case guardConfinement = "guard-confinement"
@@ -148,6 +156,7 @@ public enum NetworkSpikeBatch: String, CaseIterable, Codable, Sendable {
         case .helperKill: [.helperKill]
         case .lanPrefix: [.equalLANPrefix]
         case .lanPrefix7b: NetworkSpikeLANCollisionPlan.cases
+        case .lanPrefix7c: NetworkSpikeLANCollisionPlan.splitCases
         case .confinement: [.scopedServerWithdrawn, .scopedServerWithdrawnIPv6, .scopedTunnelDetached, .scopedTunnelDetachedIPv6,
                             .scopedPublisherClosed, .scopedReplacementHandover]
         case .trustedConfinement: [.trustedServerWithdrawn, .trustedServerWithdrawnIPv6, .trustedTunnelDetached, .trustedTunnelDetachedIPv6]
