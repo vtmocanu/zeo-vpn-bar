@@ -133,7 +133,7 @@ final class RunningServer {
     let scratch: ScratchDirectory
     let server: ControlServer
     var location: ControlEndpointLocation { scratch.location }
-    var client: ControlSocketClient { ControlSocketClient(location: location, answerTimeoutSeconds: 5) }
+    var client: ControlSocketClient { ControlSocketClient(location: location, answerTimeoutSeconds: 30) }
 
     init(handler: any ControlRequestHandling, limits: ControlServer.Limits = RunningServer.testLimits) throws {
         scratch = try ScratchDirectory()
@@ -142,13 +142,16 @@ final class RunningServer {
         try server.start()
     }
 
+    /// Generous deadlines: a test that needs a timeout passes its own small
+    /// one; everything else must survive a TSan run on a heavily loaded
+    /// machine, where a trivial answer once took longer than 5 s.
     static let testLimits = ControlServer.Limits(
-        maximumConnections: 4, maximumFollowers: 3, requestTimeoutSeconds: 5,
-        writeTimeoutSeconds: 5, followIdleCheckSeconds: 0.1
+        maximumConnections: 4, maximumFollowers: 3, requestTimeoutSeconds: 30,
+        writeTimeoutSeconds: 30, followIdleCheckSeconds: 0.1
     )
 
     static func limits(
-        connections: Int = 4, followers: Int = 3, requestTimeout: Int = 5, writeTimeout: Int = 5
+        connections: Int = 4, followers: Int = 3, requestTimeout: Int = 30, writeTimeout: Int = 30
     ) -> ControlServer.Limits {
         ControlServer.Limits(
             maximumConnections: connections, maximumFollowers: followers, requestTimeoutSeconds: requestTimeout,
