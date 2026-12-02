@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 is recorded under External facts from Run A (2026-12-01: the empty-string match domain served unrelated names, the entry without match domains did not); the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. M3 has an offline, unwired resolver lifecycle (`ceb7abf`, 2026-12-02); M3 stays open and publisher activation stays held. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
+- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 is recorded under External facts from Run A (2026-12-01: the empty-string match domain served unrelated names, the entry without match domains did not); the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. The route-slice lane (Run C) passed again on 2026-12-02 at `daa2ece`, including the live shared-protection re-point case `network-protection-repoint`. M3 has an offline, unwired resolver lifecycle (`ceb7abf`, 2026-12-02); M3 stays open and publisher activation stays held. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -335,8 +335,8 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
 
 **Progress recorded on 2026-12-01 and 2026-12-02; no milestone is closed.**
-From the combined session's logs (Runs A to C), the live app check and the
-offline M3 work:
+From the combined session's logs (Runs A to C), the live app check, the
+offline M3 work and the 2026-12-02 Run C:
 
 - **M1a:** Run A exercised both measurement 8 batches (`empty-default`,
   `unmatched-default`) under `getaddrinfo`, `dscacheutil`, `multiResolver`
@@ -352,9 +352,20 @@ offline M3 work:
   `network-protection-routes` (a shared resolver protection installed once,
   transferred on release, removed last) and `network-repoint-readback`. The
   live app passed IPv4 two-profile coexistence and cleanup at `bc4b2df`. M2
-  stays open behind M1b. The lane case `network-protection-repoint` (a shared
-  IPv4 protection re-pointed on connect and on release, on owned feth
-  interfaces) is authored and queued for the next combined session.
+  stays open behind M1b.
+- **M2, live re-point (2026-12-02, Run C at `daa2ece`, lane exit 0):** every
+  route-slice case passed again, and `network-protection-repoint` passed: on
+  owned feth interfaces, a shared IPv4 resolver protection was re-pointed in
+  place when the second profile connected (the first profile kept holding
+  the record), then transferred to the second profile and re-pointed when the
+  first left; the journal entry matched exactly at each step, the row was
+  removed last, and the feths, journal (schema 2), defaults and marked rows
+  were restored. The sampler saw exactly one row with an allowed old or new
+  identity in every dump, with no read error: 643 dumps before and 1 after
+  the connect, 93 before and 1 after the release. Caveat: every sampled
+  dump contained exactly one allowed row; gaps between dumps and a sustained
+  hold after either move remain unverified (the after side of each window
+  is a single dump).
 - **M3, offline only (2026-12-02, `ceb7abf`):** `ResolverLifecycle` joins
   resolver ownership, the loopback reject `/31` guards and the readiness
   checkpoint into one state machine for one scoped resolver per attempt:
@@ -1012,12 +1023,17 @@ records. The GlobalProtect profile that failed before the typed-overflow fix
 now applies its routes. The two real profiles share no identical prefix, so
 owner skips and takeover are covered by the lane (Run C), not by this check.
 
-**Queued for the next combined user session:** the shared-protection
-re-point lane case `network-protection-repoint` in Run C (IPv4 same-kind
-re-pointing is enabled from 2026-12-01). A sampled dump without exactly one
-allowed protection row fails the case; a window with an unreadable dump or an
-unsampled side and no violation leaves the case inconclusive (lane exit 75, no
-`fail` record), never a pass.
+**Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
+passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
+the live shared-protection re-point case `network-protection-repoint` (IPv4
+same-kind re-pointing is enabled from 2026-12-01). A sampled dump without
+exactly one allowed protection row would have failed the case, and an
+incomplete window would have left it inconclusive (lane exit 75). Both
+windows were complete and clean: connect 643 dumps before and 1 after,
+release 93 before and 1 after, 0 read errors, 0 violations. Every sampled
+dump contained exactly one allowed row; gaps between dumps and a sustained
+hold after either move remain unverified (one dump after each move). Live
+re-pointing in the app (a real roam) remains untested.
 
 **Offline M3 lifecycle (2026-12-02, `ceb7abf`).** `ResolverLifecycle` is
 built and unit-tested but not wired: no production store session or guard
@@ -2474,12 +2490,16 @@ fixture. Still open:
 - **Labels.** **DNS protected** needs cross-environment evidence and the
   established-stream result. **New lookups protected** lacks only result (b)
   for `dscacheutil` after route withdrawal (measurement 12i).
-- **Route-only slice.** Protection-route install and recovery are untested
-  live, because no tested profile's includes cover its gateway or a system
-  resolver. IPv6 apply, removal and crash recovery passed in the privileged
-  route-slice lane (2026-11-24 and 2026-11-25), but no live app session has
-  used a real IPv6 profile; two concurrent profiles, sleep, wake and roaming
-  are untested.
+- **Route-only slice.** Covered: the privileged route-slice lane (Run C on
+  2026-12-01, rerun on 2026-12-02 at `daa2ece`) passed IPv4 and IPv6 apply,
+  removal and crash recovery, two concurrent profiles, takeover, a shared
+  resolver protection (install, transfer, removal) and its live IPv4
+  re-point on connect and release; the live app passed two concurrent IPv4
+  profiles with cleanup at `bc4b2df`. Still untested in the live app:
+  protection routes in a real profile (no tested profile's includes cover
+  its gateway or a system resolver), a real IPv6 profile, roaming (a live
+  re-point), sleep and wake. Crash recovery of a protection route has no
+  lane case either.
 
 A root run needs the user's explicit approval each time. M1b contracts remain
 unfrozen pending M1a evidence and review.
