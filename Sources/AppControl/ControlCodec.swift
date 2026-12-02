@@ -64,6 +64,15 @@ public enum ControlCodec {
         if operation == .createProfile {
             return ControlRequest(operation: .createProfile, profileSpec: try decodeCreate(data))
         }
+        if operation.isHelper {
+            // Strict: the envelope and nothing else.
+            guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
+                  Set(envelope.keys) == ["version", "operation"]
+            else {
+                throw ControlDecodeError.malformed
+            }
+            return ControlRequest(operation: operation)
+        }
         // A connect or disconnect names one profile and is never a log
         // follow; anything else is malformed.
         if operation.requiresProfile, body.profile == nil || body.follow == true { throw ControlDecodeError.malformed }
@@ -142,7 +151,7 @@ public enum ControlCodec {
 
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
-        case followEnd, profileCreated, error
+        case followEnd, profileCreated, helperBegin, helperEvent, helperResult, error
     }
 
     private struct ResponseBody: Codable {
@@ -156,6 +165,8 @@ public enum ControlCodec {
         var state: ControlStateEvent?
         var result: ControlActionResult?
         var created: ControlProfileCreated?
+        var helper: ControlHelperState?
+        var helperResult: ControlHelperResult?
         var error: ControlError?
 
         init(_ kind: Kind) {
@@ -198,6 +209,15 @@ public enum ControlCodec {
         case .profileCreated(let created):
             body = ResponseBody(.profileCreated)
             body.created = created
+        case .helperBegin(let helper):
+            body = ResponseBody(.helperBegin)
+            body.helper = helper
+        case .helperEvent(let helper):
+            body = ResponseBody(.helperEvent)
+            body.helper = helper
+        case .helperResult(let result):
+            body = ResponseBody(.helperResult)
+            body.helperResult = result
         case .followEnd:
             body = ResponseBody(.followEnd)
         case .error(let error):
@@ -249,6 +269,15 @@ public enum ControlCodec {
         case .profileCreated:
             guard let created = body.created else { throw ControlDecodeError.malformed }
             return .profileCreated(created)
+        case .helperBegin:
+            guard let helper = body.helper else { throw ControlDecodeError.malformed }
+            return .helperBegin(helper)
+        case .helperEvent:
+            guard let helper = body.helper else { throw ControlDecodeError.malformed }
+            return .helperEvent(helper)
+        case .helperResult:
+            guard let result = body.helperResult else { throw ControlDecodeError.malformed }
+            return .helperResult(result)
         case .followEnd:
             return .followEnd
         case .error:

@@ -9,20 +9,26 @@ public enum CLICommand: Equatable, Sendable {
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
     case profileAdd(spec: ControlProfileSpec, json: Bool)
+    case helperRemove(json: Bool)
+    case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
 }
 
 /// The tool's exit statuses, from sysexits(3) where one fits, so scripts can
 /// tell the failures apart.
 public enum CLIExit: Int32, CaseIterable, Sendable {
     case success = 0
-    /// connect or disconnect: the attempt ended failed.
+    /// connect or disconnect: the attempt ended failed. helper: the
+    /// operation failed.
     case actionFailed = 2
-    /// connect or disconnect: cleanup is still owed (see the app).
+    /// connect or disconnect: cleanup is still owed (see the app). helper
+    /// remove: lease records remain and the helper stays paused.
     case cleanupPending = 3
-    /// connect: the attempt ended disconnected without connecting.
+    /// connect: the attempt ended disconnected without connecting. helper
+    /// install: approval is needed in System Settings.
     case endedDisconnected = 4
     /// connect or disconnect: the app would not start the action. profile
-    /// add: the app will not create a profile now.
+    /// add: the app will not create a profile now. helper: the app will not
+    /// do it now.
     case actionRefused = 5
     /// connect or disconnect: the profile was deleted while waiting.
     case profileDeleted = 6
@@ -101,6 +107,29 @@ public enum CLIParser {
                 return .failure(CLIUsageError("profile name or ID is empty or too long"))
             }
             return .success(verb == "connect" ? .connect(profile: profile, json: json) : .disconnect(profile: profile, json: json))
+        case "helper":
+            guard let sub = rest.first, sub == "remove" || sub == "install" else {
+                return .failure(CLIUsageError(rest.isEmpty ? "helper needs a subcommand: install or remove" : "unknown helper subcommand: " + CLIText.clean(rest[0])))
+            }
+            rest.removeFirst()
+            let json = take("--json", from: &rest)
+            if sub == "remove" {
+                guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
+                return .success(.helperRemove(json: json))
+            }
+            let noWait = take("--no-wait", from: &rest)
+            var timeout = CLIRunner.defaultHelperTimeoutSeconds
+            if let index = rest.firstIndex(of: "--timeout") {
+                guard index + 1 < rest.count, let seconds = Int(rest[index + 1]),
+                      CLIRunner.helperTimeoutRange.contains(seconds)
+                else {
+                    return .failure(CLIUsageError("--timeout needs a number of seconds from \(CLIRunner.helperTimeoutRange.lowerBound) to \(CLIRunner.helperTimeoutRange.upperBound)"))
+                }
+                timeout = seconds
+                rest.removeSubrange(index...(index + 1))
+            }
+            guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
+            return .success(.helperInstall(json: json, timeoutSeconds: timeout, noWait: noWait))
         case "profile":
             guard rest.first == "add" else {
                 return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
@@ -225,12 +254,19 @@ public enum CLIRunner {
            zeovpn profile add [--json] --protocol anyconnect|globalprotect
                   [--gp-entry portal|gateway] [--group GROUP] [--username USER]
                   --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
+           zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
+           zeovpn helper remove [--json]
 
     PROFILE is a profile ID or its exact display name. The app must be running.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
     profile add creates a profile as the editor's Save does; passwords and
     certificates are added in the app, never here.
+    helper install does what the app's Install Helper does and waits until the
+    helper is ready; approval, if macOS asks for it, is given in System
+    Settings. --no-wait stops at that point instead (exit 4).
+    helper remove does what the app's Remove Helper does and is refused while
+    any profile has an attempt.
     """
 
     public static func run(_ arguments: [String], transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
@@ -273,6 +309,21 @@ public enum CLIRunner {
                 return exit(for: result.outcome)
             case .profileAdd(let spec, let json):
                 return addProfile(spec, json: json, transport: transport, output: output)
+            case .helperRemove(let json):
+                let answer = try transport.helper(.helperRemove, deadline: nil) { state in
+                    if !json { output.out(CLIRender.progress(state)) }
+                    return true
+                }
+                guard let result = answer else {
+                    // Remove never stops early; a nil answer is a broken exchange.
+                    let (exit, message) = describe(.protocolFailure)
+                    output.err("zeovpn: " + message + "\n")
+                    return exit
+                }
+                output.out(json ? CLIRender.json(result) : CLIRender.text(result))
+                return exit(for: result)
+            case .helperInstall(let json, let timeout, let noWait):
+                return installHelper(json: json, timeoutSeconds: timeout, noWait: noWait, transport: transport, output: output)
             }
             return .success
         } catch {
@@ -297,6 +348,53 @@ public enum CLIRunner {
             output.err("zeovpn: " + message + "\n")
             return exit
         }
+    }
+
+    public static let defaultHelperTimeoutSeconds = 300
+    public static let helperTimeoutRange = 1...3600
+
+    /// Where macOS asks for the helper's approval.
+    static let approvalNotice = "zeovpn: approve Zeo VPN Bar in System Settings > General > Login Items & Extensions; the helper is installed once approved.\n"
+
+    static func installHelper(
+        json: Bool, timeoutSeconds: Int, noWait: Bool, transport: any ControlTransport, output: any CLIOutput
+    ) -> CLIExit {
+        var shown: ControlHelperState?
+        /// The last state the app read for this command; the first state it
+        /// sends is its earlier reading, which may be stale, so it never
+        /// decides an exit status.
+        var fresh: ControlHelperState?
+        var begun = false
+        var noticed = false
+        let result: ControlHelperResult
+        do throws(ControlClientError) {
+            let answer = try transport.helper(.helperInstall, deadline: .after(seconds: timeoutSeconds)) { state in
+                if !json, state != shown { output.out(CLIRender.progress(state)) }
+                shown = state
+                guard begun else {
+                    begun = true
+                    return true
+                }
+                fresh = state
+                guard state.state == "approvalRequired" else { return true }
+                if !noticed {
+                    noticed = true
+                    output.err(approvalNotice)
+                }
+                return !noWait
+            }
+            result = answer ?? ControlHelperResult(
+                outcome: .approvalRequired, helper: fresh, message: "Approval is needed in System Settings."
+            )
+        } catch .timedOut {
+            result = ControlHelperResult(outcome: .timedOut, helper: fresh, message: "The helper was not ready in time.")
+        } catch {
+            let (exit, message) = describe(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+        output.out(json ? CLIRender.json(result) : CLIRender.text(result))
+        return exit(for: result)
     }
 
     /// A create that may have reached the store says how to find out.
@@ -336,6 +434,17 @@ public enum CLIRunner {
         case .endedDisconnected: return .endedDisconnected
         case .refused: return .actionRefused
         case .deleted: return .profileDeleted
+        }
+    }
+
+    static func exit(for result: ControlHelperResult) -> CLIExit {
+        switch result.outcome {
+        case .ready, .removed: return .success
+        case .refused: return .actionRefused
+        case .failed: return .actionFailed
+        case .incomplete: return .cleanupPending
+        case .approvalRequired: return .endedDisconnected
+        case .timedOut: return result.helper?.state == "approvalRequired" ? .endedDisconnected : .tryAgain
         }
     }
 

@@ -14,9 +14,20 @@ public struct ControlRequest: Equatable, Sendable {
         /// The only operation that changes persistent data; it carries no
         /// secret.
         case createProfile
+        /// Registers the helper exactly as the helper section's Install
+        /// Helper does, then streams helper states until it is ready, needs
+        /// approval, or fails (PRD #17).
+        case helperInstall
+        /// Removes the helper exactly as Remove Helper does, then streams
+        /// until the removal ends (PRD #17).
+        case helperRemove
 
         /// Whether the operation names exactly one profile.
         public var requiresProfile: Bool { self == .connect || self == .disconnect }
+
+        /// Whether the operation acts on the helper. It takes no field
+        /// beyond the envelope.
+        public var isHelper: Bool { self == .helperInstall || self == .helperRemove }
     }
 
     public let operation: Operation
@@ -28,9 +39,9 @@ public struct ControlRequest: Equatable, Sendable {
     public let profileSpec: ControlProfileSpec?
 
     /// Whether the connection stays open after the first answer: a follow,
-    /// or a connect or disconnect waiting for a final state. These share the
-    /// follower slots.
-    public var isStream: Bool { follow || operation.requiresProfile }
+    /// a connect or disconnect waiting for a final state, or a helper
+    /// operation waiting for its result. These share the follower slots.
+    public var isStream: Bool { follow || operation.requiresProfile || operation.isHelper }
 
     public init(operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil) {
         self.operation = operation
@@ -242,10 +253,85 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
     public let store: String
     /// The helper status in the app's own wording.
     public let helperText: String
+    /// The helper status as a stable machine token, the same as
+    /// ``ControlHelperState/state``. Optional on the wire, so a status from
+    /// an app built before it still decodes.
+    public let helper: String?
 
-    public init(store: String, helperText: String) {
+    public init(store: String, helperText: String, helper: String? = nil) {
         self.store = store
         self.helperText = helperText
+        self.helper = helper
+    }
+}
+
+/// The helper's status as a helper operation reports it.
+public struct ControlHelperState: Codable, Equatable, Sendable {
+    /// A stable machine token: `notIncludedInThisBuild`, `notInstalled`,
+    /// `approvalRequired`, `unreachableOrUntrusted`, `incompatible`,
+    /// `unavailable`, `paused`, `ready`, `removing`, `removalIncomplete` or
+    /// `removalNeedsAttention`.
+    public let state: String
+    /// The helper section's summary for the state.
+    public let text: String
+    /// For `removalIncomplete`: the profiles whose lease records remain, or
+    /// nil when the records could not be read (the text says so).
+    public let profiles: [String]?
+
+    public init(state: String, text: String, profiles: [String]? = nil) {
+        self.state = state
+        self.text = text
+        self.profiles = profiles
+    }
+}
+
+/// How a helper operation ended.
+public enum ControlHelperOutcome: String, CaseIterable, Codable, Sendable {
+    /// Install: the helper is ready.
+    case ready
+    /// Remove: the helper was removed.
+    case removed
+    /// Install: macOS needs the person's approval in System Settings.
+    case approvalRequired
+    /// The app would not do it now; `message` says why, in its own wording.
+    case refused
+    /// The operation failed; `message` says how.
+    case failed
+    /// Remove: the helper finished its cleanup but lease records remain, so
+    /// it stays paused.
+    case incomplete
+    /// The wait ended before a result (the tool's timeout or the app's
+    /// waiter lifetime).
+    case timedOut
+}
+
+public struct ControlHelperResult: Codable, Equatable, Sendable {
+    public let outcome: ControlHelperOutcome
+    /// The last helper state seen, or nil when none arrived.
+    public let helper: ControlHelperState?
+    public let message: String?
+
+    public init(outcome: ControlHelperOutcome, helper: ControlHelperState?, message: String? = nil) {
+        self.outcome = outcome
+        self.helper = helper
+        self.message = message
+    }
+    private enum CodingKeys: String, CodingKey { case outcome, helper, message }
+
+    /// `helper` is always written, as null when no state arrived, so a
+    /// script can tell that case apart without checking for the key.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encode(helper, forKey: .helper)
+        try container.encodeIfPresent(message, forKey: .message)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        outcome = try container.decode(ControlHelperOutcome.self, forKey: .outcome)
+        helper = try container.decodeIfPresent(ControlHelperState.self, forKey: .helper)
+        message = try container.decodeIfPresent(String.self, forKey: .message)
     }
 }
 
@@ -459,5 +545,12 @@ public enum ControlResponse: Equatable, Sendable {
     case followEnd
     /// The whole answer to a `createProfile`.
     case profileCreated(ControlProfileCreated)
+    /// Opens a helper operation's answer with the helper's status when it
+    /// was taken. Sent before the operation awaits anything.
+    case helperBegin(ControlHelperState)
+    /// A later helper status while the operation waits.
+    case helperEvent(ControlHelperState)
+    /// The operation's result; the stream then ends with ``followEnd``.
+    case helperResult(ControlHelperResult)
     case error(ControlError)
 }

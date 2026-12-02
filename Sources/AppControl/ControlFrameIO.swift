@@ -24,6 +24,11 @@ public struct ControlDeadline: Sendable {
 
     public static let never = ControlDeadline(uptimeNanoseconds: .max)
 
+    /// Whichever of the two passes first.
+    public static func earliest(_ a: ControlDeadline, _ b: ControlDeadline) -> ControlDeadline {
+        a.uptimeNanoseconds <= b.uptimeNanoseconds ? a : b
+    }
+
     /// Milliseconds left for `poll`, clamped to 0...Int32.max; -1 for never.
     var pollTimeout: Int32 {
         if uptimeNanoseconds == .max { return -1 }
@@ -62,8 +67,10 @@ public enum ControlFrameIO {
         return try readFrame(from: fd, maximumBytes: maximumBytes, deadline: &deadline, frameSeconds: frameSeconds)
     }
 
-    /// With `frameSeconds`, the deadline is replaced once, when the frame's
-    /// first byte arrives, and that one deadline covers header and body.
+    /// With `frameSeconds`, the deadline is narrowed once, when the frame's
+    /// first byte arrives, to the earlier of itself and `frameSeconds` from
+    /// then; that one deadline covers header and body, so a frame that starts
+    /// just before the caller's own deadline cannot complete after it.
     private static func readFrame(
         from fd: Int32, maximumBytes: Int, deadline: inout ControlDeadline, frameSeconds: Int?
     ) throws(ControlIOError) -> Data {
@@ -119,7 +126,9 @@ public enum ControlFrameIO {
             if received > 0 {
                 // A follower may wait indefinitely for the next frame, but
                 // once its first byte arrives the frame must complete in time.
-                if frameStart, offset == 0, let seconds = frameSeconds { deadline = .after(seconds: seconds) }
+                if frameStart, offset == 0, let seconds = frameSeconds {
+                    deadline = .earliest(deadline, .after(seconds: seconds))
+                }
                 offset += received
                 continue
             }

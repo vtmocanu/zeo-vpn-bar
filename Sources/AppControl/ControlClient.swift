@@ -49,6 +49,18 @@ public protocol ControlTransport: Sendable {
     /// Creates one profile, as the editor's Save does. A refusal arrives as
     /// ``ControlClientError/refused(_:)``.
     func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated
+    /// Runs a helper operation and reports each helper status through
+    /// `progress`, the first being the status when it was taken, until the
+    /// result. `progress` returns false to stop waiting, and the call then
+    /// returns nil; the operation itself goes on in the app. `deadline`, when
+    /// given, bounds the whole exchange, including the wait for the first
+    /// frame; past it the call throws ``ControlClientError/timedOut``.
+    /// Ctrl-C only stops the waiting.
+    func helper(
+        _ operation: ControlRequest.Operation,
+        deadline: ControlDeadline?,
+        progress: (ControlHelperState) -> Bool
+    ) throws(ControlClientError) -> ControlHelperResult?
 }
 
 /// The production transport over the Unix socket.
@@ -150,6 +162,33 @@ public struct ControlSocketClient: ControlTransport {
         return created
     }
 
+    public func helper(
+        _ operation: ControlRequest.Operation,
+        deadline: ControlDeadline?,
+        progress: (ControlHelperState) -> Bool
+    ) throws(ControlClientError) -> ControlHelperResult? {
+        guard operation.isHelper else { throw .protocolFailure }
+        let connection = try open()
+        defer { close(connection) }
+        let answer = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        let first = deadline.map { ControlDeadline.earliest($0, answer) } ?? answer
+        try send(ControlRequest(operation: operation), to: connection, deadline: first)
+        guard case .helperBegin(let begin) = try receive(from: connection, deadline: first) else {
+            throw .protocolFailure
+        }
+        guard progress(begin) else { return nil }
+        // Registration may wait for a person's approval and removal for the
+        // helper's cleanup; each frame must complete once it starts.
+        while true {
+            switch try receiveFollowFrame(from: connection, idle: deadline ?? .never) {
+            case .helperEvent(let state): guard progress(state) else { return nil }
+            case .helperResult(let result): return result
+            case .followEnd: throw .appStoppedFirst
+            default: throw .protocolFailure
+            }
+        }
+    }
+
     private func receiveLogs(from connection: Int32, deadline: ControlDeadline) throws(ControlClientError) -> ControlLogs {
         guard case .logsBegin(let count) = try receive(from: connection, deadline: deadline) else {
             throw .protocolFailure
@@ -202,12 +241,12 @@ public struct ControlSocketClient: ControlTransport {
         return frame
     }
 
-    private func receiveFollowFrame(from fd: Int32) throws(ControlClientError) -> ControlResponse {
+    private func receiveFollowFrame(from fd: Int32, idle: ControlDeadline = .never) throws(ControlClientError) -> ControlResponse {
         let body: Data
         do {
             body = try ControlFrameIO.read(
                 from: fd, maximumBytes: ControlContract.maximumResponseBytes,
-                idle: .never, frameSeconds: ControlContract.followFrameSeconds
+                idle: idle, frameSeconds: ControlContract.followFrameSeconds
             )
         } catch {
             throw Self.map(error)

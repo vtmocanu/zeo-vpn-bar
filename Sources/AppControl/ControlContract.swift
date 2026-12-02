@@ -1,7 +1,9 @@
-/// The fixed limits and version of the app control channel (PRD #8, #14).
-/// The channel is same-user only. It reads status and logs, connects and
-/// disconnects, and creates profiles (the one operation that changes
-/// persistent data); every value a peer sends is bounded before it is parsed.
+/// The fixed limits and version of the app control channel (PRD #8, #14,
+/// #17). The channel is same-user only. It reads status and logs, connects
+/// and disconnects, creates profiles (the one operation that changes
+/// persistent data), and installs and removes the helper (the operations
+/// that change system-wide state, through the app's own gated actions);
+/// every value a peer sends is bounded before it is parsed.
 public enum ControlContract {
     /// The only protocol version this build speaks. A frame with any other
     /// version is refused with ``ControlErrorCode/unsupportedVersion``.
