@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; the offline half of 1 and all of 8 have not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
+- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 was exercised on 2026-12-01 (Run A) and its results are not yet recorded under External facts; the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -250,7 +250,9 @@ at `8b78527`.
 **Measurements 1-5 and 7, 2026-11-19 to 2026-11-20:** recorded in the run
 sections "Run 1 on the current build", "Run 1c", "Run 2" and "Measurement 7"
 below, at `8b78527`, `3b3a8a1` and `e75ec4b` on build `26B131`. The offline
-half of measurement 1 and all of measurement 8 have not run. Measurements
+half of measurement 1 has not run (skipped by the user on 2026-12-01).
+Measurement 8 was exercised on 2026-12-01 (Run A); its results are not yet
+recorded here. Measurements
 9-17 are recorded in `docs/network-measurement-spike.md`.
 
 If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
@@ -276,6 +278,25 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
+
+**Progress recorded on 2026-12-01; no milestone is closed.** From the
+combined session's logs (Runs A to C) and the live app check:
+
+- **M1a:** Run A exercised both measurement 8 batches (`empty-default`,
+  `unmatched-default`) under `getaddrinfo`, `dscacheutil`, `multiResolver`
+  and `bindBypass`, with the owned state and resolver baseline restored.
+  The offline-publication half of measurement 1 stays open (skipped by the
+  user); measurement 8's results are not yet recorded under External facts.
+- **M1b, route-slice coverage only:** Run C passed `network-apply-remove` and
+  `network-apply-remove-ipv6`, `network-crash-recovery` and
+  `network-crash-recovery-ipv6`, and `network-lan-precedence`. M1b stays open:
+  it still needs the full `NetworkPolicy`, journal and IPC contract freeze.
+- **M2, route-slice coverage only:** Run C passed `network-two-profiles`
+  (concurrent routes, independent disconnect), `network-takeover`,
+  `network-protection-routes` (a shared resolver protection installed once,
+  transferred on release, removed last) and `network-repoint-readback`. The
+  live app passed IPv4 two-profile coexistence and cleanup at `bc4b2df`. M2
+  stays open behind M1b.
 
 **Approved sequencing exception (2026-11-19): route-only slice before M1a closes.**
 The user approved starting a one-profile route-only slice while M1a's DNS
@@ -895,8 +916,10 @@ IPv4, one profile). Next, in order:
 Pending user tests are queued, not run one at a time: the user asked on
 2026-11-27 for long build stretches and rare combined sessions.
 
-**Combined session (2026-12-01).** Run A: the online M1a batches passed; the
-offline cases were skipped by the user's choice and stay open. Run B:
+**Combined session (2026-12-01).** Run A exercised both measurement 8
+batches (`empty-default`, `unmatched-default`) and ended with the owned
+state and resolver baseline restored; the offline-publication half of
+measurement 1 was skipped by the user and stays open. Run B:
 measurement 7b and the lane-only `SupplementalMatchDomainsNoSearch` case
 passed. Run C: the route-slice lane cases passed (pass record
 `s7-and-m2-cases-and-owned-resource-cleanup`). The live two-profile check
@@ -2334,8 +2357,9 @@ the helper-kill run), measurement 1 online and measurement 7 for its tunnel-firs
 fixture. Still open:
 
 - **M1a results.** The offline half of measurement 1 (`offline-publication`
-  batch) and measurement 8 (`empty-default` and `unmatched-default`) have
-  never run; both are interactive user-run batches. Measurement 7's
+  batch) has never run; the user skipped it on 2026-12-01. Measurement 8
+  (`empty-default` and `unmatched-default`) was exercised on 2026-12-01
+  (Run A); recording its results under External facts is pending. Measurement 7's
   prevention and recovery design is open, with IPv6, the assign-first order
   and real interfaces unmeasured.
 - **Queued measurements.** Measurement 7b (equal-prefix LAN collisions in

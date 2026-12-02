@@ -249,6 +249,18 @@ plutil -insert CFBundleIdentifier -string io.github.vtmocanu.zeo-vpn-bar.other "
 PLANTED_CLI_PLIST="$temp_dir/cli-info.plist" planted_cli "$candidate/$cli_path" ControlSocketClient
 expect_rejected "$candidate" 'command-line tool arm64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool embedding another identifier'
 
+# Each slice is checked on its own: a right arm64 identifier does not cover
+# a wrong x86_64 one.
+candidate="$(mutant MixedIdentifierCLI)"
+plutil -create xml1 "$temp_dir/cli-right.plist"
+plutil -insert CFBundleIdentifier -string io.github.vtmocanu.zeo-vpn-bar.cli "$temp_dir/cli-right.plist"
+printf '__attribute__((used)) static const char planted_0[] = "ControlSocketClient";\nint main(void) { return 0; }\n' >"$temp_dir/cli-mixed.c"
+xcrun clang -arch arm64 -o "$temp_dir/cli-mixed-arm64" "$temp_dir/cli-mixed.c" "-Wl,-sectcreate,__TEXT,__info_plist,$temp_dir/cli-right.plist"
+xcrun clang -arch x86_64 -o "$temp_dir/cli-mixed-x86_64" "$temp_dir/cli-mixed.c" "-Wl,-sectcreate,__TEXT,__info_plist,$temp_dir/cli-info.plist"
+lipo -create "$temp_dir/cli-mixed-arm64" "$temp_dir/cli-mixed-x86_64" -output "$candidate/$cli_path"
+codesign -f -s - "$candidate/$cli_path" 2>/dev/null
+expect_rejected "$candidate" 'command-line tool x86_64 slice does not embed identifier io.github.vtmocanu.zeo-vpn-bar.cli' 'command-line tool with one misidentified slice'
+
 candidate="$(mutant ThinRunner)"
 lipo -thin arm64 "$app/$runner_path" -output "$candidate/$runner_path"
 expect_rejected "$candidate" 'does not contain exactly two architectures' 'single-architecture runner'
