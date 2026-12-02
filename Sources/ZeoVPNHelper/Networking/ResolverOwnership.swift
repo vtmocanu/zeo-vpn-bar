@@ -77,6 +77,9 @@ enum ResolverOwnership {
         case commitFailed
         /// Removal was asked with a spent handle or from another session.
         case notPublished
+        /// The caller's pre-add check refused after the intent commit; no add
+        /// was attempted.
+        case addRefused
     }
 
     enum Outcome: Equatable {
@@ -91,9 +94,20 @@ enum ResolverOwnership {
     /// Publishes `entry` under a fresh `key`. Collision prunes the intent
     /// only when absence of our value is not in question: the key held a
     /// foreign value before the add, so ours was never written.
-    static func publish(_ key: ResolverKey, _ entry: ResolverEntry, session: ResolverStoreSession, commit: Commit) -> Outcome {
+    /// `beforeAdd` runs once, after the intent commit and immediately before
+    /// the add; returning false skips the add and clears the unused intent
+    /// (held if that commit fails). `onAdded` runs once, right after the add
+    /// returns without an error and before the readback, so a caller can
+    /// start a deadline at the add's return.
+    static func publish(_ key: ResolverKey, _ entry: ResolverEntry, session: ResolverStoreSession, commit: Commit,
+                        beforeAdd: () -> Bool = { true }, onAdded: () -> Void = {}) -> Outcome {
         let intent = ResolverRecord(key: key, digest: entry.digest, phase: .intent)
         do { try commit(intent) } catch { return .held(nil, .commitFailed) }
+        guard beforeAdd() else {
+            // Nothing was added, so the intent is ours to drop.
+            do { try commit(nil) } catch { return .held(intent, .commitFailed) }
+            return .held(nil, .addRefused)
+        }
         do {
             try session.addTemporary(key, entry)
         } catch .exists {
@@ -104,6 +118,7 @@ enum ResolverOwnership {
             // The add may or may not have happened: decide by a fresh read.
             return settle(intent, session: session, commit: commit)
         }
+        onAdded()
         let value: ResolverStoreValue
         do { value = try session.read(key) } catch { return .held(intent, .storeUnavailable(error)) }
         // Gone again after our add: absence is proven, so the intent is dropped.

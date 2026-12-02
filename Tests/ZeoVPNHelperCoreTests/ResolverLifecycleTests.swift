@@ -1,0 +1,582 @@
+import Darwin
+import Foundation
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+/// The offline M3 resolver lifecycle against the fake store and guard table:
+/// guards before publication, measurement 17's readiness rule, the bounded
+/// withdrawal, teardown and recovery. Values are synthetic documentation
+/// addresses.
+struct ResolverLifecycleTests {
+    private typealias Lifecycle = ResolverLifecycle
+    private typealias Checkpoint = DNSConfiguredCheckpoint
+    private struct CommitFailure: Error {}
+
+    /// The committed record, as a journal would hold it; `failAt` fails the
+    /// commit with that index (0-based) once.
+    private final class Journal {
+        var record: ResolverLifecycleRecord?
+        var history: [ResolverLifecycleRecord?] = []
+        var failAt: Int?
+        /// Runs after each successful commit, with the committed record.
+        var onCommit: (ResolverLifecycleRecord?) -> Void = { _ in }
+        func commit(_ next: ResolverLifecycleRecord?) throws {
+            if failAt == history.count { failAt = nil; history.append(record); throw CommitFailure() }
+            record = next
+            history.append(next)
+            onCommit(next)
+        }
+    }
+
+    private final class Clock {
+        let base = ContinuousClock.now
+        lazy var now = base
+        func at(_ milliseconds: Int) -> ContinuousClock.Instant { base + .milliseconds(milliseconds) }
+    }
+
+    /// Counts store calls and injects read failures over one double session;
+    /// the lifecycle and its publication use this wrapper as their session.
+    private final class CountingSession: ResolverStoreSession, @unchecked Sendable {
+        let inner: ResolverStoreDouble.Session
+        var adds = 0, removes = 0
+        /// The next N reads fail as unavailable.
+        var failReads = 0
+        /// The next remove reports success without removing.
+        var ignoreRemove = false
+        /// Runs on every read, before it.
+        var onRead: () -> Void = {}
+
+        init(_ inner: ResolverStoreDouble.Session) { self.inner = inner }
+
+        func addTemporary(_ key: ResolverKey, _ entry: ResolverEntry) throws(ResolverStoreError) {
+            adds += 1
+            try inner.addTemporary(key, entry)
+        }
+
+        func read(_ key: ResolverKey) throws(ResolverStoreError) -> ResolverStoreValue {
+            onRead()
+            if failReads > 0 { failReads -= 1; throw .unavailable }
+            return try inner.read(key)
+        }
+
+        func remove(_ key: ResolverKey) throws(ResolverStoreError) {
+            removes += 1
+            if ignoreRemove { ignoreRemove = false; return }
+            try inner.remove(key)
+        }
+
+        func helperKeys() throws(ResolverStoreError) -> [ResolverKey] { try inner.helperKeys() }
+        func close() { inner.close() }
+    }
+
+    private let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000021")!
+    private let otherAttempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000022")!
+    private let fixedKey = ResolverKey(token: String(repeating: "c3", count: 16))!
+    private let servers = ["198.51.100.53", "198.51.100.55"].map { IPAddressLiteral(rawValue: $0)! }
+    private let domains = ["a.test"].map { DNSDomain(rawValue: $0)! }
+    private let guardA = GuardRoute(prefix: IPPrefix(rawValue: "198.51.100.52/31")!, loopbackIndex: 1)!
+    private let guardB = GuardRoute(prefix: IPPrefix(rawValue: "198.51.100.54/31")!, loopbackIndex: 1)!
+    private let tunnel: UInt32 = 21
+
+    private var plan: RouteSliceDNSPlan.Plan { plan(servers) }
+
+    private func plan(_ servers: [IPAddressLiteral]) -> RouteSliceDNSPlan.Plan {
+        .init(servers: servers, serverRoutes: [], matchDomains: domains, skippedServers: [], skippedDomains: [])
+    }
+
+    private func entry() throws -> ResolverEntry { try ResolverEntry(servers: servers, matchDomains: domains, interfaceName: nil) }
+
+    private struct Harness {
+        let store: ResolverStoreDouble
+        let session: CountingSession
+        let table: GuardTableDouble
+        let journal: Journal
+        let clock: Clock
+        let lifecycle: ResolverLifecycle
+
+        init(attempt: AttemptID, tunnel: UInt32, key: ResolverKey) {
+            let store = ResolverStoreDouble(), table = GuardTableDouble(), journal = Journal(), clock = Clock()
+            let session = CountingSession(store.session())
+            self.lifecycle = ResolverLifecycle(attempt: attempt, tunnelIndex: tunnel, session: session, guardTable: table,
+                                               commit: journal.commit, now: { clock.now }, makeKey: { key })
+            self.store = store; self.session = session; self.table = table; self.journal = journal; self.clock = clock
+        }
+    }
+
+    private func harness() -> Harness { Harness(attempt: attempt, tunnel: tunnel, key: fixedKey) }
+
+    private func prepared() throws -> Harness {
+        let h = harness()
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.guardsReady))
+        return h
+    }
+
+    private func published() throws -> Harness {
+        let h = try prepared()
+        #expect(h.lifecycle.publish() == .advanced(.published(addedAt: h.clock.base)))
+        return h
+    }
+
+    /// Checkpoint evidence for the harness's publication; `configured: false`
+    /// reads the key back absent.
+    private func evidence(configured: Bool = true, attempt: AttemptID? = nil, key: ResolverKey? = nil,
+                          expected: ResolverEntry? = nil, guards: [GuardRoute]? = nil, tunnel: UInt32? = nil) throws -> Checkpoint.Evidence {
+        let entry = try entry()
+        let publication = Checkpoint.Publication(attempt: attempt ?? self.attempt, key: key ?? fixedKey)
+        let required = guards ?? [guardA, guardB]
+        let index = tunnel ?? self.tunnel
+        return .init(publication: publication, expected: expected ?? entry, tunnelInterfaceIndex: index, requiredGuards: required,
+                     readback: (publication, configured ? .entry(entry) : .absent),
+                     rendering: (publication, domains.map { Checkpoint.RenderedResolver(domain: $0, servers: servers.map(Checkpoint.RenderedResolver.Server.address)) }),
+                     serverRoutes: (publication, Dictionary(uniqueKeysWithValues: servers.map { ($0, Checkpoint.ServerRoute.tunnel(interfaceIndex: index)) })),
+                     guards: (publication, Dictionary(uniqueKeysWithValues: required.map { ($0, ProtectionRouteObservation.matching) })))
+    }
+
+    /// One poll starting `start` ms after the add, lasting `duration` ms.
+    @discardableResult
+    private func poll(_ h: Harness, _ start: Int, duration: Int = 10, configured: Bool = true) throws -> Lifecycle.Step {
+        h.lifecycle.poll(try evidence(configured: configured), start: h.clock.at(start), end: h.clock.at(start + duration))
+    }
+
+    private func record(_ guards: [(GuardRoute, GuardRecord.Phase)], resolver: ResolverRecord? = nil) -> ResolverLifecycleRecord {
+        .init(guards: guards.map { GuardRecord(route: $0.0, phase: $0.1) }, resolver: resolver)
+    }
+
+    // MARK: Happy path
+
+    @Test("guards are installed and verified before the add; two separated passes make DNS configured")
+    func happyPath() throws {
+        let h = try published()
+        let resolver = ResolverRecord(key: fixedKey, digest: try entry().digest, phase: .intent)
+        #expect(h.journal.history == [
+            record([(guardA, .intent)]), record([(guardA, .applied)]),
+            record([(guardA, .applied), (guardB, .intent)]), record([(guardA, .applied), (guardB, .applied)]),
+            record([(guardA, .applied), (guardB, .applied)], resolver: resolver),
+            record([(guardA, .applied), (guardB, .applied)], resolver: resolver.with(.published)),
+        ])
+        #expect(h.table.rows == [GuardTableDouble.row(guardA), GuardTableDouble.row(guardB)])
+        #expect(h.store.value(fixedKey) == .entry(try entry()) && h.lifecycle.key == fixedKey)
+        #expect(try poll(h, 0) == .advanced(.published(addedAt: h.clock.base)))
+        #expect(try poll(h, 120) == .advanced(.configured(readyAt: h.clock.at(130))))
+        #expect(h.lifecycle.label == .dnsConfigured && h.lifecycle.blocksRepublication)
+        #expect(!Lifecycle.newLookupsProtected && !Lifecycle.dnsProtected)
+    }
+
+    @Test("prepare refuses a non-publishing plan, bad guard lists, an invalid tunnel and a second call, mutating nothing")
+    func prepareRefusals() throws {
+        let empty = RouteSliceDNSPlan.Plan(servers: [], serverRoutes: [], matchDomains: [], skippedServers: [], skippedDomains: [])
+        for (plan, guards) in [(empty, [guardA]), (plan, []), (plan, [guardA, guardA])] {
+            let h = harness()
+            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: guards) == .invalidInput)
+            #expect(h.table.installs == 0 && h.journal.history.isEmpty && h.lifecycle.state == .idle)
+        }
+        let zero = Harness(attempt: attempt, tunnel: 0, key: fixedKey)
+        #expect(zero.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .invalidInput)
+        let h = try prepared()
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .invalidInput)
+    }
+
+    @Test("the guards must cover every server, each guard some server, with unique prefixes and IPv4 servers only")
+    func guardCoverage() throws {
+        let unrelated = GuardRoute(prefix: IPPrefix(rawValue: "203.0.113.52/31")!, loopbackIndex: 1)!
+        let sameKey = GuardRoute(prefix: guardA.prefix, loopbackIndex: 2)!
+        let v6 = plan([servers[0], IPAddressLiteral(rawValue: "2001:db8::53")!])
+        let refused: [(RouteSliceDNSPlan.Plan, [GuardRoute])] = [
+            (plan, [unrelated]), (plan, [guardA, guardB, unrelated]), (plan, [guardA]),
+            (plan, [guardA, sameKey, guardB]), (v6, [guardA]),
+        ]
+        for (plan, guards) in refused {
+            let h = harness()
+            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: guards) == .invalidInput)
+            #expect(h.table.installs == 0 && h.journal.history.isEmpty && h.lifecycle.state == .idle)
+        }
+        // One /31 covers both addresses of its pair.
+        let pair = plan(["198.51.100.52", "198.51.100.53"].map { IPAddressLiteral(rawValue: $0)! })
+        let h = harness()
+        #expect(h.lifecycle.prepare(plan: pair, interfaceName: nil, guards: [guardA]) == .advanced(.guardsReady))
+        #expect(h.table.rows == [GuardTableDouble.row(guardA)])
+    }
+
+    // MARK: Guards
+
+    @Test("an exact or different pre-existing row at a guard key fails closed: nothing installed or published, the row untouched")
+    func foreignGuard() throws {
+        for row in [GuardTableDouble.row(guardB), GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))] {
+            let h = harness()
+            h.table.add(row)
+            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
+            #expect(h.table.installs == 0 && h.table.rows == [row] && h.journal.history.isEmpty)
+            #expect(h.lifecycle.publish() == .invalidInput && h.session.adds == 0 && h.lifecycle.label == .dnsFailed)
+        }
+    }
+
+    @Test("a row raced in before a guard's install rolls back only our own guard and leaves the foreign row")
+    func raceOnInstall() throws {
+        let h = harness()
+        let foreign = GuardTableDouble.row(guardB)
+        h.table.raceBeforeInstall[guardB] = foreign
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
+        #expect(h.table.rows == [foreign] && h.table.removes == 1 && h.journal.record == nil)
+    }
+
+    @Test("a readback that is not exact holds that guard's intent; earlier guards are removed")
+    func inexactReadback() throws {
+        let h = harness()
+        h.table.installFlags[guardB] = GuardTableDouble.guardFlags | UInt32(RTF_BLACKHOLE)
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+            == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardB))))
+        #expect(h.table.rows.count == 1 && h.table.rows[0].prefix == guardB.prefix && h.table.removes == 1)
+        #expect(h.journal.record == record([(guardB, .intent)]) && h.lifecycle.label == .dnsFailedCleanupPending)
+    }
+
+    @Test("a failed install is pruned on proven absence; an unreadable dump holds it")
+    func failedInstall() throws {
+        let h = harness()
+        h.table.failInstall[guardB] = .unavailable
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+
+        // The readback after the failed install is unreadable (dumps 1 and 2 are
+        // the pre-check and guard A's readback); the rollback's dumps work and
+        // prove guard B's key empty, so nothing stays recorded.
+        let unread = harness()
+        unread.table.failInstall[guardB] = .unavailable
+        unread.table.failDumpNumbers = [3]
+        #expect(unread.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
+        #expect(unread.table.rows.isEmpty && unread.journal.record == nil)
+
+        // The failed install left a row at the key: the intent is held, never deleted.
+        let staged = harness()
+        staged.table.failInstall[guardB] = .unavailable
+        staged.table.raceBeforeInstall[guardB] = GuardTableDouble.row(guardB)
+        #expect(staged.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+            == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardB))))
+        #expect(staged.table.rows == [GuardTableDouble.row(guardB)] && staged.journal.record == record([(guardB, .intent)]))
+    }
+
+    @Test("an unreadable dump before any install fails closed with nothing written")
+    func unobservableBeforeInstall() throws {
+        let h = harness()
+        h.table.failDumps = 1
+        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardUnobservable)))
+        #expect(h.table.installs == 0 && h.journal.history.isEmpty)
+    }
+
+    // MARK: Publication
+
+    @Test("a collision is reported without a retry; the guards go and the foreign key stays")
+    func collision() throws {
+        let h = try prepared()
+        let foreign = try ResolverEntry(servers: [servers[0]], matchDomains: domains, interfaceName: nil)
+        h.store.foreignUpdate(fixedKey, to: .entry(foreign))
+        #expect(h.lifecycle.publish() == .advanced(.dnsFailed(.publishFailed)))
+        #expect(h.session.adds == 1 && h.store.value(fixedKey) == .entry(foreign))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil && !h.lifecycle.blocksRepublication)
+    }
+
+    @Test("an add that failed and left nothing is pruned; one that may have stuck keeps the guards and the record")
+    func failedAdd() throws {
+        let absent = try prepared()
+        absent.session.inner.failNext = .unavailable
+        #expect(absent.lifecycle.publish() == .advanced(.dnsFailed(.publishFailed)))
+        #expect(absent.table.rows.isEmpty && absent.journal.record == nil)
+
+        let present = try prepared()
+        present.session.inner.failAfterAdd = .unavailable
+        #expect(present.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.resolver(.presentEqual))))
+        #expect(present.table.rows.count == 2 && present.journal.record?.resolver?.phase == .intent)
+        #expect(present.lifecycle.blocksRepublication)
+    }
+
+    @Test("a guard missing or changed between prepare and publish stops the add; our exact guards go")
+    func guardChangedBeforeAdd() throws {
+        let missing = try prepared()
+        missing.table.take(guardB.prefix)
+        #expect(missing.lifecycle.publish() == .advanced(.dnsFailed(.guardChanged)))
+        #expect(missing.session.adds == 0 && missing.table.rows.isEmpty && missing.journal.record == nil)
+
+        let changed = try prepared()
+        let foreign = GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))
+        changed.table.take(guardB.prefix)
+        changed.table.add(foreign)
+        #expect(changed.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.guardForeign(guardB))))
+        #expect(changed.session.adds == 0 && changed.table.rows == [foreign] && changed.table.removes == 1)
+        #expect(changed.journal.record == record([(guardB, .applied)]))
+
+        let unreadable = try prepared()
+        unreadable.table.failDumps = 1
+        #expect(unreadable.lifecycle.publish() == .advanced(.dnsFailed(.guardChanged)))
+        #expect(unreadable.session.adds == 0 && unreadable.table.rows.isEmpty)
+    }
+
+    @Test("a guard replaced during the resolver's intent commit stops the add; the foreign row stays")
+    func guardReplacedDuringIntentCommit() throws {
+        let h = try prepared()
+        let foreign = GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))
+        h.journal.onCommit = { committed in
+            guard committed?.resolver?.phase == .intent, h.table.rows.contains(GuardTableDouble.row(self.guardB)) else { return }
+            h.table.take(self.guardB.prefix)
+            h.table.add(foreign)
+        }
+        #expect(h.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.guardForeign(guardB))))
+        #expect(h.session.adds == 0 && h.store.keys.isEmpty && h.table.rows == [foreign])
+        #expect(h.journal.record == record([(guardB, .applied)]))
+    }
+
+    @Test("a refused add whose unused intent cannot be cleared keeps that record and still releases exact guards")
+    func refusedAddClearFails() throws {
+        let h = try prepared()
+        h.table.take(guardB.prefix)
+        // The resolver intent is commit 4; clearing it is commit 5.
+        h.journal.failAt = h.journal.history.count + 1
+        #expect(h.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.resolver(.commitFailed))))
+        #expect(h.session.adds == 0 && h.table.rows.isEmpty)
+        #expect(h.journal.record?.guards.isEmpty == true && h.journal.record?.resolver?.phase == .intent)
+        #expect(h.lifecycle.blocksRepublication)
+    }
+
+    @Test("the deadline starts at the add's return, not at publish's")
+    func deadlineStamp() throws {
+        let h = try prepared()
+        h.session.onRead = { h.clock.now = h.clock.at(300) }
+        #expect(h.lifecycle.publish() == .advanced(.published(addedAt: h.clock.base)))
+    }
+
+    // MARK: Readiness
+
+    @Test("one pass is not readiness, nor a confirmation under 100 ms after the anchor ended")
+    func separation() throws {
+        let h = try published()
+        try poll(h, 0)
+        #expect(try poll(h, 60) == .advanced(.published(addedAt: h.clock.base)))
+        #expect(try poll(h, 120) == .advanced(.configured(readyAt: h.clock.at(130))))
+    }
+
+    @Test("a gap over 250 ms or a failed pass breaks the run, and a later pass anchors anew")
+    func brokenRuns() throws {
+        let gap = try published()
+        try poll(gap, 0)
+        #expect(try poll(gap, 300) == .advanced(.published(addedAt: gap.clock.base)))
+        #expect(try poll(gap, 420) == .advanced(.configured(readyAt: gap.clock.at(430))))
+
+        let failed = try published()
+        try poll(failed, 0)
+        try poll(failed, 60, configured: false)
+        #expect(try poll(failed, 120) == .advanced(.published(addedAt: failed.clock.base)))
+        #expect(try poll(failed, 240) == .advanced(.configured(readyAt: failed.clock.at(250))))
+    }
+
+    @Test("a confirmation ending after the deadline never counts")
+    func lateConfirmation() throws {
+        let h = try published()
+        try poll(h, 9_900)
+        // Separated and unbroken, but it ends at 10.03 s.
+        #expect(try poll(h, 10_020) == .advanced(.published(addedAt: h.clock.base)))
+    }
+
+    @Test("polls under 50 ms apart, before the add or ending before they start are refused")
+    func pollSpacing() throws {
+        let h = try published()
+        try poll(h, 0)
+        #expect(try poll(h, 30) == .invalidInput)
+        let early = h.clock.base - .milliseconds(1)
+        #expect(h.lifecycle.poll(try evidence(), start: early, end: h.clock.at(5)) == .invalidInput)
+        #expect(h.lifecycle.poll(try evidence(), start: h.clock.at(200), end: h.clock.at(190)) == .invalidInput)
+    }
+
+    @Test("evidence for another attempt, key, entry, guard set or tunnel is refused and leaves the run alone")
+    func evidenceBinding() throws {
+        let h = try published()
+        try poll(h, 0)
+        let other = try ResolverEntry(servers: [servers[0]], matchDomains: domains, interfaceName: nil)
+        let wrong = [
+            try evidence(attempt: otherAttempt), try evidence(key: ResolverKey(token: String(repeating: "d4", count: 16))!),
+            try evidence(expected: other), try evidence(guards: [guardA]), try evidence(tunnel: tunnel + 1),
+        ]
+        for bad in wrong { #expect(h.lifecycle.poll(bad, start: h.clock.at(120), end: h.clock.at(130)) == .invalidInput) }
+        #expect(try poll(h, 180) == .advanced(.configured(readyAt: h.clock.at(190))))
+        #expect(harness().lifecycle.poll(try evidence(), start: h.clock.at(0), end: h.clock.at(10)) == .invalidInput)
+    }
+
+    // MARK: Withdrawal
+
+    @Test("at the deadline the entry is withdrawn, then the guards; a later pass cancels nothing")
+    func withdrawal() throws {
+        let h = try published()
+        try poll(h, 0)
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(9_999)) == .invalidInput)
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .advanced(.dnsFailed(.notReady)))
+        #expect(h.store.value(fixedKey) == .absent && h.session.removes == 1)
+        #expect(h.table.rows.isEmpty && h.journal.record == nil && h.lifecycle.label == .dnsFailed)
+        #expect(try poll(h, 10_100) == .invalidInput)
+        // The resolver's removal was committed before the first guard's.
+        let removing = h.journal.history.firstIndex { $0?.resolver?.phase == .removing }
+        let guardRemoving = h.journal.history.firstIndex { $0?.guards.contains { $0.phase == .removing } == true }
+        #expect(removing != nil && guardRemoving != nil && removing! < guardRemoving!)
+    }
+
+    @Test("readiness makes the deadline inapplicable")
+    func noDeadlineAfterReadiness() throws {
+        let h = try published()
+        try poll(h, 0)
+        try poll(h, 120)
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .invalidInput)
+    }
+
+    @Test("an entry changed, unreadable or unconfirmed through three checks stays with its guards and record, at most one delete")
+    func unconfirmedWithdrawal() throws {
+        let changed = try ResolverEntry(servers: [servers[1]], matchDomains: domains, interfaceName: nil)
+        let cases: [(String, (Harness) -> Void, ResolverOwnership.Hold, Int)] = [
+            ("changed", { $0.store.foreignUpdate(fixedKey, to: .entry(changed)) }, .changed, 0),
+            ("unreadable", { $0.store.foreignUpdate(fixedKey, to: .unreadable) }, .unreadable, 0),
+            ("delete ignored", { $0.session.ignoreRemove = true }, .presentEqual, 1),
+        ]
+        for (name, fault, hold, deletes) in cases {
+            let h = try published()
+            fault(h)
+            #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)), "\(name)")
+            #expect(h.lifecycle.cleanupCheck(now: h.clock.at(12_499)) == .notDue)
+            #expect(h.lifecycle.cleanupCheck(now: h.clock.at(12_500)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 2)))
+            #expect(h.lifecycle.cleanupCheck(now: h.clock.at(14_999)) == .notDue)
+            #expect(h.lifecycle.cleanupCheck(now: h.clock.at(15_000)) == .advanced(.dnsFailedCleanupPending(.resolver(hold))), "\(name)")
+            #expect(h.session.removes == deletes && h.table.rows.count == 2 && h.lifecycle.blocksRepublication, "\(name)")
+            #expect(h.journal.record?.resolver?.phase == .removing && h.lifecycle.label == .dnsFailedCleanupPending)
+            #expect(h.lifecycle.cleanupCheck(now: h.clock.at(20_000)) == .invalidInput)
+        }
+    }
+
+    @Test("a store that recovers by the second check completes the withdrawal")
+    func recoveredWithdrawal() throws {
+        let h = try published()
+        h.session.failReads = 1
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)))
+        #expect(h.lifecycle.cleanupCheck(now: h.clock.at(12_500)) == .advanced(.dnsFailed(.notReady)))
+        #expect(h.session.removes == 1 && h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    // MARK: Teardown
+
+    @Test("teardown removes the entry first, then the guards")
+    func teardown() throws {
+        let h = try published()
+        try poll(h, 0)
+        try poll(h, 120)
+        #expect(h.lifecycle.teardown() == .advanced(.tornDown))
+        #expect(h.store.keys.isEmpty && h.table.rows.isEmpty && h.journal.record == nil && h.lifecycle.label == .none)
+        let removing = h.journal.history.firstIndex { $0?.resolver?.phase == .removing }
+        let guardRemoving = h.journal.history.firstIndex { $0?.guards.contains { $0.phase == .removing } == true }
+        #expect(removing != nil && guardRemoving != nil && removing! < guardRemoving!)
+    }
+
+    @Test("an unconfirmed entry keeps every guard; a refused guard delete keeps that guard")
+    func teardownPending() throws {
+        let changed = try published()
+        changed.store.foreignUpdate(fixedKey, to: .unreadable)
+        #expect(changed.lifecycle.teardown() == .advanced(.teardownPending(.resolver(.unreadable))))
+        #expect(changed.table.rows.count == 2 && changed.lifecycle.label == .cleanupPending)
+
+        let refused = try published()
+        refused.table.failRemove[guardB] = .refused
+        #expect(refused.lifecycle.teardown() == .advanced(.teardownPending(.guardNotRemoved(guardB))))
+        #expect(refused.store.keys.isEmpty && refused.table.rows == [GuardTableDouble.row(guardB)])
+        #expect(refused.journal.record == record([(guardB, .removing)]) && refused.lifecycle.label == .cleanupPending)
+    }
+
+    @Test("a guard replaced after its removal was committed is held, never deleted")
+    func replacedBeforeDelete() throws {
+        let h = try prepared()
+        let foreign = GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))
+        h.journal.onCommit = { committed in
+            guard committed?.guards.contains(GuardRecord(route: self.guardB, phase: .removing)) == true,
+                  h.table.rows.contains(GuardTableDouble.row(self.guardB)) else { return }
+            h.table.take(self.guardB.prefix)
+            h.table.add(foreign)
+        }
+        #expect(h.lifecycle.teardown() == .advanced(.teardownPending(.guardAmbiguous(guardB))))
+        #expect(h.table.rows == [foreign] && h.table.removes == 1)
+        #expect(h.journal.record == record([(guardB, .removing)]))
+    }
+
+    @Test("teardown without a live handle prunes only on proven absence")
+    func teardownWithoutHandle() throws {
+        let h = try prepared()
+        h.session.inner.failAfterAdd = .unavailable
+        #expect(h.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.resolver(.presentEqual))))
+        #expect(h.lifecycle.teardown() == .advanced(.teardownPending(.resolver(.presentEqual))))
+        #expect(h.store.keys == [fixedKey] && h.session.removes == 0)
+        h.store.foreignUpdate(fixedKey, to: .absent)
+        #expect(h.lifecycle.teardown() == .advanced(.tornDown))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    // MARK: Recovery
+
+    @Test("recovery prunes an absent entry, then deletes applied exact guards and prunes empty ones")
+    func recoverAbsent() throws {
+        let store = ResolverStoreDouble(), table = GuardTableDouble(), journal = Journal()
+        table.add(GuardTableDouble.row(guardA))
+        let resolver = ResolverRecord(key: fixedKey, digest: try entry().digest, phase: .published)
+        let saved = record([(guardA, .applied), (guardB, .intent)], resolver: resolver)
+        #expect(Lifecycle.recover(saved, session: store.session(), guardTable: table, commit: journal.commit) == .cleared)
+        #expect(table.rows.isEmpty && table.removes == 1 && journal.record == nil)
+    }
+
+    @Test("a present entry holds everything; ambiguous and foreign guards are held, never deleted")
+    func recoverHeld() throws {
+        let store = ResolverStoreDouble(), table = GuardTableDouble(), journal = Journal()
+        let value = try entry()
+        store.foreignUpdate(fixedKey, to: .entry(value))
+        table.add(GuardTableDouble.row(guardA))
+        let resolver = ResolverRecord(key: fixedKey, digest: value.digest, phase: .published)
+        let saved = record([(guardA, .applied)], resolver: resolver)
+        #expect(Lifecycle.recover(saved, session: store.session(), guardTable: table, commit: journal.commit)
+            == .held(saved, .resolver(.presentEqual)))
+        #expect(table.removes == 0 && journal.history.isEmpty)
+
+        let ambiguous = record([(guardA, .intent)])
+        #expect(Lifecycle.recover(ambiguous, session: store.session(), guardTable: table, commit: journal.commit)
+            == .held(ambiguous, .guardAmbiguous(guardA)))
+        let foreignTable = GuardTableDouble()
+        foreignTable.add(GuardTableDouble.row(guardA, flags: UInt32(RTF_UP | RTF_STATIC)))
+        let applied = record([(guardA, .applied)])
+        #expect(Lifecycle.recover(applied, session: store.session(), guardTable: foreignTable, commit: journal.commit)
+            == .held(applied, .guardForeign(guardA)))
+        #expect(table.removes == 0 && foreignTable.removes == 0 && table.rows.count == 1)
+    }
+
+    @Test("unrecorded helper keys are reported, never deleted")
+    func unrecordedKeys() throws {
+        let store = ResolverStoreDouble()
+        let stray = ResolverKey(token: String(repeating: "e5", count: 16))!
+        store.foreignUpdate(stray, to: .entry(try entry()))
+        store.foreignUpdate(fixedKey, to: .entry(try entry()))
+        let known = record([], resolver: ResolverRecord(key: fixedKey, digest: try entry().digest, phase: .published))
+        #expect(try Lifecycle.unrecorded(session: store.session(), records: [known]) == [stray])
+        #expect(store.keys == [stray, fixedKey])
+    }
+
+    // MARK: Commit failures
+
+    @Test("a failed commit stops at the last committed state")
+    func commitFailures() throws {
+        // Guard A's intent: nothing installed.
+        let first = harness()
+        first.journal.failAt = 0
+        #expect(first.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.commitFailed)))
+        #expect(first.table.installs == 0 && first.journal.record == nil)
+
+        // Guard A's applied: its route is installed under an intent, so it is held, not deleted.
+        let applied = harness()
+        applied.journal.failAt = 1
+        #expect(applied.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+            == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardA))))
+        #expect(applied.table.rows == [GuardTableDouble.row(guardA)] && applied.journal.record == record([(guardA, .intent)]))
+
+        // The resolver's published commit: the key and the guards stay.
+        let resolver = try prepared()
+        resolver.journal.failAt = resolver.journal.history.count + 1
+        #expect(resolver.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.resolver(.commitFailed))))
+        #expect(resolver.table.rows.count == 2 && resolver.journal.record?.resolver?.phase == .intent)
+    }
+}

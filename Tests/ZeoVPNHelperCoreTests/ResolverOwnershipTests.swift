@@ -50,6 +50,53 @@ struct ResolverOwnershipTests {
         #expect(second.record == intent && store.value(key) == .entry(value))
     }
 
+    @Test("onAdded runs once after an add that returned, before the readback; never after a refused or failed add")
+    func onAddedHook() throws {
+        let store = ResolverStoreDouble(), session = store.session()
+        let value = try entry()
+        var calls = 0, valueAtHook: ResolverStoreValue?
+        let key = ResolverKey.random()
+        _ = ResolverOwnership.publish(key, value, session: session, commit: Journal().commit,
+                                      onAdded: { calls += 1; valueAtHook = store.value(key) })
+        #expect(calls == 1 && valueAtHook == .entry(value))
+
+        let taken = ResolverKey.random()
+        store.foreignUpdate(taken, to: .entry(try entry("198.51.100.54")))
+        _ = ResolverOwnership.publish(taken, value, session: session, commit: Journal().commit, onAdded: { calls += 1 })
+        session.failAfterAdd = .unavailable
+        _ = ResolverOwnership.publish(ResolverKey.random(), value, session: session, commit: Journal().commit, onAdded: { calls += 1 })
+        session.failNext = .unavailable
+        _ = ResolverOwnership.publish(ResolverKey.random(), value, session: session, commit: Journal().commit, onAdded: { calls += 1 })
+        #expect(calls == 1)
+    }
+
+    @Test("beforeAdd runs after the intent commit; refusing skips the add and clears the intent, held if the clear fails")
+    func beforeAddHook() throws {
+        let store = ResolverStoreDouble(), session = store.session()
+        let value = try entry()
+
+        // The default lets the add happen.
+        let plain = Journal(), key = ResolverKey.random()
+        guard case .published = ResolverOwnership.publish(key, value, session: session, commit: plain.commit) else {
+            Issue.record("not published"); return
+        }
+
+        let refused = Journal(), refusedKey = ResolverKey.random()
+        let intent = ResolverRecord(key: refusedKey, digest: value.digest, phase: .intent)
+        var seen: [ResolverRecord?] = []
+        var added = 0
+        let outcome = ResolverOwnership.publish(refusedKey, value, session: session, commit: refused.commit,
+                                                beforeAdd: { seen.append(refused.record); return false }, onAdded: { added += 1 })
+        #expect(outcome == .held(nil, .addRefused) && seen == [intent] && added == 0)
+        #expect(refused.history == [intent, nil] && store.value(refusedKey) == .absent)
+
+        let failing = Journal(); failing.failAt = 1
+        let failingKey = ResolverKey.random()
+        let held = ResolverOwnership.publish(failingKey, value, session: session, commit: failing.commit, beforeAdd: { false })
+        #expect(held == .held(ResolverRecord(key: failingKey, digest: value.digest, phase: .intent), .commitFailed))
+        #expect(store.value(failingKey) == .absent && store.keys == [key])
+    }
+
     @Test("a key that already exists is a collision: nothing is replaced and our intent is dropped")
     func collision() throws {
         let store = ResolverStoreDouble(), session = store.session(), journal = Journal()
