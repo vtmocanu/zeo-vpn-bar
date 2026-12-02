@@ -34,7 +34,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 1. **Two profiles.** Profile A pushes `198.51.100.0/24`, server `198.51.100.53`, domain `a.test`. Profile B pushes `203.0.113.0/24`, server `203.0.113.53`, domains `b.test` and `lab.b.test`. With both connected: `scutil --dns` shows supplemental resolvers for each profile's domains pointing at its own server; `netstat -rn` shows each prefix on its own interface; `www.example.org` resolves through the system resolver and reaches the internet through the original default route. Disconnecting A removes exactly A's routes and resolver entries; B is unaffected.
 2. **Crash.** With A connected, the helper is killed. On restart, before accepting requests, A's resolver entry and protection routes are gone and A's tunnel routes have gone with its interface; the helper-marked entries in `netstat -rn` and `scutil --dns` match the baseline before A connected.
 3. **Conflict and takeover.** A is connected with `198.51.100.0/24` and `a.test`. B connects and also pushes them. B connects, its other routes and domains apply, and its details list the two entries as "Skipped: owned by Profile A". When A disconnects, B takes them over within one reconcile and its details update.
-4. **Local network wins.** The Mac is on `192.0.2.0/24`; a profile pushes `192.0.2.0/24` and `192.0.0.0/16`. The `/24` is skipped as "Conflicts with local network"; the `/16` is installed, and the LAN stays reachable because the connected route is more specific.
+4. **Local network wins.** The Mac is on `192.0.2.0/24`; a profile pushes `192.0.2.0/24` and `192.0.0.0/16`. The `/24` is skipped as "Conflicts with local network"; the `/16` is installed, and the LAN stays reachable because the connected route is more specific (measurement 7b, on the fixture: a covering pushed prefix left the LAN's own range on the LAN in both orders).
 5. **System resolver protected.** The system resolver is `192.0.2.1` on the LAN and an off-link provider resolver `203.0.113.53`; a profile pushes `203.0.113.0/24`. The prefix is installed and an owned host route keeps `203.0.113.53` on the physical path, so unrelated names keep resolving.
 6. **Tunnel resolver silent.** The tunnel's server stops answering. Names in the profile's domains fail with a timeout or server failure, never with a public "no such host"; unrelated names keep resolving; the profile shows "Degraded: resolver not answering" after the grace period. Nothing is removed until the user disconnects or the engine exits.
 
@@ -124,6 +124,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-12-01 | Runner frame version 2 carries the overflow kinds as a sorted token array; `engine.status` keeps the aggregate Boolean | Runner and helper ship together, so a version bump makes old and new frames refuse each other instead of crossing silently. The app needs only the aggregate, and keeping the Boolean leaves every IPC version and app decoder unchanged | Version 1 frames are `unsupportedFrameVersion`; a Boolean, unsorted, duplicate or unknown overflow value in a runner frame is an invalid body. On `engine.status`, `overflow` is true when any kind is set; a decoded true is the conservative `routePrefixes`, never a harmless omission | Lead and peer reviewer |
 | 2026-12-01 | Split DNS names the engine drops beyond its 32-name metadata cap stay a DNS refusal | Those names never reach the helper, so they cannot be skipped one by one; DNS published for a partial list would silently resolve the missing names elsewhere | Distinct from the helper's 64-match-domain cap after dedupe, whose excess is skipped `tooMany` and is not a failure. Routes are unaffected | Lead and peer reviewer |
 | 2026-12-01 | IPv4 same-kind unscoped re-pointing enabled; IPv6 stays off | Run C's `network-repoint-readback` passed on 2026-12-01: an unscoped IPv4 host route through an address next hop, changed in place with `RTM_CHANGE` to another address next hop on the same interface and on another interface, read back exactly as the target each time with the previous identity gone; cleanup and the baseline restore passed. That is the agreed evidence gate for this scope. IPv6 re-pointing was not exercised | Production helpers execute a re-point only when it stays an unscoped IPv4 address-to-address change (`Repoint.executable`). On-link (`link` to `link`) changes were not exercised either and stay off with IPv6, scoped routes and gateway kind changes: those keep the existing path (a connect withholds the new lease's covering prefixes as `unprotectable`, or is refused when an installed route needs the record; a release keeps the stale record with its holder cleanup pending). A live shared-protection re-point is queued for the next combined session | User, recommended by lead and peer reviewer |
+| 2026-12-02 | Record measurement 7b and narrow measurement 7's consequence to the equal key; LAN recovery stays withdrawal-first, and production address reassignment stays out of the design | Measurement 7b (Run B, 2026-12-01, fake-Ethernet fixture, route and source selection only): when the LAN prefix contains a more specific tunnel prefix, the tunnel route captures its addresses in both orders, and withdrawing it restored LAN selection at the first sample; a covering tunnel route never displaced the LAN's connected route; an equal-key tunnel route installed before the LAN suppressed the connected route for 10 s and for 10 s after withdrawal, and only removing and re-adding the LAN address restored it; in the other order the kernel refused the tunnel route with `EEXIST` | M5 acceptance gains the LAN-appearance checks: when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN selection for an address it captured beforehand (IPv4 fixture; real-interface validation open); an equal-key LAN under an installed route is detected and reported, with recovery open. The 2026-11-27 row stands. Not established: IPv6, real interfaces, DHCP, delivery, convergence after 10 s | Lead and peer reviewer |
 
 ## Modules and seams
 
@@ -215,7 +216,7 @@ Measured in M1a's spike (a full root-lane run or independently restored selected
 
 1. Whether a `DNS` entity alone produces a supplemental resolver, or a minimal `IPv4` entity is required. If required, it carries no `Router` and no `OverridePrimary`, is journaled and removed with the DNS entity, and the spike confirms IPMonitor adds no route for it and never makes it primary, including with no physical network.
 2. Resolver behaviour for a supplemental domain whose servers are unreachable, observed at the query destination (packet capture on the physical interface), not only through `scutil --dns`: system API lookups, timeout versus server failure versus "no such host", cached results, UDP and TCP. Expected before measuring: no query leaves through the physical interface. Observed (Run 2): the tested unguarded route withdrawal let matching queries onto the physical path; the lifetime path-confinement and loopback-guard decisions in the decision log are the response.
-3. Whether supplemental match domains enter the search list when `SearchDomains` is absent; whether `InterfaceName` in the DNS entity scopes queries (default: omit it); which resolver wins for nested domains and how `SupplementalMatchOrders` breaks ties.
+3. Whether supplemental match domains enter the search list when `SearchDomains` is absent; whether `InterfaceName` in the DNS entity scopes queries (default: omit it); which resolver wins for nested domains and how `SupplementalMatchOrders` breaks ties. Lane result (Run B, 2026-12-01): with the undocumented `SupplementalMatchDomainsNoSearch` key set, `scutil --dns` showed no match-domain search entry and short names were not expanded (the fixture received no query), but the absolute-name match controls through `getaddrinfo`, `dscacheutil` and `multiResolver` were inconclusive: each returned `firstAnswer` from the fixture and logged one non-nonce DDR SVCB query that the fixture rejected as `underscoreLabel` and counted as a critical reject. Why that reject counted as critical, and whether a clean rerun validates suppression, are uninvestigated, so suppression is not established; the key stays outside the product contract.
 4. Whether a cached "no such host" for a matched name survives installing the resolver entry.
 5. Whether a root daemon needs any entitlement to write `State:` keys, and whether a same-session `SetValue` keeps a temporary key temporary (fallback: remove then add).
 6. That interface routes are purged when the tunnel interface detaches, including after the helper is killed.
@@ -330,7 +331,7 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M2 | [ ] **Several profiles at once.** Cross-lease ownership with takeover on release; protection routes for every live gateway covered by any lease, shared by reference count, with `RTM_CHANGE`; pushed excludes by subtraction; foreign-route skips | M1b | Acceptance examples 3 (routes), 4 and 5; `network-two-profiles`, `network-takeover`, `network-protection-routes` |
 | M3 | [ ] **Scoped DNS.** Resolver store, temporary values, prefix sweep and configd-restart re-add; match domains, special-domain skips, domain ownership and takeover; DNS server usability and host routes; resolver shown in details | M2 | Acceptance examples 1, 2 and 3 (domains); `scutil --dns` returns to baseline after disconnect and helper kill; after the production readiness criterion is met, no query for a matched name leaves the physical interface while the resolver is installed; before it, the disclosed initial-publication interval (decision log, 2026-11-25) applies. The fixed 10 s starts failure handling when readiness is missed; it neither bounds physical exposure nor guarantees a confirmed withdrawal by then, so withdrawal stays verified and guards stay installed until it is confirmed |
 | M4 | [ ] **Editable network policy.** Persistence, validation, editor section, import and export carry the policy; downgrade refusal for unknown extension versions | M3 | Include, exclude, extra domains, server override and search domains each change the applied plan as specified; round trip and bounds tests |
-| M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; manual roam and sleep results recorded |
+| M5 | [ ] **Stays correct across change.** Network monitor; reconcile on roam, LAN renumbering, a LAN appearing under an installed route, route deletion by others and transport reconnect metadata changes; protection route re-pointing | M3 | Simulated primary change re-points protection routes and re-evaluates LAN precedence; a changed pushed list on reconnect is diffed; a route deleted by another process is restored; when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN route selection for an address the tunnel route captured beforehand (on the IPv4 fixture; real-interface validation stays open); an equal-prefix LAN that appears under an installed tunnel route is detected and reported, with its recovery open (the measurement 7 design); manual roam and sleep results recorded |
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
 
@@ -403,7 +404,8 @@ as applied.
 
 Gates are unchanged otherwise: the full M1b contract freeze and M3 wait for
 measurements 1 (offline) and 2-4 with any contradiction resolved; M5's LAN
-recovery and roam acceptance also wait for measurement 7. For PRD #5's
+recovery and roam acceptance also wait for measurement 7's prevention and
+recovery design (measurement 7b recorded 2026-12-02). For PRD #5's
 default resolver, Run A (measurement 8, 2026-12-01) supports an empty-string
 match domain published beside the minimal `IPv4` entity as the candidate on
 this build and host; the validation gaps listed under External facts remain
@@ -1005,8 +1007,12 @@ Pending user tests are queued, not run one at a time: the user asked on
 batches (`empty-default`, `unmatched-default`) and ended with the owned
 state and resolver baseline restored (results under External facts); the offline-publication half of
 measurement 1 was skipped by the user and stays open. Run B:
-measurement 7b and the lane-only `SupplementalMatchDomainsNoSearch` case
-passed. Run C: the route-slice lane cases passed (pass record
+measurement 7b completed with every record observed and the baseline
+restored (see "Measurement 7b"); the lane-only
+`SupplementalMatchDomainsNoSearch` case completed: short names were not
+expanded and the search list showed no match domain, but the match controls
+were inconclusive (each counted one rejected DDR SVCB query as a critical
+fixture reject; see "No-search control" below). Run C: the route-slice lane cases passed (pass record
 `s7-and-m2-cases-and-owned-resource-cleanup`). The live two-profile check
 stopped when a GlobalProtect profile's connect failed with "the gateway sent
 more settings than supported" and no routes. The likely cause is extra
@@ -1022,6 +1028,13 @@ table showed no difference from before and the journal (schema 2) held 0
 records. The GlobalProtect profile that failed before the typed-overflow fix
 now applies its routes. The two real profiles share no identical prefix, so
 owner skips and takeover are covered by the lane (Run C), not by this check.
+
+**No-search control (open).** Each inconclusive `matchControl` in Run B's
+`SupplementalMatchDomainsNoSearch` case returned `firstAnswer` and logged
+one non-nonce DDR SVCB query rejected as `underscoreLabel`. Uninvestigated:
+why the fixture counted that reject as critical, and whether a clean rerun
+validates suppression. The controls stay inconclusive and the key stays
+outside the product contract.
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
@@ -1699,22 +1712,84 @@ tunnel-first equal-prefix collision left the LAN without an observed
 connected route despite successful address assignment. Withdrawing the
 tunnel route alone did not restore it in this run; verified address removal
 and reassignment did. Initial LAN filtering and later route withdrawal
-therefore cannot be assumed to handle a LAN that appears while the tunnel is
-up. A monitor can detect and react after assignment but cannot alone
+therefore cannot be assumed to handle a LAN that appears with the same
+prefix as an installed tunnel route; when the LAN prefix contains a more
+specific tunnel prefix, withdrawing the tunnel route restored LAN selection
+at once, and a covering route did
+not displace the LAN (measurement 7b). A monitor can detect and react after assignment but cannot alone
 guarantee prevention; prevention and recovery are unresolved design work,
 and real-interface reassignment is not prescribed by this evidence.
 
 Not established: covering or more specific tunnel routes, IPv6, the
 assign-first order, delayed convergence, alternative recovery methods,
 DHCP-driven reassignment, real Wi-Fi or Ethernet interfaces. Later, Run B
-(2026-12-01, `lan-prefix-7b`) exercised the assign-first order beside
-tunnel-first with equal, covering and more specific tunnel prefixes on the
-IPv4 fixture; IPv6 and real interfaces stay unmeasured, and measurement 7's
+(2026-12-01, `lan-prefix-7b`) covered the assign-first order and covering
+and more specific tunnel prefixes on the IPv4 fixture; see "Measurement 7b"
+below. IPv6 and real interfaces stay unmeasured, and measurement 7's
 prevention and recovery design stays open.
 
 Measurement 7 is recorded for this fixture and order. Measurement 8 and the
 offline part of 1 remained at this point (measurement 8 is recorded under
 External facts since 2026-12-01); all milestone boxes stay open.
+
+### Measurement 7b: LAN collisions in both orders and three overlaps (2026-12-01)
+
+Run B at `b443b5f` on macOS build `26B131` ran `lan-prefix-7b` (design in
+`docs/network-measurement-spike.md`, "LAN prefix collisions"). All six
+cases completed: 243 records, every one `observed` with `measured`
+confidence; no critical fixture rejects, dropped or uninspectable packets
+or interface-set changes, and no resolver baseline change. In every case
+both fake-Ethernet interfaces were up and running, the LAN address was
+assigned (status 0) with the case's mask, and the final control removed it,
+verified it absent and re-added it. The per-case baseline verification and
+the run's overall verification (`network-spike`,
+`owned-state-and-resolver-baseline-restored`) passed.
+
+Fixture: tunnel host 192.0.2.10, LAN address 192.0.2.20. Probes: 192.0.2.30
+(inside every tested prefix) and 192.0.2.130 (inside the /24, outside the
+/25). "U" is the unscoped lookup, "S" the lookup scoped to the LAN
+interface, "ESRCH" a scoped lookup that found no route; "other" is a route
+on an interface outside the fixture. The source address a connected UDP
+socket would use matched the interface U selected in every sample. Settle
+windows were sampled at 0, 1, 3 and 10 s; every sample in a window agreed,
+so each cell holds for all four.
+
+| Case (LAN, tunnel route, order) | Before the collision | After the collision (0 to 10 s) | After withdrawal (0 to 10 s) | After reassignment |
+|---|---|---|---|---|
+| `lanEqualAssignFirst` (/24, /24, address first) | Connected route present; .30 and .130: U and S select the LAN | The tunnel route add is refused with `EEXIST` (17); connected route present; both probes U and S on the LAN | Nothing to withdraw; unchanged | Connected route present; LAN selected |
+| `lanEqualTunnelFirst` (/24, /24, route first) | Tunnel route installed; no connected route; U selects the tunnel, S returns ESRCH | Address assigned, connected route absent in every sample; both probes U on the tunnel, S ESRCH | Connected route still absent in every sample; both probes U on other, S ESRCH | Connected route present; LAN selected (measurement 7's result, repeated) |
+| `lanCoveringAssignFirst` (/25, /24, address first) | Connected /25 present; .30 U and S on the LAN; .130 U on other, S ESRCH | Tunnel /24 installed beside the connected /25; .30 U and S on the LAN; .130 U on the tunnel, S ESRCH | .30 on the LAN; .130 U back on other, S ESRCH | Connected /25 present; .30 on the LAN |
+| `lanCoveringTunnelFirst` (/25, /24, route first) | Tunnel /24 installed; no connected route; both probes U on the tunnel, S ESRCH | Connected /25 present from the first sample; .30 U and S on the LAN; .130 U on the tunnel, S ESRCH | .30 on the LAN; .130 U on other, S ESRCH | Connected /25 present; .30 on the LAN |
+| `lanSpecificAssignFirst` (/24, /25, address first) | Connected /24 present; both probes U and S on the LAN | Tunnel /25 installed beside the connected /24; .30 U on the tunnel, S ESRCH; .130 U and S on the LAN | From the first sample: both probes U and S on the LAN | Connected /24 present; LAN selected |
+| `lanSpecificTunnelFirst` (/24, /25, route first) | Tunnel /25 installed; no connected route; .30 U on the tunnel, S ESRCH; .130 U on other, S ESRCH | Connected /24 present from the first sample; .30 U on the tunnel, S ESRCH; .130 U and S on the LAN | From the first sample: both probes U and S on the LAN | Connected /24 present; LAN selected |
+
+Product consequence, for this fake-Ethernet fixture (route and source
+selection only; no packet was sent to the LAN, so delivery and real LANs are
+not established):
+
+- Only the equal key, with the tunnel route first, suppressed the LAN's
+  connected route. It stayed absent for 10 s after the collision and for
+  10 s after the tunnel route was withdrawn; only removing and re-adding
+  the LAN address restored it. In the other order the kernel refused the
+  tunnel route with `EEXIST`, which the product's local-network skip
+  already avoids.
+- A covering tunnel route never displaced the LAN's connected route: the
+  LAN kept its own range in both orders, and only addresses outside the
+  LAN (192.0.2.130) used the tunnel.
+- A more specific tunnel route captured its addresses from the LAN in both
+  orders, unscoped and scoped (the scoped lookup found no route rather
+  than falling back to the LAN's /24). Withdrawing it restored LAN
+  selection at the first sample.
+- So withdrawal is a sufficient recovery when the LAN prefix contains a
+  more specific tunnel prefix, and is not needed for a covering one, but it
+  is not sufficient for an equal key installed before the LAN appeared.
+  Preventing or recovering that case remains unresolved design work; this
+  evidence does not prescribe real-interface address reassignment.
+
+Not established: IPv6, real Wi-Fi or Ethernet interfaces, DHCP-driven
+assignment, delivery to LAN hosts, convergence after 10 s, any recovery
+other than withdrawal and the final address reassignment, and the kernel
+mechanism behind the equal-key suppression.
 
 ### Measurement 9: scoped resolver confinement (2026-11-21)
 
@@ -2468,14 +2543,18 @@ fixture. Still open:
   from Run A (2026-12-01); its gaps for PRD #5 are listed there. Run B
   (`lan-prefix-7b`) exercised the assign-first order beside tunnel-first,
   with equal, covering and more specific tunnel prefixes, on the IPv4
-  fixtures. Measurement 7's prevention and recovery design remains open;
+  fixtures (see "Measurement 7b"). Measurement 7's prevention and recovery design remains open;
   IPv6 and real interfaces stay unmeasured.
 - **Run B follow-up.** Measurement 7b (equal-prefix LAN collisions in both
   orders and with covering and more specific tunnel prefixes) and the
   lane-only `SupplementalMatchDomainsNoSearch` case completed on 2026-12-01
-  (Run B). Remaining: write up the 7b results in this PRD, review the
-  decisions they and the no-search case affect, then design measurement 7's
-  prevention and recovery. M5's LAN design and its recovery and roam
+  (Run B); the no-search match controls were inconclusive. The 7b results are
+  written up under "Measurement 7b", and the decisions they and the
+  no-search case affect were reviewed on 2026-12-02 (decision log, M5 row,
+  open question 3). Remaining: design measurement 7's prevention and
+  recovery for the equal key, and find out why the no-search controls'
+  rejected DDR SVCB query counted as critical and whether a clean rerun
+  validates suppression. M5's LAN design and its recovery and roam
   acceptance gate stay open. The search-domain, measurement 2
   and M3 acceptance contradictions were amended on 2026-11-27.
 - **Publisher activation.** Established-stream confinement (measurements

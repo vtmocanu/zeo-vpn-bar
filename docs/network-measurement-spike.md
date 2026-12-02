@@ -2745,7 +2745,10 @@ run window, the socket-filter extension's log recorded no accepted flow.
   and set no minimum or production wait. Established-stream confinement
   remains open.
 
-## LAN prefix collisions (measurement 7b, design, not yet run)
+## LAN prefix collisions (measurement 7b, design)
+
+Run B ran this batch on 2026-12-01; the results are in PRD #4
+(`prds/4-split-routing-and-scoped-dns.md`, "Measurement 7b").
 
 Measurement 7 ran one order (tunnel route first) and one overlap (equal
 /24 prefixes). The `lan-prefix-7b` batch repeats its fixture for both
@@ -2823,7 +2826,14 @@ baseline is verified afterwards. Not covered: IPv6, real Wi-Fi or Ethernet
 interfaces, DHCP-driven assignment, and any recovery other than the final
 control.
 
-## Search suppression key (lane only, design, not yet run)
+## Search suppression key (lane only, design)
+
+Run B ran this case on 2026-12-01: short names were not expanded, but the
+match controls were inconclusive. Each returned `firstAnswer` and logged one
+non-nonce DDR SVCB query rejected as `underscoreLabel`, counted as a
+critical fixture reject; why it counted as critical, and whether a clean
+rerun validates suppression, are uninvestigated. Suppression is not
+established; see PRD #4, open question 3.
 
 Measurement 3 (`implicitSearch`, `emptySearch`) found that with
 `SearchDomains` omitted or empty, macOS still searched the match domain
