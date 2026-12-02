@@ -146,3 +146,37 @@ public enum CLIRender {
         return out
     }
 }
+
+// MARK: Profile creation
+
+extension CLIRender {
+    public static func text(_ created: ControlProfileCreated) -> String {
+        CLIText.clean(created.name) + ": created\n  id: " + CLIText.clean(created.id) + "\n"
+    }
+
+    /// To the error stream, so a script reading the ID is not confused by it.
+    public static func sharedNameNotice(_ created: ControlProfileCreated) -> String {
+        "zeovpn: another profile is also named " + CLIText.clean(created.name)
+            + "; select this one by its ID, " + CLIText.clean(created.id) + ".\n"
+    }
+
+    /// Every refused field, in the editor's wording; values are never echoed.
+    public static func text(fieldErrors: [ControlFieldError]) -> String {
+        var out = "zeovpn: the profile was not created:\n"
+        for error in fieldErrors {
+            out += "  " + label(error) + ": " + CLIText.clean(error.message) + "\n"
+        }
+        return out
+    }
+
+    static func label(_ error: ControlFieldError) -> String {
+        let field = CLIText.clean(error.field)
+        guard let index = error.index else { return field }
+        switch error.field {
+        case "host", "port": return "endpoint \(index + 1) " + field
+        case "duplicateEndpoint": return "endpoint \(index + 1)"
+        case "serverPin": return "pin \(index + 1)"
+        default: return field + " \(index + 1)"
+        }
+    }
+}

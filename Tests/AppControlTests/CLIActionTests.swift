@@ -50,6 +50,8 @@ private final class ActionTransport: ControlTransport, @unchecked Sendable {
         if let error { throw error }
         return answer
     }
+
+    func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated { throw .protocolFailure }
 }
 
 private func run(_ arguments: [String], _ transport: ActionTransport) -> (CLIExit, ActionOutput) {

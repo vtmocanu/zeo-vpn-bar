@@ -16,6 +16,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - CI repository secret scan: a pinned, checksum-verified `gitleaks` binary scans full history, including merge resolutions, with its own planted-key self-controls (`Scripts/scan-secrets.sh`).
 - A local, name-free private-content scanner (`Scripts/check-private-content.sh`) that checks file contents, paths, commit messages, and author/committer identities against a pattern file kept outside the repository, ahead of the repository going public; its self-test also runs in CI with fake literals only (`private-content-scanner` job).
 - A `zeovpn` command-line tool in `Contents/Helpers` reads the running app's state from a terminal: `zeovpn status [--json]`, `zeovpn logs [--follow] [--json] [PROFILE]`, and `zeovpn connect` / `zeovpn disconnect PROFILE`, which wait for the final state, with distinct exit statuses. It talks only to the running app over a same-user socket and never to the privileged helper. See [Usage](docs/usage.md#command-line).
+- `zeovpn profile add` creates an OpenConnect profile from settings that are not secret (name, protocol, endpoints, username, server pins), through the editor's own checks and Save; passwords and certificates are still added in the app. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 

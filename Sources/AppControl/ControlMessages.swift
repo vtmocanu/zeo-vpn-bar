@@ -10,6 +10,10 @@ public struct ControlRequest: Equatable, Sendable {
         /// Cancels or disconnects exactly as the menu does, then streams
         /// state until it is final.
         case disconnect
+        /// Creates one profile exactly as the editor's Save does (PRD #14).
+        /// The only operation that changes persistent data; it carries no
+        /// secret.
+        case createProfile
 
         /// Whether the operation names exactly one profile.
         public var requiresProfile: Bool { self == .connect || self == .disconnect }
@@ -20,16 +24,107 @@ public struct ControlRequest: Equatable, Sendable {
     public let profile: String?
     /// For `logs`: keep the connection open and stream new lines.
     public let follow: Bool
+    /// For `createProfile`, and only for it: the profile to create.
+    public let profileSpec: ControlProfileSpec?
 
     /// Whether the connection stays open after the first answer: a follow,
     /// or a connect or disconnect waiting for a final state. These share the
     /// follower slots.
     public var isStream: Bool { follow || operation.requiresProfile }
 
-    public init(operation: Operation, profile: String? = nil, follow: Bool = false) {
+    public init(operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil) {
         self.operation = operation
         self.profile = profile
         self.follow = follow
+        self.profileSpec = profileSpec
+    }
+}
+
+/// The non-secret settings of a profile to create, exactly as typed: the app
+/// validates and normalizes them as the editor does. There is deliberately
+/// no password, passphrase or client-certificate field, and a request
+/// carrying any key outside this shape is refused.
+public struct ControlProfileSpec: Codable, Equatable, Sendable {
+    public struct Endpoint: Codable, Equatable, Sendable {
+        public let host: String
+        /// The port as typed; the editor's default is 443.
+        public let port: String
+
+        public init(host: String, port: String) {
+            self.host = host
+            self.port = port
+        }
+    }
+
+    public let name: String
+    /// `anyConnect` or `globalProtect`, the profile file's tokens.
+    public let engineProtocol: String
+    /// `portal` or `gateway`, for GlobalProtect.
+    public let gpEntry: String?
+    /// AnyConnect only.
+    public let authGroup: String?
+    public let username: String?
+    public let endpoints: [Endpoint]
+    public let serverPins: [String]
+
+    public init(
+        name: String, engineProtocol: String, gpEntry: String? = nil, authGroup: String? = nil,
+        username: String? = nil, endpoints: [Endpoint], serverPins: [String]
+    ) {
+        self.name = name
+        self.engineProtocol = engineProtocol
+        self.gpEntry = gpEntry
+        self.authGroup = authGroup
+        self.username = username
+        self.endpoints = endpoints
+        self.serverPins = serverPins
+    }
+
+    /// The JSON keys, for the strict request decoder.
+    static let keys: Set<String> = ["name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"]
+    static let endpointKeys: Set<String> = ["host", "port"]
+
+    /// Whether every field is within the transport ceilings. The tool checks
+    /// this before sending; the app refuses a request that is not.
+    public var isWithinTransportCeilings: Bool {
+        let strings = [name, engineProtocol, gpEntry, authGroup, username].compactMap { $0 }
+            + endpoints.flatMap { [$0.host, $0.port] } + serverPins
+        return endpoints.count <= ControlContract.maximumSpecEndpoints
+            && serverPins.count <= ControlContract.maximumSpecPins
+            && strings.allSatisfy { $0.utf8.count <= ControlContract.maximumSpecFieldBytes }
+    }
+}
+
+/// A created profile.
+public struct ControlProfileCreated: Codable, Equatable, Sendable {
+    public let id: String
+    /// The name as saved, after the editor's normalization.
+    public let name: String
+    /// Another profile already uses this name, so name selectors for it are
+    /// ambiguous; the ID always selects it.
+    public let nameShared: Bool
+
+    public init(id: String, name: String, nameShared: Bool) {
+        self.id = id
+        self.name = name
+        self.nameShared = nameShared
+    }
+}
+
+/// One field the app refused when creating a profile, in the editor's
+/// wording. The rejected value is never echoed.
+public struct ControlFieldError: Codable, Equatable, Sendable {
+    /// `name`, `endpoints`, `host`, `port`, `duplicateEndpoint`, `username`,
+    /// `authGroup`, `gpEntry`, `serverPins`, `serverPin`, `protocol`.
+    public let field: String
+    /// The endpoint or pin position, from 0, where the field has one.
+    public let index: Int?
+    public let message: String
+
+    public init(field: String, index: Int? = nil, message: String) {
+        self.field = field
+        self.index = index
+        self.message = message
     }
 }
 
@@ -54,6 +149,16 @@ public enum ControlErrorCode: String, CaseIterable, Codable, Sendable {
     case notReady
     /// The request timed out before it was complete.
     case timedOut
+    /// Create: one or more values failed the editor's validation; see
+    /// ``ControlError/fieldErrors``. Nothing was written.
+    case invalidProfile
+    /// Create: the app will not create a profile now (editing is blocked or
+    /// the profile limit is reached); ``ControlError/message`` says why.
+    /// Nothing was written.
+    case profileCreationRefused
+    /// Create: saving failed after it may have started, so the profile may or
+    /// may not exist.
+    case profileSaveFailed
 }
 
 /// One profile's runtime state as an action reports it.
@@ -318,10 +423,16 @@ public struct ControlLogEvent: Codable, Equatable, Sendable {
 public struct ControlError: Codable, Equatable, Sendable {
     public let code: ControlErrorCode
     public let candidates: [String]
+    /// For a create refusal: the app's reason, in its own wording.
+    public let message: String?
+    /// For ``ControlErrorCode/invalidProfile``: every refused field.
+    public let fieldErrors: [ControlFieldError]?
 
-    public init(_ code: ControlErrorCode, candidates: [String] = []) {
+    public init(_ code: ControlErrorCode, candidates: [String] = [], message: String? = nil, fieldErrors: [ControlFieldError]? = nil) {
         self.code = code
         self.candidates = candidates
+        self.message = message
+        self.fieldErrors = fieldErrors
     }
 }
 
@@ -346,5 +457,7 @@ public enum ControlResponse: Equatable, Sendable {
     /// Ends a follow in order (the app is quitting or stopped the endpoint).
     /// A follow whose connection closes without it ended abnormally.
     case followEnd
+    /// The whole answer to a `createProfile`.
+    case profileCreated(ControlProfileCreated)
     case error(ControlError)
 }

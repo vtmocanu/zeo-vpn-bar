@@ -8,6 +8,7 @@ public enum CLICommand: Equatable, Sendable {
     case logs(profile: String?, follow: Bool, json: Bool)
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
+    case profileAdd(spec: ControlProfileSpec, json: Bool)
 }
 
 /// The tool's exit statuses, from sysexits(3) where one fits, so scripts can
@@ -20,18 +21,23 @@ public enum CLIExit: Int32, CaseIterable, Sendable {
     case cleanupPending = 3
     /// connect: the attempt ended disconnected without connecting.
     case endedDisconnected = 4
-    /// connect or disconnect: the app would not start the action.
+    /// connect or disconnect: the app would not start the action. profile
+    /// add: the app will not create a profile now.
     case actionRefused = 5
     /// connect or disconnect: the profile was deleted while waiting.
     case profileDeleted = 6
     /// The command line was wrong (EX_USAGE).
     case usage = 64
-    /// No profile has that name or ID, or the name is ambiguous (EX_DATAERR).
+    /// No profile has that name or ID, the name is ambiguous, or a profile
+    /// value was refused (EX_DATAERR).
     case unknownProfile = 65
     /// The app is not running (EX_UNAVAILABLE).
     case appNotRunning = 69
     /// A system call failed (EX_OSERR).
     case osError = 71
+    /// profile add: the app could not save the profile, which may or may
+    /// not exist (EX_CANTCREAT).
+    case saveFailed = 73
     /// The app is busy, still loading, or slow to answer; retry (EX_TEMPFAIL).
     case tryAgain = 75
     /// The app answered with something this tool cannot use, or speaks
@@ -95,9 +101,106 @@ public enum CLIParser {
                 return .failure(CLIUsageError("profile name or ID is empty or too long"))
             }
             return .success(verb == "connect" ? .connect(profile: profile, json: json) : .disconnect(profile: profile, json: json))
+        case "profile":
+            guard rest.first == "add" else {
+                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
+            }
+            return parseProfileAdd(Array(rest.dropFirst()))
         default:
             return .failure(CLIUsageError("unknown command: " + CLIText.clean(verb)))
         }
+    }
+
+    /// `profile add [options] NAME`. Values are passed as typed; the app
+    /// validates them as the editor does. Nothing here takes a secret.
+    static func parseProfileAdd(_ arguments: [String]) -> Result<CLICommand, CLIUsageError> {
+        var json = false
+        var engineProtocol: String?
+        var gpEntry: String?
+        var authGroup: String?
+        var username: String?
+        var endpoints: [ControlProfileSpec.Endpoint] = []
+        var pins: [String] = []
+        var operands: [String] = []
+        var index = 0
+        func value(_ option: String) -> Result<String, CLIUsageError> {
+            index += 1
+            // A missing value must not swallow the next option: `--username --json`
+            // would save "--json", and `--username --password=...` would save a secret.
+            guard index < arguments.count, !arguments[index].hasPrefix("-") else {
+                return .failure(CLIUsageError(option + " needs a value"))
+            }
+            return .success(arguments[index])
+        }
+        while index < arguments.count {
+            let argument = arguments[index]
+            if argument == "--" {
+                operands += arguments[(index + 1)...]
+                break
+            }
+            switch argument {
+            case "--json": json = true
+            case "--protocol", "--gp-entry", "--group", "--username", "--endpoint", "--pin":
+                let given: String
+                switch value(argument) {
+                case .success(let text): given = text
+                case .failure(let error): return .failure(error)
+                }
+                switch argument {
+                case "--protocol":
+                    switch given {
+                    case "anyconnect": engineProtocol = "anyConnect"
+                    case "globalprotect": engineProtocol = "globalProtect"
+                    default: return .failure(CLIUsageError("--protocol must be anyconnect or globalprotect"))
+                    }
+                case "--gp-entry": gpEntry = given
+                case "--group": authGroup = given
+                case "--username": username = given
+                case "--endpoint": endpoints.append(endpoint(given))
+                default: pins.append(given)
+                }
+            default:
+                // Never echo it: a mistyped option may carry a secret (`--password=...`).
+                if argument.hasPrefix("-") { return .failure(CLIUsageError("unknown option; profile add takes --protocol, --gp-entry, --group, --username, --endpoint, --pin and --json")) }
+                operands.append(argument)
+            }
+            index += 1
+        }
+        guard operands.count == 1, let name = operands.first else {
+            return .failure(CLIUsageError("profile add takes exactly one profile name"))
+        }
+        guard let engineProtocol else { return .failure(CLIUsageError("profile add needs --protocol anyconnect or globalprotect")) }
+        let spec = ControlProfileSpec(
+            name: name, engineProtocol: engineProtocol, gpEntry: gpEntry, authGroup: authGroup,
+            username: username, endpoints: endpoints, serverPins: pins
+        )
+        guard spec.isWithinTransportCeilings else {
+            return .failure(CLIUsageError(
+                "a value is longer than \(ControlContract.maximumSpecFieldBytes) bytes, or there are more than "
+                    + "\(ControlContract.maximumSpecEndpoints) endpoints or \(ControlContract.maximumSpecPins) pins"
+            ))
+        }
+        guard let body = try? ControlCodec.encode(ControlRequest(operation: .createProfile, profileSpec: spec)),
+              body.count <= ControlContract.maximumRequestBytes
+        else {
+            return .failure(CLIUsageError("the profile is too large to send (over \(ControlContract.maximumRequestBytes) bytes)"))
+        }
+        return .success(.profileAdd(spec: spec, json: json))
+    }
+
+    /// `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT`; a bare IPv6 address
+    /// is a host. The port defaults to 443, as in the editor.
+    static func endpoint(_ text: String) -> ControlProfileSpec.Endpoint {
+        if text.hasPrefix("["), let close = text.firstIndex(of: "]") {
+            let host = String(text[text.index(after: text.startIndex)..<close])
+            let rest = text[text.index(after: close)...]
+            if rest.isEmpty { return .init(host: host, port: "443") }
+            if rest.hasPrefix(":") { return .init(host: host, port: String(rest.dropFirst())) }
+            return .init(host: text, port: "443")
+        }
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 2 { return .init(host: String(parts[0]), port: String(parts[1])) }
+        return .init(host: text, port: "443")
     }
 
     private static func take(_ flag: String, from arguments: inout [String]) -> Bool {
@@ -119,10 +222,15 @@ public enum CLIRunner {
            zeovpn logs [--follow] [--json] [PROFILE]
            zeovpn connect [--json] PROFILE
            zeovpn disconnect [--json] PROFILE
+           zeovpn profile add [--json] --protocol anyconnect|globalprotect
+                  [--gp-entry portal|gateway] [--group GROUP] [--username USER]
+                  --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
 
     PROFILE is a profile ID or its exact display name. The app must be running.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
+    profile add creates a profile as the editor's Save does; passwords and
+    certificates are added in the app, never here.
     """
 
     public static func run(_ arguments: [String], transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
@@ -163,12 +271,60 @@ public enum CLIRunner {
                 }
                 if json { output.out(CLIRender.json(result)) } else { output.out(CLIRender.text(result)) }
                 return exit(for: result.outcome)
+            case .profileAdd(let spec, let json):
+                return addProfile(spec, json: json, transport: transport, output: output)
             }
             return .success
         } catch {
             let (exit, message) = describe(error)
             output.err("zeovpn: " + message + "\n")
             return exit
+        }
+    }
+
+    static func addProfile(_ spec: ControlProfileSpec, json: Bool, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+        do {
+            let created = try transport.createProfile(spec)
+            output.out(json ? CLIRender.json(created) : CLIRender.text(created))
+            if created.nameShared { output.err(CLIRender.sharedNameNotice(created)) }
+            return .success
+        } catch {
+            if case .refused(let refusal) = error, refusal.code == .invalidProfile {
+                if json { output.out(CLIRender.json(refusal)) } else { output.err(CLIRender.text(fieldErrors: refusal.fieldErrors ?? [])) }
+                return .unknownProfile
+            }
+            let (exit, message) = describeCreate(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+    }
+
+    /// A create that may have reached the store says how to find out.
+    static let checkBeforeRetry = " The profile may or may not exist: check zeovpn status before trying again."
+
+    static func describeCreate(_ error: ControlClientError) -> (CLIExit, String) {
+        switch error {
+        case .refused(let refusal):
+            switch refusal.code {
+            case .profileCreationRefused:
+                return (.actionRefused, "the app will not create a profile now: " + CLIText.clean(refusal.message ?? "no reason given."))
+            case .profileSaveFailed:
+                return (.saveFailed, "the app could not save the profile: " + CLIText.clean(refusal.message ?? "no reason given.") + checkBeforeRetry)
+            case .requestTooLarge:
+                return (.protocolFailure, "the running app cannot create profiles; it is a different version. Use the tool inside the running app.")
+            default:
+                return describe(error)
+            }
+        case .versionMismatch:
+            return (.protocolFailure, "the running app cannot create profiles; it is a different version. Use the tool inside the running app.")
+        case .timedOut:
+            return (.tryAgain, "the app did not answer in time." + checkBeforeRetry)
+        case .protocolFailure:
+            return (.protocolFailure, "the app's answer could not be read." + checkBeforeRetry)
+        case .posix(let code):
+            return (.osError, "a system call failed (errno \(code))." + checkBeforeRetry)
+        default:
+            return describe(error)
         }
     }
 
@@ -212,7 +368,8 @@ public enum CLIRunner {
                 return (.tryAgain, "the app is still loading its profiles. Try again.")
             case .busy, .timedOut:
                 return (.tryAgain, "the app is busy. Try again.")
-            case .malformedRequest, .requestTooLarge, .unsupportedVersion, .unknownOperation:
+            case .malformedRequest, .requestTooLarge, .unsupportedVersion, .unknownOperation,
+                 .invalidProfile, .profileCreationRefused, .profileSaveFailed:
                 return (.protocolFailure, "the app refused the request (\(refusal.code.rawValue)).")
             }
         }
