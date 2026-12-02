@@ -25,7 +25,7 @@ struct RootRouteSliceMember {
 }
 
 enum RouteSliceMultiFailure: String, Error {
-    case setup, connect, interface, disconnect, report, journal, routes, foreignChanged, baseline
+    case setup, connect, interface, disconnect, report, journal, routes, foreignChanged, baseline, inconclusive
 }
 
 /// The live parts of one connected member. Owned by the journey's resources.
@@ -230,7 +230,10 @@ enum RootRouteSliceMultiEvidence {
     static let second = IPPrefix(rawValue: "198.51.100.0/24")!
     static let third = IPPrefix(rawValue: "203.0.113.0/24")!
     static let thirdLow = IPPrefix(rawValue: "203.0.113.0/26")!
-    static var prefixes: [IPPrefix] { [second, third, thirdLow] }
+    /// The re-point case's second include and its own underlying route.
+    static let thirdUpper = IPPrefix(rawValue: "203.0.113.32/27")!
+    static let underlying = IPPrefix(rawValue: "203.0.113.0/25")!
+    static var prefixes: [IPPrefix] { [second, third, thirdLow, thirdUpper, underlying] }
     /// The documentation resolver the protection case adds ahead of the
     /// machine's own: inside both of its members' includes.
     static let resolver = IPAddressLiteral(rawValue: "203.0.113.53")!
@@ -400,6 +403,37 @@ enum RootRouteSliceMultiCases {
                            RootRouteSliceMember(slot: 2, includes: ["198.51.100.0/24"], tunnelAddress: "192.0.2.11")]
     static let protection = [RootRouteSliceMember(slot: 1, includes: ["203.0.113.0/24"], tunnelAddress: "192.0.2.10"),
                              RootRouteSliceMember(slot: 2, includes: ["203.0.113.0/26"], tunnelAddress: "192.0.2.11")]
+    /// Both cover 203.0.113.53 under disjoint keys, so B still needs the
+    /// protection after A leaves.
+    static let protectionRepoint = [RootRouteSliceMember(slot: 1, includes: ["203.0.113.0/26"], tunnelAddress: "192.0.2.10"),
+                                    RootRouteSliceMember(slot: 2, includes: ["203.0.113.32/27"], tunnelAddress: "192.0.2.11")]
+}
+
+/// Creates two owned feth units, pairs them and brings both up, recording
+/// each identity with `resources` first so its cleanup destroys exactly
+/// those. Addresses are the caller's.
+func rootRouteSliceFethPair(_ resources: RootResources, caseName: String) throws -> [(unit: UInt32, index: UInt32)] {
+    var owned: [(unit: UInt32, index: UInt32)] = []
+    for _ in 0..<2 {
+        guard let unit = (UInt32(4096)...UInt32(4223)).first(where: { u in
+            if_nametoindex("feth\(u)") == 0 && !owned.contains(where: { $0.unit == u })
+        }) else { throw RouteSliceCaseFailure.baseline }
+        guard zeovpn_lane_feth_clone(unit, 1, 0) == 0 else { throw RouteSliceCaseFailure.unavailable }
+        let index = if_nametoindex("feth\(unit)")
+        guard index != 0 else { report(caseName, "fail", "feth-index-unverified"); throw RouteSliceCaseFailure.unavailable }
+        try resources.recordFeth(unit: unit, index: index)
+        owned.append((unit, index))
+    }
+    let pid = zeovpn_lane_spawn_feth_peer(owned[0].unit, owned[0].index, owned[1].unit, owned[1].index)
+    guard pid > 0 else { throw RouteSliceCaseFailure.unavailable }
+    let peer = LaneChild(pid: pid)
+    try resources.record(peer, uid: nil)
+    let peerDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+    while try peer.poll() == nil && ContinuousClock.now < peerDeadline { Thread.sleep(forTimeInterval: 0.01) }
+    let peered = try peer.stop(grace: .seconds(2))
+    guard peered.exitStatus == 0, !peered.forced else { throw RouteSliceCaseFailure.unavailable }
+    for feth in owned { guard zeovpn_lane_feth_up(feth.unit, feth.index) == 0 else { throw RouteSliceCaseFailure.unavailable } }
+    return owned
 }
 
 /// `network-repoint-readback`: the kernel facts live IPv4 re-pointing rests on,
@@ -429,25 +463,7 @@ func rootRouteSliceRepointReadback(invoking: InvokingIdentity) throws {
     var owned: [(unit: UInt32, index: UInt32)] = []
     var installed: RouteRequest?
     do {
-        for _ in 0..<2 {
-            guard let unit = (UInt32(4096)...UInt32(4223)).first(where: { u in
-                if_nametoindex("feth\(u)") == 0 && !owned.contains(where: { $0.unit == u })
-            }) else { throw RouteSliceCaseFailure.baseline }
-            guard zeovpn_lane_feth_clone(unit, 1, 0) == 0 else { throw RouteSliceCaseFailure.unavailable }
-            let index = if_nametoindex("feth\(unit)")
-            guard index != 0 else { report(name, "fail", "feth-index-unverified"); throw RouteSliceCaseFailure.unavailable }
-            try resources.recordFeth(unit: unit, index: index)
-            owned.append((unit, index))
-        }
-        let pid = zeovpn_lane_spawn_feth_peer(owned[0].unit, owned[0].index, owned[1].unit, owned[1].index)
-        guard pid > 0 else { throw RouteSliceCaseFailure.unavailable }
-        let peer = LaneChild(pid: pid)
-        try resources.record(peer, uid: nil)
-        let peerDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while try peer.poll() == nil && ContinuousClock.now < peerDeadline { Thread.sleep(forTimeInterval: 0.01) }
-        let peered = try peer.stop(grace: .seconds(2))
-        guard peered.exitStatus == 0, !peered.forced else { throw RouteSliceCaseFailure.unavailable }
-        for feth in owned { guard zeovpn_lane_feth_up(feth.unit, feth.index) == 0 else { throw RouteSliceCaseFailure.unavailable } }
+        owned = try rootRouteSliceFethPair(resources, caseName: name)
         guard zeovpn_lane_feth_address_id(owned[0].unit, owned[0].index, 0) == 0,
               zeovpn_lane_feth_address_id(owned[1].unit, owned[1].index, 1) == 0 else { throw RouteSliceCaseFailure.unavailable }
         let first = RouteRequest(prefix: host, gateway: .address(IPAddressLiteral(rawValue: "192.0.2.1")!), interfaceIndex: owned[0].index,
@@ -525,6 +541,254 @@ final class RouteKeySampler: @unchecked Sendable {
     func stop() {
         lock.withLock { running = false }
         done.wait()
+    }
+}
+
+/// `network-protection-repoint`: live re-pointing of a shared protection, on
+/// connect and on release, over two owned feth interfaces: A at
+/// 192.0.2.20/28 (next hop 192.0.2.17; the fixture tunnel hosts .10 and .11
+/// stay outside it) and B at 198.51.100.20/24 (next hops .1 and .2). The case
+/// owns the underlying route U 203.0.113.0/25, written by the production
+/// route table (so marked, yet in no journal). Profile A pushes
+/// 203.0.113.0/26 and B 203.0.113.32/27: both cover the documentation
+/// resolver 203.0.113.53 under disjoint keys.
+///
+/// A connects with U via 198.51.100.1 on feth B: one protection row follows
+/// U, journaled applied under A. U moves to 198.51.100.2; B connects: the row
+/// is re-pointed in place to .2, A keeps holding the record and B shares it.
+/// U moves to 192.0.2.17 on feth A; A leaves: the record transfers to B and
+/// the row is re-pointed there. At each handoff both tunnel routes (or the
+/// remaining one) and the exact applied journal entry are checked. B leaves:
+/// the row is gone. U is deleted by exact match, the feths destroyed, and
+/// the journal, defaults and marked rows read as before.
+///
+/// A sampler dumps the table through each re-pointing operation. Any
+/// readable dump without exactly one row of an allowed old or new identity
+/// fails the case. A window with a read error or without a valid dump on
+/// each side of the operation (one completed before it, one begun after it)
+/// and no violation is incomplete: the case then ends inconclusive after
+/// its cleanup, never as a pass. U is changed or deleted only while it reads
+/// back as exactly the identity this case wrote; otherwise it is preserved
+/// and the case fails.
+func rootRouteSliceProtectionRepoint(_ lane: RootRouteSliceMulti) throws {
+    let name = "network-protection-repoint"
+    typealias Evidence = RootRouteSliceMultiEvidence
+    let host = Evidence.resolverHost
+    let baseline = try Evidence.requireBaseline()
+    let laneNets = ["192.0.2.16/28", "198.51.100.0/24"].map { IPPrefix(rawValue: $0)! }
+    // Fixture keys and the real resolvers: nothing of the case's may already stand or route the machine's DNS.
+    let before = try RootRouteSliceEvidence.routes()
+    guard !before.contains(where: { row in Evidence.prefixes.contains(row.prefix) || row.prefix == host || laneNets.contains(row.prefix) }),
+          let resolvers = SystemNetworkSnapshotReader().systemResolvers(),
+          !resolvers.contains(where: { address in
+              (laneNets + [Evidence.third]).contains { RoutePrefixArithmetic.contains($0, address: address) }
+          })
+    else { report(name, "fail", "fixture-key-or-resolver-preflight"); throw RouteSliceMultiFailure.baseline }
+
+    let feths = try rootRouteSliceFethPair(lane.resources, caseName: name)
+    let fethA = feths[0], fethB = feths[1]
+    guard zeovpn_lane_feth_address_id(fethA.unit, fethA.index, 2) == 0,
+          zeovpn_lane_feth_address_id(fethB.unit, fethB.index, 1) == 0 else { throw RouteSliceCaseFailure.unavailable }
+    // Both connected subnets stand before anything connects.
+    let settle = ContinuousClock.now.advanced(by: .seconds(5))
+    func settled() -> Bool {
+        guard let rows = try? RootRouteSliceEvidence.routes() else { return false }
+        return rows.contains { $0.prefix == laneNets[0] && $0.interfaceIndex == fethA.index && !$0.isScoped }
+            && rows.contains { $0.prefix == laneNets[1] && $0.interfaceIndex == fethB.index && !$0.isScoped }
+    }
+    while !settled() && ContinuousClock.now < settle { Thread.sleep(forTimeInterval: 0.05) }
+    try expect(settled(), name, "feth-subnets-not-settled", .setup)
+
+    let table = POSIXRouteTable()
+    func via(_ gateway: String, _ index: UInt32, _ prefix: IPPrefix) -> RouteRequest {
+        RouteRequest(prefix: prefix, gateway: .address(IPAddressLiteral(rawValue: gateway)!), interfaceIndex: index, scoped: false)
+    }
+    let first = via("198.51.100.1", fethB.index, Evidence.underlying)
+    let second = via("198.51.100.2", fethB.index, Evidence.underlying)
+    let third = via("192.0.2.17", fethA.index, Evidence.underlying)
+    var underlying: RouteRequest?
+    func observeUnderlying(_ request: RouteRequest) throws -> ProtectionRouteObservation {
+        ProtectionRouteMatcher.observeTunnelRoute(request, in: try RootRouteSliceEvidence.routes())
+    }
+    /// U is touched only while it still reads back as exactly the identity
+    /// this case last wrote. Anything else is preserved, reported, and the
+    /// case fails without changing or deleting it.
+    func requireOwned(_ expected: RouteRequest, _ label: String) throws {
+        guard underlying == expected, (try? observeUnderlying(expected)) == .matching else {
+            underlying = nil
+            report(name, "fail", label + "-underlying-not-owned-preserved")
+            throw RouteSliceMultiFailure.foreignChanged
+        }
+    }
+    func move(_ previous: RouteRequest, to target: RouteRequest, _ label: String) throws {
+        try requireOwned(previous, label)
+        let changed: Bool
+        do { try table.change(target); changed = true } catch { changed = false }
+        try expect(changed, name, label + "-change-refused", .routes)
+        underlying = target
+        try expect(try observeUnderlying(target) == .matching, name, label + "-readback-not-target", .routes)
+        try expect(try observeUnderlying(previous) != .matching, name, label + "-previous-still-standing", .routes)
+    }
+    /// The protection row and its journal record: one unscoped, marked row
+    /// at the key with exactly `identity`, and the applied record with that
+    /// next hop under `holder`'s engine alone.
+    func requireProtection(_ identity: RouteRequest, holder: String, others: [String], _ label: String) throws {
+        try expect(ProtectionRouteMatcher.observe(identity, in: try RootRouteSliceEvidence.routes()) == .matching,
+                   name, label + "-row-not-expected-identity", .routes)
+        guard case .address(let gateway, _) = identity.gateway else { throw RouteSliceMultiFailure.setup }
+        let expected = LeaseJournalSnapshot.ProtectionRoute(
+            destination: host.rawValue, gatewayKind: .address, gateway: gateway.rawValue, gatewayIndex: nil, gatewayScope: 0,
+            interfaceIndex: identity.interfaceIndex, scoped: false, phase: .applied)
+        let (written, snapshot) = try RootRouteSliceEvidence.journal(lane.root)
+        let records = snapshot.leases.compactMap(\.engine)
+        let byInterface = Dictionary(records.map { ("utun\($0.interfaceUnit)", $0.network?.protectionRoutes ?? []) }) { $1 }
+        try expect(written == 5 && records.count == others.count + 1 && byInterface[holder] == [expected]
+                   && others.allSatisfy { byInterface[$0] == [] }, name, label + "-journal-entry", .journal)
+    }
+
+    do {
+        // Owned only once this case's own add succeeded: an exact row that
+        // raced in after the preflight is never adopted.
+        let addDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        var added = false
+        while !added && ContinuousClock.now < addDeadline {
+            do { try table.add(first); added = true } catch { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        try expect(added, name, "underlying-add-refused", .routes)
+        underlying = first
+        try expect(try observeUnderlying(first) == .matching, name, "underlying-add-not-matching", .routes)
+
+        let a = try lane.connect(0)
+        try Evidence.requireTunnelRoute(Evidence.thirdLow, on: a)
+        let firstHop = via("198.51.100.1", fethB.index, host)
+        try requireProtection(firstHop, holder: a, others: [], "a-connect")
+        try expect(lane.report(0) { $0.installedRouteCount == 1 }?.protectionRouteCount == 1, name, "a-protection-count", .report)
+
+        try move(first, to: second, "underlying-same-interface")
+        let secondHop = via("198.51.100.2", fethB.index, host)
+        let connectWindow = ProtectionRowSampler(allowed: [firstHop, secondHop])
+        try connectWindow.start()
+        let b: String
+        do { b = try lane.connect(1) } catch { connectWindow.stop(); throw error }
+        connectWindow.stop()
+        try connectWindow.record(name + "-connect-window")
+        try Evidence.requireTunnelRoute(Evidence.thirdLow, on: a)
+        try Evidence.requireTunnelRoute(Evidence.thirdUpper, on: b)
+        try requireProtection(secondHop, holder: a, others: [b], "b-connect")
+        let shared = lane.report(1) { $0.installedRouteCount == 1 }
+        try expect(shared.map { $0.skipped.isEmpty && $0.failure == nil } == true, name, "b-connect-report", .report)
+
+        try move(second, to: third, "underlying-other-interface")
+        let thirdHop = via("192.0.2.17", fethA.index, host)
+        let releaseWindow = ProtectionRowSampler(allowed: [secondHop, thirdHop])
+        try releaseWindow.start()
+        do { try lane.disconnect(0) } catch { releaseWindow.stop(); throw error }
+        releaseWindow.stop()
+        try releaseWindow.record(name + "-release-window")
+        try expect(!(try RootRouteSliceEvidence.routes()).contains { $0.prefix == Evidence.thirdLow }, name, "a-row-remained", .routes)
+        try Evidence.requireTunnelRoute(Evidence.thirdUpper, on: b)
+        try requireProtection(thirdHop, holder: b, others: [], "a-release")
+        try expect(lane.report(1) { $0.retainedProtectionCount == 1 } != nil, name, "b-retained-count", .report)
+
+        try lane.disconnect(1)
+        try lane.requireAllGone()
+        try expect(!(try RootRouteSliceEvidence.routes()).contains { $0.prefix == host }, name, "protection-row-remained", .routes)
+        try requireOwned(third, "underlying-delete")
+        try table.delete(third)
+        underlying = nil
+        for feth in feths where if_nametoindex("feth\(feth.unit)") == feth.index { _ = zeovpn_lane_feth_clone(feth.unit, 0, feth.index) }
+        let gone = ContinuousClock.now.advanced(by: .seconds(5))
+        while feths.contains(where: { if_nametoindex("feth\($0.unit)") != 0 }) && ContinuousClock.now < gone { Thread.sleep(forTimeInterval: 0.01) }
+        try expect(feths.allSatisfy { if_nametoindex("feth\($0.unit)") == 0 }, name, "feth-remained", .routes)
+        try Evidence.requireRestored(lane.root, baseline: baseline)
+        // A violating window already failed the case; an incomplete one
+        // (read errors or an unsampled side, no violation) is not a pass.
+        guard connectWindow.held && releaseWindow.held else {
+            report(name, "inconclusive", "sampler-window-incomplete-see-window-records-cleanup-and-baseline-restored")
+            throw RouteSliceMultiFailure.inconclusive
+        }
+        report(name, "pass", "connect-and-release-repointed-in-place-holder-kept-then-transferred-journal-exact-row-removed-last-"
+               + "every-sampled-dump-held-one-allowed-row-feths-removed-journal-v2-defaults-and-marked-rows-unchanged")
+    } catch {
+        let failure = error
+        // An exact match only; the journey's cleanup destroys the feths, which purges anything left.
+        if let underlying, (try? observeUnderlying(underlying)) == .matching { try? table.delete(underlying) }
+        throw failure
+    }
+}
+
+/// Dumps the IPv4 table in a loop through one operation. Each readable dump
+/// must hold exactly one unscoped row at the protection key whose identity
+/// (next hop, interface, the helper's marker and static flags) is one of
+/// `allowed`; `allowed` names only physical interfaces, so a row on a helper
+/// utun never matches. Counts readable dumps before the operation (the
+/// first completes before `start` returns) and after it (begun after
+/// `stop` was called), read errors and violating dumps.
+final class ProtectionRowSampler: @unchecked Sendable {
+    private let allowed: [RouteRequest]
+    private let lock = NSLock()
+    private var running = true
+    private var ended = false
+    private var before = 0, after = 0, readErrors = 0, violations = 0
+    private let first = DispatchSemaphore(value: 0)
+    private let done = DispatchSemaphore(value: 0)
+    init(allowed: [RouteRequest]) { self.allowed = allowed }
+
+    /// Readable throughout, sampled on both sides, and no violating dump.
+    var held: Bool { lock.withLock { readErrors == 0 && before > 0 && after > 0 && violations == 0 } }
+
+    /// Returns once one readable dump completed (2 s at most); throws when
+    /// none did, so the operation never starts unsampled.
+    func start() throws {
+        Thread { [self] in
+            let table = POSIXRouteTable()
+            var signalled = false
+            while true {
+                let (live, late) = lock.withLock { (running, ended) }
+                guard live else { break }
+                let rows: [KernelRoute]
+                do { rows = try table.routes(of: .ipv4) } catch { lock.withLock { readErrors += 1 }; continue }
+                let ok = allowed.contains { ProtectionRouteMatcher.observe($0, in: rows) == .matching }
+                lock.withLock {
+                    if late { after += 1 } else { before += 1 }
+                    if !ok { violations += 1 }
+                }
+                if !signalled { signalled = true; first.signal() }
+                // Stop only once a dump begun after the operation completed.
+                if late { lock.withLock { running = false } }
+            }
+            if !signalled { first.signal() }
+            done.signal()
+        }.start()
+        let started = first.wait(timeout: .now() + 2) == .success && lock.withLock { before > 0 }
+        guard started else { stop(); throw RouteSliceMultiFailure.setup }
+    }
+
+    /// Marks the operation over and waits (2 s at most) for a dump begun
+    /// after it.
+    func stop() {
+        lock.withLock { ended = true }
+        if done.wait(timeout: .now() + 2) == .timedOut {
+            lock.withLock { running = false }
+            done.wait()
+        }
+    }
+
+    /// One window record. An observed violation wins over everything else
+    /// and throws, so the case fails (after its cleanup); `inconclusive`
+    /// means incomplete evidence (a read error or an unsampled side) with no
+    /// violation observed.
+    func record(_ caseID: String) throws {
+        let (b, a, errors, bad) = lock.withLock { (before, after, readErrors, violations) }
+        let counts = "-before-\(b)-after-\(a)-read-errors-\(errors)-violating-\(bad)"
+        if bad > 0 {
+            report(caseID, "fail", "dump-without-one-allowed-row" + counts)
+            throw RouteSliceMultiFailure.routes
+        } else if errors > 0 || b == 0 || a == 0 {
+            report(caseID, "inconclusive", "unreadable-dump-or-unsampled-side" + counts)
+        } else {
+            report(caseID, "measured", "one-allowed-row-in-every-dump" + counts)
+        }
     }
 }
 #endif

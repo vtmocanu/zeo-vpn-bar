@@ -147,7 +147,7 @@ int zeovpn_lane_feth_clone(unsigned unit, int create, unsigned index);
 int zeovpn_lane_feth_up(unsigned unit, unsigned index);
 int zeovpn_lane_feth_address(unsigned unit, unsigned index);
 /* Address id 0: 192.0.2.20/24 (as zeovpn_lane_feth_address); id 1:
- * 198.51.100.20/24. Any other id is EINVAL. Root only. */
+ * 198.51.100.20/24; id 2: 192.0.2.20/28. Any other id is EINVAL. Root only. */
 int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id);
 /* Measurement 7b: 192.0.2.20 with prefix length 24 or 25 only (EINVAL for
  * any other). Root only. */

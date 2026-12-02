@@ -583,6 +583,10 @@ do {
     report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); finishLane(77)
+} catch let failure where routeSliceCaseEnding(failure) == .inconclusive {
+    // The case already recorded `inconclusive` and its cleanup completed.
+    report("route-slice-cases", "inconclusive", "case-inconclusive-owned-resource-cleanup-complete")
+    finishLane(routeSliceInconclusiveExit)
 } catch {
     report("entry", "fail", "lane-operation-failed:" + laneFailureLabel(error)); finishLane(70)
 }

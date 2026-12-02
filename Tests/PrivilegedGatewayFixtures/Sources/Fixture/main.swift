@@ -17,14 +17,17 @@ func emit(_ status: String, _ reason: String) {
 }
 
 /// The split includes the S7 route cases may ask the fixture to push: a
-/// closed set of documentation prefixes, three IPv4 and one IPv6 (PRD #4).
+/// closed set of documentation prefixes, four IPv4 and one IPv6 (PRD #4).
 /// The /26 lies inside the third /24, so two profiles can cover one address
-/// with different keys (the M2 shared-protection case).
+/// with different keys (the M2 shared-protection case). The /27 at .32 covers
+/// the same documentation resolver (.53) under a third key, so the M2
+/// re-point case's second profile still needs the protection on its own.
 enum FixtureSplitInclude: String, Decodable, CaseIterable {
     case secondDocumentation = "198.51.100.0/24"
     case thirdDocumentation = "203.0.113.0/24"
     case ipv6Documentation = "2001:db8:1::/64"
     case thirdDocumentationLow = "203.0.113.0/26"
+    case thirdDocumentationUpper = "203.0.113.32/27"
     /// The CSTP header value: a dotted netmask for IPv4 as gateways send it,
     /// a prefix length for IPv6.
     var header: String {
@@ -33,6 +36,7 @@ enum FixtureSplitInclude: String, Decodable, CaseIterable {
         case .thirdDocumentation: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"
         case .ipv6Documentation: "X-CSTP-Split-Include: 2001:db8:1::/64\r\n"
         case .thirdDocumentationLow: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n"
+        case .thirdDocumentationUpper: "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n"
         }
     }
     /// The IPv6 tunnel assignment, sent only when an IPv6 include is pushed.
@@ -188,7 +192,8 @@ func selfTest() async throws {
         catch FixtureFailure.configuration {}
     }
     // Split includes: only the closed documentation prefixes, once each, without a fault mode.
-    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8:1::/64"]] {
+    for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8:1::/64"], ["203.0.113.0/26"],
+                     ["203.0.113.32/27"]] {
         var configuration = base
         configuration["splitIncludes"] = includes
         let setup = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))
@@ -202,6 +207,19 @@ func selfTest() async throws {
           try GatewaySetup.decode(JSONSerialization.data(withJSONObject: base)).assignedAddress == .first else {
         throw FixtureFailure.protocolViolation
     }
+    // The re-point case's second profile: the upper /27 with the second address.
+    var upper = base
+    upper["splitIncludes"] = ["203.0.113.32/27"]
+    upper["tunnelAddress"] = "192.0.2.11"
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: upper)).assignedAddress == .second,
+          FixtureSplitInclude.thirdDocumentationUpper.header == "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n" else {
+        throw FixtureFailure.protocolViolation
+    }
+    // A prefix outside the closed set is refused, including another /27.
+    var unlisted = base
+    unlisted["splitIncludes"] = ["203.0.113.64/27"]
+    do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unlisted)); throw FixtureFailure.protocolViolation }
+    catch is DecodingError {}
     var unknownAddress = second
     unknownAddress["tunnelAddress"] = "192.0.2.12"
     do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: unknownAddress)); throw FixtureFailure.protocolViolation }
@@ -223,7 +241,8 @@ func selfTest() async throws {
     guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
                                                           "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
                                                           "X-CSTP-Split-Include: 2001:db8:1::/64\r\n",
-                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n"],
+                                                          "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n",
+                                                          "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n"],
           FixtureSplitInclude.headers([.secondDocumentation, .thirdDocumentation])
             == "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\nX-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
           FixtureSplitInclude.headers([.ipv6Documentation])

@@ -51,11 +51,20 @@ enum RouteSliceLaneGate {
         // This binary's own mode decides the entry gate.
         guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }
         try journalControls()
+        // Only the typed inconclusive outcome escapes the fail records.
+        guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
+              [RouteSliceMultiFailure.routes, .foreignChanged, .setup].allSatisfy({ routeSliceCaseEnding($0) == .failed }),
+              routeSliceCaseEnding(RouteSliceCaseFailure.unavailable) == .failed,
+              routeSliceCaseEnding(RootRunFailure.interrupted) == .failed,
+              routeSliceCaseEnding(RootResourceFailure.interfaceRemains) == .failed,
+              ![0, 69, 70, 77, 130].contains(routeSliceInconclusiveExit) else { throw GuardFailure.executableUnsafe }
         // The feth address selector is closed, and stays root-only.
-        guard zeovpn_lane_feth_address_id(4096, 1, 2) == -1, errno == EINVAL,
+        guard zeovpn_lane_feth_address_id(4096, 1, 3) == -1, errno == EINVAL,
               zeovpn_lane_feth_address_id(4096, 1, -1) == -1, errno == EINVAL else { throw GuardFailure.executableUnsafe }
         if getuid() != 0 {
-            guard zeovpn_lane_feth_address_id(4096, 1, 1) == -1, errno == EPERM else { throw GuardFailure.executableUnsafe }
+            for id: Int32 in [1, 2] {
+                guard zeovpn_lane_feth_address_id(4096, 1, id) == -1, errno == EPERM else { throw GuardFailure.executableUnsafe }
+            }
         }
     }
 
@@ -119,6 +128,19 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
 enum RouteSliceCaseFailure: String, Error {
     case baseline, routesMissing, routesUnexpected, routesRemained, journal, foreignChanged, unavailable
 }
+
+/// How a route-slice case that threw ends. Only the typed inconclusive
+/// outcome (incomplete evidence, no observed violation, cleanup done) keeps
+/// the case's own `inconclusive` record without a `fail` beside it; every
+/// other error, including violations and cleanup failures, is a failure.
+enum RouteSliceCaseEnding: Equatable { case failed, inconclusive }
+func routeSliceCaseEnding(_ error: any Error) -> RouteSliceCaseEnding {
+    (error as? RouteSliceMultiFailure) == .inconclusive ? .inconclusive : .failed
+}
+/// The lane's exit status for an inconclusive route-slice run: nonzero and
+/// distinct from a pass (0), a failure (70), a guard refusal (77), an
+/// interruption (130) and a blocked or unrestored run (69).
+let routeSliceInconclusiveExit: Int32 = 75
 
 /// Kernel and journal evidence for the S7 cases, from the production route
 /// reader. IPv4 documentation prefixes only.
@@ -520,7 +542,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
     func run(_ name: String, _ operation: () throws -> Void) throws {
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         do { try operation() }
-        catch { report(name, "fail", "route-slice-case-failed"); throw error }
+        catch {
+            if routeSliceCaseEnding(error) == .failed { report(name, "fail", "route-slice-case-failed") }
+            throw error
+        }
         if cancellation.isRequested { throw RootRunFailure.interrupted }
     }
     func cleanup() throws {
@@ -561,6 +586,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             try multi(RootRouteSliceMultiCases.protection, resolvers: [RootRouteSliceMultiEvidence.resolver], rootRouteSliceProtectionRoutes)
         }
         try run("network-repoint-readback") { try rootRouteSliceRepointReadback(invoking: invoking) }
+        try run("network-protection-repoint") {
+            try multi(RootRouteSliceMultiCases.protectionRepoint, resolvers: [RootRouteSliceMultiEvidence.resolver],
+                      rootRouteSliceProtectionRepoint)
+        }
         try cleanup()
         report("route-slice-cases", "pass", "s7-and-m2-cases-and-owned-resource-cleanup")
     } catch {

@@ -513,4 +513,55 @@ struct RouteReleasePlanRepointTests {
         #expect(plan.takeovers.first?.assumes.protections.map(\.record) == [current])
         #expect(plan.takeovers.first?.outcome == .refused(.plan(.invalidInput)))
     }
+
+    /// The lane case `network-protection-repoint` adds its own underlying
+    /// route with the production route table, so the row carries the
+    /// helper's marker without any journal record. Ownership comes from the
+    /// journal and the tunnel table, never from the marker: the row must
+    /// still be the physical path a protection follows.
+    @Test("a marked but unjournaled underlying route is still underlying: the connect and release re-point to its next hops")
+    func markedUnjournaledUnderlying() throws {
+        func underlying(via gateway: String, interface: UInt32) -> KernelRoute {
+            KernelRoute(prefix: F.prefix("203.0.113.0/25"), gateway: .address(F.address(gateway), scope: 0), interfaceIndex: interface,
+                        flags: UInt32(RTF_UP | RTF_GATEWAY | RTF_STATIC | RTF_PROTO1))
+        }
+        func protection(via gateway: String, interface: UInt32,
+                        phase: LeaseJournalSnapshot.ProtectionRoute.Phase) -> LeaseJournalSnapshot.ProtectionRoute {
+            .init(destination: "203.0.113.53/32", gatewayKind: .address, gateway: gateway, gatewayIndex: nil, gatewayScope: 0,
+                  interfaceIndex: interface, scoped: false, phase: phase)
+        }
+        var net = F.Network()
+        net.resolvers = [F.address("203.0.113.53")]
+        net.baseRows.append(underlying(via: "198.51.100.1", interface: 5))
+        let planA = try net.connect(a, Push(v4: ["203.0.113.0/26"]))
+        // Not the default route's 192.0.2.1 on interface 4: the marked row is selected.
+        #expect(planA.protections == [protection(via: "198.51.100.1", interface: 5, phase: .intent)])
+        #expect(planA.crossLease?.newProtections.map(\.holder) == [a.id])
+
+        // Connect re-point: the next hop moves on the same interface; A keeps holding it, B references it.
+        net.baseRows[2] = underlying(via: "198.51.100.2", interface: 5)
+        let planB = try net.connect(b, Push(v4: ["203.0.113.32/27"]))
+        let cross = try #require(planB.crossLease)
+        #expect(planB.protections.isEmpty && cross.newProtections.isEmpty && cross.sharedProtections.isEmpty)
+        let connectTarget = protection(via: "198.51.100.2", interface: 5, phase: .applied)
+        #expect(cross.repoints.map(\.current) == [protection(via: "198.51.100.1", interface: 5, phase: .applied)])
+        #expect(cross.repoints.map(\.applied) == [connectTarget])
+        #expect(cross.repoints.map(\.holder) == [a.id] && cross.repoints.map(\.references) == [[a.id, b.id]])
+        #expect(cross.repoints.allSatisfy { $0.executable })
+        // The section journals the verified target under the same holder.
+        let repoint = try #require(cross.repoints.first)
+        let index = try #require(net.view.protections.firstIndex { $0.record == repoint.current })
+        net.view.protections[index] = .init(holder: repoint.holder, record: repoint.applied, references: repoint.references)
+
+        // Release re-point: the next hop moves to another interface; the record transfers to B and follows it.
+        net.baseRows[2] = underlying(via: "192.0.2.17", interface: 6)
+        let release = try net.release(a)
+        let releaseTarget = protection(via: "192.0.2.17", interface: 6, phase: .applied)
+        #expect(release.transfers == [.init(record: connectTarget, from: a.id, to: b.id)])
+        #expect(release.deletions.isEmpty && release.pending.isEmpty)
+        #expect(release.repoints.map(\.current) == [connectTarget] && release.repoints.map(\.applied) == [releaseTarget])
+        #expect(release.repoints.map(\.holder) == [b.id] && release.repoints.allSatisfy { $0.executable })
+        #expect(release.ownership.protections.map(\.record) == [releaseTarget])
+        #expect(release.ownership.protections.map(\.holder) == [b.id] && release.ownership.protections.map(\.references) == [[b.id]])
+    }
 }

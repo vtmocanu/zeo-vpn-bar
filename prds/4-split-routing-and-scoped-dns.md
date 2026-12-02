@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 is recorded under External facts from Run A (2026-12-01: the empty-string match domain served unrelated names, the entry without match domains did not); the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
+- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 is recorded under External facts from Run A (2026-12-01: the empty-string match domain served unrelated names, the entry without match domains did not); the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. M3 has an offline, unwired resolver lifecycle (`ceb7abf`, 2026-12-02); M3 stays open and publisher activation stays held. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -334,8 +334,9 @@ If a measurement contradicts a decision above, the lead and buddy amend the deci
 | M6 | [ ] **Health.** App probe and Degraded detail | M3 | Acceptance example 6 with the lane DNS harness; probe paused while connecting, reconnecting and after wake |
 | M7 | [ ] **Replacing an external DNS setup.** Diagnostics report foreign resolver entries, routes and a global DNS override pointing at a local forwarder that overlap a profile; a migration and rollback guide in `docs/` with neutral examples; troubleshooting entry for unprovable protection routes; the `acceptance` issue filed | M3 | A foreign supplemental resolver for a profile's domain is reported, not modified; the guide covers stopping a forwarder and resolver-rewriting scripts, verifying with `scutil --dns` and `netstat -rn`, and rolling back |
 
-**Progress recorded on 2026-12-01; no milestone is closed.** From the
-combined session's logs (Runs A to C) and the live app check:
+**Progress recorded on 2026-12-01 and 2026-12-02; no milestone is closed.**
+From the combined session's logs (Runs A to C), the live app check and the
+offline M3 work:
 
 - **M1a:** Run A exercised both measurement 8 batches (`empty-default`,
   `unmatched-default`) under `getaddrinfo`, `dscacheutil`, `multiResolver`
@@ -351,7 +352,22 @@ combined session's logs (Runs A to C) and the live app check:
   `network-protection-routes` (a shared resolver protection installed once,
   transferred on release, removed last) and `network-repoint-readback`. The
   live app passed IPv4 two-profile coexistence and cleanup at `bc4b2df`. M2
-  stays open behind M1b.
+  stays open behind M1b. The lane case `network-protection-repoint` (a shared
+  IPv4 protection re-pointed on connect and on release, on owned feth
+  interfaces) is authored and queued for the next combined session.
+- **M3, offline only (2026-12-02, `ceb7abf`):** `ResolverLifecycle` joins
+  resolver ownership, the loopback reject `/31` guards and the readiness
+  checkpoint into one state machine for one scoped resolver per attempt:
+  guards installed with intent and applied records and an exact readback,
+  every guard re-read after the resolver intent commit and before the add,
+  measurement 17's separated two-pass readiness within the fixed 10 s from
+  the add's return, a bounded withdrawal (checks at 0, 2.5 and 5 s with at
+  most one delete) that keeps the record and blocks republication while
+  removal is unconfirmed, and labels capped at **DNS configured**. Unit tests
+  only. M3 stays open: the lifecycle is not wired into the helper, there is
+  no production store session or guard table, publisher activation stays
+  held, and deriving the `/31` guards per server is deferred (callers supply
+  them).
 
 **Approved sequencing exception (2026-11-19): route-only slice before M1a closes.**
 The user approved starting a one-profile route-only slice while M1a's DNS
@@ -996,8 +1012,18 @@ records. The GlobalProtect profile that failed before the typed-overflow fix
 now applies its routes. The two real profiles share no identical prefix, so
 owner skips and takeover are covered by the lane (Run C), not by this check.
 
-**Queued for the next combined user session:** a live shared-protection
-re-point case (IPv4 same-kind re-pointing is enabled from 2026-12-01).
+**Queued for the next combined user session:** the shared-protection
+re-point lane case `network-protection-repoint` in Run C (IPv4 same-kind
+re-pointing is enabled from 2026-12-01). A sampled dump without exactly one
+allowed protection row fails the case; a window with an unreadable dump or an
+unsampled side and no violation leaves the case inconclusive (lane exit 75, no
+`fail` record), never a pass.
+
+**Offline M3 lifecycle (2026-12-02, `ceb7abf`).** `ResolverLifecycle` is
+built and unit-tested but not wired: no production store session or guard
+table exists yet, publisher activation stays held, and the per-server `/31`
+guard derivation is deferred. Wiring it is M3 work after the open
+publisher-activation items below.
 
 Open items beyond M1a are listed under Open questions. The dated checkpoints
 below are history: their "next" steps and their lists of unresolved
@@ -2439,7 +2465,12 @@ fixture. Still open:
 - **Publisher activation.** Established-stream confinement (measurements
   12d-12g: no unguarded held-data control has shown egress), production
   readiness acceptance, the measurement 14 publisher gate and rollback
-  after a failed add, and the `ResolverOwnership.recover` wiring.
+  after a failed add, and the `ResolverOwnership.recover` wiring. The offline
+  `ResolverLifecycle` (`ceb7abf`, 2026-12-02) covers guard install and
+  readback, the pre-add guard re-check, two-pass readiness by the 10 s
+  deadline and the bounded withdrawal in unit tests only; it still needs a
+  production store session and guard table, the per-server `/31` derivation
+  and wiring into the helper.
 - **Labels.** **DNS protected** needs cross-environment evidence and the
   established-stream result. **New lookups protected** lacks only result (b)
   for `dscacheutil` after route withdrawal (measurement 12i).

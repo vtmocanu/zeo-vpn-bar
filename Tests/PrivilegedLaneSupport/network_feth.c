@@ -60,10 +60,12 @@ int zeovpn_lane_feth_lan_address(unsigned unit, unsigned index, int prefix_lengt
 }
 
 /* Closed address ids: 0 is 192.0.2.20/24 (the network spike), 1 is
- * 198.51.100.20/24 (the S7 LAN-precedence case, off the tunnel's host /24). */
+ * 198.51.100.20/24 (the S7 LAN-precedence case, off the tunnel's host /24),
+ * 2 is 192.0.2.20/28 (the M2 protection re-point case: 192.0.2.16/28 keeps
+ * the fixture tunnel hosts 192.0.2.10 and .11 outside the LAN). */
 int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id) {
     char name[IFNAMSIZ] = {0};
-    if (id != 0 && id != 1) { errno = EINVAL; return -1; }
+    if (id != 0 && id != 1 && id != 2) { errno = EINVAL; return -1; }
     if (named(unit, name)) return -1;
     if (!index || if_nametoindex(name) != index) { errno = EACCES; return -1; }
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -76,8 +78,10 @@ int zeovpn_lane_feth_address_id(unsigned unit, unsigned index, int id) {
     address->sin_family = mask->sin_family = broadcast->sin_family = AF_INET;
     const unsigned char spike_address[] = {192, 0, 2, 20}, spike_broadcast[] = {192, 0, 2, 255};
     const unsigned char lan_address[] = {198, 51, 100, 20}, lan_broadcast[] = {198, 51, 100, 255};
-    const unsigned char *address_bytes = id ? lan_address : spike_address, *broadcast_bytes = id ? lan_broadcast : spike_broadcast;
-    const unsigned char mask_bytes[] = {255, 255, 255, 0};
+    const unsigned char narrow_broadcast[] = {192, 0, 2, 31};
+    const unsigned char *address_bytes = id == 1 ? lan_address : spike_address;
+    const unsigned char *broadcast_bytes = id == 1 ? lan_broadcast : id == 2 ? narrow_broadcast : spike_broadcast;
+    const unsigned char mask_bytes[] = {255, 255, 255, id == 2 ? 240 : 0};
     memcpy(&address->sin_addr, address_bytes, 4); memcpy(&mask->sin_addr, mask_bytes, 4); memcpy(&broadcast->sin_addr, broadcast_bytes, 4);
     int result = ioctl(fd, SIOCAIFADDR, &request);
     int code = errno; close(fd); errno = code; return result;
