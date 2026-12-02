@@ -268,11 +268,19 @@ struct AppControlActionTests {
         let base = try ShortTemporaryDirectory()
         defer { base.remove() }
         let location = ControlEndpointLocation(directory: base.path + "/ep")
-        let endpoint = try AppControlEndpoint.open(model: h.model, location: location).get()
-        defer { endpoint.stop() }
+        // The app's own handler and model behind a server with generous answer
+        // limits: under TSan a parallel main-actor suite can hold the actor past
+        // the standard 5 s (the quit test does on purpose), and the answer needs it.
+        var limits = ControlServer.Limits.standard
+        limits.requestTimeoutSeconds = 60
+        let server = ControlServer(
+            listener: try ControlListener(location: location), handler: AppControlHandler(model: h.model), limits: limits
+        )
+        try server.start()
+        defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
         let seen = LockedValue<[String]>([])
         let call = Task.detached { () throws -> ControlActionResult in
-            try ControlSocketClient(location: location).action(.connect, profile: "Profile A") { state in
+            try ControlSocketClient(location: location, answerTimeoutSeconds: 60).action(.connect, profile: "Profile A") { state in
                 seen.mutate { $0.append(state.state) }
             }
         }

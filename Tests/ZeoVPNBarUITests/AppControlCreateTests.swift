@@ -190,7 +190,7 @@ struct AppControlCreateTests {
             listener: try ControlListener(location: location), handler: AppControlHandler(model: h.model), limits: limits
         )
         try server.start()
-        defer { _ = server.stop() }
+        defer { _ = server.stop(timeout: 1, waitingFor: .followers) }
         let client = ControlSocketClient(location: location, answerTimeoutSeconds: 60)
 
         let specC = Self.spec(), specD = Self.spec("Profile D", pins: [Self.pinA, Self.pinA]), specE = Self.spec("Profile E")
