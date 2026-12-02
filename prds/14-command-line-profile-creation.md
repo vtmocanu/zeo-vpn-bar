@@ -2,7 +2,7 @@
 
 - **Issue:** [#14](https://github.com/vtmocanu/zeo-vpn-bar/issues/14)
 - **Priority:** Medium
-- **Status:** Not started.
+- **Status:** Implementation complete. M1 implemented in 0f9afd2 (PR #15); the live check is tracked in #10.
 - **Depends on:** PRD #8 (done). Nothing unfinished. The two `zeovpn` signing fixes (embedded identifier, no entitlements) reach main with the PRD #4 merge; this PRD needs them only for its live check, not to build or test.
 
 ## Problem
@@ -50,7 +50,7 @@ Acceptance examples (neutral values; the pin is a syntactically valid dummy):
 
 ## Milestones
 
-### M1: `zeovpn profile add` creates an OpenConnect profile
+### M1: `zeovpn profile add` creates an OpenConnect profile ✅
 
 Blocked by: none.
 
@@ -75,3 +75,5 @@ The live check is recorded in the next combined session's acceptance issue, not 
 | Protocol version stays 1 | The change is an additive operation; existing operations stay wire-compatible, and an older app's refusals are already handled | Bumping the version for an additive operation |
 | Only complete profiles | A command that makes a profile should make one that can attempt a connection; drafts are a window workflow | Optional `--protocol` creating an incomplete profile |
 | `profile add` as a subcommand group | Leaves room for later `profile` verbs without crowding the top level | A top-level `add` |
+| Option values are the next argument and may not start with a dash | A forgotten value must never swallow the next option (`--username --password=...` would save a secret as the username) | Accepting any next token, or an `--option=value` form |
+| The strict scanner moved to a `StrictJSON` target shared by `ProfileStore` and `AppControl` | One duplicate-key-rejecting parser; `PrivilegedIPCCodec` keeps its own `JSONValue` and never imports it | Copying the scanner into `AppControl` |
