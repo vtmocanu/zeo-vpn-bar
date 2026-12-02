@@ -3,7 +3,7 @@
 - **Issue:** [#4](https://github.com/vtmocanu/zeo-vpn-bar/issues/4)
 - **Umbrella:** [#6](https://github.com/vtmocanu/zeo-vpn-bar/issues/6) (networking for connected profiles)
 - **Priority:** High
-- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 was exercised on 2026-12-01 (Run A) and its results are not yet recorded under External facts; the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
+- **Status:** M1a incomplete (2026-11-27). Measurements 2-6 are recorded on macOS build `26B131`, measurement 1 online and measurement 7 for its tunnel-first fixture; measurement 8 is recorded under External facts from Run A (2026-12-01: the empty-string match domain served unrelated names, the entry without match domains did not); the offline half of 1 has not run. Measurements 9-17 (resolver confinement, the loopback reject guard, TCP faults, guard neighbour cost, changed-server replacement and the readiness boundary) are recorded in `docs/network-measurement-spike.md`; their consequences are in the decision log. **DNS protected** and **New lookups protected** stay off: the narrower label has results (a) and (c) on one host and lacks result (b) for `dscacheutil` after route withdrawal. The approved route-only slice is merged into this branch and passed live checks on 2026-11-20 and 2026-11-27 (one profile, IPv4, connect, disconnect and helper-crash recovery); it publishes no DNS. See "Where to pick up" and "Open questions". The gate runs on Xcode 27.2 with `--build-system native` until #7 is fixed.
 - **Depends on:** PRD #1 M2, M4, M5 and M6 (complete); PRD #3 network metadata capture (complete). The signed and live daemon lanes inherit PRD #1's blocked status.
 - **Hands off to:** PRD #5 (optional full-tunnel routing and VPN-wide DNS), which extends the policy, planner and applier defined here. M1a's measurement spike also settles PRD #5's resolver mechanism.
 
@@ -251,9 +251,64 @@ at `8b78527`.
 sections "Run 1 on the current build", "Run 1c", "Run 2" and "Measurement 7"
 below, at `8b78527`, `3b3a8a1` and `e75ec4b` on build `26B131`. The offline
 half of measurement 1 has not run (skipped by the user on 2026-12-01).
-Measurement 8 was exercised on 2026-12-01 (Run A); its results are not yet
-recorded here. Measurements
+Measurement 8 is recorded below from Run A (2026-12-01). Measurements
 9-17 are recorded in `docs/network-measurement-spike.md`.
+
+**Measurement 8, 2026-12-01 (Run A):** The user ran the `empty-default` and
+`unmatched-default` batches on macOS build `26B131` in one session (log
+`session-A-20261201-193655`); the log does not name the commit. The offline
+phase was skipped at its prompt, so `dnsOnlyOffline` and `dnsWithIPv4Offline`
+emitted `notRun`. The session ended `owned-state-and-resolver-baseline-restored`
+and the independent overall verification passed
+(`manifest-resources-absent-and-baseline-restored`). Four earlier invocations
+that evening produced no measurement record: two were interrupted at the
+plain-DNS preflight prompt (owned-resource cleanup complete), and two stopped
+with a baseline failure at entry after the offline phase was chosen.
+
+Both candidates published the same minimal `IPv4` entity on the fixture tunnel
+(one host address, no `Router`, no `OverridePrimary`) and a `DNS` entity
+pointing at the first fixture server with `SearchOrder` 1. `emptyMatchDefault`
+adds `SupplementalMatchDomains` `[""]` with `SupplementalMatchOrders` `[1]`;
+`unmatchedDefault` carries no match domains. Each API ran in its own window,
+one five-second lookup of a fresh name outside every match domain. All 40
+records are `observed`; none is inconclusive. Capture counts show no dropped
+or uninspectable packets, no interface-set change, no TCP SYNs and no critical
+fixture rejects. In every window the primary service and the default routes
+were unchanged after publication, the session resolver baseline was unchanged,
+and the publication rows (default rows and rows on the fixture tunnel) read
+`routesChanged`, as measurement 1's `IPv4` variants did.
+
+| Case | `scutil --dns` | getaddrinfo | dscacheutil | multiResolver | bindBypass |
+|---|---|---|---|---|---|
+| `emptyMatchDefault` | `resolverPresent` in all four windows | `firstAnswer` (1 fixture receipt) | `firstAnswer` (2) | `firstAnswer` (1) | `firstAnswer` (1) |
+| `unmatchedDefault` | `resolverAbsent` in all four windows | `noSuchHost` (0 receipts) | `noAnswer` (0) | `noAnswer` (0) | `noSuchHost` (0) |
+
+- `emptyMatchDefault`: every API reached the fixture and got its answer, with
+  no query for the looked-up name on the physical path. The `getaddrinfo`
+  window also saw one unrelated physical UDP query, not for the looked-up name.
+- `unmatchedDefault`: no resolver with the fixture server appeared within the
+  publication poll (about two seconds), the fixture received nothing, and each
+  API's queries for the name left by the physical path (two control queries for
+  `getaddrinfo` and `dscacheutil`, one for `multiResolver` and `bindBypass`),
+  ending without an address.
+- `OverridePrimary` was not executed; its exclusion stays `inferred`, since it
+  would make the entry primary.
+
+Consequence for PRD #5's default resolver: on this build and host, an
+empty-string match domain with order 1, published beside the minimal `IPv4`
+entity, appeared in `scutil --dns`, and all four lookup methods received
+fixture answers for an unrelated name, without changing the primary service
+or the default routes. That supports it as the candidate. The `bindBypass`
+result is descriptive only: `res_query` reached the fixture in Run A, unlike
+the scoped entry in measurement 9, and which resolver-selection mechanism it
+used remains open. The entry with no match domains was not rendered as a resolver and
+was not used in this run, so it is not supported; one five-second window per
+API does not establish that it never takes effect. The evidence is
+insufficient for: a `DNS` entity alone without the `IPv4` entity, other order
+values, coexistence with physical-service and other supplemental or scoped
+resolvers, TCP, IPv6 servers, an unreachable default server (fallback to or
+leak onto the physical path), the offline state, network changes, sleep and
+wake, repeated runs and other macOS builds.
 
 If a measurement contradicts a decision above, the lead and buddy amend the decision before the contracts freeze.
 
@@ -286,7 +341,7 @@ combined session's logs (Runs A to C) and the live app check:
   `unmatched-default`) under `getaddrinfo`, `dscacheutil`, `multiResolver`
   and `bindBypass`, with the owned state and resolver baseline restored.
   The offline-publication half of measurement 1 stays open (skipped by the
-  user); measurement 8's results are not yet recorded under External facts.
+  user); measurement 8's results are recorded under External facts.
 - **M1b, route-slice coverage only:** Run C passed `network-apply-remove` and
   `network-apply-remove-ipv6`, `network-crash-recovery` and
   `network-crash-recovery-ipv6`, and `network-lan-precedence`. M1b stays open:
@@ -321,8 +376,11 @@ as applied.
 
 Gates are unchanged otherwise: the full M1b contract freeze and M3 wait for
 measurements 1 (offline) and 2-4 with any contradiction resolved; M5's LAN
-recovery and roam acceptance also wait for measurement 7; PRD #5's default
-resolver waits for measurement 8. Run 1 contradicts the "no search domains by
+recovery and roam acceptance also wait for measurement 7. For PRD #5's
+default resolver, Run A (measurement 8, 2026-12-01) supports an empty-string
+match domain published beside the minimal `IPv4` entity as the candidate on
+this build and host; the validation gaps listed under External facts remain
+open. Run 1 contradicts the "no search domains by
 default" decision (omitted and empty `SearchDomains` both produced
 `searchDomainPresent`); that decision was reopened for M3 and amended on 2026-11-27.
 App tests with an installed helper and root spike runs need separate windows,
@@ -918,7 +976,7 @@ Pending user tests are queued, not run one at a time: the user asked on
 
 **Combined session (2026-12-01).** Run A exercised both measurement 8
 batches (`empty-default`, `unmatched-default`) and ended with the owned
-state and resolver baseline restored; the offline-publication half of
+state and resolver baseline restored (results under External facts); the offline-publication half of
 measurement 1 was skipped by the user and stays open. Run B:
 measurement 7b and the lane-only `SupplementalMatchDomainsNoSearch` case
 passed. Run C: the route-slice lane cases passed (pass record
@@ -1606,10 +1664,15 @@ and real-interface reassignment is not prescribed by this evidence.
 
 Not established: covering or more specific tunnel routes, IPv6, the
 assign-first order, delayed convergence, alternative recovery methods,
-DHCP-driven reassignment, real Wi-Fi or Ethernet interfaces.
+DHCP-driven reassignment, real Wi-Fi or Ethernet interfaces. Later, Run B
+(2026-12-01, `lan-prefix-7b`) exercised the assign-first order beside
+tunnel-first with equal, covering and more specific tunnel prefixes on the
+IPv4 fixture; IPv6 and real interfaces stay unmeasured, and measurement 7's
+prevention and recovery design stays open.
 
 Measurement 7 is recorded for this fixture and order. Measurement 8 and the
-offline part of 1 remain; all milestone boxes stay open.
+offline part of 1 remained at this point (measurement 8 is recorded under
+External facts since 2026-12-01); all milestone boxes stay open.
 
 ### Measurement 9: scoped resolver confinement (2026-11-21)
 
@@ -1684,8 +1747,9 @@ real disconnect, whether any other entry shape (for example a service with an
 scoped supplemental resolver.
 
 Measurement 9 is recorded for IPv4 and the descriptive cases; its IPv6 half
-stays open. Measurement 8 and the offline part of 1 remain; all milestone
-boxes stay open.
+stays open. Measurement 8 and the offline part of 1 remained at this point
+(measurement 8 is recorded under External facts since 2026-12-01); all
+milestone boxes stay open.
 
 ### Measurement 9b: trusted scoped resolver confinement (2026-11-21)
 
@@ -2358,15 +2422,19 @@ fixture. Still open:
 
 - **M1a results.** The offline half of measurement 1 (`offline-publication`
   batch) has never run; the user skipped it on 2026-12-01. Measurement 8
-  (`empty-default` and `unmatched-default`) was exercised on 2026-12-01
-  (Run A); recording its results under External facts is pending. Measurement 7's
-  prevention and recovery design is open, with IPv6, the assign-first order
-  and real interfaces unmeasured.
-- **Queued measurements.** Measurement 7b (equal-prefix LAN collisions in
-  both orders and with covering and more specific tunnel prefixes) before
-  measurement 7's recovery design, and a lane-only
-  `SupplementalMatchDomainsNoSearch` case; both passed on 2026-12-01 (Run B),
-  and amending any decision they affect is pending. The search-domain, measurement 2
+  (`empty-default` and `unmatched-default`) is recorded under External facts
+  from Run A (2026-12-01); its gaps for PRD #5 are listed there. Run B
+  (`lan-prefix-7b`) exercised the assign-first order beside tunnel-first,
+  with equal, covering and more specific tunnel prefixes, on the IPv4
+  fixtures. Measurement 7's prevention and recovery design remains open;
+  IPv6 and real interfaces stay unmeasured.
+- **Run B follow-up.** Measurement 7b (equal-prefix LAN collisions in both
+  orders and with covering and more specific tunnel prefixes) and the
+  lane-only `SupplementalMatchDomainsNoSearch` case completed on 2026-12-01
+  (Run B). Remaining: write up the 7b results in this PRD, review the
+  decisions they and the no-search case affect, then design measurement 7's
+  prevention and recovery. M5's LAN design and its recovery and roam
+  acceptance gate stay open. The search-domain, measurement 2
   and M3 acceptance contradictions were amended on 2026-11-27.
 - **Publisher activation.** Established-stream confinement (measurements
   12d-12g: no unguarded held-data control has shown egress), production
