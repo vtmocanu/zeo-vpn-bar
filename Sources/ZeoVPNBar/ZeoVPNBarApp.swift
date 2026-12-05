@@ -38,8 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model.finishControlFollows()
-        control?.stop()
+        AppControlEndpoint.shutDown(model: model, endpoint: control)
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

@@ -22,6 +22,10 @@ public enum ControlClientError: Error, Equatable, Sendable {
     /// The app stopped (quit) before the action reached a final state; the
     /// attempt's outcome is unknown to the tool.
     case appStoppedFirst
+    /// quit: the app closed the connection without accepting the request,
+    /// and its process had not exited when the time ran out. It may still
+    /// quit.
+    case quitUnconfirmed
     /// A system call failed with this errno.
     case posix(Int32)
 }
@@ -49,6 +53,8 @@ public protocol ControlTransport: Sendable {
     /// Creates one profile, as the editor's Save does. A refusal arrives as
     /// ``ControlClientError/refused(_:)``.
     func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated
+    /// One profile's settings that are not secret, by exact ID or unique name.
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings
     /// Runs a helper operation and reports each helper status through
     /// `progress`, the first being the status when it was taken, until the
     /// result. `progress` returns false to stop waiting, and the call then
@@ -61,16 +67,93 @@ public protocol ControlTransport: Sendable {
         deadline: ControlDeadline?,
         progress: (ControlHelperState) -> Bool
     ) throws(ControlClientError) -> ControlHelperResult?
+    /// Asks the app to quit as its menu's Quit does, then waits until the
+    /// process that served the request has exited, so its endpoint is gone.
+    /// `deadline` bounds the whole exchange; past it the call throws
+    /// ``ControlClientError/timedOut``. Ctrl-C only stops the waiting.
+    func quit(deadline: ControlDeadline) throws(ControlClientError)
+}
+
+/// Waits for a process to exit.
+public protocol ControlProcessExitWatching: Sendable {
+    /// Starts watching `pid`. Called before the quit request is sent, while
+    /// the process still serves the connection, so the watch cannot attach to
+    /// a later process that reuses the ID.
+    func watch(_ pid: pid_t) throws(ControlClientError) -> any ControlProcessExitWatch
+}
+
+public protocol ControlProcessExitWatch {
+    /// Returns once the process has exited; throws ``ControlClientError/timedOut``
+    /// at `deadline`.
+    func wait(until deadline: ControlDeadline) throws(ControlClientError)
+}
+
+/// The production watcher: a kqueue process-exit event.
+public struct KqueueProcessExitWatcher: ControlProcessExitWatching {
+    public init() {}
+
+    public func watch(_ pid: pid_t) throws(ControlClientError) -> any ControlProcessExitWatch {
+        try KqueueProcessExit(pid: pid)
+    }
+}
+
+final class KqueueProcessExit: ControlProcessExitWatch {
+    private let queue: Int32
+    /// The process had already exited when the watch was added.
+    private let alreadyExited: Bool
+
+    init(pid: pid_t) throws(ControlClientError) {
+        let queue = kqueue()
+        guard queue >= 0 else { throw .posix(errno) }
+        _ = fcntl(queue, F_SETFD, FD_CLOEXEC)
+        var change = kevent(
+            ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
+            fflags: UInt32(NOTE_EXIT), data: 0, udata: nil
+        )
+        if kevent(queue, &change, 1, nil, 0, nil) != 0 {
+            let code = errno
+            guard code == ESRCH else {
+                close(queue)
+                throw .posix(code)
+            }
+            alreadyExited = true
+        } else {
+            alreadyExited = false
+        }
+        self.queue = queue
+    }
+
+    deinit { close(queue) }
+
+    func wait(until deadline: ControlDeadline) throws(ControlClientError) {
+        if alreadyExited { return }
+        while true {
+            let milliseconds = deadline.pollTimeout
+            var event = kevent()
+            var timeout = timespec(tv_sec: Int(milliseconds) / 1_000, tv_nsec: Int(milliseconds) % 1_000 * 1_000_000)
+            let count = milliseconds < 0
+                ? kevent(queue, nil, 0, &event, 1, nil)
+                : kevent(queue, nil, 0, &event, 1, &timeout)
+            if count > 0 { return }
+            if count == 0 { throw .timedOut }
+            if errno != EINTR { throw .posix(errno) }
+        }
+    }
 }
 
 /// The production transport over the Unix socket.
 public struct ControlSocketClient: ControlTransport {
     public let location: ControlEndpointLocation
     public let answerTimeoutSeconds: Int
+    let exitWatcher: any ControlProcessExitWatching
 
-    public init(location: ControlEndpointLocation, answerTimeoutSeconds: Int = 10) {
+    public init(
+        location: ControlEndpointLocation, answerTimeoutSeconds: Int = 10,
+        exitWatcher: any ControlProcessExitWatching = KqueueProcessExitWatcher()
+    ) {
         self.location = location
         self.answerTimeoutSeconds = answerTimeoutSeconds
+        self.exitWatcher = exitWatcher
     }
 
     public func status() throws(ControlClientError) -> ControlStatus {
@@ -162,6 +245,17 @@ public struct ControlSocketClient: ControlTransport {
         return created
     }
 
+    public func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings {
+        let connection = try open()
+        defer { close(connection) }
+        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        try send(ControlRequest(operation: .showProfile, profile: selector), to: connection, deadline: deadline)
+        guard case .profileSettings(let settings) = try receive(from: connection, deadline: deadline) else {
+            throw .protocolFailure
+        }
+        return settings
+    }
+
     public func helper(
         _ operation: ControlRequest.Operation,
         deadline: ControlDeadline?,
@@ -186,6 +280,38 @@ public struct ControlSocketClient: ControlTransport {
             case .followEnd: throw .appStoppedFirst
             default: throw .protocolFailure
             }
+        }
+    }
+
+    public func quit(deadline: ControlDeadline) throws(ControlClientError) {
+        let connection = try open()
+        var connected = true
+        defer { if connected { close(connection) } }
+        // The kernel's record of the peer, not a value the peer sends.
+        var pid: pid_t = 0
+        var length = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(connection, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else { throw .posix(errno) }
+        guard pid > 0 else { throw .protocolFailure }
+        let exit = try exitWatcher.watch(pid)
+        let first = ControlDeadline.earliest(deadline, .after(seconds: answerTimeoutSeconds))
+        try send(ControlRequest(operation: .quit), to: connection, deadline: first)
+        let answer = try receiveOrEnd(from: connection, deadline: first)
+        close(connection)
+        connected = false
+        switch answer {
+        case .quitAccepted?:
+            try exit.wait(until: deadline)
+        case nil:
+            // A clean close with no answer: the app may be exiting (the
+            // kernel closes its sockets at exit) or may have dropped the
+            // answer. Only the process's exit confirms the quit.
+            do throws(ControlClientError) {
+                try exit.wait(until: deadline)
+            } catch .timedOut {
+                throw .quitUnconfirmed
+            }
+        default:
+            throw .protocolFailure
         }
     }
 

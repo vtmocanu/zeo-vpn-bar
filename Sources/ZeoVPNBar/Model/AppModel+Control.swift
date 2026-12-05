@@ -26,6 +26,8 @@ extension AppModel {
     /// actor gets a refusal and registers nothing.
     func controlAnswer(_ request: ControlRequest, stillWanted: () -> Bool = { true }) -> ControlAnswer {
         guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        // The menu's Quit works while the store loads; so does this.
+        if request.operation == .quit { return controlQuit() }
         if storeStatus == .loading { return .refusal(ControlError(.notReady)) }
         switch request.operation {
         case .status:
@@ -55,6 +57,11 @@ extension AppModel {
             return controlHelperRemove()
         case .helperInstall:
             return controlHelperInstall()
+        case .quit:
+            return controlQuit()
+        case .showProfile:
+            guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
+            return controlShowProfile(selector)
         }
     }
 

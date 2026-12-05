@@ -9,8 +9,10 @@ public enum CLICommand: Equatable, Sendable {
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
     case profileAdd(spec: ControlProfileSpec, json: Bool)
+    case profileShow(profile: String, json: Bool)
     case helperRemove(json: Bool)
     case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
+    case quit(json: Bool, timeoutSeconds: Int)
 }
 
 /// The tool's exit statuses, from sysexits(3) where one fits, so scripts can
@@ -44,7 +46,8 @@ public enum CLIExit: Int32, CaseIterable, Sendable {
     /// profile add: the app could not save the profile, which may or may
     /// not exist (EX_CANTCREAT).
     case saveFailed = 73
-    /// The app is busy, still loading, or slow to answer; retry (EX_TEMPFAIL).
+    /// The app is busy, still loading, or slow to answer; retry. quit: the
+    /// app did not quit in time (EX_TEMPFAIL).
     case tryAgain = 75
     /// The app answered with something this tool cannot use, or speaks
     /// another protocol version (EX_PROTOCOL).
@@ -130,14 +133,51 @@ public enum CLIParser {
             }
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
             return .success(.helperInstall(json: json, timeoutSeconds: timeout, noWait: noWait))
-        case "profile":
-            guard rest.first == "add" else {
-                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
+        case "quit":
+            let json = take("--json", from: &rest)
+            var timeout = CLIRunner.defaultQuitTimeoutSeconds
+            if let index = rest.firstIndex(of: "--timeout") {
+                guard index + 1 < rest.count, let seconds = Int(rest[index + 1]),
+                      CLIRunner.quitTimeoutRange.contains(seconds)
+                else {
+                    return .failure(CLIUsageError("--timeout needs a number of seconds from \(CLIRunner.quitTimeoutRange.lowerBound) to \(CLIRunner.quitTimeoutRange.upperBound)"))
+                }
+                timeout = seconds
+                rest.removeSubrange(index...(index + 1))
             }
-            return parseProfileAdd(Array(rest.dropFirst()))
+            guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
+            return .success(.quit(json: json, timeoutSeconds: timeout))
+        case "profile":
+            switch rest.first {
+            case "add": return parseProfileAdd(Array(rest.dropFirst()))
+            case "show": return parseProfileShow(Array(rest.dropFirst()))
+            default:
+                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add or show" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
+            }
         default:
             return .failure(CLIUsageError("unknown command: " + CLIText.clean(verb)))
         }
+    }
+
+    /// `profile show [--json] PROFILE`, with `--` before a profile that starts
+    /// with a dash, as for connect.
+    static func parseProfileShow(_ arguments: [String]) -> Result<CLICommand, CLIUsageError> {
+        var rest = arguments
+        let separator = rest.firstIndex(of: "--")
+        let operands = separator.map { Array(rest[($0 + 1)...]) } ?? []
+        if let separator { rest = Array(rest[..<separator]) }
+        let json = take("--json", from: &rest)
+        if let option = rest.first(where: { $0.hasPrefix("-") }) {
+            return .failure(CLIUsageError("unknown option: " + CLIText.clean(option)))
+        }
+        rest += operands
+        guard rest.count == 1, let profile = rest.first else {
+            return .failure(CLIUsageError("profile show takes exactly one profile"))
+        }
+        guard !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes else {
+            return .failure(CLIUsageError("profile name or ID is empty or too long"))
+        }
+        return .success(.profileShow(profile: profile, json: json))
     }
 
     /// `profile add [options] NAME`. Values are passed as typed; the app
@@ -254,19 +294,25 @@ public enum CLIRunner {
            zeovpn profile add [--json] --protocol anyconnect|globalprotect
                   [--gp-entry portal|gateway] [--group GROUP] [--username USER]
                   --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
+           zeovpn profile show [--json] PROFILE
            zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
            zeovpn helper remove [--json]
+           zeovpn quit [--json] [--timeout SECONDS]
 
     PROFILE is a profile ID or its exact display name. The app must be running.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
     profile add creates a profile as the editor's Save does; passwords and
     certificates are added in the app, never here.
+    profile show prints a profile's settings that are not secret; it never
+    says whether a password is saved.
     helper install does what the app's Install Helper does and waits until the
     helper is ready; approval, if macOS asks for it, is given in System
     Settings. --no-wait stops at that point instead (exit 4).
     helper remove does what the app's Remove Helper does and is refused while
     any profile has an attempt.
+    quit quits the app as its menu's Quit does and waits until the app has
+    exited (by default up to 30 seconds).
     """
 
     public static func run(_ arguments: [String], transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
@@ -309,6 +355,8 @@ public enum CLIRunner {
                 return exit(for: result.outcome)
             case .profileAdd(let spec, let json):
                 return addProfile(spec, json: json, transport: transport, output: output)
+            case .profileShow(let profile, let json):
+                return showProfile(profile, json: json, transport: transport, output: output)
             case .helperRemove(let json):
                 let answer = try transport.helper(.helperRemove, deadline: nil) { state in
                     if !json { output.out(CLIRender.progress(state)) }
@@ -324,6 +372,8 @@ public enum CLIRunner {
                 return exit(for: result)
             case .helperInstall(let json, let timeout, let noWait):
                 return installHelper(json: json, timeoutSeconds: timeout, noWait: noWait, transport: transport, output: output)
+            case .quit(let json, let timeout):
+                return quit(json: json, timeoutSeconds: timeout, transport: transport, output: output)
             }
             return .success
         } catch {
@@ -345,6 +395,21 @@ public enum CLIRunner {
                 return .unknownProfile
             }
             let (exit, message) = describeCreate(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+    }
+
+    static func showProfile(_ selector: String, json: Bool, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+        do throws(ControlClientError) {
+            let settings = try transport.showProfile(selector)
+            output.out(json ? CLIRender.json(settings) : CLIRender.text(settings))
+            return .success
+        } catch .versionMismatch {
+            output.err("zeovpn: the running app cannot show profiles; it is a different version. Use the tool inside the running app.\n")
+            return .protocolFailure
+        } catch {
+            let (exit, message) = describe(error)
             output.err("zeovpn: " + message + "\n")
             return exit
         }
@@ -395,6 +460,37 @@ public enum CLIRunner {
         }
         output.out(json ? CLIRender.json(result) : CLIRender.text(result))
         return exit(for: result)
+    }
+
+    public static let defaultQuitTimeoutSeconds = 30
+    public static let quitTimeoutRange = 1...300
+
+    /// Exit 0 once the app's process is gone (also when the app closed the
+    /// connection without answering but then exited), 75 when it did not
+    /// quit in time or closed without answering and was still running at the
+    /// deadline; any other failure as for the other commands.
+    static func quit(json: Bool, timeoutSeconds: Int, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+        let result: CLIQuitResult
+        do throws(ControlClientError) {
+            try transport.quit(deadline: .after(seconds: timeoutSeconds))
+            result = CLIQuitResult(outcome: .quit, message: nil)
+        } catch .timedOut {
+            result = CLIQuitResult(outcome: .timedOut, message: "Zeo VPN Bar did not quit in time.")
+        } catch .quitUnconfirmed {
+            result = CLIQuitResult(
+                outcome: .unconfirmed,
+                message: "Zeo VPN Bar closed the connection without confirming the quit and was still running when the time ran out; it may still quit. Check zeovpn status."
+            )
+        } catch .versionMismatch {
+            output.err("zeovpn: the running app cannot quit from the command line; it is a different version. Use the tool inside the running app.\n")
+            return .protocolFailure
+        } catch {
+            let (exit, message) = describe(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+        output.out(json ? CLIRender.json(result) : CLIRender.text(result))
+        return result.outcome == .quit ? .success : .tryAgain
     }
 
     /// A create that may have reached the store says how to find out.
@@ -452,6 +548,8 @@ public enum CLIRunner {
         switch error {
         case .appStoppedFirst:
             return (.tryAgain, "the app quit before the action finished; open the app to see its state.")
+        case .quitUnconfirmed:
+            return (.tryAgain, "the app did not confirm the quit and is still running; it may still quit. Check zeovpn status.")
         case .appNotRunning:
             return (.appNotRunning, "Zeo VPN Bar is not running. Start the app and try again.")
         case .untrustedEndpoint:
