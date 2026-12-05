@@ -55,6 +55,8 @@ private final class ActionTransport: ControlTransport, @unchecked Sendable {
     func helper(
         _ operation: ControlRequest.Operation, deadline: ControlDeadline?, progress: (ControlHelperState) -> Bool
     ) throws(ControlClientError) -> ControlHelperResult? { throw .protocolFailure }
+
+    func quit(deadline: ControlDeadline) throws(ControlClientError) { throw .protocolFailure }
 }
 
 private func run(_ arguments: [String], _ transport: ActionTransport) -> (CLIExit, ActionOutput) {

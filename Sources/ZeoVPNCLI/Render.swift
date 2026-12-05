@@ -181,6 +181,36 @@ extension CLIRender {
     }
 }
 
+// MARK: Quit
+
+/// `zeovpn quit`'s one result object.
+public struct CLIQuitResult: Encodable, Equatable, Sendable {
+    public enum Outcome: String, Encodable, Sendable {
+        /// The app's process has exited.
+        case quit
+        /// The app had not quit when the time ran out.
+        case timedOut
+        /// The app closed the connection without confirming the quit and
+        /// was still running when the time ran out.
+        case unconfirmed
+    }
+
+    public let outcome: Outcome
+    public let message: String?
+}
+
+extension CLIRender {
+    public static func text(_ result: CLIQuitResult) -> String {
+        switch result.outcome {
+        case .quit: return "Zeo VPN Bar: quit\n"
+        case .timedOut: return "Zeo VPN Bar: still running when the time ran out\n"
+            + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
+        case .unconfirmed: return "Zeo VPN Bar: quit not confirmed\n"
+            + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
+        }
+    }
+}
+
 // MARK: Helper
 
 extension CLIRender {

@@ -320,6 +320,8 @@ private final class HelperTransport: ControlTransport, @unchecked Sendable {
         if let error { throw error }
         return answer
     }
+
+    func quit(deadline: ControlDeadline) throws(ControlClientError) { throw .protocolFailure }
 }
 
 /// Answers a helper request only after three seconds.

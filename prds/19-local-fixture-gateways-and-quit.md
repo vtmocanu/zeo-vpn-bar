@@ -138,8 +138,12 @@ Verified at `aea2bb4` unless marked otherwise.
   - It is needed because `status --json` (`ControlProfileStatus`, `Sources/AppControl/ControlMessages.swift:389-400`) carries only ID, name, backend, state, failure cause, cleanup and connection, so a script cannot check what a recorded profile points at without reading the app's store file.
 - **`zeovpn quit` (control operation `quit`).**
   - It has no fields beyond the strict envelope (PRD #14 and #17 rules). The app answers first, then terminates through the same `NSApplication.terminate` path as the menu, so existing quit behaviour (waiting commands end with 75, follows end) is unchanged.
-  - The CLI waits until the app's control endpoint is gone and the process has exited. `--timeout` defaults to 30 s (range 1 to 300); exit 0 when the app is gone, 75 when it did not quit in time, plus the existing 69, 71, 76 and 77. `--json` prints one result object.
+  - The CLI learns the app's process ID from the connection (`LOCAL_PEERPID`), watches it before sending, and waits until that process has exited; the kernel closes the app's listening socket at exit, so the endpoint is gone then too (the socket file's removal is not checked). `--timeout` defaults to 30 s (range 1 to 300); exit 0 when the app is gone, 75 when it did not quit in time, plus the existing 69, 71, 76 and 77. `--json` prints one result object.
   - Bounds: one quit in flight; a second request joins it.
+  - Edge case: the app quits once it has accepted a request, even if its answer never reached the tool (the server abandoned or could not write it).
+    - If the connection closes cleanly with no answer, the tool goes on waiting for the watched process to exit within the same timeout: exit 0 when it exits (the quit is confirmed by the exit), else 75 with outcome `unconfirmed`.
+    - If no answer arrives before the timeout, the tool reports 75 although the app may go on to quit.
+  - An app from before `quit` answers `unknownOperation`, which the transport reports as a version mismatch; the tool names it as a different version (76).
   - Same-user trust is unchanged, because a same-user process can already terminate the app. `docs/usage.md` and `docs/architecture.md` say so.
 
 ## Testing decisions

@@ -43,6 +43,15 @@ final class AppControlEndpoint: Sendable {
         let reason: Unavailable
     }
 
+    /// What quitting does to the control channel, however the quit started
+    /// (the menu's Quit or `zeovpn quit`): end every follow and waiting
+    /// command, then stop the endpoint.
+    @MainActor
+    static func shutDown(model: AppModel, endpoint: AppControlEndpoint?) {
+        model.finishControlFollows()
+        endpoint?.stop()
+    }
+
     /// Called on the main actor at quit, after the model ended its follows.
     /// It waits briefly for followers only, so each gets its followEnd frame
     /// before the process exits; a plain connection may be waiting for this

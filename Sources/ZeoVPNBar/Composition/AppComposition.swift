@@ -1,3 +1,4 @@
+import AppKit
 import CredentialStore
 import Foundation
 import HelperClient
@@ -22,6 +23,9 @@ struct AppDependencies: Sendable {
     /// Uses the same production client as lease operations; injected graphs
     /// default to an unavailable engine service.
     var engineService: any HelperEngineService = UnavailableHelperEngineService()
+    /// Quits the app, as the menu's Quit does. Injected graphs default to
+    /// doing nothing, so no test can end its own process.
+    var terminate: @MainActor @Sendable () -> Void = {}
 }
 
 /// Builds the production dependency graph. Construction performs no I/O; the
@@ -45,7 +49,8 @@ enum AppComposition {
             clock: ContinuousClock(),
             timeouts: .default,
             helperRemoval: removalSource(client: client),
-            engineService: client ?? UnavailableHelperEngineService()
+            engineService: client ?? UnavailableHelperEngineService(),
+            terminate: { NSApplication.shared.terminate(nil) }
         )
     }
 

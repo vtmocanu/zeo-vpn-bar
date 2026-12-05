@@ -21,6 +21,9 @@ public struct ControlRequest: Equatable, Sendable {
         /// Removes the helper exactly as Remove Helper does, then streams
         /// until the removal ends (PRD #17).
         case helperRemove
+        /// Quits the app exactly as the menu's Quit does, after answering
+        /// (PRD #19). The tool then waits for the process to exit.
+        case quit
 
         /// Whether the operation names exactly one profile.
         public var requiresProfile: Bool { self == .connect || self == .disconnect }
@@ -28,6 +31,9 @@ public struct ControlRequest: Equatable, Sendable {
         /// Whether the operation acts on the helper. It takes no field
         /// beyond the envelope.
         public var isHelper: Bool { self == .helperInstall || self == .helperRemove }
+
+        /// Whether the request is the envelope alone, with no other field.
+        public var isEnvelopeOnly: Bool { isHelper || self == .quit }
     }
 
     public let operation: Operation
@@ -552,5 +558,8 @@ public enum ControlResponse: Equatable, Sendable {
     case helperEvent(ControlHelperState)
     /// The operation's result; the stream then ends with ``followEnd``.
     case helperResult(ControlHelperResult)
+    /// The whole answer to a `quit`: the app goes on to quit as its menu's
+    /// Quit does once this frame is sent.
+    case quitAccepted
     case error(ControlError)
 }

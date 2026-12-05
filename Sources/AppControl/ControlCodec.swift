@@ -64,7 +64,7 @@ public enum ControlCodec {
         if operation == .createProfile {
             return ControlRequest(operation: .createProfile, profileSpec: try decodeCreate(data))
         }
-        if operation.isHelper {
+        if operation.isEnvelopeOnly {
             // Strict: the envelope and nothing else.
             guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
                   Set(envelope.keys) == ["version", "operation"]
@@ -151,7 +151,7 @@ public enum ControlCodec {
 
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
-        case followEnd, profileCreated, helperBegin, helperEvent, helperResult, error
+        case followEnd, profileCreated, helperBegin, helperEvent, helperResult, quitAccepted, error
     }
 
     private struct ResponseBody: Codable {
@@ -220,6 +220,8 @@ public enum ControlCodec {
             body.helperResult = result
         case .followEnd:
             body = ResponseBody(.followEnd)
+        case .quitAccepted:
+            body = ResponseBody(.quitAccepted)
         case .error(let error):
             body = ResponseBody(.error)
             body.error = error
@@ -280,6 +282,8 @@ public enum ControlCodec {
             return .helperResult(result)
         case .followEnd:
             return .followEnd
+        case .quitAccepted:
+            return .quitAccepted
         case .error:
             guard let error = body.error else { throw ControlDecodeError.malformed }
             return .error(error)

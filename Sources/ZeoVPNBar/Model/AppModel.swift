@@ -144,6 +144,10 @@ final class AppModel {
     @ObservationIgnored var helperWaitInterval: Duration = .seconds(2)
     /// The longest an install waiter is kept, whatever its client asked for.
     @ObservationIgnored var helperWaiterLifetime: Duration = .seconds(3600)
+    /// Quits the app as the menu's Quit does; tests replace it.
+    @ObservationIgnored var terminateApp: @MainActor () -> Void = {}
+    /// A `zeovpn quit` has been answered; later ones join it.
+    @ObservationIgnored var controlQuitRequested = false
 
     /// The one way to change the removal phase: a status read that started
     /// under the old phase is then discarded instead of published.
@@ -154,6 +158,7 @@ final class AppModel {
 
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
+        terminateApp = dependencies.terminate
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,

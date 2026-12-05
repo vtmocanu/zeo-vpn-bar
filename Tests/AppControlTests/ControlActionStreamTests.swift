@@ -90,10 +90,12 @@ private final class ActionRun: @unchecked Sendable {
 
 /// Answers connect and disconnect with an action-begin frame and a queue the
 /// test drives; logs follows get an empty snapshot and their own queue;
-/// status gets two profiles.
+/// status gets two profiles; quit is accepted and then calls `terminate`, as
+/// the app's handler does once the answer is written.
 private final class ActionLedger: @unchecked Sendable {
     let begin = state(0)
     let queues = Locked<[ControlFollowQueue]>([])
+    let terminate = Locked<@Sendable () -> Void>({})
 
     func handler() -> FakeHandler {
         FakeHandler { [self] request in
@@ -108,6 +110,8 @@ private final class ActionLedger: @unchecked Sendable {
                 let queue = ControlFollowQueue()
                 queues.mutate { $0.append(queue) }
                 return ControlAnswer(frames: [.actionBegin(begin)], follow: queue)
+            case .quit:
+                return ControlAnswer(frames: [.quitAccepted], unsubscribe: { [self] in terminate.get()() })
             case .createProfile, .helperInstall, .helperRemove:
                 return .refusal(ControlError(.malformedRequest))
             }
@@ -171,6 +175,84 @@ struct ControlActionEndToEndTests {
         #expect(running.server.stop(timeout: 5, waitingFor: .followers))
         #expect(action.waitFinished())
         #expect(action.outcome.get() == .failure(.appStoppedFirst))
+    }
+
+    @Test("quit over the socket: answered first, then the stub terminator ends a waiting connect (appStoppedFirst) and a follow (ended), and quit returns once the process is gone")
+    func quitEndsWaitersAndReturns() throws {
+        let ledger = ActionLedger()
+        let running = try RunningServer(handler: ledger.handler())
+        let action = ActionRun(running.client)
+        #expect(action.waitForProgress(1))
+        let followEnded = Locked<Result<Bool, ControlClientError>?>(nil)
+        let client = running.client, location = running.location
+        let follow = BackgroundRun {
+            do throws(ControlClientError) {
+                try client.followLogs(profile: nil, initial: { _ in }, event: { _ in })
+                followEnded.set(.success(true))
+            } catch {
+                followEnded.set(.failure(error))
+            }
+        }
+        #expect(eventually(seconds: 30) { ledger.queues.get().count == 2 })
+
+        let exit = StubProcessExit()
+        let shutdown = Locked<BackgroundRun?>(nil)
+        let server = running.server
+        // What quitting does to the channel: the model ends its streams, then
+        // the endpoint stops. On its own thread, as the app's terminate runs
+        // after the quit connection's answer, never inside it.
+        ledger.terminate.set {
+            exit.answered.set(true)
+            shutdown.set(BackgroundRun {
+                ledger.finishAll()
+                _ = server.stop(timeout: 5, waitingFor: .followers)
+                exit.exited.signal()
+            })
+        }
+        let quitResult = Locked<Result<Bool, ControlClientError>?>(nil)
+        let quit = BackgroundRun {
+            do throws(ControlClientError) {
+                try ControlSocketClient(location: location, answerTimeoutSeconds: 30, exitWatcher: exit)
+                    .quit(deadline: .after(seconds: 30))
+                quitResult.set(.success(true))
+            } catch {
+                quitResult.set(.failure(error))
+            }
+        }
+        #expect(quit.wait(seconds: 30))
+        #expect(quitResult.get() == .success(true))
+        #expect(exit.watched.get() == [getpid()], "the watched process is the endpoint's peer")
+        #expect(exit.answered.get())
+        #expect(action.waitFinished())
+        #expect(action.outcome.get() == .failure(.appStoppedFirst))
+        #expect(follow.wait(seconds: 10))
+        #expect(followEnded.get() == .success(true))
+    }
+
+    @Test("a second quit while the first is pending is answered the same way")
+    func secondQuitJoins() throws {
+        let ledger = ActionLedger()
+        let running = try RunningServer(handler: ledger.handler())
+        let exit = StubProcessExit()
+        exit.exited.signal()
+        exit.exited.signal()
+        let client = ControlSocketClient(location: running.location, answerTimeoutSeconds: 30, exitWatcher: exit)
+        try client.quit(deadline: .after(seconds: 30))
+        try client.quit(deadline: .after(seconds: 30))
+        #expect(exit.watched.get().count == 2)
+    }
+
+    @Test("quit against an app that never exits times out after the answer")
+    func quitTimesOut() throws {
+        let ledger = ActionLedger()
+        let running = try RunningServer(handler: ledger.handler())
+        let exit = StubProcessExit()
+        exit.neverExits = true
+        #expect(throws: ControlClientError.timedOut) {
+            try ControlSocketClient(location: running.location, answerTimeoutSeconds: 30, exitWatcher: exit)
+                .quit(deadline: .after(seconds: 30))
+        }
+        #expect(exit.watched.get() == [getpid()])
     }
 
     @Test("a connection closed after actionBegin and before any result is a protocolFailure")
@@ -259,5 +341,24 @@ struct ControlActionEndToEndTests {
         #expect(action.waitFinished())
         #expect(action.outcome.get() == .success(result(.failed, 2)))
         #expect(action.progress.get() == [state(0), state(1, inputRequest: "credentials")])
+    }
+}
+
+/// Stands in for the app's process exiting: `wait` returns once `exited` is
+/// signalled (or throws `timedOut` when `neverExits`).
+private final class StubProcessExit: ControlProcessExitWatching, ControlProcessExitWatch, @unchecked Sendable {
+    let watched = Locked<[pid_t]>([])
+    let answered = Locked(false)
+    let exited = DispatchSemaphore(value: 0)
+    var neverExits = false
+
+    func watch(_ pid: pid_t) throws(ControlClientError) -> any ControlProcessExitWatch {
+        watched.mutate { $0.append(pid) }
+        return self
+    }
+
+    func wait(until deadline: ControlDeadline) throws(ControlClientError) {
+        if neverExits { throw .timedOut }
+        guard exited.wait(timeout: .now() + 30) == .success else { throw .timedOut }
     }
 }
