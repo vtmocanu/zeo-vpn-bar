@@ -63,6 +63,32 @@ private final class AuthRun: @unchecked Sendable {
         }
     }
 
+    /// The next prompt or terminal event, for a login that asks a challenge.
+    enum Step { case form(GatewayAuthForm), cookie([UInt8]), failed(AuthFailureCode) }
+
+    func step() throws -> Step {
+        var budget = RunnerStreamBudget()
+        while true {
+            let frame = try RunnerFrameIO.readFrame(from: app, stream: .authToApp, budget: &budget)
+            var decoded: AuthRunnerEvent?
+            try frame.withUnsafeBytes { decoded = try RunnerFrameCodec.decodeAuthEvent($0) }
+            let event = decoded.take()!
+            switch consume event {
+            case .diagnostic: continue
+            case .form(let form): return .form(form)
+            case .succeeded(let success): return .cookie(success.withCookieBytes { Array($0) })
+            case .failed(let code): return .failed(code)
+            }
+        }
+    }
+
+    func answer(_ form: GatewayAuthForm, field: String, with text: String) throws {
+        var response = ChallengeResponse(promptID: form.promptID)
+        try response.setText(secret(text), for: #require(GatewayAuthFieldName(rawValue: field)))
+        try RunnerFrameIO.writeFrame(RunnerFrameCodec.encode(AuthRunnerRequest.formResponse(response)), to: app,
+                                     stream: .appToAuth)
+    }
+
     func finish() throws { try #require(done.wait(timeout: .now() + 30) == .success) }
     deinit { close(app); close(runner) }
 }
@@ -161,6 +187,54 @@ struct LiveFixtureRealRunnerTests {
         switch try auth.outcome() {
         case .cookie: Issue.record("a wrong password was accepted")
         case .failed(let code): #expect(code == .authenticationRejected)
+        }
+        try auth.finish()
+        #expect(harness.stop() == .requested)
+        #expect(harness.log.events == [.loginRefused])
+    }
+}
+
+@Suite("Live fixture: the real runner against slot B", .serialized, .timeLimit(.minutes(2)))
+struct LiveFixtureSlotBRealRunnerTests {
+    @Test func theSavedPasswordIsUsedAndTheChallengeIsAlwaysAPrompt() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let auth = try AuthRun()
+        try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
+        let first = try auth.step()
+        guard case .form(let form) = first else { Issue.record("expected the challenge prompt, got \(first)"); return }
+        #expect(form.isSecondFactor)
+        #expect(form.fields.map(\.name.rawValue) == ["code"])
+        try auth.answer(form, field: "code", with: "fixture-code")
+        let second = try auth.step()
+        guard case .cookie(let cookie) = second else {
+            Issue.record("expected a session, got \(second), events \(harness.log.events)")
+            return
+        }
+        try auth.finish()
+
+        let tunnel = try TunnelRun()
+        try tunnel.start(port: harness.port, pin: harness.server.pin, cookie: cookie)
+        #expect(try tunnel.event() == .tlsConnected)
+        guard case .up(let metadata) = try tunnel.event() else { Issue.record("expected up metadata"); return }
+        #expect(metadata.ipv4?.address.rawValue == "198.51.100.10")
+        #expect(metadata.ipv4SplitInclude.map(\.rawValue) == ["198.51.100.0/24"])
+        #expect(metadata.dnsServers.isEmpty)
+        try tunnel.stop()
+        #expect(try tunnel.event() == .exited(.engineExited))
+        try tunnel.finish()
+        #expect(harness.stop() == .requested)
+    }
+
+    @Test func aWrongAnswerIsRejected() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let auth = try AuthRun()
+        try auth.start(port: harness.port, pin: harness.server.pin, password: "fixture-password")
+        guard case .form(let form) = try auth.step() else { Issue.record("expected the challenge prompt"); return }
+        try auth.answer(form, field: "code", with: "wrong-code")
+        switch try auth.step() {
+        case .cookie: Issue.record("a wrong answer was accepted")
+        case .failed(let code): #expect(code == .authenticationRejected)
+        case .form: Issue.record("the failure form crossed the socket as a prompt")
         }
         try auth.finish()
         #expect(harness.stop() == .requested)

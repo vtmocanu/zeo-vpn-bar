@@ -123,7 +123,7 @@ struct ControlQuitTests {
         let exit = StubExit(exits: false)
         let client = ControlSocketClient(location: running.location, answerTimeoutSeconds: 30, exitWatcher: exit)
         let output = QuitOutput()
-        #expect(CLIRunner.run(["quit", "--timeout", "5"], transport: client, output: output) == .protocolFailure)
+        #expect(CLIRunner.run(["quit", "--timeout", "30"], transport: client, output: output) == .protocolFailure)
         #expect(output.outText.isEmpty)
         #expect(output.errText == "zeovpn: the running app cannot quit from the command line; it is a different version. Use the tool inside the running app.\n")
     }
@@ -134,7 +134,7 @@ struct ControlQuitTests {
         let exit = StubExit(exits: true)
         let client = ControlSocketClient(location: running.location, answerTimeoutSeconds: 30, exitWatcher: exit)
         let output = QuitOutput()
-        #expect(CLIRunner.run(["quit", "--timeout", "5"], transport: client, output: output) == .success)
+        #expect(CLIRunner.run(["quit", "--timeout", "30"], transport: client, output: output) == .success)
         #expect(output.outText == "Zeo VPN Bar: quit\n")
         #expect(output.errText.isEmpty)
         #expect(exit.waits.get() == 1)
@@ -240,6 +240,7 @@ private final class QuitTransport: ControlTransport, @unchecked Sendable {
         _ operation: ControlRequest.Operation, deadline: ControlDeadline?, progress: (ControlHelperState) -> Bool
     ) throws(ControlClientError) -> ControlHelperResult? { throw .protocolFailure }
 
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings { throw .protocolFailure }
     func quit(deadline: ControlDeadline) throws(ControlClientError) {
         calls += 1
         if let error { throw error }

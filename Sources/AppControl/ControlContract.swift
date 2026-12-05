@@ -1,7 +1,7 @@
 /// The fixed limits and version of the app control channel (PRD #8, #14,
-/// #17, #19). The channel is same-user only. It reads status and logs,
-/// connects and disconnects, creates profiles (the one operation that changes
-/// persistent data), installs and removes the helper (the operations that
+/// #17, #19). The channel is same-user only. It reads status, logs and one
+/// profile's settings that are not secret, connects and disconnects, creates
+/// profiles (the one operation that changes persistent data), installs and removes the helper (the operations that
 /// change system-wide state, through the app's own gated actions), and quits
 /// the app as its menu does (which any same-user process can already do);
 /// every value a peer sends is bounded before it is parsed.

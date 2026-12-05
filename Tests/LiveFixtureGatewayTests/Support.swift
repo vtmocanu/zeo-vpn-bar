@@ -51,7 +51,7 @@ func testLimits() -> LiveGatewayLimits {
     return limits
 }
 
-/// Slot A on a free port, its run on its own thread.
+/// One slot (A unless given) on a free port, its run on its own thread.
 final class LiveHarness: @unchecked Sendable {
     let directory: TemporaryStateDirectory
     let server: LiveSlotServer
@@ -61,12 +61,12 @@ final class LiveHarness: @unchecked Sendable {
     private let lock = NSLock()
     private var outcome: LiveGatewayStop?
 
-    init(limits: LiveGatewayLimits = testLimits(), clock: any LiveGatewayClock = SystemMonotonicClock(),
-         input: Int32? = nil) throws {
+    init(slot: LiveSlotConfiguration = .slotA, limits: LiveGatewayLimits = testLimits(),
+         clock: any LiveGatewayClock = SystemMonotonicClock(), input: Int32? = nil) throws {
         directory = try TemporaryStateDirectory()
         let state = try LiveStateDirectory(path: directory.path)
-        let identity = try LiveSlotIdentity(directory: state, slot: .slotA, limits: limits)
-        server = try LiveSlotServer(slot: LiveSlotConfiguration.slotA.on(port: 0), identity: identity,
+        let identity = try LiveSlotIdentity(directory: state, slot: slot, limits: limits)
+        server = try LiveSlotServer(slot: slot.on(port: 0), identity: identity,
                                     limits: limits, clock: clock)
         run = try LiveGatewayRun(servers: [server], limits: limits, clock: clock)
         Thread { [run, log] in
@@ -203,6 +203,10 @@ func post(_ body: String, cookie: String? = nil) -> String {
 }
 
 let initBody = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config-auth client=\"vpn\" type=\"init\" aggregate-auth-version=\"2\"><version who=\"vpn\">fixture</version></config-auth>"
+
+func challengeBody(answer: String) -> String {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config-auth client=\"vpn\" type=\"auth-reply\" aggregate-auth-version=\"2\"><auth><code>\(answer)</code></auth></config-auth>"
+}
 
 func replyBody(username: String, password: String) -> String {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config-auth client=\"vpn\" type=\"auth-reply\" aggregate-auth-version=\"2\"><auth><username>\(username)</username><password>\(password)</password></auth></config-auth>"

@@ -9,6 +9,7 @@ public enum CLICommand: Equatable, Sendable {
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
     case profileAdd(spec: ControlProfileSpec, json: Bool)
+    case profileShow(profile: String, json: Bool)
     case helperRemove(json: Bool)
     case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
     case quit(json: Bool, timeoutSeconds: Int)
@@ -147,13 +148,36 @@ public enum CLIParser {
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
             return .success(.quit(json: json, timeoutSeconds: timeout))
         case "profile":
-            guard rest.first == "add" else {
-                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
+            switch rest.first {
+            case "add": return parseProfileAdd(Array(rest.dropFirst()))
+            case "show": return parseProfileShow(Array(rest.dropFirst()))
+            default:
+                return .failure(CLIUsageError(rest.isEmpty ? "profile needs a subcommand: add or show" : "unknown profile subcommand: " + CLIText.clean(rest[0])))
             }
-            return parseProfileAdd(Array(rest.dropFirst()))
         default:
             return .failure(CLIUsageError("unknown command: " + CLIText.clean(verb)))
         }
+    }
+
+    /// `profile show [--json] PROFILE`, with `--` before a profile that starts
+    /// with a dash, as for connect.
+    static func parseProfileShow(_ arguments: [String]) -> Result<CLICommand, CLIUsageError> {
+        var rest = arguments
+        let separator = rest.firstIndex(of: "--")
+        let operands = separator.map { Array(rest[($0 + 1)...]) } ?? []
+        if let separator { rest = Array(rest[..<separator]) }
+        let json = take("--json", from: &rest)
+        if let option = rest.first(where: { $0.hasPrefix("-") }) {
+            return .failure(CLIUsageError("unknown option: " + CLIText.clean(option)))
+        }
+        rest += operands
+        guard rest.count == 1, let profile = rest.first else {
+            return .failure(CLIUsageError("profile show takes exactly one profile"))
+        }
+        guard !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes else {
+            return .failure(CLIUsageError("profile name or ID is empty or too long"))
+        }
+        return .success(.profileShow(profile: profile, json: json))
     }
 
     /// `profile add [options] NAME`. Values are passed as typed; the app
@@ -270,6 +294,7 @@ public enum CLIRunner {
            zeovpn profile add [--json] --protocol anyconnect|globalprotect
                   [--gp-entry portal|gateway] [--group GROUP] [--username USER]
                   --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
+           zeovpn profile show [--json] PROFILE
            zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
            zeovpn helper remove [--json]
            zeovpn quit [--json] [--timeout SECONDS]
@@ -279,6 +304,8 @@ public enum CLIRunner {
     answer is entered in the app, never here. Ctrl-C stops waiting only.
     profile add creates a profile as the editor's Save does; passwords and
     certificates are added in the app, never here.
+    profile show prints a profile's settings that are not secret; it never
+    says whether a password is saved.
     helper install does what the app's Install Helper does and waits until the
     helper is ready; approval, if macOS asks for it, is given in System
     Settings. --no-wait stops at that point instead (exit 4).
@@ -328,6 +355,8 @@ public enum CLIRunner {
                 return exit(for: result.outcome)
             case .profileAdd(let spec, let json):
                 return addProfile(spec, json: json, transport: transport, output: output)
+            case .profileShow(let profile, let json):
+                return showProfile(profile, json: json, transport: transport, output: output)
             case .helperRemove(let json):
                 let answer = try transport.helper(.helperRemove, deadline: nil) { state in
                     if !json { output.out(CLIRender.progress(state)) }
@@ -366,6 +395,21 @@ public enum CLIRunner {
                 return .unknownProfile
             }
             let (exit, message) = describeCreate(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+    }
+
+    static func showProfile(_ selector: String, json: Bool, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+        do throws(ControlClientError) {
+            let settings = try transport.showProfile(selector)
+            output.out(json ? CLIRender.json(settings) : CLIRender.text(settings))
+            return .success
+        } catch .versionMismatch {
+            output.err("zeovpn: the running app cannot show profiles; it is a different version. Use the tool inside the running app.\n")
+            return .protocolFailure
+        } catch {
+            let (exit, message) = describe(error)
             output.err("zeovpn: " + message + "\n")
             return exit
         }

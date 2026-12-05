@@ -23,6 +23,86 @@ private func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
     return client
 }
 
+@Suite("Live fixture: slot B login", .serialized, .timeLimit(.minutes(1)))
+struct LiveSlotBTests {
+    /// The password round of slot B: the form, then the challenge form.
+    static func challenge(_ harness: LiveHarness) throws -> (HTTPResponse, String)? {
+        guard let form = try exchange(harness.port, post(initBody)), let cookie = form.loginCookie,
+              let next = try exchange(harness.port, post(replyBody(username: "fixture-user", password: "fixture-password"), cookie: cookie)),
+              let challengeCookie = next.loginCookie else { return nil }
+        return (next, challengeCookie)
+    }
+
+    @Test func theRightPasswordAlwaysLeadsToTheChallengeThenASession() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let (form, cookie) = try #require(try Self.challenge(harness))
+        #expect(form.status == 200)
+        #expect(form.sessionToken == nil)
+        #expect(form.body.contains("<auth id=\"_challenge\">"))
+        #expect(form.body.contains("name=\"code\""))
+        #expect(!form.body.contains("name=\"password\""))
+        let done = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: cookie)))
+        #expect(done.sessionToken != nil)
+        #expect(harness.stop() == .requested)
+        #expect(harness.log.events == [.loginAccepted])
+    }
+
+    @Test func aWrongAnswerGetsTheFailureFormAndNoSession() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let (_, cookie) = try #require(try Self.challenge(harness))
+        let refused = try #require(try exchange(harness.port, post(challengeBody(answer: "wrong-code"), cookie: cookie)))
+        #expect(refused.sessionToken == nil)
+        #expect(refused.body.contains("Login failed."))
+        // The challenge cookie is spent: replaying the right answer starts over.
+        let replay = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: cookie)))
+        #expect(replay.sessionToken == nil)
+        #expect(harness.stop() == .requested)
+        #expect(harness.log.events == [.loginRefused])
+    }
+
+    @Test func theAnswerCannotBeSentInThePasswordRoundOrWithThePassword() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let form = try #require(try exchange(harness.port, post(initBody)))
+        let early = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: try #require(form.loginCookie))))
+        #expect(early.sessionToken == nil)
+        let (_, cookie) = try #require(try Self.challenge(harness))
+        let both = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config-auth client=\"vpn\" type=\"auth-reply\" aggregate-auth-version=\"2\"><auth><password>fixture-password</password><code>fixture-code</code></auth></config-auth>"
+        let mixed = try #require(try exchange(harness.port, post(both, cookie: cookie)))
+        #expect(mixed.sessionToken == nil)
+        #expect(harness.stop() == .requested)
+    }
+
+    @Test func theLoginDeadlineCoversTheChallengeRound() throws {
+        let clock = OffsetClock()
+        var limits = testLimits()
+        limits.loginMilliseconds = 1_000
+        let harness = try LiveHarness(slot: .slotB, limits: limits, clock: clock)
+        let (_, cookie) = try #require(try Self.challenge(harness))
+        clock.advance(milliseconds: 1_001)
+        let late = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: cookie)))
+        #expect(late.sessionToken == nil)
+        #expect(late.body.contains("Login failed."))
+        #expect(harness.stop() == .requested)
+    }
+
+    @Test func slotBPushesOnlyItsOwnDocumentationRoute() throws {
+        let harness = try LiveHarness(slot: .slotB)
+        let (_, cookie) = try #require(try Self.challenge(harness))
+        let token = try #require(try exchange(harness.port, post(challengeBody(answer: "fixture-code"), cookie: cookie))?.sessionToken)
+        let client = try LiveTestClient(port: harness.port)
+        try client.send(connectRequest(token: token))
+        var head: [UInt8] = []
+        while !head.suffix(4).elementsEqual(Array("\r\n\r\n".utf8)) { head += try #require(client.receive(max: 1)) }
+        let lines = try #require(HTTPResponse(head)).head.components(separatedBy: "\r\n")
+        #expect(lines.contains("X-CSTP-Address: 198.51.100.10"))
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-Split-Include:") } == ["X-CSTP-Split-Include: 198.51.100.0/255.255.255.0"])
+        #expect(!lines.contains { $0.hasPrefix("X-CSTP-DNS") || $0.contains("0.0.0.0") })
+        #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
+        #expect(client.closedByServer())
+        #expect(harness.stop() == .requested)
+    }
+}
+
 @Suite("Live fixture: slot A server", .serialized, .timeLimit(.minutes(2)))
 struct LiveSlotServerTests {
     @Test func slotALogsInAndHoldsTheTunnelThroughDPD() throws {

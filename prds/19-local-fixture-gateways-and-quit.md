@@ -126,12 +126,18 @@ Verified at `aea2bb4` unless marked otherwise.
          - exactly one, and it matches the slot exactly (name, protocol, endpoint, username, pins): adopt it and record its ID;
          - more than one with the slot's name, or one that does not match exactly: stop and name them, creating nothing (the person renames or deletes the unexpected ones in the app and reruns);
          - none: create it with `zeovpn profile add --json`, then record its ID at once.
-    2. **Saved password.** It runs `zeovpn connect --json` with a deadline:
-       - for A, exit 0 means the password is saved; it then disconnects;
-       - for B, reaching `waitingForChallenge` means the password is saved; it then cancels with `zeovpn disconnect`;
-       - reaching `waitingForCredentials` means it is not saved. The script asks the person to type `fixture-password` in the app with Remember on (for B, then also `fixture-code` for the challenge, which is never saved), waits for the attempt to end, and checks again.
+    2. **Saved password.** It acts only on an attempt it started itself:
+       - Before starting, a slot whose profile is not `disconnected` or `failed` (an attempt in progress, connected, or owing cleanup) stops the script; nothing is started or cancelled.
+       - It runs `zeovpn connect` (text mode) with a deadline. The tool's "needs input in the app" notice on that connect's error stream is the evidence that the app accepted setup's connect and that its own attempt asked for input (only the attempt a connect started carries input requests on its stream). While that connect runs, the profile's attempt is setup's, since the app refuses a second connect. The state read from `zeovpn status --json` after the notice decides:
+         - for A, the connect's exit 0 means the password is saved; it then disconnects;
+         - for B, reaching `waitingForChallenge` means the password is saved; it then cancels with `zeovpn disconnect`;
+         - reaching `waitingForCredentials` means it is not saved. The script asks the person to type `fixture-password` in the app with Remember on (for B, then also `fixture-code` for the challenge, which is never saved), waits for the attempt to end, and checks again.
+       - A refused connect (another attempt started first) stops the script with nothing cancelled. Without the notice, it never cancels: at the deadline it stops only its own `zeovpn` process and reports that an attempt may still be running in the app.
+       - Whenever setup's connect ends, however it ends (a final state, a lost stream, a cancel), the script polls `zeovpn status --json` within a bound until the profile is `disconnected` or `failed`. If it is not, the attempt is reported (exit 4) and never cancelled, since setup can no longer prove it is its own.
   - Records only `{profileA, profileB}` (IDs) in a private state file in the fixture state directory (opened relative to its descriptor; mode 0600; at most 4 KiB; strict keys), written atomically (temporary file, `fsync`, `renameat`) right after each profile is created or adopted. An interruption between the app-side creation and that write is closed by the adoption rule above.
-  - Exit 0 when both slots pass both checks; 3 when the person did not finish an entry within the prompt deadline (rerun to resume); 1 on a mismatch or a failure.
+  - **Bounded child processes.** Each `zeovpn` call has a deadline and an output bound (2 MiB); a cancelled connect gets a bounded wait to exit; the fixture is stopped and reaped on every failure after launch, including failed readiness. A child past its bound gets SIGTERM, then SIGKILL, each with a bounded wait. Each drain of a child's output reads at most four 64 KiB chunks before returning to the loop that checks the deadline.
+  - The state file is parsed structurally: one object of string values, keys compared after decoding, so an escaped duplicate key is refused. (The app's strict JSON scanner is not reused: the fixture package cannot depend on the app's package, which already depends on it.)
+  - Exit 0 when both slots pass both checks; 3 when the person did not finish an entry within the prompt deadline (rerun to resume); 1 on a mismatch or a failure; 4 when something it started may still be running (a child it could not reap, or an attempt of its own it could not cancel or disconnect), with each leftover named.
 - **`zeovpn profile show` (control operation `showProfile`, read only).**
   - Takes one profile selector (name or ID, as `connect`) and returns the profile's non-secret settings in `profile add`'s shape: name, protocol, GlobalProtect entry, group, username, endpoints and pins. It never returns or indicates a secret, and does not say whether a password is saved.
   - Strict envelope; the existing selector length bound; one request in flight per connection. Exit 0, 65 unknown or ambiguous profile, plus the existing 69, 71, 75, 76 and 77.
@@ -171,7 +177,10 @@ Verified at `aea2bb4` unless marked otherwise.
   - a second setup while one runs exits 75 without launching the fixture, opening a key or calling `zeovpn` (the stub fixture and stub `zeovpn` record no invocation);
   - a recorded profile that has disappeared, and one whose endpoint, username or pin no longer matches (stop, nothing changed);
   - B's check passing at `waitingForChallenge` and never requiring a no-input success;
-  - the strict state-file parse;
+  - the strict state-file parse, including an escaped duplicate key and an ID equal to a key name;
+  - a slot that is active or owes cleanup is refused before anything starts; a foreign attempt (one that wins the race to connect, or a challenge without setup's own notice) is never cancelled;
+  - the connect tool exiting while the app's attempt stays waiting, and a cancel that leaves it active: exit 4, nothing cancelled blind;
+  - bounded cleanup: a `zeovpn` call that hangs, ignores SIGTERM or writes without end; a connect that outlives its cancel or cannot be reaped; a failed cancel; a fixture that never becomes ready, reports a failure, or cannot be stopped; one drain's read bound; a connect and a fixture writing without end (real processes from fixed scripts where the bound is in the process tools);
   - refusal as root.
 - `zeovpn profile show`: codec round trip and strict envelope, a handler test that returns exactly the editor's non-secret fields and no secret indicator, unknown and ambiguous selectors, CLI golden text and `--json`.
 - `zeovpn quit`, following `AppControlHelperTests` and `CLIActionTests`:
@@ -240,3 +249,7 @@ Acceptance:
 | Split-include of a documentation /24 per slot, never a default route | A session must not move the person's traffic into a fixture tunnel | Pushing no routes and relying on helper defaults (unverified on main) |
 | AnyConnect-compatible login only | `FakeGateway` does it with the real runner today | GlobalProtect fixture login now |
 | Two PRDs: this one (fixture, setup, quit) before PRD #20 (broker, runner) (user decision, 2026-12-02) | Each piece here is useful to manual sessions at once, and the runner depends on both | One PRD with four milestones |
+| Setup tests stub `zeovpn`, the fixture and the person through an in-process seam (`LiveSetupTools`); only the wrapper's root and terminal guards, and a manual smoke run of the built setup role, use stub executables (lead decision, 2026-12-05) | The seam records every call and fixture start exactly, without timing or process noise; the real process tools are thin | Stub executables for every setup test |
+| Slot B shares slot A's server path and bounds; its own test covers the login deadline across both form rounds (lead decision, 2026-12-05) | Every other bound is enforced by the same per-slot server code that slot A's tests exercise | A duplicate of every bound test for slot B |
+| The setup wrapper's foreground-terminal check is a terminal on stdin and stderr (lead decision, 2026-12-05) | The person must be able to read the prompt; a background job reading no input does no harm | Checking the foreground process group |
+| A quit request whose connection closes with no answer waits for the process exit within the same timeout: 0 when it exits, else 75 `unconfirmed` (2026-12-05) | Only the exit confirms a quit the app may have accepted; a clean close is not a protocol error | Exiting 76 on the close; exiting 75 at once without watching the exit |

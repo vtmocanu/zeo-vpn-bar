@@ -56,6 +56,7 @@ private final class ActionTransport: ControlTransport, @unchecked Sendable {
         _ operation: ControlRequest.Operation, deadline: ControlDeadline?, progress: (ControlHelperState) -> Bool
     ) throws(ControlClientError) -> ControlHelperResult? { throw .protocolFailure }
 
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings { throw .protocolFailure }
     func quit(deadline: ControlDeadline) throws(ControlClientError) { throw .protocolFailure }
 }
 
@@ -209,6 +210,16 @@ struct CLIActionTests {
         // Each notice follows the progress line that asked for it.
         #expect(output.writes.map(\.stream) == ["out", "out", "err", "out", "out", "out", "err", "out", "out"])
         #expect(!output.outText.contains("needs input"))
+    }
+
+    @Test("the fixture setup's evidence line is the tool's notice for a fixture profile, word for word")
+    func setupNoticeIsPinned() {
+        // Scripts/setup-live-fixtures (LiveSetup.inputNotice) matches this
+        // exact line to tell that its own connect's attempt asked for input.
+        for name in ["Fixture Gateway A", "Fixture Gateway B"] {
+            let line = CLIRender.inputNotice(event("Waiting", inputRequest: "credentials", name: name))
+            #expect(line == "zeovpn: " + name + " needs input in the app: open Zeo VPN Bar and select " + name + ".\n")
+        }
     }
 
     // MARK: JSON mode

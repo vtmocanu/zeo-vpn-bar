@@ -154,6 +154,28 @@ extension CLIRender {
         CLIText.clean(created.name) + ": created\n  id: " + CLIText.clean(created.id) + "\n"
     }
 
+    /// `profile add`'s fields, one per line, in its option names.
+    public static func text(_ settings: ControlProfileSettings) -> String {
+        var out = CLIText.clean(settings.name) + "\n  id: " + CLIText.clean(settings.id) + "\n"
+        let protocolName: String
+        switch settings.engineProtocol {
+        case "anyConnect": protocolName = "anyconnect"
+        case "globalProtect": protocolName = "globalprotect"
+        case let other?: protocolName = CLIText.clean(other)
+        case nil: protocolName = "not configured"
+        }
+        out += "  protocol: " + protocolName + "\n"
+        if let entry = settings.gpEntry { out += "  gp-entry: " + CLIText.clean(entry) + "\n" }
+        if let group = settings.authGroup { out += "  group: " + CLIText.clean(group) + "\n" }
+        if let username = settings.username { out += "  username: " + CLIText.clean(username) + "\n" }
+        for endpoint in settings.endpoints {
+            let host = endpoint.host.contains(":") ? "[" + endpoint.host + "]" : endpoint.host
+            out += "  endpoint: " + CLIText.clean(host) + ":" + CLIText.clean(endpoint.port) + "\n"
+        }
+        for pin in settings.serverPins { out += "  pin: " + CLIText.clean(pin) + "\n" }
+        return out
+    }
+
     /// To the error stream, so a script reading the ID is not confused by it.
     public static func sharedNameNotice(_ created: ControlProfileCreated) -> String {
         "zeovpn: another profile is also named " + CLIText.clean(created.name)

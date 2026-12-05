@@ -1,0 +1,46 @@
+#!/bin/bash
+# One-time setup of the two local fixture gateway profiles (PRD #19).
+# Builds the debug fixture, then runs its setup role, which takes a lock,
+# starts the fixture, creates or adopts "Fixture Gateway A" and "Fixture
+# Gateway B" with zeovpn, and asks you to type the published dummy password
+# in the app once. See docs/verification.md.
+#
+# Environment:
+#   ZEOVPN                     the zeovpn tool (default: on PATH, else the
+#                              one inside /Applications/ZeoVPNBar.app)
+#   ZEOVPN_FIXTURE_STATE_DIR   the fixture state directory (default:
+#                              ~/Library/Application Support/ZeoVPNBar Fixture Gateways)
+#
+# Exit statuses: 0 ready; 1 a mismatch or failure (nothing was changed);
+# 3 an entry in the app was not finished in time (run again to resume);
+# 4 something it started may still be running (each leftover is named);
+# 75 another setup is running; 77 run as root; 64 not in a terminal.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[[ "$(id -u)" != 0 ]] || { echo 'setup-live-fixtures: run as the desktop user, never as root.' >&2; exit 77; }
+[[ -t 0 && -t 2 ]] || { echo 'setup-live-fixtures: run in a foreground terminal.' >&2; exit 64; }
+
+zeovpn="${ZEOVPN:-}"
+if [[ -z "$zeovpn" ]]; then
+    zeovpn="$(command -v zeovpn || true)"
+fi
+if [[ -z "$zeovpn" ]]; then
+    zeovpn=/Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn
+fi
+[[ -x "$zeovpn" ]] || { echo 'setup-live-fixtures: zeovpn was not found; set ZEOVPN.' >&2; exit 1; }
+zeovpn="$(cd "$(dirname "$zeovpn")" && pwd)/$(basename "$zeovpn")"
+
+state="${ZEOVPN_FIXTURE_STATE_DIR:-$HOME/Library/Application Support/ZeoVPNBar Fixture Gateways}"
+[[ "$state" == /* ]] || { echo 'setup-live-fixtures: the state directory must be an absolute path.' >&2; exit 1; }
+
+cd "$root"
+swift_args=(build)
+if [[ "${ZEOVPN_DISABLE_SWIFT_SANDBOX:-0}" == 1 ]]; then
+    swift_args+=(--disable-sandbox)
+fi
+swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+    --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture >&2
+bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
+    --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"
+exec "$bin/ZeoVPNPrivilegedGatewayFixture" --setup-live --zeovpn "$zeovpn" "$state"

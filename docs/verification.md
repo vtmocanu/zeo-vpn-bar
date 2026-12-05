@@ -574,3 +574,78 @@ The documentation route's add and delete take the routing socket's `write()`
 result, which the kernel returns synchronously, and await no echoed reply.
 Removing the owned interface purges its route, and whole-table restoration is
 checked.
+
+## Local fixture gateways
+
+Two local test gateways let the app's own connect, prompt and Keychain paths
+run without a real gateway or a phone push. They are a test-only executable
+role (`ZeoVPNPrivilegedGatewayFixture --serve-live DIR`), built from
+`Tests/PrivilegedGatewayFixtures`, never part of the app bundle. They run as
+the desktop user and refuse root.
+
+| Slot | Listens on | Login | Pushes |
+|---|---|---|---|
+| A | IPv4 loopback, port 18443 | username and password | 192.0.2.10/24, split-include 192.0.2.0/24 |
+| B | IPv4 loopback, port 18444 | username and password, then a one-time code | 198.51.100.10/24, split-include 198.51.100.0/24 |
+
+Neither slot pushes DNS or a default route. Both accept only these published
+dummy values, which are not secrets: username `fixture-user`, password
+`fixture-password`, and for slot B the code `fixture-code`. Anything else gets
+the login's failure form.
+
+The state directory (mode 0700, owned by you) keeps each slot's server key and
+CA, so each slot's server pin stays the same across starts; a new directory
+gives new pins. Each start prints one JSON line per slot with its port and
+pin, then only fixed event tokens, never request text. It stops on SIGINT,
+SIGTERM, or end of input with `--stop-on-eof`. Exit statuses: `0` stopped on
+request or end of input; `75` its run lifetime (4 hours) or a slot's attempt
+limit (64 connections) ended it; `78` the state directory or a key file was
+refused; `69` a port is in use; `77` run as root.
+
+### One-time setup
+
+Start Zeo VPN Bar, then run this once from a terminal, as yourself:
+
+```bash
+Scripts/setup-live-fixtures
+```
+
+It builds the fixture, takes a lock in the state directory, starts the
+fixture, and creates the profiles "Fixture Gateway A" and "Fixture Gateway B"
+with `zeovpn profile add`, pointing at the loopback address with each slot's
+pin. It records their IDs in `setup-state.json` in the state directory. Then
+it checks each profile's saved password with `zeovpn connect`: when the app
+asks for one, the script tells you to open Zeo VPN Bar, select the profile and
+type `fixture-password` with Remember on (and, for B, then `fixture-code`,
+which is never saved). Passwords reach the Keychain only through the app's
+own prompt; the script never handles one.
+
+It acts only on an attempt it started itself. A fixture profile that is
+connecting, connected, waiting for input or owing cleanup when the setup
+starts its check stops the setup with nothing started or cancelled: finish or
+cancel it in the app first. Whenever its own connect ends, the setup waits a
+bounded time for the profile to be inactive; if it stays active, the setup
+names it and exits `4` without cancelling it. Every `zeovpn` call, and the fixture's start and
+stop, has a time bound; a process past its bound is stopped and reaped.
+
+Running it again changes nothing once both profiles are ready. An interrupted
+run resumes: it reuses a recorded profile only when its name, protocol,
+endpoint, username and pin match exactly, and adopts an unrecorded profile
+only when exactly one has the slot's name and it matches exactly. Otherwise
+it stops and names the differences; it never edits or deletes a profile.
+
+Environment: `ZEOVPN` (the `zeovpn` tool; default the one on `PATH`, else
+`/Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn`) and
+`ZEOVPN_FIXTURE_STATE_DIR` (default
+`~/Library/Application Support/ZeoVPNBar Fixture Gateways`).
+
+Exit statuses: `0` both profiles are ready; `1` a mismatch or a failure
+(the message names it); `3` an entry in the app was not finished within 10
+minutes (run it again to resume); `4` something it started may still be
+running (a process it could not reap, or an attempt it could not cancel or
+disconnect; each is named); `75` another setup is running; `64` not run in a
+terminal; `77` run as root.
+
+Measured so far: the stub-based setup tests and an end-to-end run of the
+built setup role against a stub `zeovpn`. A run against the real app has not
+been done yet.

@@ -6,6 +6,9 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
     public let port: UInt16
     public let username: String
     public let password: String
+    /// The answer to the one challenge round after the password; nil for a
+    /// slot that asks no challenge.
+    public let challengeAnswer: String?
     public let address: String
     public let netmask: String
     public let splitInclude: String
@@ -13,12 +16,13 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
     public let serverKeyFile: String
     public let caKeyFile: String
 
-    public init(name: String, port: UInt16, username: String, password: String, address: String,
-                netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String) {
+    public init(name: String, port: UInt16, username: String, password: String, challengeAnswer: String? = nil,
+                address: String, netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String) {
         self.name = name
         self.port = port
         self.username = username
         self.password = password
+        self.challengeAnswer = challengeAnswer
         self.address = address
         self.netmask = netmask
         self.splitInclude = splitInclude
@@ -34,10 +38,20 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
         serverKeyFile: "slot-a-server.key", caKeyFile: "slot-a-ca.key"
     )
 
+    /// Slot B: username and password, then always one challenge, so every
+    /// connect waits for input in the app; split-include 198.51.100.0/24, no
+    /// DNS and never a default route.
+    public static let slotB = LiveSlotConfiguration(
+        name: "B", port: 18444, username: "fixture-user", password: "fixture-password", challengeAnswer: "fixture-code",
+        address: "198.51.100.10", netmask: "255.255.255.0", splitInclude: "198.51.100.0/255.255.255.0",
+        serverKeyFile: "slot-b-server.key", caKeyFile: "slot-b-ca.key"
+    )
+
     /// The same slot on another port, for tests that need a free port.
     public func on(port: UInt16) -> LiveSlotConfiguration {
-        LiveSlotConfiguration(name: name, port: port, username: username, password: password, address: address,
-            netmask: netmask, splitInclude: splitInclude, serverKeyFile: serverKeyFile, caKeyFile: caKeyFile)
+        LiveSlotConfiguration(name: name, port: port, username: username, password: password,
+            challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile)
     }
 }
 

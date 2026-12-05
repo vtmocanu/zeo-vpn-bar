@@ -59,6 +59,9 @@ extension AppModel {
             return controlHelperInstall()
         case .quit:
             return controlQuit()
+        case .showProfile:
+            guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
+            return controlShowProfile(selector)
         }
     }
 

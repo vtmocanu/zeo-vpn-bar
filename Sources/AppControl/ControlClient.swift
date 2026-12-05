@@ -53,6 +53,8 @@ public protocol ControlTransport: Sendable {
     /// Creates one profile, as the editor's Save does. A refusal arrives as
     /// ``ControlClientError/refused(_:)``.
     func createProfile(_ spec: ControlProfileSpec) throws(ControlClientError) -> ControlProfileCreated
+    /// One profile's settings that are not secret, by exact ID or unique name.
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings
     /// Runs a helper operation and reports each helper status through
     /// `progress`, the first being the status when it was taken, until the
     /// result. `progress` returns false to stop waiting, and the call then
@@ -241,6 +243,17 @@ public struct ControlSocketClient: ControlTransport {
             throw .protocolFailure
         }
         return created
+    }
+
+    public func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings {
+        let connection = try open()
+        defer { close(connection) }
+        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
+        try send(ControlRequest(operation: .showProfile, profile: selector), to: connection, deadline: deadline)
+        guard case .profileSettings(let settings) = try receive(from: connection, deadline: deadline) else {
+            throw .protocolFailure
+        }
+        return settings
     }
 
     public func helper(

@@ -321,6 +321,7 @@ private final class HelperTransport: ControlTransport, @unchecked Sendable {
         return answer
     }
 
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings { throw .protocolFailure }
     func quit(deadline: ControlDeadline) throws(ControlClientError) { throw .protocolFailure }
 }
 

@@ -54,6 +54,7 @@ private struct FakeTransport: ControlTransport {
         _ operation: ControlRequest.Operation, deadline: ControlDeadline?, progress: (ControlHelperState) -> Bool
     ) throws(ControlClientError) -> ControlHelperResult? { throw .protocolFailure }
 
+    func showProfile(_ selector: String) throws(ControlClientError) -> ControlProfileSettings { throw .protocolFailure }
     func quit(deadline: ControlDeadline) throws(ControlClientError) { throw .protocolFailure }
 }
 

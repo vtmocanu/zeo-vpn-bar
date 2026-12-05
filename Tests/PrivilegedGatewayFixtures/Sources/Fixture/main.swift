@@ -12,6 +12,7 @@ import VPNCore
 enum FixtureFailure: Error { case configuration, gateway, protocolViolation }
 enum FixtureRole: String {
     case selfTest = "--self-test", serve = "--serve", routeProbe = "--route-probe", serveLive = "--serve-live"
+    case setupLive = "--setup-live"
 }
 
 func emit(_ status: String, _ reason: String) {
@@ -166,15 +167,25 @@ func selfTest() async throws {
 guard geteuid() != 0, getuid() != 0 else { emit("fail", "desktop-required"); exit(77) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 // --serve-live takes the state directory and, optionally, --stop-on-eof;
-// every other role takes no argument.
+// --setup-live takes --zeovpn PATH and the state directory; every other role
+// takes no argument.
 let liveArguments = arguments.first == FixtureRole.serveLive.rawValue
     && (arguments.count == 2 || (arguments.count == 3 && arguments[2] == "--stop-on-eof"))
+let setupArguments = arguments.first == FixtureRole.setupLive.rawValue && arguments.count == 4
+    && arguments[1] == "--zeovpn" && arguments[2].hasPrefix("/") && arguments[3].hasPrefix("/")
 guard let first = arguments.first, let role = FixtureRole(rawValue: first),
-      role == .serveLive ? liveArguments : arguments.count == 1 else {
+      role == .serveLive ? liveArguments : role == .setupLive ? setupArguments : arguments.count == 1 else {
     emit("fail", "invalid-role"); exit(64)
 }
 if role == .serveLive {
     exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: arguments.count == 3))
+}
+if role == .setupLive {
+    guard let fixture = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
+        emit("fail", "fixture-path"); exit(70)
+    }
+    let tools = LiveSetupProcessTools(zeovpnPath: arguments[2], fixturePath: fixture)
+    exit(LiveSetup(tools: tools).run(stateDirectory: arguments[3]).rawValue)
 }
 do {
     switch role {
@@ -186,7 +197,7 @@ do {
         let message = try LaneMessage.read(from: 3)
         guard message.kind == .setup else { throw FixtureFailure.protocolViolation }
         try serve(GatewaySetup.decode(message.body))
-    case .serveLive:
+    case .serveLive, .setupLive:
         break
     case .routeProbe:
         try LaneMessage.configureSocket(3, timeoutSeconds: 15)

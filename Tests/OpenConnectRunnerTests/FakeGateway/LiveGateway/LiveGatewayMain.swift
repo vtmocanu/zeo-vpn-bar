@@ -5,7 +5,7 @@ import Foundation
 /// The `--serve-live` role: fixed slots, fixed ports and production limits.
 /// Only the state directory comes from the command line.
 public enum LiveGatewayMain {
-    public static let slots = [LiveSlotConfiguration.slotA]
+    public static let slots = [LiveSlotConfiguration.slotA, .slotB]
 
     /// Exit codes: 0 stopped on request or end of input; 75 ended by its own
     /// lifetime or attempt limit; 78 state directory or key file refused; 69
@@ -76,10 +76,16 @@ public enum LiveGatewayMain {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false,
             attributes: [.posixPermissions: NSNumber(value: 0o700)])
         defer { try? FileManager.default.removeItem(at: base) }
+        var pins: [String] = []
+        for slot in slots {
+            let first = try LiveSlotIdentity(directory: LiveStateDirectory(path: base.path), slot: slot, limits: .production)
+            let second = try LiveSlotIdentity(directory: LiveStateDirectory(path: base.path), slot: slot, limits: .production)
+            guard first.pin == second.pin else { throw SelfTestFailure.pin }
+            pins.append(first.pin)
+        }
+        // Each slot has its own key, so its own pin.
+        guard Set(pins).count == slots.count else { throw SelfTestFailure.pin }
         let slot = LiveSlotConfiguration.slotA
-        let first = try LiveSlotIdentity(directory: LiveStateDirectory(path: base.path), slot: slot, limits: .production)
-        let second = try LiveSlotIdentity(directory: LiveStateDirectory(path: base.path), slot: slot, limits: .production)
-        guard first.pin == second.pin else { throw SelfTestFailure.pin }
         let key = base.appendingPathComponent(slot.serverKeyFile).path
         guard chmod(key, 0o644) == 0 else { throw SelfTestFailure.setup }
         do { _ = try LiveStateDirectory(path: base.path).readKey(named: slot.serverKeyFile); throw SelfTestFailure.keyMode }

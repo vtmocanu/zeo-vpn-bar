@@ -64,6 +64,17 @@ public enum ControlCodec {
         if operation == .createProfile {
             return ControlRequest(operation: .createProfile, profileSpec: try decodeCreate(data))
         }
+        if operation == .showProfile {
+            // Strict: the envelope and one profile selector, nothing else.
+            guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
+                  Set(envelope.keys) == ["version", "operation", "profile"],
+                  case .string(let profile)? = envelope["profile"],
+                  !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes
+            else {
+                throw ControlDecodeError.malformed
+            }
+            return ControlRequest(operation: .showProfile, profile: profile)
+        }
         if operation.isEnvelopeOnly {
             // Strict: the envelope and nothing else.
             guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
@@ -151,7 +162,7 @@ public enum ControlCodec {
 
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
-        case followEnd, profileCreated, helperBegin, helperEvent, helperResult, quitAccepted, error
+        case followEnd, profileCreated, helperBegin, helperEvent, helperResult, quitAccepted, profileSettings, error
     }
 
     private struct ResponseBody: Codable {
@@ -165,6 +176,7 @@ public enum ControlCodec {
         var state: ControlStateEvent?
         var result: ControlActionResult?
         var created: ControlProfileCreated?
+        var settings: ControlProfileSettings?
         var helper: ControlHelperState?
         var helperResult: ControlHelperResult?
         var error: ControlError?
@@ -222,6 +234,9 @@ public enum ControlCodec {
             body = ResponseBody(.followEnd)
         case .quitAccepted:
             body = ResponseBody(.quitAccepted)
+        case .profileSettings(let settings):
+            body = ResponseBody(.profileSettings)
+            body.settings = settings
         case .error(let error):
             body = ResponseBody(.error)
             body.error = error
@@ -284,6 +299,9 @@ public enum ControlCodec {
             return .followEnd
         case .quitAccepted:
             return .quitAccepted
+        case .profileSettings:
+            guard let settings = body.settings else { throw ControlDecodeError.malformed }
+            return .profileSettings(settings)
         case .error:
             guard let error = body.error else { throw ControlDecodeError.malformed }
             return .error(error)

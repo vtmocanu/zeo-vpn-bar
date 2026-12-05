@@ -24,6 +24,10 @@ public struct ControlRequest: Equatable, Sendable {
         /// Quits the app exactly as the menu's Quit does, after answering
         /// (PRD #19). The tool then waits for the process to exit.
         case quit
+        /// Reads one profile's settings that are not secret, in `profile
+        /// add`'s shape (PRD #19). Never a secret, and never whether one is
+        /// saved.
+        case showProfile
 
         /// Whether the operation names exactly one profile.
         public var requiresProfile: Bool { self == .connect || self == .disconnect }
@@ -113,6 +117,35 @@ public struct ControlProfileSpec: Codable, Equatable, Sendable {
 }
 
 /// A created profile.
+/// One profile's settings that are not secret, as `zeovpn profile show`
+/// reports them: `profile add`'s fields plus the ID. It has no field for a
+/// password, certificate, client identity, or whether any is saved.
+public struct ControlProfileSettings: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// `anyConnect` or `globalProtect`; nil for a profile not yet configured.
+    public let engineProtocol: String?
+    public let gpEntry: String?
+    public let authGroup: String?
+    public let username: String?
+    public let endpoints: [ControlProfileSpec.Endpoint]
+    public let serverPins: [String]
+
+    public init(
+        id: String, name: String, engineProtocol: String?, gpEntry: String? = nil, authGroup: String? = nil,
+        username: String? = nil, endpoints: [ControlProfileSpec.Endpoint], serverPins: [String]
+    ) {
+        self.id = id
+        self.name = name
+        self.engineProtocol = engineProtocol
+        self.gpEntry = gpEntry
+        self.authGroup = authGroup
+        self.username = username
+        self.endpoints = endpoints
+        self.serverPins = serverPins
+    }
+}
+
 public struct ControlProfileCreated: Codable, Equatable, Sendable {
     public let id: String
     /// The name as saved, after the editor's normalization.
@@ -561,5 +594,7 @@ public enum ControlResponse: Equatable, Sendable {
     /// The whole answer to a `quit`: the app goes on to quit as its menu's
     /// Quit does once this frame is sent.
     case quitAccepted
+    /// The whole answer to a `showProfile`.
+    case profileSettings(ControlProfileSettings)
     case error(ControlError)
 }

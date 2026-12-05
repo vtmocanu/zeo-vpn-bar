@@ -12,14 +12,20 @@ public enum LiveReply: Sendable, Equatable {
 /// slot's own thread calls it.
 ///
 /// A form response sets a one-time login cookie; an auth-reply is checked only
-/// with a known, unexpired one, so every form round of one login shares the
-/// first accept's deadline. A successful login issues a random session token,
-/// and only a token issued in this run opens the tunnel.
+/// with a known, unexpired one, so every form round of one login (the
+/// password, then a challenge where the slot asks one) shares the first
+/// accept's deadline. A wrong password or answer ends that login with the
+/// failure form. A successful login issues a random session token, and only
+/// a token issued in this run opens the tunnel.
 public final class LiveLoginExchange {
     static let loginCookie = "webvpnlogin"
     static let sessionCookie = "webvpn"
 
-    private struct PendingLogin { let startedAt: Int64 }
+    private enum Round { case password, challenge }
+    private struct PendingLogin {
+        let startedAt: Int64
+        var round: Round = .password
+    }
 
     private let slot: LiveSlotConfiguration
     private let limits: LiveGatewayLimits
@@ -53,8 +59,19 @@ public final class LiveLoginExchange {
         guard now - login.startedAt <= limits.loginMilliseconds else {
             return form(startedAt: acceptedAt, now: now, failed: true)
         }
-        guard reply.username == slot.username, reply.password == slot.password else {
-            return form(startedAt: login.startedAt, now: now, failed: true)
+        switch login.round {
+        case .password:
+            guard reply.answer == nil, reply.username == slot.username, reply.password == slot.password else {
+                return form(startedAt: login.startedAt, now: now, failed: true)
+            }
+            if slot.challengeAnswer != nil {
+                return form(PendingLogin(startedAt: login.startedAt, round: .challenge), now: now, body: challengeForm)
+            }
+        case .challenge:
+            guard reply.username == nil, reply.password == nil, let answer = reply.answer,
+                  answer == slot.challengeAnswer else {
+                return form(startedAt: login.startedAt, now: now, failed: true)
+            }
         }
         let token = Self.randomToken()
         sessions.insert(token)
@@ -62,15 +79,33 @@ public final class LiveLoginExchange {
     }
 
     private func form(startedAt: Int64, now: Int64, failed: Bool) -> LiveReply {
+        form(PendingLogin(startedAt: startedAt), now: now, body: loginForm(failed: failed), event: failed ? .loginRefused : nil)
+    }
+
+    /// Records the next round under a fresh one-time cookie and sends its form.
+    private func form(_ login: PendingLogin, now: Int64, body: String, event: LiveGatewayEvent? = nil) -> LiveReply {
         pending = pending.filter { now - $0.value.startedAt <= limits.loginMilliseconds }
         let nonce = Self.randomToken()
         // Bounded: at most one pending login per counted attempt.
         if pending.count >= limits.attemptsPerSlot, let oldest = pending.min(by: { $0.value.startedAt < $1.value.startedAt }) {
             pending.removeValue(forKey: oldest.key)
         }
-        pending[nonce] = PendingLogin(startedAt: startedAt)
-        return .http(status: 200, body: loginForm(failed: failed), setCookie: "\(Self.loginCookie)=\(nonce)",
-                     event: failed ? .loginRefused : nil)
+        pending[nonce] = login
+        return .http(status: 200, body: body, setCookie: "\(Self.loginCookie)=\(nonce)", event: event)
+    }
+
+    /// The challenge round: one field, never filled in by the client. It is
+    /// not named `answer`, which the client library posts as `password`.
+    private var challengeForm: String {
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <config-auth client="vpn" type="auth-request" aggregate-auth-version="2">
+        <auth id="_challenge"><title>Fixture Gateway \(slot.name)</title>
+        <message>Enter the fixture code.</message>
+        <form method="post" action="/">
+        <input type="password" name="code" label="Fixture code:"/>
+        </form></auth></config-auth>
+        """
     }
 
     private func loginForm(failed: Bool) -> String {
@@ -110,6 +145,7 @@ public final class LiveLoginExchange {
         var type: String?
         var username: String?
         var password: String?
+        var answer: String?
     }
 
     /// An empty body is an initial request. Anything but the plain UTF-8
@@ -158,6 +194,9 @@ private final class ReplyCollector: NSObject, XMLParserDelegate {
             case "password":
                 if reply.password != nil { invalid = true }
                 reply.password = text
+            case "code":
+                if reply.answer != nil { invalid = true }
+                reply.answer = text
             default: break
             }
         }
