@@ -16,6 +16,23 @@ private final class StubTools: LiveSetupTools {
         var challenge: Bool
         var saved = false
         var state = "disconnected"
+        var failureCause: String?
+        var cleanupOwed = false
+    }
+
+    /// How the app ends an attempt that never connected when it is
+    /// cancelled. The app ends it failed with `userCancelled`, and the
+    /// disconnect reports that failure (exit 2).
+    enum CancelEnding {
+        case userCancelled
+        /// Ends disconnected and the disconnect exits 0.
+        case disconnected
+        /// Ends failed with another cause, exit 2.
+        case failed(String)
+        /// Exits 2 while the attempt is still tearing down.
+        case notSettled
+        /// Ends failed with `userCancelled`, exit 2, but cleanup is owed.
+        case cleanupOwed
     }
 
     enum Person {
@@ -42,6 +59,7 @@ private final class StubTools: LiveSetupTools {
     /// unreapable child).
     var callEnding: [String: LiveToolResult.Ending] = [:]
     var disconnectFails = false
+    var cancelEnding = CancelEnding.userCancelled
     /// The disconnect answers success while the attempt stays active.
     var disconnectLeavesActive = false
     /// Setup's connect asks for input, then the tool loses its stream and
@@ -83,7 +101,13 @@ private final class StubTools: LiveSetupTools {
         if let first = arguments.first, let ending = callEnding[first] { return LiveToolResult(ending) }
         switch Array(arguments.prefix(2)) {
         case ["status", "--json"]:
-            let list = profiles.map { "{\"id\":\"\($0.id)\",\"name\":\"\($0.profile.name)\",\"state\":\"\($0.profile.state)\",\"backend\":\"openConnect\",\"stateText\":\"x\"}" }
+            let list = profiles.map { entry -> String in
+                let p = entry.profile
+                var fields = "\"id\":\"\(entry.id)\",\"name\":\"\(p.name)\",\"state\":\"\(p.state)\",\"backend\":\"openConnect\",\"stateText\":\"x\""
+                if let cause = p.failureCause { fields += ",\"failureCause\":\"\(cause)\"" }
+                if p.cleanupOwed { fields += ",\"cleanup\":{\"scope\":\"leaseRelease\",\"retryable\":true,\"failures\":[\"x\"]}" }
+                return "{" + fields + "}"
+            }
             return LiveToolResult(exit: 0, output: "{\"app\":{\"store\":\"ready\",\"helperText\":\"h\"},\"profiles\":[" + list.joined(separator: ",") + "]}")
         case ["profile", "show"]:
             guard let id = arguments.last, let index = index(id) else { return LiveToolResult(exit: 65, output: "") }
@@ -103,12 +127,39 @@ private final class StubTools: LiveSetupTools {
                 running.removeValue(forKey: id)?.status = 2
                 return LiveToolResult(exit: 0, output: "{}")
             }
-            guard profiles[index].profile.state != "disconnected" else { return LiveToolResult(exit: 0, output: "{}") }
-            profiles[index].profile.state = "disconnected"
-            if let connect = running.removeValue(forKey: id), !connectIgnoresCancel {
-                connect.status = connect.status ?? 2
+            switch profiles[index].profile.state {
+            case "disconnected": return LiveToolResult(exit: 0, output: "{}")
+            case "failed": return LiveToolResult(exit: 2, output: "{}")
+            case "connected":
+                profiles[index].profile.state = "disconnected"
+                return LiveToolResult(exit: 0, output: "{}")
+            default: break
             }
-            return LiveToolResult(exit: 0, output: "{}")
+            // An attempt that never connected: the app ends it as cancelled.
+            var exit: Int32 = 2
+            var ends = true
+            switch cancelEnding {
+            case .userCancelled:
+                profiles[index].profile.state = "failed"
+                profiles[index].profile.failureCause = "userCancelled"
+            case .disconnected:
+                profiles[index].profile.state = "disconnected"
+                exit = 0
+            case .failed(let cause):
+                profiles[index].profile.state = "failed"
+                profiles[index].profile.failureCause = cause
+            case .notSettled:
+                profiles[index].profile.state = "disconnecting"
+                ends = false
+            case .cleanupOwed:
+                profiles[index].profile.state = "failed"
+                profiles[index].profile.failureCause = "userCancelled"
+                profiles[index].profile.cleanupOwed = true
+            }
+            if ends, let connect = running.removeValue(forKey: id), !connectIgnoresCancel {
+                connect.status = connect.status ?? exit
+            }
+            return LiveToolResult(exit: exit, output: "{}")
         default:
             return LiveToolResult(exit: 64, output: "")
         }
@@ -154,6 +205,7 @@ private final class StubTools: LiveSetupTools {
 
     private func ask(_ index: Int, _ state: String) {
         profiles[index].profile.state = state
+        profiles[index].profile.failureCause = nil
         running[profiles[index].id]?.lines.append(
             "zeovpn: \(profiles[index].profile.name) needs input in the app: open Zeo VPN Bar and select \(profiles[index].profile.name)."
         )
@@ -161,6 +213,7 @@ private final class StubTools: LiveSetupTools {
 
     private func connected(_ index: Int) {
         profiles[index].profile.state = "connected"
+        profiles[index].profile.failureCause = nil
         running.removeValue(forKey: profiles[index].id)?.status = 0
     }
 
@@ -203,6 +256,11 @@ private final class StubConnect: LiveBackgroundTool {
         if reapable, status == nil { status = 143 }
         return reapable
     }
+}
+
+/// How the app shows a cancelled attempt that never connected.
+private func endedCancelled(_ profile: StubTools.Profile) -> Bool {
+    profile.state == "failed" && profile.failureCause == "userCancelled" && !profile.cleanupOwed
 }
 
 private func limits() -> LiveSetupLimits {
@@ -271,7 +329,10 @@ struct LiveSetupTests {
         #expect(tools.adds == 2)
         #expect(tools.profiles.map(\.profile.name) == ["Fixture Gateway A", "Fixture Gateway B"])
         #expect(tools.profiles.allSatisfy { $0.profile.saved })
-        #expect(tools.profiles.allSatisfy { $0.profile.state == "disconnected" })
+        // A was connected and disconnected; B's check attempt was cancelled
+        // at its challenge.
+        #expect(tools.profiles[0].profile.state == "disconnected")
+        #expect(endedCancelled(tools.profiles[1].profile))
         #expect(state(directory) == ["profileA": "id-1", "profileB": "id-2"])
         #expect(tools.told.filter { $0.contains("type the password") }.count == 2)
         #expect(tools.told.contains { $0.contains("the code fixture-code") })
@@ -295,7 +356,7 @@ struct LiveSetupTests {
         #expect(!tools.told.contains { $0.contains("type the password") })
         #expect(state(directory) == recorded)
         // B passes at the challenge; it is never connected without input.
-        #expect(tools.profiles[1].profile.state == "disconnected")
+        #expect(endedCancelled(tools.profiles[1].profile))
         #expect(tools.calls.contains(["disconnect", "--json", "--", "id-2"]))
     }
 
@@ -446,7 +507,7 @@ struct LiveSetupTests {
         let tools = StubTools()
         tools.person = .away
         #expect(LiveSetup(tools: tools, limits: limits()).run(stateDirectory: directory.path) == .entryNotFinished)
-        #expect(tools.profiles[0].profile.state == "disconnected")
+        #expect(endedCancelled(tools.profiles[0].profile))
         #expect(state(directory) == ["profileA": "id-1", "profileB": "id-2"])
         #expect(tools.fixtureStops == 1)
     }
@@ -458,7 +519,7 @@ struct LiveSetupTests {
         #expect(LiveSetup(tools: tools, limits: limits()).run(stateDirectory: directory.path) == .failed)
         #expect(tools.told.filter { $0.contains("type the password") }.count == 2)
         #expect(tools.told.contains { $0.contains("still not saved") })
-        #expect(tools.profiles[0].profile.state == "disconnected")
+        #expect(endedCancelled(tools.profiles[0].profile))
     }
 
     @Test func aStateDirectoryWithTheWrongModeIsRefusedBeforeAnything() throws {
@@ -619,6 +680,57 @@ struct LiveSetupTests {
         tools.disconnectLeavesActive = true
         #expect(LiveSetup(tools: tools, limits: limits()).run(stateDirectory: directory.path) == .cleanupFailed)
         #expect(tools.told.contains { $0.contains("is still") && $0.contains("after setup's connect ended") })
+    }
+
+    // MARK: Cancelling setup's attempt at B's challenge
+
+    /// Runs setup with both profiles saved, so B's attempt waits at its
+    /// challenge and setup cancels it, the app ending it as `ending` says.
+    private func cancelAtChallenge(_ ending: StubTools.CancelEnding) throws -> (LiveSetupExit, StubTools) {
+        let directory = try TemporaryStateDirectory()
+        let tools = StubTools()
+        let b = tools.add("Fixture Gateway B", slot: "B", saved: true)
+        let a = tools.add("Fixture Gateway A", slot: "A", saved: true)
+        try writeState(directory, "{\"profileA\":\"\(a)\",\"profileB\":\"\(b)\"}")
+        tools.cancelEnding = ending
+        return (LiveSetup(tools: tools, limits: limits()).run(stateDirectory: directory.path), tools)
+    }
+
+    @Test func aCancelThatDisconnectsWithStatus0IsAccepted() throws {
+        let (outcome, tools) = try cancelAtChallenge(.disconnected)
+        #expect(outcome == .done)
+        #expect(tools.profiles[0].profile.state == "disconnected")
+        #expect(!tools.told.contains { $0.contains("cleanup failed:") })
+    }
+
+    @Test func aCancelThatEndsTheAttemptAsUserCancelledIsAccepted() throws {
+        let (outcome, tools) = try cancelAtChallenge(.userCancelled)
+        #expect(outcome == .done)
+        #expect(tools.profiles[0].profile.state == "failed")
+        #expect(tools.profiles[0].profile.failureCause == "userCancelled")
+        #expect(!tools.told.contains { $0.contains("cleanup failed:") })
+        // The ending is read from the app after the disconnect, not assumed.
+        let disconnect = try #require(tools.calls.firstIndex(of: ["disconnect", "--json", "--", "id-1"]))
+        #expect(tools.calls[(disconnect + 1)...].contains(["status", "--json"]))
+    }
+
+    @Test func aCancelWhoseAttemptFailsForAnotherCauseIsACleanupFailure() throws {
+        let (outcome, tools) = try cancelAtChallenge(.failed("gatewayUnreachable"))
+        #expect(outcome == .cleanupFailed)
+        #expect(tools.told.contains { $0.contains("cleanup failed: setup's attempt for \"Fixture Gateway B\" could not be cancelled") })
+    }
+
+    @Test func aCancelWhoseAttemptDoesNotSettleIsACleanupFailure() throws {
+        let (outcome, tools) = try cancelAtChallenge(.notSettled)
+        #expect(outcome == .cleanupFailed)
+        #expect(tools.told.contains { $0.contains("cleanup failed: setup's attempt for \"Fixture Gateway B\" could not be cancelled") })
+        #expect(tools.told.contains { $0.contains("\"Fixture Gateway B\" is still disconnecting") })
+    }
+
+    @Test func aCancelledAttemptThatOwesCleanupIsACleanupFailure() throws {
+        let (outcome, tools) = try cancelAtChallenge(.cleanupOwed)
+        #expect(outcome == .cleanupFailed)
+        #expect(tools.told.contains { $0.contains("cleanup failed: setup's attempt for \"Fixture Gateway B\" could not be cancelled") })
     }
 }
 
