@@ -463,27 +463,52 @@ public final class LiveSetup {
     /// Cancels setup's own attempt, whose connect is still running, then
     /// waits a bounded time for that connect to end and reaps it. A connect
     /// that has already ended owns nothing, so nothing is cancelled.
+    ///
+    /// The app ends a cancelled attempt that never connected as failed with
+    /// `userCancelled`, and `zeovpn disconnect` reports that failure with
+    /// status 2. That status counts as a cancel only when a status read then
+    /// shows exactly that ending; a connected attempt disconnects with 0.
     @discardableResult
     private func cancelOwned(_ connect: any LiveBackgroundTool, slot: Slot, id: String) -> Bool {
         let label = "\"" + slot.profileName + "\""
         // A connect that has ended may have lost its stream with the attempt
         // still active: confirm it ended, never cancel what may not be ours.
         guard connect.exitStatus() == nil else { return settled(slot: slot, id: id) }
-        let cancelled = call(["disconnect", "--json", "--", id]).exit == 0
-        if !cancelled { leftovers.append("setup's attempt for " + label + " could not be cancelled; cancel it in the app.") }
+        let disconnect = call(["disconnect", "--json", "--", id]).exit
+        let notCancelled = "setup's attempt for " + label + " could not be cancelled; cancel it in the app."
         let deadline = tools.now() + limits.cleanupMilliseconds
         while connect.exitStatus() == nil && tools.now() < deadline {
             tools.pause(milliseconds: limits.pollMilliseconds)
         }
         if connect.exitStatus() == nil && !connect.stop() {
+            if disconnect != 0 { leftovers.append(notCancelled) }
             leftovers.append("a zeovpn connect for " + label + " did not exit.")
             return false
         }
-        return settled(slot: slot, id: id) && cancelled
+        let ended = settled(slot: slot, id: id)
+        let cancelled: Bool
+        switch disconnect {
+        case 0: cancelled = true
+        case Self.disconnectEndedFailed: cancelled = ended && endedAsCancelled(id)
+        default: cancelled = false
+        }
+        if !cancelled { leftovers.append(notCancelled) }
+        return ended && cancelled
     }
 
     /// `zeovpn connect`'s status when the app refused to start the attempt.
     static let connectRefused: Int32 = 5
+
+    /// `zeovpn disconnect`'s status when the attempt it ended ended failed,
+    /// which is how a cancelled attempt that never connected ends.
+    static let disconnectEndedFailed: Int32 = 2
+
+    /// Whether the profile now shows a cancelled attempt's ending: failed
+    /// with `userCancelled`, owing no cleanup.
+    private func endedAsCancelled(_ id: String) -> Bool {
+        guard let profile = status(of: id) else { return false }
+        return profile.state == "failed" && profile.failureCause == "userCancelled" && profile.cleanup == nil
+    }
 
     /// Waits a bounded time for the profile to be inactive in the app
     /// (`disconnected` or `failed`, owing no cleanup) after setup's connect
@@ -514,15 +539,23 @@ public final class LiveSetup {
         return true
     }
 
-    private func state(of id: String) -> String? {
-        struct Listed: Decodable {
-            struct Profile: Decodable { let id: String; let state: String }
-            let profiles: [Profile]
-        }
+    private struct ListedProfile: Decodable {
+        /// Present when cleanup is owed; its fields are not read.
+        struct Cleanup: Decodable {}
+        let id: String
+        let state: String
+        let failureCause: String?
+        let cleanup: Cleanup?
+    }
+
+    private func status(of id: String) -> ListedProfile? {
+        struct Listed: Decodable { let profiles: [ListedProfile] }
         let status = call(["status", "--json"])
         guard status.exit == 0, let listed = Self.decode(Listed.self, status.output) else { return nil }
-        return listed.profiles.first { $0.id == id }?.state
+        return listed.profiles.first { $0.id == id }
     }
+
+    private func state(of id: String) -> String? { status(of: id)?.state }
 
     // MARK: Files
 
