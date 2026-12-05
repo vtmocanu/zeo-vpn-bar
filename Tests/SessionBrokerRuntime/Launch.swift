@@ -154,6 +154,32 @@ enum BoundedIO {
     }
 }
 
+/// Signals from the terminal. The broker shares the runner's terminal and
+/// process group (sudo allocates no pseudo-terminal), so Ctrl-C, a hangup or a
+/// job-control stop would otherwise kill or freeze root mid-lane without
+/// unstaging. It ignores them and ends only on the runner's abort, end of
+/// input or its own deadlines. Lanes start with every signal back at its
+/// default and in their own process group (`LaneRun.start`), so this is not
+/// inherited by them.
+public enum BrokerSignals {
+    public static let ignored: [Int32] = [SIGINT, SIGQUIT, SIGHUP, SIGTSTP, SIGTTIN, SIGTTOU]
+
+    /// Called first thing in both stages; the staged re-exec keeps the
+    /// ignored dispositions across execve and sets them again.
+    public static func ignoreTerminal() {
+        for signal in ignored { Darwin.signal(signal, SIG_IGN) }
+    }
+
+    /// True when every signal in `ignored` is ignored in this process.
+    public static func terminalIgnored() -> Bool {
+        ignored.allSatisfy { signal in
+            var current = sigaction()
+            guard sigaction(signal, nil, &current) == 0 else { return false }
+            return unsafeBitCast(current.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+        }
+    }
+}
+
 /// The broker's own descriptors.
 public enum Descriptors {
     /// Closes every descriptor above standard error. Called first thing in
@@ -327,9 +353,21 @@ public enum BrokerEntry {
         check("roles", BrokerRole.parse(["broker", "--root-cases"]) == nil
             && BrokerRole.parse(["broker", "--staged", "bin.ABCDEFGHIJKL", digest]) == nil
             && BrokerRole.parse(["broker", "--staged", "session.ABCDEFGHIJKL", digest]) == .staged(name: "session.ABCDEFGHIJKL", manifestDigest: digest))
+        check("terminal-signals", BrokerSignals.terminalIgnored())
+        check("lanes-get-default-signals", BrokerSignals.terminalIgnored() && laneSignalsAreDefault())
         check("invoking-user", InvokingUser.validate(uidText: "0", gidText: "0", lookup: { _, _ in true }) == nil
             && InvokingUser.validate(uidText: "501", gidText: "20", lookup: { _, _ in true }) != nil)
         return passed ? BrokerExit.completed : BrokerExit.selfTestFailed
+    }
+
+    /// A child started the way lanes are, from this process with the
+    /// terminal signals ignored, is killed by its own SIGINT: the ignored
+    /// dispositions are not inherited.
+    static func laneSignalsAreDefault() -> Bool {
+        guard let run = try? LaneRun.start(
+            executable: "/bin/sh", arguments: ["-c", "kill -INT $$; exit 3"], environment: [:],
+            workingDirectory: "/", limits: .production, onEvent: { _ in }) else { return false }
+        return run.waitForResult(timeout: .seconds(10))?.termination == .signaled(SIGINT)
     }
 
     // MARK: Output before the session

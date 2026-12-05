@@ -1,0 +1,1537 @@
+#!/usr/bin/python3 -I
+"""Unattended live test session runner (PRD #20, M1: --phases root,helper).
+
+Runs as the desktop user. It builds the session broker and lanes from the
+reviewed clean tree, takes the live app frozen by `task app:build-live` for the
+same SHA, shows the manifest digest, starts the broker with one sudo password,
+steps it through its itinerary, installs the reviewed app and the helper
+through `zeovpn` while the broker waits, and writes one private evidence
+folder and one summary.
+
+Inputs come from arguments or, for `task live:session` (which splices no
+variable into a command), from ZEOVPN_LIVE_SHA, ZEOVPN_LIVE_RUN (the frozen app
+build's run name), ZEOVPN_SESSION_RUN and ZEOVPN_SESSION_PHASES.
+
+Exit statuses: 0 PASS, 1 verified FAIL, 3 verified PARTIAL, 9 stopped by
+preflight, safety stop, or restoration not verified.
+"""
+
+import argparse
+import datetime
+import errno
+import hashlib
+import json
+import os
+import queue
+import re
+import select
+import signal
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+EXIT_PASS, EXIT_FAIL, EXIT_PARTIAL, EXIT_STOP = 0, 1, 3, 9
+
+REPO = Path(__file__).resolve().parent.parent
+APP_NAME = "ZeoVPNBar.app"
+APP_EXECUTABLE = "Contents/MacOS/ZeoVPNBar"
+ZEOVPN_IN_APP = "Contents/Helpers/zeovpn"
+RUNNER_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+HELPER_LABEL = "io.github.vtmocanu.zeo-vpn-bar.helper"
+PRIVATE_QUIESCENCE = Path(".config/zeo-vpn-bar/session-quiescence.json")
+RUNS_DIRECTORY = Path("Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/live-sessions")
+
+MAX_PRIVATE_FILE = 16 * 1024
+MAX_MANIFEST = 65_536
+MAX_EVENT_LINE = 1 << 20
+MAX_LANE_OUTPUT = 64 << 20
+MAX_TOOL_OUTPUT = 1 << 20
+MAX_FILTERS, MAX_AGENTS = 16, 64
+STARTUP_DEADLINE = 5 * 60  # password, staging, re-exec, ready
+# After a failed start: how long the launched sudo gets to exit on end of
+# input (the broker unstages then), and after SIGTERM, then after SIGKILL.
+LAUNCH_EXIT_WAIT, LAUNCH_TERM_WAIT, LAUNCH_KILL_WAIT = 60, 10, 10
+END_MARGIN = 60
+
+# The broker's own step deadlines (Session.swift), plus END_MARGIN: the runner
+# only needs an upper bound to stop waiting; the broker enforces the real ones.
+STEP_DEADLINES = {
+    "quiescence": 120, "baseline": 120, "snapshot": 120, "lane": 2 * 3600,
+    "verify": 300, "wait": 300, "cleanup": 300,
+}
+
+M1_ITINERARY = [
+    "quiescence-root", "baseline-root", "lane-root-cases", "verify-root-cases", "snapshot-root",
+    "wait-install", "quiescence-app", "baseline-app", "quiescence-final", "snapshot-app", "cleanup",
+]
+
+# Per-invocation lane exit tables (PRD "Lane exit statuses differ per
+# invocation"). None marks the safety stop; anything unlisted is FAIL.
+EXIT_TABLES = {
+    "root-cases": {0: "pass", 70: "fail", 130: "partial", 77: "fail", 69: None},
+}
+
+SECRET_PATTERNS = [
+    re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(rb"(?i)\b(pass(word|wd)?|secret|token)\s*[=:]\s*\S+"),
+    re.compile(rb"(?i)\bbearer\s+[a-z0-9._~+/-]{16,}"),
+]
+
+BUNDLE_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
+TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class Stop(Exception):
+    """Ends the run with an exit status and a reason."""
+
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
+def console(message):
+    sys.stdout.write(message + "\n")
+    sys.stdout.flush()
+
+
+# MARK: Run directory and recorder
+
+
+def atomic_write(path, data, mode=0o600):
+    temporary = path.with_name("." + path.name + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+
+
+class Recorder:
+    """Runs every external command with a watchdog in its own process group,
+    bounded capture, and a record of argv, status, duration and output."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        (directory / "calls").mkdir(mode=0o700)
+        self.calls = []
+        self.active = {}  # pid -> name, while a call runs
+        # Set from just before a child is started until it is in `active`: a
+        # signal then is only recorded in `pending` and raised once the child
+        # can be reaped (blocking signals instead would hand the child a
+        # blocked mask).
+        self.spawning = False
+        self.pending = None
+        self.interrupted = []  # names of calls ended by an exception (a signal or a broker stop)
+
+    def save(self):
+        atomic_write(self.directory / "calls.json", json.dumps(self.calls, indent=2, sort_keys=True).encode())
+
+    def reap_all(self):
+        """Kills and reaps every child still running (each in its own group)."""
+        for pid in list(self.active):
+            kill_group(pid)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            self.active.pop(pid, None)
+
+    def run(self, name, argv, timeout, max_bytes=MAX_TOOL_OUTPUT, env=None, show=False, watch=None):
+        """`watch` runs every 0.2 s while the child runs; whatever it raises
+        (a broker stop) ends the call, like a signal does: the child's group
+        is killed and reaped before the exception goes on."""
+        index = len(self.calls) + 1
+        stem = self.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', name)}"
+        started = time.monotonic()
+        record = {"name": name, "argv": list(argv), "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        if watch is not None:
+            watch()
+        self.spawning = True
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True, env=env, close_fds=True)
+            self.active[process.pid] = name
+        except OSError as error:
+            self.spawning = False
+            record.update(status=None, error=str(error), duration=0.0)
+            self.calls.append(record)
+            self.save()
+            if self.pending is not None:
+                pending, self.pending = self.pending, None
+                raise Interrupted(pending)
+            return Call(name, None, b"", b"", False, str(error))
+        captured = {"out": bytearray(), "err": bytearray()}
+
+        def drain(stream, key):
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                room = max_bytes + 1 - len(captured[key])
+                if room > 0:
+                    captured[key] += chunk[:room]
+                if show and key == "out":
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.flush()
+
+        readers = [threading.Thread(target=drain, args=(process.stdout, "out"), daemon=True),
+                   threading.Thread(target=drain, args=(process.stderr, "err"), daemon=True)]
+        for reader in readers:
+            reader.start()
+        timed_out = False
+        deadline = time.monotonic() + timeout
+        try:
+            # Registered and its readers started: a deferred signal goes now.
+            self.spawning = False
+            if self.pending is not None:
+                pending, self.pending = self.pending, None
+                raise Interrupted(pending)
+            while True:
+                try:
+                    process.wait(timeout=0.2)
+                    # A stop that arrived while the child ran ends the call
+                    # even if the child finished first.
+                    if watch is not None:
+                        watch()
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    kill_group(process.pid)
+                    process.wait()
+                    break
+                if watch is not None:
+                    watch()
+        except BaseException:
+            self.spawning = False
+            kill_group(process.pid)
+            process.wait()
+            self.active.pop(process.pid, None)
+            for reader in readers:
+                reader.join(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+            self.interrupted.append(name)
+            record.update(status=process.returncode, interrupted=True, duration=round(time.monotonic() - started, 3))
+            self.calls.append(record)
+            self.save()
+            raise
+        self.active.pop(process.pid, None)
+        for reader in readers:
+            reader.join(timeout=5)
+        process.stdout.close()
+        process.stderr.close()
+        out, err = bytes(captured["out"]), bytes(captured["err"])
+        oversize = len(out) > max_bytes or len(err) > max_bytes
+        stem.with_suffix(".out").write_bytes(out[:max_bytes])
+        stem.with_suffix(".err").write_bytes(err[:max_bytes])
+        record.update(status=process.returncode, timedOut=timed_out, oversize=oversize,
+                      duration=round(time.monotonic() - started, 3))
+        self.calls.append(record)
+        self.save()
+        return Call(name, None if timed_out else process.returncode, out[:max_bytes], err[:max_bytes], oversize,
+                    "timed out" if timed_out else None)
+
+
+def kill_group(pid):
+    """SIGKILL to the group a child leads (it was started with start_new_session)."""
+    try:
+        os.killpg(pid, 9)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+class Call:
+    def __init__(self, name, status, stdout, stderr, oversize, error):
+        self.name, self.status, self.stdout, self.stderr = name, status, stdout, stderr
+        self.oversize, self.error = oversize, error
+
+    @property
+    def ok(self):
+        return self.status == 0 and not self.oversize
+
+    def json(self):
+        if self.oversize:
+            raise Stop(EXIT_STOP, f"{self.name}: output over {MAX_TOOL_OUTPUT} bytes")
+        try:
+            return json.loads(self.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            raise Stop(EXIT_STOP, f"{self.name}: not one JSON document ({error})")
+
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+# MARK: Host (every external effect; tests replace it)
+
+
+class Host:
+    """The real machine. Tests subclass it to stub tools and paths."""
+
+    def __init__(self, recorder, home=None, applications=Path("/Applications")):
+        self.recorder = recorder
+        self.home = Path(home or os.path.expanduser("~"))
+        self.applications = applications
+        self.watch = None  # set while a broker session runs: its stop ends any call
+
+    # Tools
+    def run(self, name, argv, timeout, **kwargs):
+        kwargs.setdefault("watch", self.watch)
+        return self.recorder.run(name, argv, timeout, **kwargs)
+
+    def signal_process(self, pid, number):
+        try:
+            os.kill(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def sudo_check(self):
+        """`sudo -n true` in this terminal: 1 when sudo refuses without a
+        password, 0 when a ticket is still valid; None when it did not run."""
+        try:
+            return subprocess.run(["/usr/bin/sudo", "-n", "true"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def sudo_reset(self):
+        """`sudo -k` in this terminal's own context (inherited descriptors,
+        same session), so it clears the ticket sudo keeps for this terminal.
+        Returns its exit status, or None when it did not finish in 30 s."""
+        try:
+            return subprocess.run(["/usr/bin/sudo", "-k"], timeout=30).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def zeovpn(self, name, args, timeout=60, app=None):
+        tool = (app or self.applications / APP_NAME) / ZEOVPN_IN_APP
+        return self.run(name, [str(tool)] + args, timeout + 30)
+
+    def euid(self):
+        return os.geteuid()
+
+    def open_tty(self):
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        os.close(fd)
+
+    def launch_broker(self, broker_path):
+        return subprocess.Popen(["/usr/bin/sudo", "--", str(broker_path)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0)
+
+    def start_caffeinate(self):
+        return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-i", "-w", str(os.getpid())],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def free_bytes(self, path):
+        usage = shutil.disk_usage(path)
+        return usage.free
+
+    def monotonic(self):
+        return time.monotonic()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def rename(self, source, destination):
+        os.rename(source, destination)
+
+
+# MARK: Private quiescence data
+
+
+def read_private_quiescence(home):
+    """The optional private file, as manifest data. None when absent."""
+    path = home / PRIVATE_QUIESCENCE
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Stop(EXIT_STOP, f"{path} is a symlink")
+        raise Stop(EXIT_STOP, f"cannot open {path}: {error.strerror}")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Stop(EXIT_STOP, f"{path} is not a regular file")
+        if info.st_uid != os.getuid():
+            raise Stop(EXIT_STOP, f"{path} is not owned by you")
+        if stat.S_IMODE(info.st_mode) not in (0o600, 0o644):
+            raise Stop(EXIT_STOP, f"{path} must have mode 0600 or 0644")
+        if info.st_size > MAX_PRIVATE_FILE:
+            raise Stop(EXIT_STOP, f"{path} is over {MAX_PRIVATE_FILE} bytes")
+        data = os.read(fd, MAX_PRIVATE_FILE + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_PRIVATE_FILE:
+        raise Stop(EXIT_STOP, f"{path} is over {MAX_PRIVATE_FILE} bytes")
+    try:
+        value = json.loads(data, object_pairs_hook=strict_object)
+    except ValueError as error:
+        raise Stop(EXIT_STOP, f"{path}: invalid JSON ({error})")
+    return validate_quiescence(value, str(path))
+
+
+def validate_quiescence(value, label):
+    """The broker's own rules (Manifest.swift), checked first for a clear message."""
+    def bad(reason):
+        raise Stop(EXIT_STOP, f"{label}: {reason}")
+
+    if not isinstance(value, dict) or set(value) != {"filters", "agents"}:
+        bad('needs exactly the keys "filters" and "agents"')
+    filters, agents = value["filters"], value["agents"]
+    if not isinstance(filters, list) or not isinstance(agents, list):
+        bad("filters and agents must be lists")
+    if len(filters) > MAX_FILTERS:
+        bad(f"at most {MAX_FILTERS} filters")
+    if len(agents) > MAX_AGENTS:
+        bad(f"at most {MAX_AGENTS} agents")
+    seen = set()
+    for entry in filters:
+        if not isinstance(entry, dict) or set(entry) != {"bundle", "team"} \
+                or not all(isinstance(entry[key], str) for key in ("bundle", "team")):
+            bad('each filter needs exactly string "bundle" and "team"')
+        if len(entry["bundle"].encode()) > 255 or not BUNDLE_RE.match(entry["bundle"]):
+            bad(f"invalid filter bundle ID {entry['bundle']!r}")
+        if not TEAM_RE.match(entry["team"]):
+            bad(f"invalid team ID {entry['team']!r}")
+        key = (entry["bundle"], entry["team"])
+        if key in seen:
+            bad("duplicate filter")
+        seen.add(key)
+    names = set()
+    for agent in agents:
+        encoded = agent.encode() if isinstance(agent, str) else b""
+        if not encoded or len(encoded) > 255 or b"/" in encoded or any(b < 0x20 or b == 0x7F for b in encoded) \
+                or agent in (".", ".."):
+            bad(f"invalid agent name {agent!r}")
+        if agent in names:
+            bad("duplicate agent")
+        names.add(agent)
+    return {"filters": [{"bundle": f["bundle"], "team": f["team"]} for f in filters], "agents": list(agents)}
+
+
+# MARK: Artifacts and manifest
+
+
+CONSOLE_LOCKED_LINE = re.compile(rb'^ {6}"IOConsoleLocked" = (Yes|No)$', re.MULTILINE)
+
+
+def console_locked(text):
+    """IOConsoleLocked from `ioreg -n Root -d1` (text mode: the archive mode
+    `-a` failed on one reviewer's Mac). True or False only when the output is
+    the Root entry and holds exactly one such property line; None otherwise."""
+    if not text.startswith(b"+-o Root  <class IORegistryEntry,"):
+        return None
+    found = CONSOLE_LOCKED_LINE.findall(text)
+    if len(found) != 1:
+        return None
+    return found[0] == b"Yes"
+
+
+def digest_file(path):
+    """Size and SHA-256 of a regular file, opened without following a symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Stop(EXIT_STOP, f"{path} is not a regular file")
+        digest = hashlib.sha256()
+        size = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+        return size, digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+class Artifacts:
+    def __init__(self, sha, app_run, lane_bin, repo=REPO):
+        self.repo = repo
+        lane_bin = Path(lane_bin)
+        self.broker = lane_bin / "ZeoVPNSessionBroker"
+        self.lane = lane_bin / "ZeoVPNPrivilegedLane"
+        self.fixture = lane_bin / "ZeoVPNPrivilegedGatewayFixture"
+        self.app_output = repo / ".build/live-app" / sha / app_run
+        self.app = self.app_output / "DerivedData/Build/Products/Integration" / APP_NAME
+        self.runner = self.app / "Contents/Helpers" / RUNNER_IDENTIFIER
+
+    def files(self):
+        return {
+            "ZeoVPNSessionBroker": self.broker, "ZeoVPNPrivilegedLane": self.lane,
+            "ZeoVPNPrivilegedGatewayFixture": self.fixture, RUNNER_IDENTIFIER: self.runner,
+        }
+
+
+def build_manifest(sha, phases, artifacts, quiescence):
+    files = {}
+    for name, path in artifacts.files().items():
+        size, digest = digest_file(path)
+        files[name] = {"path": str(path), "size": size, "sha256": digest}
+    manifest = {"version": 1, "sha": sha, "phases": phases, "lanes": ["root-cases"], "files": files}
+    if quiescence is not None:
+        manifest["quiescence"] = quiescence
+    data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    if len(data) > MAX_MANIFEST:
+        raise Stop(EXIT_STOP, f"manifest is over {MAX_MANIFEST} bytes")
+    return data
+
+
+def describe_manifest(sha, data):
+    manifest = json.loads(data)
+    lines = ["", "== Session manifest (shown before the password)",
+             f"   reviewed SHA     {sha}",
+             f"   manifest SHA-256 {hashlib.sha256(data).hexdigest()}",
+             f"   phases           {manifest['phases']}",
+             f"   lanes            {', '.join(manifest['lanes'])}"]
+    for name in sorted(manifest["files"]):
+        entry = manifest["files"][name]
+        lines.append(f"   {name}: {entry['size']} bytes, sha256 {entry['sha256']}")
+        lines.append(f"      {entry['path']}")
+    quiescence = manifest.get("quiescence")
+    if quiescence is None:
+        lines.append("   quiescence data  none (any active content filter blocks)")
+    else:
+        for entry in quiescence["filters"]:
+            lines.append(f"   allowed filter   {entry['bundle']} (team {entry['team']})")
+        lines.append(f"   agent names      {len(quiescence['agents'])}: {', '.join(quiescence['agents']) or '-'}")
+    lines += ["", "sudo will ask for your password: that starts the session above.", ""]
+    return "\n".join(lines)
+
+
+# MARK: Broker session
+
+
+class Protocol(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    """SIGINT or SIGTERM during the run: becomes an abort, never a kill."""
+
+
+class BrokerSession:
+    """The broker's pipes: a writer for the manifest and commands, a reader
+    for JSON events (bounded) and one for its standard error."""
+
+    def __init__(self, host, broker_path, run_dir, manifest):
+        self.host = host
+        self.manifest = manifest
+        self.manifest_digest = hashlib.sha256(manifest).hexdigest()
+        self.events = queue.Queue()
+        self.ended = None  # the terminal session-ended event
+        self.safety = None
+        self.lane_bytes = 0
+        self.dropped = 0
+        self.overflowed = False
+        self.broker_path = broker_path
+        # Every field exists from here, so each cleanup step works on a
+        # session whose start failed at any point.
+        self.process = None
+        self.input_fd = None
+        self.input_lock = threading.Lock()
+        self.input_open = False
+        self.stopping = threading.Event()
+        self.manifest_written = False
+        self.writer = None
+        self.readers_started = False
+        self.stuck = False
+        self.events_file = open(run_dir / "broker-events.jsonl", "ab", buffering=0)
+        self.stderr_file = open(run_dir / "broker-stderr.log", "ab", buffering=0)
+
+    def start(self):
+        """Launches `sudo -- broker`. Called after the session is assigned, so a
+        failed start can always reach the process; a signal while it is being
+        launched is deferred until the process and its readers exist."""
+        recorder = self.host.recorder
+        recorder.spawning = True
+        try:
+            # Registered first: any failure in the setup below leaves a
+            # process the failed-start cleanup can still shut down.
+            self.process = self.host.launch_broker(self.broker_path)
+            # Writes go through a non-blocking descriptor polled with a stop
+            # flag, so closing input never waits on a writer stuck on a full pipe.
+            self.input_fd = self.process.stdin.fileno()
+            os.set_blocking(self.input_fd, False)
+            self.input_open = True
+            self.writer = threading.Thread(target=self._write_manifest, daemon=True)
+            self.writer.start()
+            threading.Thread(target=self._read_events, daemon=True).start()
+            threading.Thread(target=self._read_stderr, daemon=True).start()
+            self.readers_started = True
+        finally:
+            recorder.spawning = False
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+
+    def shutdown_launch(self):
+        """After a failed start: end of input, then a bounded wait for the
+        launched sudo to exit, then SIGTERM, then SIGKILL, each bounded. sudo
+        relays SIGTERM to the broker (which ignores only terminal signals).
+        Only the sudo process is signalled, never its group: it must stay in
+        the terminal's foreground group to read the password, which is the
+        runner's own group. True once it has exited."""
+        if self.process is None:
+            return True
+        try:
+            self.close_input()
+        except Exception:
+            pass  # the waits and signals below still run
+        for signal_number, wait in ((None, LAUNCH_EXIT_WAIT), (signal.SIGTERM, LAUNCH_TERM_WAIT),
+                                    (signal.SIGKILL, LAUNCH_KILL_WAIT)):
+            if signal_number is not None:
+                self.host.signal_process(self.process.pid, signal_number)
+            try:
+                self.process.wait(timeout=wait)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+        self.stuck = True  # nothing more will be waited for; the run exits 9
+        return False
+
+    def _write_all(self, data, deadline=None):
+        """True when every byte was written; False when input is stopping,
+        the pipe failed or `deadline` (monotonic) passed."""
+        view = memoryview(data)
+        while view:
+            if self.stopping.is_set() or (deadline is not None and self.host.monotonic() > deadline):
+                return False
+            try:
+                _, writable, _ = select.select([], [self.input_fd], [], 0.2)
+                if not writable:
+                    continue
+                written = os.write(self.input_fd, view)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return False
+            view = view[written:]
+        return True
+
+    def _write_manifest(self):
+        self.manifest_written = self._write_all(b"manifest %d\n" % len(self.manifest) + self.manifest)
+
+    def send(self, line):
+        """Commands go only after the manifest; each has 30 s."""
+        self.writer.join(timeout=30)
+        if self.writer.is_alive() or not self.manifest_written:
+            return False
+        with self.input_lock:
+            if not self.input_open:
+                return False
+            return self._write_all(line.encode() + b"\n", self.host.monotonic() + 30)
+
+    def close_input(self):
+        """Stops the writer and closes the broker's stdin; works on a session
+        whose setup stopped anywhere after the launch."""
+        if self.process is None:
+            return
+        self.stopping.set()
+        if self.writer is not None:
+            self.writer.join(timeout=5)
+        with self.input_lock:
+            self.input_open = False
+            stdin = self.process.stdin
+            if stdin is not None:
+                try:
+                    stdin.close()  # the file object owns the descriptor
+                except OSError:
+                    pass
+
+    def _read_stderr(self):
+        try:
+            for chunk in iter(lambda: self.process.stderr.read(65536), b""):
+                self.stderr_file.write(chunk)
+        finally:
+            self.stderr_file.close()
+            self.process.stderr.close()
+
+    def _read_events(self):
+        try:
+            self._relay_events()
+        finally:
+            self.events_file.close()
+            self.process.stdout.close()
+
+    def _relay_events(self):
+        stream = self.process.stdout
+        while True:
+            line = stream.readline(MAX_EVENT_LINE + 1)
+            if not line:
+                self.events.put(("closed", None))
+                return
+            self.events_file.write(line)
+            if len(line) > MAX_EVENT_LINE or not line.endswith(b"\n"):
+                self.events.put(("protocol", f"event line over {MAX_EVENT_LINE} bytes"))
+                return
+            try:
+                event = json.loads(line, object_pairs_hook=strict_object)
+            except ValueError:
+                self.events.put(("protocol", "a broker line is not JSON"))
+                continue
+            if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+                self.events.put(("protocol", "a broker line is not an event"))
+                continue
+            self._observe(event)
+            self.events.put(("event", event))
+
+    def _observe(self, event):
+        kind = event["event"]
+        if kind == "lane-output":
+            self.lane_bytes += len(str(event.get("text", "")).encode())
+            if self.lane_bytes > MAX_LANE_OUTPUT and not self.overflowed:
+                self.overflowed = True
+                self.send("abort")
+        elif kind == "lane-overflow":
+            self.overflowed = True
+        elif kind == "output-dropped":
+            self.dropped = max(self.dropped, int(event.get("count", 0)))
+        elif kind == "session-ended":
+            self.ended = event
+            if event.get("outcome") == "safety-stop":
+                self.safety = event
+        elif kind == "step-finished" and event.get("safety"):
+            self.safety = self.safety or event
+
+    def next_event(self, deadline):
+        """The next event before `deadline` (monotonic), or None."""
+        while True:
+            left = deadline - self.host.monotonic()
+            if left <= 0:
+                return None
+            try:
+                kind, value = self.events.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if kind == "event":
+                return value
+            if kind == "closed":
+                return {"event": "_closed"}
+            raise Protocol(value)
+
+    def wait_ready(self):
+        deadline = self.host.monotonic() + STARTUP_DEADLINE
+        while True:
+            event = self.next_event(deadline)
+            if event is None:
+                self.close_input()
+                raise Stop(EXIT_STOP, f"the broker was not ready within {STARTUP_DEADLINE} s; input closed")
+            kind = event["event"]
+            if kind == "_closed":
+                raise Stop(EXIT_STOP, "the broker ended before it was ready")
+            if kind in ("refused", "session-ended"):
+                raise Stop(EXIT_STOP if kind == "session-ended" else EXIT_FAIL,
+                           f"the broker {kind}: {event.get('reason')}")
+            if kind == "ready":
+                if event.get("manifestDigest") != self.manifest_digest:
+                    raise Protocol("ready names a different manifest digest")
+                if event.get("itinerary") != M1_ITINERARY:
+                    raise Protocol("ready names an unexpected itinerary")
+                return event
+            raise Protocol(f"unexpected event before ready: {kind}")
+
+    def step(self, token):
+        """Sends `next <token>` and returns its step-finished event."""
+        if not self.send("next " + token):
+            raise Protocol("the broker's input is closed")
+        limit = STEP_DEADLINES[token.split("-")[0]] + END_MARGIN
+        deadline = self.host.monotonic() + limit
+        while True:
+            event = self.next_event(deadline)
+            if event is None:
+                raise Protocol(f"no step-finished for {token} within {limit} s")
+            kind = event["event"]
+            if kind == "_closed":
+                raise Protocol("the broker ended mid-step")
+            if kind == "session-ended":
+                raise Protocol(f"the session ended during {token}")
+            if kind == "step-started":
+                if event.get("step") != token:
+                    raise Protocol(f"step-started for {event.get('step')} while {token} is outstanding")
+                continue
+            if kind == "step-finished":
+                if event.get("step") != token:
+                    raise Protocol(f"step-finished for {event.get('step')} while {token} is outstanding")
+                return event
+            if kind in ("lane-output", "lane-overflow", "output-dropped", "restoration-check"):
+                continue
+            raise Protocol(f"unexpected event during {token}: {kind}")
+
+    def poll(self):
+        """Drains pending events without waiting (during the install)."""
+        while True:
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "protocol":
+                raise Protocol(value)
+            if kind == "closed":
+                raise Protocol("the broker ended during the install")
+            if value["event"] == "session-ended":
+                raise Protocol(f"the session ended during the install: {value.get('reason')}")
+
+    def finish(self, abort):
+        """Ends the session: optional abort, then EOF. Returns the terminal
+        session-ended event, or None when none arrived in time."""
+        if self.process is None or self.stuck or not self.readers_started:
+            # No reader means no event can arrive: nothing to wait for.
+            self.close()
+            return None
+        if abort:
+            self.send("abort")
+        # End of input after the abort, too: the broker treats it as one.
+        self.close_input()
+        deadline = self.host.monotonic() + STEP_DEADLINES["cleanup"] + END_MARGIN
+        while self.ended is None:
+            try:
+                event = self.next_event(min(deadline, self.host.monotonic() + 1))
+            except Protocol:
+                continue
+            if event is None:
+                if self.host.monotonic() >= deadline:
+                    break
+                continue
+            if event["event"] == "_closed":
+                break
+        self.close()
+        return self.ended
+
+    def close(self):
+        """Input closed and the process reaped when it exits within 30 s. It
+        is never signalled: sudo would forward a signal to root."""
+        if self.process is not None:
+            self.close_input()
+            if not self.stuck:
+                try:
+                    self.process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+        if not self.readers_started:
+            # The reader threads own these once started; otherwise close them here.
+            for stream in (self.events_file, self.stderr_file) + (
+                    (self.process.stdout, self.process.stderr) if self.process is not None else ()):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
+# MARK: The app and helper
+
+
+class AppReplacement:
+    """Recoverable replacement of /Applications/ZeoVPNBar.app: a staging
+    directory beside it, verified, then two renames. Every state and every
+    directory identity (device and inode) goes to app-replacement.json first;
+    nothing is renamed or deleted unless its identity matches the record, so
+    an entry the runner did not create is preserved and reported."""
+
+    def __init__(self, host, run_dir, run_name):
+        self.host = host
+        self.target = host.applications / APP_NAME
+        self.incoming = host.applications / f".ZeoVPNBar.app.incoming-{run_name}"
+        self.previous = host.applications / f".ZeoVPNBar.app.previous-{run_name}"
+        self.state_path = run_dir / "app-replacement.json"
+        self.state = {"phase": "none"}
+
+    def record(self, **fields):
+        self.state.update(fields)
+        atomic_write(self.state_path, json.dumps(self.state, indent=2, sort_keys=True).encode())
+
+    @staticmethod
+    def identity(path):
+        """[device, inode] of the entry itself (never followed), or None."""
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        return [info.st_dev, info.st_ino]
+
+    def leftovers(self):
+        return sorted(p.name for p in self.host.applications.glob(".ZeoVPNBar.app.*"))
+
+    @property
+    def incomplete(self):
+        return self.state.get("phase") == "rollback-incomplete"
+
+    def expect(self, path, recorded, what):
+        if self.identity(path) != recorded:
+            raise OSError(f"{path} is not the {what} recorded in {self.state_path.name}")
+
+    def install(self, source, source_executable_sha, checkpoint=lambda: None):
+        """`checkpoint` runs before each change and raises to stop (the
+        broker's events are read there)."""
+        if self.incoming.exists() or self.previous.exists() or self.incoming.is_symlink() or self.previous.is_symlink():
+            raise Stop(EXIT_FAIL, f"leftover staging in {self.host.applications}: {self.leftovers()}")
+        original = self.identity(self.target)
+        self.record(phase="staging", original=original, source=str(source))
+        checkpoint()
+        os.mkdir(self.incoming, 0o755)
+        self.record(incoming=self.identity(self.incoming))
+        ditto = self.host.run("ditto app", ["/usr/bin/ditto", str(source), str(self.incoming)], 300)
+        if not ditto.ok:
+            self.fail("copying the app failed")
+        sign = self.host.run("codesign staged app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+                                                     str(self.incoming)], 300)
+        if not sign.ok or digest_file(self.incoming / APP_EXECUTABLE)[1] != source_executable_sha:
+            self.fail("the staged app failed verification")
+        self.record(phase="staged")
+        checkpoint()
+        try:
+            if original is not None:
+                self.expect(self.target, original, "original app")
+                self.host.rename(self.target, self.previous)
+                self.expect(self.previous, original, "original app")
+                self.record(phase="original-moved")
+                checkpoint()
+            self.expect(self.incoming, self.state["incoming"], "staged copy")
+            if self.identity(self.target) is not None:
+                raise OSError(f"{self.target} appeared during the install")
+            self.host.rename(self.incoming, self.target)
+            self.expect(self.target, self.state["incoming"], "staged copy")
+            self.record(phase="installed")
+        except OSError as error:
+            self.fail(f"installing the app failed: {error}")
+
+    def fail(self, reason):
+        """Rolls back, then stops: exit 1, or 9 when the rollback is incomplete."""
+        self.rollback(reason)
+        if self.incomplete:
+            raise Stop(EXIT_STOP, f"{reason}; the rollback is incomplete (see {self.state_path})")
+        raise Stop(EXIT_FAIL, reason)
+
+    def rollback(self, reason):
+        """Back to the original. Only entries whose identity matches the record
+        are renamed or removed; anything else is preserved and reported."""
+        original, incoming = self.state.get("original"), self.state.get("incoming")
+        preserved = []
+        try:
+            if incoming is not None and self.identity(self.target) == incoming and self.identity(self.incoming) is None:
+                self.host.rename(self.target, self.incoming)
+            if original is not None and self.identity(self.target) is None and self.identity(self.previous) == original:
+                self.host.rename(self.previous, self.target)
+            if incoming is not None and self.identity(self.incoming) == incoming:
+                shutil.rmtree(self.incoming)
+            for path, allowed in ((self.target, [original]), (self.previous, [None]), (self.incoming, [None])):
+                found = self.identity(path)
+                if found is not None and found not in allowed:
+                    preserved.append(str(path))
+            restored = self.identity(self.target) == original and not preserved
+            self.record(phase="rolled-back" if restored else "rollback-incomplete", reason=reason, preserved=preserved)
+        except OSError as error:
+            self.record(phase="rollback-incomplete", reason=f"{reason}; rollback: {error}", preserved=preserved)
+
+    def discard_previous(self):
+        original = self.state.get("original")
+        found = self.identity(self.previous)
+        if found is not None:
+            if found != original:
+                self.record(phase="installed", preserved=[str(self.previous)])
+                raise Stop(EXIT_STOP, f"{self.previous} is not the original app recorded; preserved")
+            try:
+                shutil.rmtree(self.previous)
+            except OSError as error:
+                raise Stop(EXIT_STOP, f"removing the previous app failed: {error}")
+        self.record(phase="installed", previousRemoved=True)
+
+
+def app_status(host, name):
+    call = host.zeovpn(name, ["status", "--json"], timeout=30)
+    return call.json() if call.ok else None
+
+
+APP_NOT_RUNNING = 69  # zeovpn: the app is not running (no control socket answers)
+STATE_ATTEMPTS, STATE_INTERVAL = 30, 2  # bounded polls for an app-side end state
+
+
+def app_probe(host, name):
+    """('answering', status) | ('not-running', None) | ('unreadable', reason).
+    Exit 69 is the CLI's "app not running"; a timeout, any other exit or
+    output that is not one status document is unreadable."""
+    call = host.zeovpn(name, ["status", "--json"], timeout=30)
+    if call.status == APP_NOT_RUNNING and not call.oversize:
+        return "not-running", None
+    if call.status is None:
+        return "unreadable", f"{name}: {call.error or 'no exit status'}"
+    if call.status != 0:
+        return "unreadable", f"{name}: exit {call.status}"
+    try:
+        status = call.json()
+    except Stop as error:
+        return "unreadable", error.reason
+    if helper_token(status) is None:
+        return "unreadable", f"{name}: no helper state"
+    return "answering", status
+
+
+def launchd_job(host):
+    """True when the helper job is loaded, False when launchctl says it is
+    not (exit 113), None when that could not be read."""
+    call = host.run("helper registration", ["/bin/launchctl", "print", f"system/{HELPER_LABEL}"], 30)
+    return True if call.status == 0 else False if call.status == 113 else None
+
+
+def app_process(host):
+    """True while a ZeoVPNBar process runs, False when none, None unreadable."""
+    call = host.run("app process", ["/usr/bin/pgrep", "-x", "ZeoVPNBar"], 30)
+    return True if call.status == 0 else False if call.status == 1 else None
+
+
+def helper_removed_state(host):
+    """(reached, description) for a helper removal: the app answers with the
+    helper notInstalled and launchd has no helper job."""
+    kind, status = app_probe(host, "status (removal check)")
+    job = launchd_job(host)
+    if kind == "answering" and helper_token(status) == "notInstalled" and job is False:
+        return True, "helper notInstalled, no launchd job"
+    shown = helper_token(status) if kind == "answering" else kind if kind == "not-running" else f"unreadable ({status})"
+    return False, f"app: {shown}; launchd job: {'unreadable' if job is None else 'present' if job else 'absent'}"
+
+
+def app_quit_state(host):
+    """(reached, description) for a quit: the app no longer answers (exit 69)
+    and no ZeoVPNBar process runs."""
+    kind, status = app_probe(host, "status (quit check)")
+    process = app_process(host)
+    if kind == "not-running" and process is False:
+        return True, "app not answering, no process"
+    shown = "answering" if kind == "answering" else kind if kind == "not-running" else f"unreadable ({status})"
+    return False, f"app: {shown}; process: {'unreadable' if process is None else 'running' if process else 'gone'}"
+
+
+def await_state(host, check):
+    """Polls `check` up to STATE_ATTEMPTS times. Returns (reached, last description)."""
+    description = ""
+    for attempt in range(STATE_ATTEMPTS):
+        reached, description = check(host)
+        if reached:
+            return True, description
+        if attempt + 1 < STATE_ATTEMPTS:
+            host.sleep(STATE_INTERVAL)
+    return False, description
+
+
+def helper_token(status):
+    app = status.get("app") if isinstance(status, dict) else None
+    return app.get("helper") if isinstance(app, dict) else None
+
+
+def profiles_settled(status):
+    """No profile owes cleanup or has an attempt."""
+    profiles = status.get("profiles") if isinstance(status, dict) else None
+    if not isinstance(profiles, list):
+        return False
+    return all(isinstance(p, dict) and p.get("cleanup") is None and p.get("state") in ("disconnected", "failed")
+               for p in profiles)
+
+
+# MARK: The session
+
+
+class Runner:
+    def __init__(self, args, host, run_dir, repo=REPO):
+        self.repo = repo
+        self.args = args
+        self.host = host
+        self.run_dir = run_dir
+        self.items = []  # (name, grade, detail)
+        self.notes = []
+        self.session = None
+        self.artifacts = None
+        self.replacement = AppReplacement(host, run_dir, run_dir.name)
+        self.ending = threading.Event()
+        self.ticket = None  # "cleared" or "unknown" once sudo has been reset
+        self.ticket_problem = None
+
+    def execute(self):
+        """The whole run: preflight, artifacts, session; then the ending and
+        the summary. Returns the exit status."""
+        stop = None
+        recovery = None
+        caffeinate = None
+        ending = self.ending
+        previous = {number: signal.signal(number, self.on_signal) for number in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            self.preflight()
+            caffeinate = self.host.start_caffeinate()
+            self.artifacts_ready()
+            self.run_session()
+        except Stop as error:
+            stop = error
+        except Protocol as error:
+            stop = Stop(EXIT_FAIL, f"broker protocol error: {error}")
+        except Interrupted as error:
+            stop = Stop(EXIT_FAIL, f"interrupted by {error}")
+        except Exception as error:
+            # Never skip the ending or the summary for an unforeseen failure.
+            stop = Stop(EXIT_STOP, f"internal error: {error!r}")
+        finally:
+            ending.set()
+            session = self.session
+            self.host.watch = None
+
+            def escalate(reason):
+                # A worse ending keeps the reason that led to it.
+                return Stop(EXIT_STOP, reason + (f" (after: {stop.reason})" if stop else ""))
+
+            def attempt(name, step):
+                # One failing cleanup step never skips the others; it is exit 9.
+                nonlocal stop
+                try:
+                    return step()
+                except Exception as error:
+                    stop = escalate(f"cleanup step '{name}' failed: {error!r}")
+                    return None
+
+            # No child of an interrupted call may outlive it or race the rollback.
+            attempt("reap children", self.host.recorder.reap_all)
+            if self.ticket_problem:
+                stop = escalate(self.ticket_problem)
+            unverified = attempt("verify interrupted app operations", self.verify_interrupted_app_operations)
+            if unverified:
+                stop = escalate(unverified)
+            if session is not None and session.ended is None:
+                ended = attempt("end the broker session", lambda: session.finish(abort=True))
+                if ended is None:
+                    stop = escalate("the broker ended without a final event; restoration is not verified")
+            if session is not None and session.safety is not None:
+                safety = session.safety
+                stop = escalate(f"safety stop: {safety.get('safety') or safety.get('reason')}")
+                recovery = f"bundle {safety.get('bundle')}; notes {safety.get('notes')}"
+            if self.replacement.state.get("phase") in ("staging", "staged", "original-moved"):
+                attempt("roll back the app", lambda: self.replacement.rollback(stop.reason if stop else "interrupted"))
+            if self.replacement.incomplete:
+                stop = escalate(f"the app replacement could not be rolled back; see {self.replacement.state_path}")
+            if session is not None:
+                attempt("close the broker session", session.close)
+            if caffeinate is not None:
+                attempt("stop caffeinate", caffeinate.terminate)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+        code = overall(self.items, stop)
+        if self.ticket is not None:
+            self.notes.append(f"sudo ticket: {self.ticket}")
+        console("\n" + write_summary(self.run_dir, self.args, self.items, stop, code, recovery, self.notes))
+        return code
+
+    def verify_interrupted_app_operations(self):
+        """An app-side operation can outlive the zeovpn call that asked for it.
+        After interrupting a helper removal or a quit, its end state is polled
+        (bounded); if it is not reached or cannot be read, the returned reason
+        makes the run exit 9 with the state marked unverified. An interrupted
+        helper install has no single end state: its status is recorded."""
+        problems = []
+        for name in self.host.recorder.interrupted:
+            check = helper_removed_state if name == "helper remove" else app_quit_state if name == "quit" else None
+            if check is not None:
+                reached, state = await_state(self.host, check)
+                self.notes.append(f"after interrupting {name}: {state}" + ("" if reached else " (unverified)"))
+                if not reached:
+                    problems.append(f"{name} interrupted and its end state is unverified: {state}")
+            elif name.startswith("helper install"):
+                kind, status = app_probe(self.host, "status after interruption")
+                shown = f"helper {helper_token(status)}" if kind == "answering" else kind if kind == "not-running" \
+                    else f"unreadable ({status})"
+                self.notes.append(f"after interrupting {name}: {shown}")
+        return "; ".join(problems) or None
+
+    def on_signal(self, number, frame):
+        """SIGINT and SIGTERM. The broker ignores terminal signals; the runner
+        turns the first one into an abort and only reports later ones. While a
+        child is being started the abort waits until the child is registered,
+        so it is reaped like any other."""
+        name = signal.Signals(number).name
+        if self.ending.is_set():
+            console(f"   ({name} ignored: the session is ending)")
+            return
+        self.ending.set()
+        if self.host.recorder.spawning:
+            self.host.recorder.pending = name
+            return
+        raise Interrupted(name)
+
+    def item(self, name, grade, detail=""):
+        self.items.append((name, grade, detail))
+        console(f"   {grade.upper():8} {name}{(': ' + detail) if detail else ''}")
+
+    # Preflight: nothing on the host changes here.
+    def preflight(self):
+        console("== Preflight")
+        host, args = self.host, self.args
+        if host.euid() == 0:
+            raise Stop(EXIT_STOP, "run as the desktop user, not root")
+        try:
+            host.open_tty()
+        except OSError:
+            raise Stop(EXIT_STOP, "needs a foreground terminal for the one sudo password")
+        head = host.run("git rev-parse", ["/usr/bin/git", "-C", str(self.repo), "rev-parse", "HEAD"], 30)
+        if not head.ok or head.stdout.decode().strip() != args.sha:
+            raise Stop(EXIT_STOP, "HEAD is not the reviewed SHA")
+        clean = host.run("git status", ["/usr/bin/git", "-C", str(self.repo), "status", "--porcelain=v1",
+                                        "--untracked-files=all"], 60)
+        if not clean.ok or clean.stdout.strip():
+            raise Stop(EXIT_STOP, "the worktree is not clean")
+        leftovers = self.replacement.leftovers()
+        if leftovers:
+            raise Stop(EXIT_STOP, f"leftover app staging from an earlier run in {host.applications}: {leftovers}")
+        for name, path in (("run directory", self.run_dir), ("/Library", Path("/Library"))):
+            if host.free_bytes(path) < 2 << 30:
+                raise Stop(EXIT_STOP, f"less than 2 GiB free for the {name}")
+        for engine in ("openconnect", "openvpn"):
+            if host.run(f"pgrep {engine}", ["/usr/bin/pgrep", "-x", engine], 30).status == 0:
+                raise Stop(EXIT_STOP, f"an {engine} process is running: disconnect it first")
+        locked = host.run("console lock", ["/usr/sbin/ioreg", "-n", "Root", "-d1"], 30)
+        if console_locked(locked.stdout if locked.ok else b"") is not False:
+            raise Stop(EXIT_STOP, "the screen must be unlocked (or its state could not be read)")
+
+    # Artifacts: every check finishes before the helper is removed.
+    def artifacts_ready(self):
+        console("== Build and artifacts")
+        host = self.host
+        build = host.run("task privileged:build", ["task", "--dir", str(self.repo), "privileged:build"], 3600)
+        if not build.ok:
+            raise Stop(EXIT_STOP, "building the broker and lanes failed")
+        bin_path = host.run("lane bin path", ["swift", "build", "--package-path", str(self.repo), "--scratch-path",
+                                              str(self.repo / ".build/privileged-lane"), "--show-bin-path"], 300)
+        lane_bin = bin_path.stdout.decode(errors="replace").strip() if bin_path.ok else ""
+        if not lane_bin.startswith(str(self.repo / ".build/privileged-lane") + "/") or "\n" in lane_bin:
+            raise Stop(EXIT_STOP, "the lane build's output path could not be read")
+        self.artifacts = Artifacts(self.args.sha, self.args.app_run, lane_bin, repo=self.repo)
+        env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run)
+        verify = host.run("verify live app", [str(self.repo / "Scripts/build-live-app.sh"), "--verify"], 1800, env=env)
+        if not verify.ok:
+            raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification "
+                                  "(build it with task app:build-live)")
+        sign = host.run("codesign live app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+                                              str(self.artifacts.app)], 300)
+        if not sign.ok:
+            raise Stop(EXIT_STOP, "the live app's signature does not verify")
+        self.app_executable_sha = digest_file(self.artifacts.app / APP_EXECUTABLE)[1]
+        quiescence = read_private_quiescence(host.home)
+        self.manifest = build_manifest(self.args.sha, self.args.phases, self.artifacts, quiescence)
+        atomic_write(self.run_dir / "manifest.json", self.manifest)
+        digest = hashlib.sha256(self.manifest).hexdigest()
+        atomic_write(self.run_dir / "manifest.sha256", (digest + "  manifest.json\n").encode())
+
+    def record_original_state(self):
+        kind, status = app_probe(self.host, "status before")
+        if kind == "unreadable":
+            raise Stop(EXIT_STOP, f"the app's state could not be read: {status}")
+        installed = self.host.applications / APP_NAME / APP_EXECUTABLE
+        original = {
+            "appRunning": kind == "answering", "helper": helper_token(status) if kind == "answering" else None,
+            "installedExecutableSha256": digest_file(installed)[1] if installed.exists() else None,
+        }
+        atomic_write(self.run_dir / "original-state.json", json.dumps(original, indent=2, sort_keys=True).encode())
+        return original
+
+    def remove_helper_and_quit(self, original):
+        """The helper removed and the app quit, each confirmed by its end
+        state (polled, bounded), not by the CLI's exit alone."""
+        console("== Helper removal and app quit")
+        host = self.host
+        if original["appRunning"]:
+            remove = host.zeovpn("helper remove", ["helper", "remove", "--json"], timeout=300)
+            if remove.status == 5:
+                raise Stop(EXIT_STOP, "a profile has an attempt: disconnect it and rerun")
+            reached, state = await_state(host, helper_removed_state)
+            if not reached:
+                raise Stop(EXIT_STOP, f"helper removal unverified (exit {remove.status}): {state}")
+            quit_call = host.zeovpn("quit", ["quit", "--json"], timeout=60)
+            reached, state = await_state(host, app_quit_state)
+            if not reached:
+                raise Stop(EXIT_STOP, f"app quit unverified (exit {quit_call.status}): {state}")
+        else:
+            reached, state = app_quit_state(host)
+            job = launchd_job(host)
+            if not reached or job is not False:
+                raise Stop(EXIT_STOP, f"the app looked stopped but its state is unverified: {state}; "
+                                      f"launchd job: {'unreadable' if job is None else 'present' if job else 'absent'}")
+
+    def install_app_and_helper(self):
+        console("== App install and helper install (the broker waits)")
+        host, session = self.host, self.session
+        self.replacement.install(self.artifacts.app, self.app_executable_sha, checkpoint=session.poll)
+        session.poll()
+        host.run("open app", ["/usr/bin/open", str(host.applications / APP_NAME)], 60)
+        status = None
+        deadline = host.monotonic() + 60
+        while host.monotonic() < deadline:
+            session.poll()
+            status = app_status(host, "status after launch")
+            if status is not None:
+                break
+            host.sleep(2)
+        if status is None:
+            raise Stop(EXIT_FAIL, "the installed app did not answer within 60 s")
+        install = host.zeovpn("helper install", ["helper", "install", "--no-wait", "--json"], timeout=300)
+        session.poll()
+        if install.status == 4:
+            console("\n>>> Approve Zeo VPN Bar in System Settings (waiting up to 15 minutes)\n")
+            install = host.zeovpn("helper install wait", ["helper", "install", "--timeout", "900", "--json"],
+                                  timeout=900)
+            session.poll()
+            if install.status == 4:
+                self.item("helper approval", "partial", "not approved within 15 minutes")
+                raise Stop(EXIT_PARTIAL, "the helper approval was not given")
+        if install.status != 0:
+            raise Stop(EXIT_FAIL, f"helper install failed (exit {install.status})")
+
+    def verify_intended_state(self):
+        """Before baseline F: the installed app is the reviewed build, the
+        helper is ready and nothing owes cleanup."""
+        host = self.host
+        installed = digest_file(host.applications / APP_NAME / APP_EXECUTABLE)[1]
+        if installed != self.app_executable_sha:
+            raise Stop(EXIT_FAIL, "the installed app is not the reviewed build")
+        status = app_status(host, "status before F")
+        if status is None or helper_token(status) != "ready":
+            raise Stop(EXIT_FAIL, "the helper is not ready")
+        if not profiles_settled(status):
+            raise Stop(EXIT_FAIL, "a profile has an attempt or owes cleanup")
+        # The last moment to keep the backup: a broker stop queued during the
+        # status read above must not cost the original app.
+        self.session.poll()
+        self.replacement.discard_previous()
+
+    def grade_lane(self, lane_event, verify_event):
+        status = lane_event.get("status")
+        table = EXIT_TABLES["root-cases"]
+        expected = table.get(status, "fail") if isinstance(status, int) else "fail"
+        verdict = verify_event.get("verdict")
+        if expected is None or verdict not in ("pass", "fail", "partial"):
+            return "fail", f"unexpected grade (status {status}, verdict {verdict})"
+        if verdict != expected:
+            return "fail", f"runner and broker disagree (status {status}: {expected}, broker {verdict})"
+        incomplete = []
+        if lane_event.get("logComplete") is not True:
+            incomplete.append(f"lane log incomplete ({lane_event.get('logError', 'unknown')})")
+        if self.session.dropped:
+            incomplete.append(f"{self.session.dropped} output lines dropped")
+        if self.session.overflowed or lane_event.get("overflowed"):
+            incomplete.append("output cap reached")
+        if verdict == "pass" and incomplete:
+            return "partial", "incomplete evidence: " + "; ".join(incomplete)
+        return verdict, verify_event.get("verdictDetail", "")
+
+    def clear_ticket(self, when):
+        """`sudo -k`, then `sudo -n true`, both in this terminal: the ticket is
+        cleared only when sudo then refuses without a password (exit 1).
+        Returns None when cleared, else the reason; the ticket state is noted."""
+        reset = self.host.sudo_reset()
+        check = self.host.sudo_check()
+        for name, argv, status in ((f"sudo -k ({when})", ["/usr/bin/sudo", "-k"], reset),
+                                   (f"sudo -n true ({when})", ["/usr/bin/sudo", "-n", "true"], check)):
+            self.host.recorder.calls.append({"name": name, "argv": argv, "status": status, "inheritsTerminal": True})
+        self.host.recorder.save()
+        if reset == 0 and check == 1:
+            self.ticket = "cleared"
+            return None
+        self.ticket = "unknown"
+        return (f"the sudo ticket {when} is unknown (sudo -k exit {reset}, sudo -n true exit {check}; "
+                "1 means refused)")
+
+    def clean_up_failed_start(self):
+        """sudo may have authenticated before a refusal, a digest mismatch, a
+        timeout or an interrupt, or may still be waiting for the password. Any
+        later signal is only recorded from here. The launched sudo is shut
+        down first; the ticket is cleared and checked only once it has exited.
+        Each step runs even if an earlier one fails; any failed or skipped step
+        leaves the ticket unknown, which is exit 9."""
+        self.ending.set()
+        self.ticket = "unknown"
+        failures = []
+        exited = False
+        try:
+            exited = self.session.shutdown_launch() if self.session is not None else True
+        except Exception as error:
+            failures.append(f"shutting down the launched sudo failed: {error!r}")
+        problem = None
+        try:
+            problem = self.clear_ticket("after a failed start")
+        except Exception as error:
+            failures.append(f"clearing the sudo ticket failed: {error!r}")
+        if not exited and not failures:
+            failures.append("the launched sudo did not exit after SIGKILL, so it may still authenticate")
+        if failures:
+            self.ticket = "unknown"
+            problem = "; ".join(failures) + "; the sudo ticket is unknown"
+        self.ticket_problem = problem
+
+    def reset_sudo(self, when):
+        """A ticket that may survive stops the run (after ready, the broker is
+        aborted), since any process in this terminal could use it."""
+        reason = self.clear_ticket(when)
+        if reason:
+            raise Stop(EXIT_STOP, reason)
+
+    def run_session(self):
+        original = self.record_original_state()
+        self.remove_helper_and_quit(original)
+        console(describe_manifest(self.args.sha, self.manifest))
+        self.reset_sudo("before the launch")
+        cleared = False
+        # From the moment sudo may launch, the ticket is unknown until a reset
+        # and a refused probe prove otherwise.
+        self.ticket = "unknown"
+        try:
+            self.session = BrokerSession(self.host, self.artifacts.broker, self.run_dir, self.manifest)
+            self.session.start()
+            self.session.wait_ready()
+            # Authenticated: from here a stop aborts the broker in execute().
+            self.reset_sudo("after ready")
+            cleared = True
+        finally:
+            if not cleared:
+                self.clean_up_failed_start()
+        self.host.watch = self.session.poll
+        console("== Broker ready")
+        lane_event = None
+        for token in M1_ITINERARY:
+            event = self.session.step(token)
+            ok = event.get("ok") is True
+            console(f"   step {token}: {'ok' if ok else 'failed'}"
+                    f"{(' (' + str(event.get('detail') or event.get('safety')) + ')') if not ok else ''}")
+            if token == "lane-root-cases":
+                lane_event = event
+            if not ok:
+                if token == "verify-root-cases" or event.get("safety"):
+                    raise Stop(EXIT_STOP, f"{token}: {event.get('safety') or event.get('detail')}")
+                raise Stop(EXIT_FAIL, f"{token} failed: {event.get('detail')}")
+            if token == "verify-root-cases":
+                grade, detail = self.grade_lane(lane_event, event)
+                self.item("lane root-cases", grade, detail)
+            elif token == "wait-install":
+                self.install_app_and_helper()
+                self.verify_intended_state()
+        ended = self.session.finish(abort=False)
+        if ended is None or ended.get("outcome") != "completed":
+            raise Stop(EXIT_STOP, "the session did not end with verified cleanup")
+        self.item("restoration and cleanup", "pass", "verified by the broker")
+
+
+# MARK: Evidence and summary
+
+
+def scan_secrets(run_dir):
+    hits = []
+    for path in sorted(run_dir.rglob("*")):
+        if path.is_file() and not path.is_symlink() and path.name != "summary-share.txt":
+            data = path.read_bytes()
+            for pattern in SECRET_PATTERNS:
+                count = len(pattern.findall(data))
+                if count:
+                    hits.append(f"{path.relative_to(run_dir)}: {count} match(es) of {pattern.pattern.decode()}")
+    return hits
+
+
+def redact(text):
+    data = text.encode()
+    for pattern in SECRET_PATTERNS:
+        data = pattern.sub(b"[redacted]", data)
+    return data.decode(errors="replace")
+
+
+def overall(items, stop):
+    if stop is not None and stop.code == EXIT_STOP:
+        return EXIT_STOP
+    grades = [grade for _, grade, _ in items]
+    if stop is not None and stop.code == EXIT_FAIL or "fail" in grades:
+        return EXIT_FAIL
+    if stop is not None and stop.code == EXIT_PARTIAL or "partial" in grades:
+        return EXIT_PARTIAL
+    if stop is not None:
+        return stop.code
+    return EXIT_PASS
+
+
+def write_summary(run_dir, args, items, stop, code, recovery, notes=()):
+    lines = [f"Live session {run_dir.name}", f"reviewed SHA {args.sha}, phases {args.phases}", ""]
+    for name, grade, detail in items:
+        lines.append(f"{grade.upper():8} {name}{(': ' + detail) if detail else ''}")
+    lines.append("SKIPPED  --route-slice-cases, --network-spike (by design: not allowlisted in M1)")
+    if stop is not None:
+        lines += ["", f"stopped: {stop.reason}"]
+    if recovery:
+        lines += ["", f"recovery: {recovery}"]
+    for note in notes:
+        lines += ["", f"note: {note}"]
+    hits = scan_secrets(run_dir)
+    if hits:
+        lines += ["", "secret-like patterns in the evidence (not edited; see summary-share.txt for sharing):"] + hits
+    lines += ["", f"EXIT {code}", f"evidence: {run_dir}"]
+    text = "\n".join(lines) + "\n"
+    atomic_write(run_dir / "summary.txt", text.encode())
+    atomic_write(run_dir / "summary-share.txt", redact(text).encode())
+    summary = {"run": run_dir.name, "sha": args.sha, "phases": args.phases, "exit": code,
+               "items": [{"name": n, "grade": g, "detail": d} for n, g, d in items],
+               "stopped": stop.reason if stop else None, "secretHits": hits}
+    atomic_write(run_dir / "summary.json", json.dumps(summary, indent=2, sort_keys=True).encode())
+    return text
+
+
+# MARK: Entry
+
+
+def parse_arguments(argv, environ):
+    parser = argparse.ArgumentParser(description="Unattended live test session (PRD #20)")
+    parser.add_argument("--sha", default=environ.get("ZEOVPN_LIVE_SHA"))
+    parser.add_argument("--app-run", default=environ.get("ZEOVPN_LIVE_RUN"),
+                        help="the run name given to task app:build-live")
+    parser.add_argument("--run", default=environ.get("ZEOVPN_SESSION_RUN"))
+    parser.add_argument("--phases", default=environ.get("ZEOVPN_SESSION_PHASES", "root,helper"))
+    parser.add_argument("--real-gateways", action="store_true")
+    args = parser.parse_args(argv)
+    if not args.sha or not SHA_RE.match(args.sha):
+        parser.error("--sha (or ZEOVPN_LIVE_SHA) must be a full 40-hex commit SHA")
+    for name in ("app_run", "run"):
+        value = getattr(args, name)
+        if not value or not NAME_RE.match(value):
+            parser.error(f"--{name.replace('_', '-')} must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
+    if args.phases not in ("root,helper", "all"):
+        parser.error("--phases must be root,helper or all")
+    if args.phases == "all" or args.real_gateways:
+        parser.error("--phases all and --real-gateways arrive with M2 (the fixture phase)")
+    return args
+
+
+def make_run_dir(home, run):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    parent = home / RUNS_DIRECTORY
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(parent, 0o700)
+    run_dir = parent / f"{run}-{stamp}"
+    run_dir.mkdir(mode=0o700)  # exclusive: an existing directory raises
+    return run_dir
+
+
+def main(argv=None, environ=None, host_factory=Host):
+    args = parse_arguments(sys.argv[1:] if argv is None else argv, os.environ if environ is None else environ)
+    home = Path(os.path.expanduser("~"))
+    run_dir = make_run_dir(home, args.run)
+    host = host_factory(Recorder(run_dir), home=home)
+    return Runner(args, host, run_dir).execute()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

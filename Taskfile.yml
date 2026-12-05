@@ -113,6 +113,7 @@ tasks:
     cmds:
       - task: test:engine-driver
       - swift test
+      - task: test:live-session-runner
 
   test:tsan:
     desc: Run the unit tests under Thread Sanitizer (about two minutes)
@@ -180,6 +181,17 @@ tasks:
     desc: Reverify the frozen signed live app for ZEOVPN_LIVE_SHA and ZEOVPN_LIVE_RUN
     cmds:
       - Scripts/build-live-app.sh --verify
+
+  live:session:
+    desc: Run the unattended live session (PRD 20) for ZEOVPN_LIVE_SHA, the frozen app ZEOVPN_LIVE_RUN and ZEOVPN_SESSION_RUN; asks for one sudo password (local only, not in gate)
+    interactive: true
+    cmds:
+      - Scripts/run-live-session
+
+  test:live-session-runner:
+    desc: Self-test the live session runner with a stub broker and fake host (hermetic, about 15 seconds; part of test)
+    cmds:
+      - /usr/bin/python3 -I Scripts/test-run-live-session.py
 
   app:build:
     desc: Build the unsigned universal app into DerivedData

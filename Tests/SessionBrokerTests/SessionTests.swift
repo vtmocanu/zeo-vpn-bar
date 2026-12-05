@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import SessionBrokerCore
@@ -287,6 +288,9 @@ while :; do sleep 0.05; done
         #expect(!harness.stagingPresent)
         #expect(try harness.laneCopies().isEmpty)
         let ready = try #require(harness.output.events("ready").first)
+        // The runner compares this with the digest of the bytes it sent.
+        let sent = SHA256.hash(data: Data(harness.staging.manifestBytes)).map { String(format: "%02x", $0) }.joined()
+        #expect(ready["manifestDigest"] as? String == sent)
         #expect(ready["itinerary"] as? [String] == [
             "quiescence-root", "baseline-root", "lane-root-cases", "verify-root-cases", "snapshot-root",
             "wait-install", "quiescence-app", "baseline-app", "quiescence-final", "snapshot-app", "cleanup",

@@ -205,6 +205,10 @@ private func runBroker(_ arguments: [String], extra: Int32? = nil) -> (status: I
         #expect(before.feed(Array("next quiescence-root\n".utf8)) == [.command(.invalid)])
     }
 
+    @Test func theTerminalSignalsTheBrokerIgnores() {
+        #expect(BrokerSignals.ignored == [SIGINT, SIGQUIT, SIGHUP, SIGTSTP, SIGTTIN, SIGTTOU])
+    }
+
     @Test func theSelfTestPassesWithAnInheritedDescriptorClosed() async throws {
         try #require(brokerURL != nil, "ZeoVPNSessionBroker was not built with the tests")
         var extra: [Int32] = [-1, -1]
@@ -213,7 +217,11 @@ private func runBroker(_ arguments: [String], extra: Int32? = nil) -> (status: I
         let inherited = extra[0]
         let result = try #require(await offPool { runBroker(["--self-test"], extra: inherited) })
         #expect(result.status == 0, "\(result.lines)")
-        #expect(result.lines.count == 6)
+        #expect(result.lines.count == 8)
+        // The terminal cannot kill or stop the broker (main.swift ignores its
+        // signals), and lanes it starts still get the default dispositions.
+        #expect(result.lines.contains { $0.contains(#""check":"terminal-signals""#) })
+        #expect(result.lines.contains { $0.contains(#""check":"lanes-get-default-signals""#) })
         #expect(result.lines.allSatisfy { $0.contains(#""status":"pass""#) }, "\(result.lines)")
     }
 
