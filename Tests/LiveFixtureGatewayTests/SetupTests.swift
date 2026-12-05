@@ -225,7 +225,44 @@ private func writeState(_ directory: TemporaryStateDirectory, _ text: String, mo
     try #require(chmod(path, mode) == 0)
 }
 
-@Suite("Live fixture: one-time setup", .timeLimit(.minutes(1)))
+/// Threads spawning `/usr/bin/true` until stopped, so a lock taken meanwhile
+/// has its descriptor copied into children.
+private final class SpawnLoad: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopping = false
+    private var count = 0
+    private let finished = DispatchGroup()
+
+    init(threads: Int) {
+        for _ in 0..<threads {
+            finished.enter()
+            Thread { [self] in
+                let path = strdup("/usr/bin/true")
+                defer { free(path) }
+                let arguments: [UnsafeMutablePointer<CChar>?] = [path, nil]
+                let environment: [UnsafeMutablePointer<CChar>?] = [nil]
+                while !lock.withLock({ stopping }) {
+                    var pid: pid_t = 0
+                    guard posix_spawn(&pid, "/usr/bin/true", nil, nil, arguments, environment) == 0 else { continue }
+                    var status: Int32 = 0
+                    while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+                    lock.withLock { count += 1 }
+                }
+                finished.leave()
+            }.start()
+        }
+    }
+
+    var spawns: Int { lock.withLock { count } }
+
+    /// Stops every thread and waits for it, reaping its last child.
+    func stop() {
+        lock.withLock { stopping = true }
+        finished.wait()
+    }
+}
+
+@Suite("Live fixture: one-time setup", .offCooperativePool, .timeLimit(.minutes(1)))
 struct LiveSetupTests {
     @Test func aFirstRunCreatesBothProfilesAsksOnceForEachAndRecordsThem() throws {
         let directory = try TemporaryStateDirectory()
@@ -378,6 +415,30 @@ struct LiveSetupTests {
         #expect(tools.calls.isEmpty)
         #expect(tools.fixtureStarts == 0)
         #expect(!FileManager.default.fileExists(atPath: directory.path + "/slot-a-server.key"))
+    }
+
+    /// A setup run right after another must not be refused while a process
+    /// spawned elsewhere in this process still carries the first lock's
+    /// descriptor: the lock is released by unlocking, not only by closing.
+    @Test func aReleasedLockIsTakenAtOnceWhileOtherThreadsSpawn() throws {
+        let directory = try TemporaryStateDirectory()
+        let held = try LiveStateDirectory(path: directory.path)
+        let spawning = SpawnLoad(threads: 4)
+        defer { spawning.stop() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        var takes = 0
+        var refusals = 0
+        while (takes < 800 || spawning.spawns < 100), ContinuousClock.now < deadline {
+            takes += 1
+            guard case .held(let lock) = LiveSetup.takeLock(in: held, owner: getuid()) else {
+                refusals += 1
+                continue
+            }
+            LiveSetup.releaseLock(lock)
+        }
+        spawning.stop()
+        #expect(spawning.spawns >= 100, "the takes overlapped spawns")
+        #expect(refusals == 0, "\(refusals) of \(takes) takes refused")
     }
 
     @Test func thePersonNotFinishingInTimeExits3AndCancelsTheAttempt() throws {
@@ -631,7 +692,7 @@ struct LiveSetupStateTests {
     }
 }
 
-@Suite("Live fixture: the setup script's guards")
+@Suite("Live fixture: the setup script's guards", .offCooperativePool)
 struct LiveSetupScriptTests {
     /// The repository root, from this file's path.
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -693,7 +754,7 @@ struct LiveSetupReadinessTests {
 
 /// The real process tools against fixed literal scripts: every read and wait
 /// is bounded, and every child is reaped.
-@Suite("Live fixture: the setup's process bounds", .serialized, .timeLimit(.minutes(1)))
+@Suite("Live fixture: the setup's process bounds", .serialized, .offCooperativePool, .timeLimit(.minutes(1)))
 struct LiveSetupProcessTests {
     /// Writes a fixed script; the content is a literal in each test.
     static func script(_ directory: TemporaryStateDirectory, _ name: String, _ body: String) throws -> String {

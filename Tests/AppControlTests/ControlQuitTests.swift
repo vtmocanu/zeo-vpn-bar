@@ -6,7 +6,7 @@ import Testing
 
 /// PRD #19 M2: the quit operation's wire form, `zeovpn quit` parsing, output
 /// and exit statuses, and the process-exit watch it waits on.
-@Suite("Control and CLI: quit", .timeLimit(.minutes(1)))
+@Suite("Control and CLI: quit", .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlQuitTests {
     static func isMalformed(_ text: String) -> Bool {
         do {

@@ -5,7 +5,7 @@ import Testing
 
 /// PRD #19: `zeovpn profile show`'s wire form, parsing, output and exit
 /// statuses.
-@Suite("Control and CLI: profile show", .timeLimit(.minutes(1)))
+@Suite("Control and CLI: profile show", .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlShowProfileTests {
     static let pin = "pin-sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     static let settings = ControlProfileSettings(

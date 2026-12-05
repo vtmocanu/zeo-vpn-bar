@@ -12,7 +12,8 @@ final class AppControlEndpoint: Sendable {
 
     private let server: ControlServer
 
-    private init(server: ControlServer) {
+    /// Internal so a test can serve the app's own handler through a wrapper.
+    init(server: ControlServer) {
         self.server = server
     }
 

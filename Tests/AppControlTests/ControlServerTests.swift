@@ -120,7 +120,7 @@ private final class Follow: @unchecked Sendable {
     func waitFinished() -> Bool { run?.wait(seconds: 10) ?? false }
 }
 
-@Suite("Control server: chunked answers, refusals, caps and follow lifecycle", .serialized, .timeLimit(.minutes(1)))
+@Suite("Control server: chunked answers, refusals, caps and follow lifecycle", .serialized, .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlServerTests {
     @Test("status assembles the begin frame, every profile frame and the end frame")
     func statusAssembles() throws {

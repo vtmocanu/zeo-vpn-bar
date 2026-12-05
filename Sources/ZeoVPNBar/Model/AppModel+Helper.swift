@@ -15,6 +15,7 @@ extension AppModel {
     func refreshHelperStatus() async {
         let generation = helperPhaseGeneration
         if let running = helperRefresh, running.generation == generation {
+            helperReadJoins += 1
             await running.task.value
             return
         }

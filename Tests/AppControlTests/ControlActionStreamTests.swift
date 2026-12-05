@@ -131,7 +131,7 @@ private final class ActionLedger: @unchecked Sendable {
 /// cooperative-pool one, until the server's handler task answers, and that
 /// task needs a pool thread too. Run in parallel, these tests could hold
 /// enough of the pool to starve every handler until the waits time out.
-@Suite("Control action end to end: client and server over the socket", .serialized, .timeLimit(.minutes(1)))
+@Suite("Control action end to end: client and server over the socket", .serialized, .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlActionEndToEndTests {
     @Test("action reports the begin state, then each state in order, then returns the result")
     func actionStreamsInOrder() throws {

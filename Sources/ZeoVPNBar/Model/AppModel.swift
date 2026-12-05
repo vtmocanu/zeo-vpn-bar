@@ -132,6 +132,9 @@ final class AppModel {
     @ObservationIgnored var helperPublishedRegistration: HelperRegistrationObservation?
     /// The status read in flight, if any, and the generation it started under.
     @ObservationIgnored var helperRefresh: (generation: UInt64, task: Task<Void, Never>)?
+    /// How many calls joined a status read already in flight. Read only by
+    /// tests, to know a caller joined a held read before they act.
+    @ObservationIgnored var helperReadJoins = 0
     /// Each `zeovpn helper remove` waiting for its result, so quit can end it.
     @ObservationIgnored var controlHelperQueues: [ObjectIdentifier: ControlFollowQueue] = [:]
     /// The one registration in flight; the window and every command join it.

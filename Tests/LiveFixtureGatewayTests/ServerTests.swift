@@ -23,7 +23,7 @@ private func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
     return client
 }
 
-@Suite("Live fixture: slot B login", .serialized, .timeLimit(.minutes(1)))
+@Suite("Live fixture: slot B login", .serialized, .offCooperativePool, .timeLimit(.minutes(1)))
 struct LiveSlotBTests {
     /// The password round of slot B: the form, then the challenge form.
     static func challenge(_ harness: LiveHarness) throws -> (HTTPResponse, String)? {
@@ -103,7 +103,7 @@ struct LiveSlotBTests {
     }
 }
 
-@Suite("Live fixture: slot A server", .serialized, .timeLimit(.minutes(2)))
+@Suite("Live fixture: slot A server", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveSlotServerTests {
     @Test func slotALogsInAndHoldsTheTunnelThroughDPD() throws {
         let harness = try LiveHarness()
@@ -415,7 +415,7 @@ struct LiveSlotServerTests {
 /// Review round 2: a retryable accept failure while refusing returns to the
 /// wait, so the deadline and the stop signal are checked before each retry.
 /// Serialized: the injection seam is process-wide (scoped by port).
-@Suite(.serialized, .timeLimit(.minutes(1)))
+@Suite(.serialized, .offCooperativePool, .timeLimit(.minutes(1)))
 struct RefusalAcceptErrorTests {
     @Test(arguments: [EINTR, ECONNABORTED])
     func retryableErrorsAreRetriedAndCountedOnce(_ error: Int32) throws {

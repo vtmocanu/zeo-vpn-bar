@@ -148,7 +148,7 @@ private final class TunnelRun: @unchecked Sendable {
     deinit { close(helper); close(runner); close(tunnel); close(packets) }
 }
 
-@Suite("Live fixture: the real runner against slot A", .serialized, .timeLimit(.minutes(2)))
+@Suite("Live fixture: the real runner against slot A", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveFixtureRealRunnerTests {
     @Test func theRealRunnersLogInAndHoldTheSplitTunnel() throws {
         let harness = try LiveHarness()
@@ -194,7 +194,7 @@ struct LiveFixtureRealRunnerTests {
     }
 }
 
-@Suite("Live fixture: the real runner against slot B", .serialized, .timeLimit(.minutes(2)))
+@Suite("Live fixture: the real runner against slot B", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveFixtureSlotBRealRunnerTests {
     @Test func theSavedPasswordIsUsedAndTheChallengeIsAlwaysAPrompt() throws {
         let harness = try LiveHarness(slot: .slotB)
