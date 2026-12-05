@@ -6,7 +6,7 @@
 
 - **Issue:** [#19](https://github.com/vtmocanu/zeo-vpn-bar/issues/19)
 - **Priority:** Medium
-- **Status:** Draft. Not started.
+- **Status:** Implementation complete (M1 and M2 committed on the feature branch; `task gate` passed on each slice). Live checks are tracked in acceptance issue [#22](https://github.com/vtmocanu/zeo-vpn-bar/issues/22).
 - **Depends on:** PRD #14 (done) and PRD #17 (done). Nothing unfinished.
 
 > Addresses: the repository's public-content check rejects loopback literals in tracked files, so this PRD names the IPv4 loopback address in words and the code must build it rather than spell it.
@@ -199,6 +199,8 @@ Verified at `aea2bb4` unless marked otherwise.
 
 Blocked by: none.
 
+**Progress:** implemented. Step 1 (slot A, hardening, loopback-ready fixture) in cebe51e; step 2 (slot B, setup, `zeovpn profile show`, docs) in 79593c5; `task gate` passed on both. The loopback measurement and examples 1-3 are live checks in #22.
+
 **Step 1, the loopback measurement, before anything else is built.** A minimal slot A only: the `--serve-live` role with slot A's login, a persistent key, split-include 192.0.2.0/24 and DPD answers, plus the hardening above. The person creates its profile by hand with `zeovpn profile add` and types the dummy password, in the next batched session. The installed app connects to it through the installed helper. Recorded before, while connected, and after disconnect:
 - the expected route: 192.0.2.0/24 through the profile's utun, and the gateway's own handling (no protection route that breaks loopback);
 - the default routes, IPv4 and IPv6, unchanged;
@@ -221,6 +223,8 @@ Acceptance:
 ### M2: `zeovpn quit`
 
 Blocked by: none (in parallel with M1; different modules).
+
+**Progress:** implemented in 975fac5; `task gate` passed. Example 4 passes against the real model and over the socket; the live run is in #22.
 
 The control operation, the handler, the CLI with `--timeout` and `--json`, `docs/usage.md` and `docs/architecture.md`, and the tests above.
 
