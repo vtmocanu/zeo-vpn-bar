@@ -2,7 +2,7 @@
 
 - **Issue:** [#14](https://github.com/vtmocanu/zeo-vpn-bar/issues/14)
 - **Priority:** Medium
-- **Status:** Implementation complete. M1 implemented in 0f9afd2 (PR #15); the live check is tracked in #10.
+- **Status:** Implementation complete. M1 implemented in 0f9afd2 (PR #15); the live check passed on 2026-12-02 (15 of 15, recorded in #10).
 - **Depends on:** PRD #8 (done). Nothing unfinished. The two `zeovpn` signing fixes (embedded identifier, no entitlements) reach main with the PRD #4 merge; this PRD needs them only for its live check, not to build or test.
 
 ## Problem

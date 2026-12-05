@@ -26,6 +26,8 @@ extension AppModel {
     /// actor gets a refusal and registers nothing.
     func controlAnswer(_ request: ControlRequest, stillWanted: () -> Bool = { true }) -> ControlAnswer {
         guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        // The menu's Quit works while the store loads; so does this.
+        if request.operation == .quit { return controlQuit() }
         if storeStatus == .loading { return .refusal(ControlError(.notReady)) }
         switch request.operation {
         case .status:
@@ -51,6 +53,15 @@ extension AppModel {
             // Answered by ``controlCreateProfile(_:stillWanted:)``, which
             // awaits the store; the handler routes it there.
             return .refusal(ControlError(.malformedRequest))
+        case .helperRemove:
+            return controlHelperRemove()
+        case .helperInstall:
+            return controlHelperInstall()
+        case .quit:
+            return controlQuit()
+        case .showProfile:
+            guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
+            return controlShowProfile(selector)
         }
     }
 
@@ -76,7 +87,9 @@ extension AppModel {
     // MARK: Status
 
     private func statusAnswer() -> ControlAnswer {
-        let app = ControlAppStatus(store: Self.controlToken(storeStatus), helperText: helperStatus.summary)
+        let app = ControlAppStatus(
+            store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus)
+        )
         var frames: [ControlResponse] = [.statusBegin(app, profileCount: profiles.count)]
         for profile in profiles {
             frames.append(.profileStatus(controlStatus(of: profile)))
@@ -197,6 +210,7 @@ extension AppModel {
         for registration in controlFollows.values { registration.queue.finish() }
         controlFollows = [:]
         finishControlActions()
+        finishControlHelpers()
     }
 
     // MARK: Tokens

@@ -154,6 +154,28 @@ extension CLIRender {
         CLIText.clean(created.name) + ": created\n  id: " + CLIText.clean(created.id) + "\n"
     }
 
+    /// `profile add`'s fields, one per line, in its option names.
+    public static func text(_ settings: ControlProfileSettings) -> String {
+        var out = CLIText.clean(settings.name) + "\n  id: " + CLIText.clean(settings.id) + "\n"
+        let protocolName: String
+        switch settings.engineProtocol {
+        case "anyConnect": protocolName = "anyconnect"
+        case "globalProtect": protocolName = "globalprotect"
+        case let other?: protocolName = CLIText.clean(other)
+        case nil: protocolName = "not configured"
+        }
+        out += "  protocol: " + protocolName + "\n"
+        if let entry = settings.gpEntry { out += "  gp-entry: " + CLIText.clean(entry) + "\n" }
+        if let group = settings.authGroup { out += "  group: " + CLIText.clean(group) + "\n" }
+        if let username = settings.username { out += "  username: " + CLIText.clean(username) + "\n" }
+        for endpoint in settings.endpoints {
+            let host = endpoint.host.contains(":") ? "[" + endpoint.host + "]" : endpoint.host
+            out += "  endpoint: " + CLIText.clean(host) + ":" + CLIText.clean(endpoint.port) + "\n"
+        }
+        for pin in settings.serverPins { out += "  pin: " + CLIText.clean(pin) + "\n" }
+        return out
+    }
+
     /// To the error stream, so a script reading the ID is not confused by it.
     public static func sharedNameNotice(_ created: ControlProfileCreated) -> String {
         "zeovpn: another profile is also named " + CLIText.clean(created.name)
@@ -178,5 +200,65 @@ extension CLIRender {
         case "serverPin": return "pin \(index + 1)"
         default: return field + " \(index + 1)"
         }
+    }
+}
+
+// MARK: Quit
+
+/// `zeovpn quit`'s one result object.
+public struct CLIQuitResult: Encodable, Equatable, Sendable {
+    public enum Outcome: String, Encodable, Sendable {
+        /// The app's process has exited.
+        case quit
+        /// The app had not quit when the time ran out.
+        case timedOut
+        /// The app closed the connection without confirming the quit and
+        /// was still running when the time ran out.
+        case unconfirmed
+    }
+
+    public let outcome: Outcome
+    public let message: String?
+}
+
+extension CLIRender {
+    public static func text(_ result: CLIQuitResult) -> String {
+        switch result.outcome {
+        case .quit: return "Zeo VPN Bar: quit\n"
+        case .timedOut: return "Zeo VPN Bar: still running when the time ran out\n"
+            + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
+        case .unconfirmed: return "Zeo VPN Bar: quit not confirmed\n"
+            + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
+        }
+    }
+}
+
+// MARK: Helper
+
+extension CLIRender {
+    public static func progress(_ state: ControlHelperState) -> String {
+        "Helper: " + CLIText.clean(state.text) + "\n"
+    }
+
+    public static func text(_ result: ControlHelperResult) -> String {
+        var out: String
+        switch result.outcome {
+        case .ready: out = "Helper: ready\n"
+        case .removed: out = "Helper: removed\n"
+        case .approvalRequired: out = "Helper: approval required in System Settings\n"
+        case .refused: out = "Helper: not changed\n"
+        case .failed: out = "Helper: failed\n"
+        case .incomplete: out = "Helper: removal incomplete; the helper stays paused\n"
+        case .timedOut: out = "Helper: still waiting when the time ran out\n"
+        }
+        if let message = result.message { out += "  " + CLIText.clean(message) + "\n" }
+        if result.outcome == .incomplete, let helper = result.helper {
+            if let profiles = helper.profiles {
+                out += "  lease records remain for: " + profiles.map(CLIText.clean).joined(separator: ", ") + "\n"
+            } else {
+                out += "  the app's lease records could not be read\n"
+            }
+        }
+        return out
     }
 }

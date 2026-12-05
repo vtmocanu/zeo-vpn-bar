@@ -1,0 +1,135 @@
+import Darwin
+
+/// One fixture gateway slot. Every value is a published dummy, never a secret.
+public struct LiveSlotConfiguration: Sendable, Equatable {
+    public let name: String
+    public let port: UInt16
+    public let username: String
+    public let password: String
+    /// The answer to the one challenge round after the password; nil for a
+    /// slot that asks no challenge.
+    public let challengeAnswer: String?
+    public let address: String
+    public let netmask: String
+    public let splitInclude: String
+    /// File names in the state directory, fixed and without a separator.
+    public let serverKeyFile: String
+    public let caKeyFile: String
+
+    public init(name: String, port: UInt16, username: String, password: String, challengeAnswer: String? = nil,
+                address: String, netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String) {
+        self.name = name
+        self.port = port
+        self.username = username
+        self.password = password
+        self.challengeAnswer = challengeAnswer
+        self.address = address
+        self.netmask = netmask
+        self.splitInclude = splitInclude
+        self.serverKeyFile = serverKeyFile
+        self.caKeyFile = caKeyFile
+    }
+
+    /// Slot A: username and password, split-include 192.0.2.0/24, no DNS and
+    /// never a default route.
+    public static let slotA = LiveSlotConfiguration(
+        name: "A", port: 18443, username: "fixture-user", password: "fixture-password",
+        address: "192.0.2.10", netmask: "255.255.255.0", splitInclude: "192.0.2.0/255.255.255.0",
+        serverKeyFile: "slot-a-server.key", caKeyFile: "slot-a-ca.key"
+    )
+
+    /// Slot B: username and password, then always one challenge, so every
+    /// connect waits for input in the app; split-include 198.51.100.0/24, no
+    /// DNS and never a default route.
+    public static let slotB = LiveSlotConfiguration(
+        name: "B", port: 18444, username: "fixture-user", password: "fixture-password", challengeAnswer: "fixture-code",
+        address: "198.51.100.10", netmask: "255.255.255.0", splitInclude: "198.51.100.0/255.255.255.0",
+        serverKeyFile: "slot-b-server.key", caKeyFile: "slot-b-ca.key"
+    )
+
+    /// The same slot on another port, for tests that need a free port.
+    public func on(port: UInt16) -> LiveSlotConfiguration {
+        LiveSlotConfiguration(name: name, port: port, username: username, password: password,
+            challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile)
+    }
+}
+
+/// Every bound the live fixture enforces. `production` is the only value the
+/// executable uses; tests shorten them.
+public struct LiveGatewayLimits: Sendable, Equatable {
+    /// TLS handshake complete within this long of accept.
+    public var handshakeMilliseconds: Int64 = 10_000
+    /// First request byte within this long of the handshake.
+    public var firstByteMilliseconds: Int64 = 10_000
+    /// Each HTTP request complete within this long of its first byte.
+    public var requestMilliseconds: Int64 = 10_000
+    /// Every form round of one login within this long of the first accept.
+    public var loginMilliseconds: Int64 = 60_000
+    /// A tunnel with no client frame for this long is closed (three DPD intervals).
+    public var tunnelIdleMilliseconds: Int64 = 180_000
+    /// Each CSTP frame complete within this long of its first byte.
+    public var frameMilliseconds: Int64 = 10_000
+    /// Each send complete within this long.
+    public var sendMilliseconds: Int64 = 10_000
+    /// Accepted connections per slot per run, refused ones included.
+    public var attemptsPerSlot = 64
+    /// Hard run lifetime.
+    public var lifetimeMilliseconds: Int64 = 4 * 3_600_000
+    public var requestBytes = 32 * 1_024
+    public var headerCount = 64
+    public var frameBytes = 1_024
+    public var dpdSeconds = 60
+    public var keepaliveSeconds = 60
+    /// Certificate validity, comfortably past the lifetime.
+    public var certificateSeconds: UInt32 = 6 * 3_600
+    /// The longest any single wait runs before deadlines and the clock are
+    /// rechecked, so an injected clock takes effect promptly.
+    public var pollSliceMilliseconds: Int64 = 1_000
+
+    public init() {}
+    public static let production = LiveGatewayLimits()
+}
+
+/// Monotonic milliseconds. Injected so tests can move time.
+public protocol LiveGatewayClock: Sendable {
+    func milliseconds() -> Int64
+}
+
+public struct SystemMonotonicClock: LiveGatewayClock {
+    public init() {}
+    public func milliseconds() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000) }
+}
+
+/// Fixed event tokens. Request text is never part of any output.
+public enum LiveGatewayEvent: String, Sendable, CaseIterable {
+    case loginAccepted = "login-accepted"
+    case loginRefused = "login-refused"
+    case tunnelOpen = "tunnel-open"
+    case tunnelClosed = "tunnel-closed"
+    case attemptLimit = "attempt-limit"
+}
+
+/// Why a run ended.
+public enum LiveGatewayStop: String, Sendable, Equatable {
+    case requested
+    case endOfInput = "end-of-input"
+    case lifetime
+    case attemptLimit = "attempt-limit"
+    case failed
+}
+
+public enum LiveGatewayOutput {
+    /// The one readiness line per slot, with a fixed key order.
+    public static func readyLine(slot: String, port: UInt16, pin: String) -> String {
+        "{\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":\(port),\"slot\":\"\(slot)\"}"
+    }
+
+    public static func eventLine(slot: String, event: LiveGatewayEvent) -> String {
+        "{\"event\":\"\(event.rawValue)\",\"slot\":\"\(slot)\"}"
+    }
+
+    public static func stoppedLine(_ stop: LiveGatewayStop) -> String {
+        "{\"event\":\"stopped\",\"reason\":\"\(stop.rawValue)\"}"
+    }
+}

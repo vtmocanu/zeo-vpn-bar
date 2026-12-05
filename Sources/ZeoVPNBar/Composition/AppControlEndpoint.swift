@@ -12,7 +12,8 @@ final class AppControlEndpoint: Sendable {
 
     private let server: ControlServer
 
-    private init(server: ControlServer) {
+    /// Internal so a test can serve the app's own handler through a wrapper.
+    init(server: ControlServer) {
         self.server = server
     }
 
@@ -41,6 +42,15 @@ final class AppControlEndpoint: Sendable {
 
     struct UnavailableError: Error, Equatable {
         let reason: Unavailable
+    }
+
+    /// What quitting does to the control channel, however the quit started
+    /// (the menu's Quit or `zeovpn quit`): end every follow and waiting
+    /// command, then stop the endpoint.
+    @MainActor
+    static func shutDown(model: AppModel, endpoint: AppControlEndpoint?) {
+        model.finishControlFollows()
+        endpoint?.stop()
     }
 
     /// Called on the main actor at quit, after the model ended its follows.

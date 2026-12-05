@@ -124,9 +124,9 @@ expect() {
 new_case clean
 run_scan "$case_dir" GRYPE_FAIL_ON_SEVERITY=critical
 expect clean 0 'dependency scan passed: 5 pinned components, nothing at or above high'
-grep -q -F 'gnutls 3.8.13: CVE-2026-1584 (High)' "$case_dir/output.txt" \
+grep -q -F 'gnutls 3.8.13: CVE-2025-32989 (High)' "$case_dir/output.txt" \
     || fail 'clean: the ignored matches are not listed'
-grep -q -F '  - vulnerability: CVE-2026-1584' "$case_dir/seen-config.yaml" \
+grep -q -F '  - vulnerability: CVE-2025-32989' "$case_dir/seen-config.yaml" \
     || fail 'clean: the ignore rules did not reach grype'
 grep -q -x '      version: 3.8.13' "$case_dir/seen-config.yaml" \
     || fail 'clean: the ignore rules are not version-scoped'
@@ -135,10 +135,10 @@ if grep -q '^GRYPE_FAIL_ON_SEVERITY=' "$case_dir/seen-env.txt"; then
 fi
 
 new_case stale-rule
-grep -v -F 'CVE-2026-1584' "$case_dir/sbom.out" >"$case_dir/sbom.tmp"
+grep -v -F 'CVE-2025-32989' "$case_dir/sbom.out" >"$case_dir/sbom.tmp"
 mv "$case_dir/sbom.tmp" "$case_dir/sbom.out"
 run_scan "$case_dir"
-expect stale-rule 1 'ignore rule gnutls 3.8.13 CVE-2026-1584 no longer matches'
+expect stale-rule 1 'ignore rule gnutls 3.8.13 CVE-2025-32989 no longer matches'
 
 new_case missing-probe
 grep -v -F 'CVE-2026-33845' "$case_dir/control.out" >"$case_dir/control.tmp"

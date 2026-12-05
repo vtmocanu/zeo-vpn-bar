@@ -185,22 +185,46 @@ struct AppControlModelTests {
         let base = try ShortTemporaryDirectory()
         defer { base.remove() }
         let location = ControlEndpointLocation(directory: base.path + "/ep")
-        let endpoint = try AppControlEndpoint.open(model: h.model, location: location).get()
+        // What `AppControlEndpoint.open` builds, with the app's own handler
+        // behind a wrapper that counts each request as it enters.
+        let handler = EnteringHandler(AppControlHandler(model: h.model))
+        let server = ControlServer(listener: try ControlListener(location: location), handler: handler)
+        try server.start()
+        let endpoint = AppControlEndpoint(server: server)
 
         let established = QuitFollower(location: location)
         #expect(await eventually { established.started.get() && h.model.controlFollows.count == 1 })
+        #expect(handler.entered.get() == 1)
         session.emit(.diagnosticsUpdated(EngineDiagnostics(localAppended: 1, localWindow: [Self.line("queued before quit")], helperWindow: [])))
         #expect(await eventually { established.lines.get() == ["queued before quit"] })
 
         // From here the main actor is held, as applicationWillTerminate holds
         // it: the second request reaches the server and waits for this actor.
-        let parked = QuitFollower(location: location)
-        usleep(500_000)  // deliberately blocks the main actor, as quit does
+        // While it is held, this test asserts that:
+        // 1. the parked request entered the app's handler before quit;
+        // 2. quit (finishControlFollows, then stop) returns within 1 s, so it
+        //    does not wait for the parked request;
+        // 3. the parked request is still unanswered when quit returns;
+        // 4. the established follower ends with followEnd (.ended);
+        // 5. no follow is registered: the parked request never ran;
+        // 6. the parked client ends without a follow (not .ended).
+        // The hold must last until the parked client gives up: its handler is
+        // the app's own and awaits this actor, so releasing it earlier would
+        // let it register a follow after quit, which a real quit never allows
+        // because the process exits. Its 3 s answer timeout bounds the hold
+        // and leaves room for the request to arrive under a loaded TSan run.
+        let parked = QuitFollower(location: location, answerTimeoutSeconds: 3)
+        // Blocks the main actor deliberately, as quit does, until the parked
+        // request has entered the handler.
+        let arrival = Date(timeIntervalSinceNow: 10)
+        while handler.entered.get() < 2, Date() < arrival { usleep(1_000) }
+        try #require(handler.entered.get() == 2, "the parked request reached the app's handler before quit")
         let start = Date()
         h.model.finishControlFollows()
         endpoint.stop()
         let elapsed = Date().timeIntervalSince(start)
         #expect(elapsed < 1.0)
+        #expect(parked.outcome.get() == .running, "quit returned while the parked request was still waiting")
         #expect(established.wait(seconds: 5))
         #expect(established.outcome.get() == .ended)
         #expect(h.model.controlFollows.isEmpty, "the parked request ran on the main actor during quit")
@@ -241,6 +265,20 @@ struct ShortTemporaryDirectory {
     func remove() { try? FileManager.default.removeItem(atPath: path) }
 }
 
+/// The app's own control handler, counting each request as it enters and
+/// before that handler awaits the main actor.
+final class EnteringHandler: ControlRequestHandling, @unchecked Sendable {
+    let inner: AppControlHandler
+    let entered = LockedValue(0)
+
+    init(_ inner: AppControlHandler) { self.inner = inner }
+
+    func answer(_ request: ControlRequest, stillWanted: @escaping @Sendable () -> Bool) async -> ControlAnswer {
+        entered.mutate { $0 += 1 }
+        return await inner.answer(request, stillWanted: stillWanted)
+    }
+}
+
 /// A `logs --follow` client on its own thread, recording what it saw.
 final class QuitFollower: @unchecked Sendable {
     enum Outcome: Equatable { case running, ended, failed(ControlClientError) }
@@ -250,11 +288,11 @@ final class QuitFollower: @unchecked Sendable {
     let outcome = LockedValue(Outcome.running)
     private let done = DispatchSemaphore(value: 0)
 
-    init(location: ControlEndpointLocation) {
+    init(location: ControlEndpointLocation, answerTimeoutSeconds: Int = 5) {
         let started = started, lines = lines, outcome = outcome, done = done
         Thread.detachNewThread {
             do throws(ControlClientError) {
-                try ControlSocketClient(location: location, answerTimeoutSeconds: 5).followLogs(
+                try ControlSocketClient(location: location, answerTimeoutSeconds: answerTimeoutSeconds).followLogs(
                     profile: nil,
                     initial: { _ in started.set(true) },
                     event: { event in lines.mutate { $0 += event.lines } }

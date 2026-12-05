@@ -9,6 +9,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "OpenConnectRunnerTestSupport", targets: ["OpenConnectRunnerTestSupport"]),
+        .library(name: "LiveFixtureGateway", targets: ["LiveFixtureGateway"]),
     ],
     targets: [
         .target(
@@ -20,6 +21,13 @@ let package = Package(
                     "-I\(root)/Sources/COpenConnect/include",
                 ]),
             ]
+        ),
+        // The persistent local fixture gateway: strict request and frame
+        // parsing, the state-directory rules and the slot loop.
+        .target(
+            name: "LiveFixtureGateway",
+            dependencies: ["OpenConnectRunnerTestSupport"],
+            path: "LiveGateway"
         ),
     ]
 )

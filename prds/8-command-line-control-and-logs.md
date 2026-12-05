@@ -2,7 +2,7 @@
 
 - **Issue:** [#8](https://github.com/vtmocanu/zeo-vpn-bar/issues/8)
 - **Priority:** Medium
-- **Status:** Implementation complete. M1 (d8a5c0d) and M2 (f5ef6a2) implemented; live acceptance is tracked in #10.
+- **Status:** Implementation complete. M1 (d8a5c0d) and M2 (f5ef6a2) implemented; live acceptance in #10 (sessions of 2026-12-01 and 2026-12-02) is partial: every asserted check passed; the helper job's state after quit was recorded for review, not asserted (inconclusive); quit while `disconnect` waits is untested, since a disconnect ends too fast to quit during it.
 - **Depends on:** nothing unfinished for M1. Route and DNS fields in `status` follow whatever PRD #4 has shipped when this starts.
 
 ## Problem

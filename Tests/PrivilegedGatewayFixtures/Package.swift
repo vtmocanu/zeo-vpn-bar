@@ -18,6 +18,7 @@ let package = Package(
             .product(name: "ProfileStore", package: "ZeoVPNBar"),
             .product(name: "OpenConnectRunnerCore", package: "ZeoVPNBar"),
             .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
+            .product(name: "LiveFixtureGateway", package: "FakeGateway"),
         ],
         path: "Sources/Fixture"
     )]

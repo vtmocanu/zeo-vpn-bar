@@ -158,8 +158,8 @@ struct HelperStatusTests {
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
     }
 
-    @Test("an older read that replies after a newer one is dropped, so the lease count stays at the newer value")
-    func olderReadDropped() async throws {
+    @Test("a newer read queues behind an older one instead of overlapping it, so the older lease count never replaces the newer")
+    func newerReadQueuesBehindOlder() async throws {
         let h = try await UIHarness.make()
         let oneLease = HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 1))
         h.status.set(oneLease)
@@ -167,15 +167,21 @@ struct HelperStatusTests {
         // On any early exit, release the held read (or disarm the hold) so no
         // later read waits forever.
         defer { h.status.releaseHeldRead() }
+        let reads = h.status.observeCount
         let older = Task { await h.model.refreshHelperStatus() }
         try #require(await eventually { h.status.hasHeldRead })
+        let olderRead = try #require(h.model.helperRefresh?.task)
 
         h.status.set(FixedHelperStatusSource.ready)
-        await h.model.refreshHelperStatus()
-        #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
+        let newer = Task { await h.model.refreshHelperStatus(startingNewRead: true) }
+        try #require(await eventually { h.model.helperRefresh?.task != olderRead })
+        // Queued, not started: the helper has seen only the older read.
+        #expect(h.status.observeCount == reads + 1)
 
         h.status.releaseHeldRead()
         await older.value
+        await newer.value
+        #expect(h.status.observeCount == reads + 2)
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 0))
     }
 
@@ -188,19 +194,55 @@ struct HelperStatusTests {
         h.status.holdNextReply()
         defer { h.status.releaseHeldRead() }
         h.status.set(oneLease)
+        let reads = h.status.observeCount
         let older = Task { await h.model.refreshHelperStatus() }
         try #require(await eventually { h.status.heldReads == 1 })
+        let olderRead = try #require(h.model.helperRefresh?.task)
         h.status.set(twoLeases)
-        let newer = Task { await h.model.refreshHelperStatus() }
-        try #require(await eventually { h.status.heldReads == 2 })
+        let newer = Task { await h.model.refreshHelperStatus(startingNewRead: true) }
+        try #require(await eventually { h.model.helperRefresh?.task != olderRead })
 
         h.status.releaseOldestHeldRead()
         await older.value
+        #expect(h.model.helperStatus == .ready(activeLeaseCount: 1))
+        // The newer read starts only now, and is held before it replies.
+        try #require(await eventually { h.status.heldReads == 1 && h.status.observeCount == reads + 2 })
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 1))
 
         h.status.releaseOldestHeldRead()
         await newer.value
         #expect(h.model.helperStatus == .ready(activeLeaseCount: 2))
+    }
+
+    @Test("a read already in flight when an attempt settles does not stand in for the settle's own read")
+    func settleQueuesItsOwnRead() async throws {
+        let profile = try UIFixtures.profile(UIFixtures.nameA)
+        let h = try await UIHarness.make(profiles: [profile])
+        for slot in FakeEngineAdapter.allSlots {
+            try await h.saveCredential(UIFixtures.loginSentinel, profileID: profile.id, slot: slot)
+        }
+        let oneLease = HelperObservation(registration: .enabled, probe: .healthy(mode: .active, activeLeaseCount: 1))
+
+        await h.model.connect(profile.id)
+        let attempt = try #require(await h.model.coordinator.state(of: profile.id).attemptID)
+        #expect(await eventually { h.engine.session(attempt) != nil })
+        h.status.holdNextReply()
+        defer { h.status.releaseHeldRead() }
+        // This read observes the helper before the lease is taken.
+        let stale = Task { await h.model.refreshHelperStatus() }
+        try #require(await eventually { h.status.hasHeldRead })
+        let staleRead = try #require(h.model.helperRefresh?.task)
+
+        h.status.set(oneLease)
+        h.engine.send(.authenticated, to: attempt)
+        h.engine.send(.connected, to: attempt)
+        #expect(await h.awaitState(profile.id) { $0.isConnected })
+        // The settle queued a read of its own rather than joining the stale one.
+        try #require(await eventually { h.model.helperRefresh?.task != staleRead })
+
+        h.status.releaseHeldRead()
+        await stale.value
+        #expect(await eventually { h.model.helperStatus == .ready(activeLeaseCount: 1) })
     }
 
     @Test("a daemon without a registration record offers Install Helper and stays gated until approved and healthy")
