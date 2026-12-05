@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 
 #if DEBUG
+import LiveFixtureGateway
 import OpenConnectRunnerTestSupport
 import PrivilegedLaneProtocol
 import ProfileStore
@@ -9,7 +10,9 @@ import VPNCore
 @testable import OpenConnectRunnerCore
 
 enum FixtureFailure: Error { case configuration, gateway, protocolViolation }
-enum FixtureRole: String { case selfTest = "--self-test", serve = "--serve", routeProbe = "--route-probe" }
+enum FixtureRole: String {
+    case selfTest = "--self-test", serve = "--serve", routeProbe = "--route-probe", serveLive = "--serve-live"
+}
 
 func emit(_ status: String, _ reason: String) {
     // Callers supply only fixed case/status/reason identifiers.
@@ -157,11 +160,21 @@ func selfTest() async throws {
     _ = try await store.importClientIdentity(from: encrypted,
         passphrase: SecretBytes(copying: Array("fixture-passphrase".utf8)))
     try DesktopRouteProbe.selfTest()
+    try LiveGatewayMain.selfTest()
 }
 
 guard geteuid() != 0, getuid() != 0 else { emit("fail", "desktop-required"); exit(77) }
-guard CommandLine.arguments.count == 2, let role = FixtureRole(rawValue: CommandLine.arguments[1]) else {
+let arguments = Array(CommandLine.arguments.dropFirst())
+// --serve-live takes the state directory and, optionally, --stop-on-eof;
+// every other role takes no argument.
+let liveArguments = arguments.first == FixtureRole.serveLive.rawValue
+    && (arguments.count == 2 || (arguments.count == 3 && arguments[2] == "--stop-on-eof"))
+guard let first = arguments.first, let role = FixtureRole(rawValue: first),
+      role == .serveLive ? liveArguments : arguments.count == 1 else {
     emit("fail", "invalid-role"); exit(64)
+}
+if role == .serveLive {
+    exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: arguments.count == 3))
 }
 do {
     switch role {
@@ -173,6 +186,8 @@ do {
         let message = try LaneMessage.read(from: 3)
         guard message.kind == .setup else { throw FixtureFailure.protocolViolation }
         try serve(GatewaySetup.decode(message.body))
+    case .serveLive:
+        break
     case .routeProbe:
         try LaneMessage.configureSocket(3, timeoutSeconds: 15)
         let message = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(15)))

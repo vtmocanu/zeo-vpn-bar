@@ -189,6 +189,14 @@ let package = Package(
             exclude: ["FakeGateway"]
         ),
         .testTarget(
+            name: "LiveFixtureGatewayTests",
+            dependencies: [
+                "OpenConnectRunnerCore", "EngineRunnerProtocol", "VPNCore", "COpenConnect",
+                .product(name: "OpenConnectRunnerTestSupport", package: "FakeGateway"),
+                .product(name: "LiveFixtureGateway", package: "FakeGateway"),
+            ]
+        ),
+        .testTarget(
             name: "ProfileStoreTests",
             dependencies: ["ProfileStore", "VPNCore", "StrictJSON"]
         ),
