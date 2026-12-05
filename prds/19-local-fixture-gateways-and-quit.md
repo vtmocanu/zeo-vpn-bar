@@ -6,7 +6,7 @@
 
 - **Issue:** [#19](https://github.com/vtmocanu/zeo-vpn-bar/issues/19)
 - **Priority:** Medium
-- **Status:** Implementation complete (M1 and M2 committed on the feature branch; `task gate` passed on each slice). Live checks are tracked in acceptance issue [#22](https://github.com/vtmocanu/zeo-vpn-bar/issues/22).
+- **Status:** Complete (2026-12-05, merged in PR #23; `task gate` passed on each slice). Live checks are tracked in acceptance issue [#22](https://github.com/vtmocanu/zeo-vpn-bar/issues/22).
 - **Depends on:** PRD #14 (done) and PRD #17 (done). Nothing unfinished.
 
 > Addresses: the repository's public-content check rejects loopback literals in tracked files, so this PRD names the IPv4 loopback address in words and the code must build it rather than spell it.
