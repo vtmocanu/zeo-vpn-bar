@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import Testing
 
-@Suite("Control frames: length cap, early close and deadlines", .timeLimit(.minutes(1)))
+@Suite("Control frames: length cap, early close and deadlines", .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlFrameIOTests {
     @Test("a frame written then read arrives intact, including an empty body")
     func roundTrip() throws {

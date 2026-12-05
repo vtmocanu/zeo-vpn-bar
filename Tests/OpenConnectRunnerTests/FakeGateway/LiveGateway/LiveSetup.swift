@@ -155,7 +155,7 @@ public final class LiveSetup {
             return .busy
         case .refused: return fail("the setup lock file is not a private regular file.")
         }
-        defer { close(lock) }
+        defer { Self.releaseLock(lock) }
         let outcome = locked(directory: directory, path: path)
         guard leftovers.isEmpty else {
             for leftover in leftovers { tools.tell("setup-live-fixtures: cleanup failed: " + leftover) }
@@ -543,6 +543,18 @@ public final class LiveSetup {
             return busy ? .busy : .refused
         }
         return .held(file)
+    }
+
+    /// Unlocks, then closes. `posix_spawn` copies every descriptor into the
+    /// new child and closes the close-on-exec ones only when the new program
+    /// loads, so a child spawned anywhere in this process holds the lock's
+    /// open file description for that moment. Closing alone leaves the lock
+    /// with that copy, and a setup right after this one is refused as if
+    /// another were running. Unlocking acts on the description itself, so
+    /// the lock is free whatever copies remain.
+    public static func releaseLock(_ file: Int32) {
+        flock(file, LOCK_UN)
+        close(file)
     }
 
     /// The recorded IDs: a private regular file of at most 4 KiB holding one

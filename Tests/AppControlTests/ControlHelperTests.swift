@@ -5,7 +5,7 @@ import Testing
 
 /// PRD #17: the helper operations' wire form, and `zeovpn helper` parsing,
 /// output and exit statuses.
-@Suite("Control and CLI: helper operations", .timeLimit(.minutes(1)))
+@Suite("Control and CLI: helper operations", .offCooperativePool, .timeLimit(.minutes(1)))
 struct ControlHelperTests {
     static let ready = ControlHelperState(state: "ready", text: "The privileged helper is ready (0 active leases).")
     static let notInstalled = ControlHelperState(state: "notInstalled", text: "The privileged helper is not installed.")

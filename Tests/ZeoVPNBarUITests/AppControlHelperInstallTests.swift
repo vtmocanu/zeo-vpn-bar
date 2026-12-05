@@ -192,11 +192,31 @@ struct AppControlHelperInstallTests {
         #expect(rig.harness.status.observeCount == reads)
     }
 
-    @Test("the app's waiter lifetime ends a wait as timedOut with the last state")
+    @Test("the app's waiter lifetime ends a wait as timedOut and stops the wait loop")
     func lifetime() async throws {
         let (rig, _) = try await Self.rig(Self.needsApproval)
         rig.model.helperWaiterLifetime = .milliseconds(100)
         let result = Self.result(await Self.drain(rig.model.controlHelperInstall()).value)
+        #expect(result?.outcome == .timedOut)
+        // The lifetime and the waiter's fresh read race on the main actor:
+        // expiring first leaves no fresh state, which is never the stale one.
+        #expect(result?.helper == nil || result?.helper?.state == "approvalRequired")
+        #expect(await eventually { rig.model.helperWaitLoop == nil })
+        #expect(rig.model.controlHelperWaiters.isEmpty)
+    }
+
+    @Test("a wait that expires after its fresh read carries the last state")
+    func expiryCarriesLastState() async throws {
+        let (rig, _) = try await Self.rig(Self.needsApproval)
+        rig.model.helperWaiterLifetime = .seconds(3600)
+        let frames = Self.drain(rig.model.controlHelperInstall())
+        // The loop starts only after the waiter has decided and recorded the
+        // fresh state.
+        #expect(await eventually { rig.model.helperWaitLoop != nil })
+        let waiter = try #require(rig.model.controlHelperWaiters.values.first)
+        // What the lifetime does when it ends.
+        waiter.expire()
+        let result = Self.result(await frames.value)
         #expect(result?.outcome == .timedOut)
         #expect(result?.helper?.state == "approvalRequired")
         #expect(await eventually { rig.model.helperWaitLoop == nil })
@@ -268,7 +288,9 @@ struct AppControlHelperInstallTests {
     func joinedApprovalThenNotInstalled() async throws {
         let (rig, _) = try await Self.rig(Self.needsApproval)
         let frames = Self.drain(rig.model.controlHelperInstall())
-        try await Task.sleep(for: .milliseconds(60))
+        // The loop starts only once the waiter has decided on its fresh read,
+        // here approval pending; a fixed pause raced that read.
+        #expect(await eventually { rig.model.helperWaitLoop != nil })
         rig.harness.status.set(Self.notRegistered)
         let result = Self.result(await frames.value)
         #expect(result?.outcome == .failed)
@@ -287,8 +309,16 @@ struct AppControlHelperInstallTests {
         source.releaseRegister()
         #expect(await eventually { source.isHolding })
         #expect(rig.model.helperStatus == .notInstalled)
-        let late = Task { await model.installHelper() }
-        try await Task.sleep(for: .milliseconds(50))
+        // The late call's first main-actor job sets the flag and then, with
+        // no suspension in between, finds the registration in flight and
+        // waits on it. This main-actor test sees the flag only after that
+        // job has suspended, so the late caller has joined before release.
+        let lateStarted = LockedValue(false)
+        let late = Task { @MainActor in
+            lateStarted.mutate { $0 = true }
+            return await model.installHelper()
+        }
+        #expect(await eventually { lateStarted.get() })
         source.release()
         #expect(await first.value == .submitted)
         #expect(await late.value == .submitted)
@@ -330,8 +360,10 @@ struct AppControlHelperInstallTests {
         source.holdNext()
         let earlier = Task { await model.refreshHelperStatus() }
         #expect(await eventually { source.isHolding })
+        let joins = rig.model.helperReadJoins
         let frames = Self.drain(rig.model.controlHelperInstall())
-        try await Task.sleep(for: .milliseconds(30))
+        // The command's read joined the held one before the phase changes.
+        #expect(await eventually { rig.model.helperReadJoins == joins + 1 })
         // The phase changes while that read is out; the helper is ready now.
         rig.model.setHelperRemovalPhase(nil)
         rig.harness.status.set(FixedHelperStatusSource.ready)
