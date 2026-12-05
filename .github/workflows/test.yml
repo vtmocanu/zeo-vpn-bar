@@ -97,6 +97,8 @@ jobs:
         run: task build
       - name: Run unit tests
         run: task test
+      - name: Self-test the privileged lanes
+        run: task privileged:self-test:checks
       - name: Check public content
         run: task check:public-content
 
