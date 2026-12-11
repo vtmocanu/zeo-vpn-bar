@@ -56,6 +56,10 @@ Restarting the helper can interrupt a VPN tunnel that an earlier copy of the app
 
 Then choose Check Again. On start, the new helper attempts to tear down the VPN engines its journal recorded for the previous run before it serves any request. The attempt can leave cleanup pending: a record it cannot clear stays in its journal, and an engine account that still has processes is kept out of use. The app never restarts the helper by itself, because a helper it cannot reach may still hold another session's tunnel. To avoid this when updating, use Remove Helper before replacing the app, then Install Helper in the new one.
 
+## The helper is paused after it was installed again
+
+The helper section shows "Helper: paused", `zeovpn status --json` reports `paused`, and `zeovpn helper install` ends refused (exit 5). Removing the helper pauses it first, and the paused mode is kept on disk with the helper's records, which removal does not delete. A helper registered again later starts in that mode, so it refuses new connections until someone resumes it: resuming is always an explicit step. Choose Resume Helper in the app, or run `zeovpn helper resume`; either one leaves the paused mode, and the helper then reads as ready. If the helper refuses because its records need manual recovery, the app says so and offers Check Again; see the helper section's message.
+
 ## VPN connections
 
 OpenConnect profiles can be configured, but current builds have no live helper

@@ -139,7 +139,9 @@ separate persistence evidence; a neutral profile cannot provide that evidence.
 Use the app's gated Remove Helper flow for cleanup. It requires helper cleanup,
 a fresh quiescing health response with zero leases, and the app's ledger policy
 before service unregistration. The helper root is retained, so a reinstalled
-helper can be paused and need Resume. Record actual outcomes, including failures.
+helper comes back paused and needs Resume: `zeovpn helper install` then exits 5
+with the helper `paused`, and `zeovpn helper resume` (or Resume Helper) makes it
+ready. Record actual outcomes, including failures.
 
 Record the reviewed SHA, macOS version, signing identity class, registration
 and approval states, trusted XPC outcome, Keychain statuses, concurrent profile

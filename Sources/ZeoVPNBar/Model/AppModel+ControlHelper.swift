@@ -1,9 +1,9 @@
 import AppControl
 import VPNCore
 
-/// `zeovpn helper install` and `zeovpn helper remove` (PRD #17): the helper
-/// section's own actions with its own checks, so the tool reaches no helper
-/// state the window cannot. Each answer opens with the helper's status, sent
+/// `zeovpn helper install`, `zeovpn helper remove` and `zeovpn helper
+/// resume` (PRD #17, issue #31): the helper section's own actions with its
+/// own checks, so the tool reaches no helper state the window cannot. Each answer opens with the helper's status, sent
 /// before anything is awaited, then streams until its result.
 extension AppModel {
     func controlHelperRemove() -> ControlAnswer {
@@ -46,10 +46,44 @@ extension AppModel {
         })
     }
 
+    /// Resume Helper with the window's checks. A helper that is already
+    /// ready needs no resume and answers `resumed`, as the helper itself
+    /// answers already active.
+    func controlHelperResume() -> ControlAnswer {
+        let begin = Self.controlHelperState(helperStatus, names: helperRemovalIncompleteNames())
+        let queue = ControlFollowQueue()
+        let key = ObjectIdentifier(queue)
+        controlHelperQueues[key] = queue
+        Task {
+            await readFreshHelperStatus()
+            guard controlHelperQueues[key] != nil else { return }
+            @MainActor func finish(_ outcome: ControlHelperOutcome, _ message: String?) {
+                let state = Self.controlHelperState(helperStatus, names: helperRemovalIncompleteNames())
+                queue.finish(with: .helperResult(ControlHelperResult(outcome: outcome, helper: state, message: message)))
+                controlHelperQueues[key] = nil
+            }
+            if case .ready = helperStatus { return finish(.resumed, "The helper is not paused.") }
+            guard helperStatus.actions.contains(.resumeHelper) else {
+                return finish(.refused, "Resume Helper is not available now. " + helperStatus.summary)
+            }
+            switch await resumeHelper() {
+            case .resumed: finish(.resumed, nil)
+            case .busy(let message): finish(.refused, message)
+            case .failed(let message): finish(.failed, message)
+            }
+        }
+        return ControlAnswer(frames: [.helperBegin(begin)], follow: queue, unsubscribe: { [weak self] in
+            // A resume that has started runs to its end in the app.
+            Task { @MainActor in self?.controlHelperQueues[key] = nil }
+        })
+    }
+
     func controlHelperInstall() -> ControlAnswer {
         let begin = Self.controlHelperState(helperStatus, names: helperRemovalIncompleteNames())
         let queue = ControlFollowQueue()
-        let waiter = HelperInstallWaiter(queue: queue)
+        // Counted before any read starts, so a removal that runs during the
+        // first fresh read counts as one during the wait.
+        let waiter = HelperInstallWaiter(queue: queue, removalsAtArrival: helperRemovalsStarted)
         let key = ObjectIdentifier(waiter)
         controlHelperWaiters[key] = waiter
         // The app's own bound, whatever the client asked for and whether or
@@ -94,6 +128,10 @@ extension AppModel {
                 // helper that is running and does not answer.
                 waiter.finish(.refused, Self.controlHelperState(helperStatus, names: nil),
                               message: HelperInstallWaiter.notRespondingMessage)
+            case .paused:
+                // Classified by the waiter, as every later reading is: a
+                // removal may have started while this first read ran.
+                break
             case .unavailable where helperPublishedRegistration == .enabled:
                 // Registered, and its probe failed: an approved or rebuilt
                 // app's helper starting. Nothing to register.
@@ -128,7 +166,7 @@ extension AppModel {
         guard !controlHelperWaiters.isEmpty else { return }
         let state = Self.controlHelperState(helperStatus, names: helperRemovalIncompleteNames())
         for (key, waiter) in controlHelperWaiters {
-            waiter.observe(helperStatus, state: state)
+            waiter.observe(helperStatus, state: state, removalsStarted: helperRemovalsStarted)
             if waiter.done { controlHelperWaiters[key] = nil }
         }
     }
@@ -228,17 +266,31 @@ final class HelperInstallWaiter {
     /// through `notResponding` until a terminal state or its own deadline.
     var refusesNotResponding = false
 
+    /// Removals the app had started when this command arrived.
+    let removalsAtArrival: UInt64
+
+    /// Why install ends at `paused` from an earlier removal.
+    static let pausedMessage = "The helper is installed but paused, as an earlier removal left it. "
+        + "Resume it with zeovpn helper resume, or Resume Helper in the app."
+
     /// Why install ends at `notResponding` instead of waiting for it.
     static let notRespondingMessage = "The helper is registered but not responding, so installing it cannot help. "
         + HelperStatus.notResponding.summary
 
-    init(queue: ControlFollowQueue) {
+    init(queue: ControlFollowQueue, removalsAtArrival: UInt64 = 0) {
         self.queue = queue
+        self.removalsAtArrival = removalsAtArrival
     }
 
     func decided() { isDecided = true }
 
-    func observe(_ status: HelperStatus, state: ControlHelperState) {
+    /// `removalsStarted` is the app's count of removals started. The one
+    /// classification of `paused`, for the first fresh reading and every
+    /// later one: with no removal started since this command arrived it is
+    /// the helper's own paused mode, restored from an earlier removal when it
+    /// was registered again (refused); after one, a removal during the wait
+    /// paused it (failed), even if no reading saw `removing`.
+    func observe(_ status: HelperStatus, state: ControlHelperState, removalsStarted: UInt64) {
         guard !done, isDecided else { return }
         last = state
         if state != sent {
@@ -254,6 +306,8 @@ final class HelperInstallWaiter {
             finish(.failed, state, message: status.summary)
         case .notInstalled:
             finish(.failed, state, message: "The helper was not approved, or was removed, while waiting.")
+        case .paused where removalsStarted == removalsAtArrival:
+            finish(.refused, state, message: Self.pausedMessage)
         case .removing, .removalIncomplete, .removalNeedsAttention, .paused:
             finish(.failed, state, message: "The helper was removed or paused while waiting.")
         case .notResponding:
