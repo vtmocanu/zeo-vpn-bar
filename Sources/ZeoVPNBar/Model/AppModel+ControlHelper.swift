@@ -66,6 +66,10 @@ extension AppModel {
             // started now.
             await readFreshHelperStatus()
             guard !waiter.done, controlHelperWaiters[key] != nil else { return }
+            // Only a command that found the registration already enabled
+            // treats notResponding as final; one that registers, or waits on
+            // an approval, is waiting on a fresh start, which can be slow.
+            waiter.refusesNotResponding = helperPublishedRegistration == .enabled
             switch helperStatus {
             case .ready:
                 break
@@ -85,6 +89,11 @@ extension AppModel {
                 // Registered already: waiting for a person, or for macOS to
                 // start the helper. Nothing to register.
                 break
+            case .notResponding:
+                // Registered, and not starting: no registration can reach a
+                // helper that is running and does not answer.
+                waiter.finish(.refused, Self.controlHelperState(helperStatus, names: nil),
+                              message: HelperInstallWaiter.notRespondingMessage)
             case .unavailable where helperPublishedRegistration == .enabled:
                 // Registered, and its probe failed: an approved or rebuilt
                 // app's helper starting. Nothing to register.
@@ -125,7 +134,8 @@ extension AppModel {
     }
 
     /// Starts the re-read loop unless it runs. It reads only while a waiter
-    /// exists, so the app reads the helper on no timer when nobody waits.
+    /// exists, so when nobody waits the app reads the helper on no timer
+    /// beyond the one delayed read per unresponsive episode (issue #29).
     private func ensureHelperWaitLoop() {
         guard helperWaitLoop == nil else { return }
         helperWaitLoop = Task { [weak self] in
@@ -149,6 +159,8 @@ extension AppModel {
         controlHelperQueues = [:]
         for waiter in controlHelperWaiters.values { waiter.close() }
         controlHelperWaiters = [:]
+        helperUnresponsiveCheck?.cancel()
+        helperUnresponsiveCheck = nil
     }
 
     static func controlHelperResult(_ result: HelperRemovalResult, state: ControlHelperState) -> ControlHelperResult {
@@ -181,6 +193,7 @@ extension AppModel {
         case .notInstalled: return "notInstalled"
         case .approvalRequired: return "approvalRequired"
         case .unreachableOrUntrusted: return "unreachableOrUntrusted"
+        case .notResponding: return "notResponding"
         case .incompatible: return "incompatible"
         case .unavailable: return "unavailable"
         case .paused: return "paused"
@@ -209,6 +222,16 @@ final class HelperInstallWaiter {
     private(set) var done = false
     var expiry: Task<Void, Never>?
 
+    /// Whether `notResponding` ends this waiter, refused: set at its fresh
+    /// read, true only when the registration was already enabled then. A
+    /// command that registered or waited on an approval keeps waiting
+    /// through `notResponding` until a terminal state or its own deadline.
+    var refusesNotResponding = false
+
+    /// Why install ends at `notResponding` instead of waiting for it.
+    static let notRespondingMessage = "The helper is registered but not responding, so installing it cannot help. "
+        + HelperStatus.notResponding.summary
+
     init(queue: ControlFollowQueue) {
         self.queue = queue
     }
@@ -222,7 +245,7 @@ final class HelperInstallWaiter {
             sent = state
             // A result carries its own state; an event before it would only
             // repeat it.
-            if !Self.isTerminal(status) { queue.push(frame: .helperEvent(state)) }
+            if !isTerminal(status) { queue.push(frame: .helperEvent(state)) }
         }
         switch status {
         case .ready:
@@ -233,14 +256,17 @@ final class HelperInstallWaiter {
             finish(.failed, state, message: "The helper was not approved, or was removed, while waiting.")
         case .removing, .removalIncomplete, .removalNeedsAttention, .paused:
             finish(.failed, state, message: "The helper was removed or paused while waiting.")
+        case .notResponding:
+            if refusesNotResponding { finish(.refused, state, message: Self.notRespondingMessage) }
         case .approvalRequired, .unreachableOrUntrusted, .unavailable:
             // Waiting for a person, or for macOS to start the helper.
             break
         }
     }
 
-    private static func isTerminal(_ status: HelperStatus) -> Bool {
+    private func isTerminal(_ status: HelperStatus) -> Bool {
         switch status {
+        case .notResponding: return refusesNotResponding
         case .approvalRequired, .unreachableOrUntrusted, .unavailable: return false
         default: return true
         }

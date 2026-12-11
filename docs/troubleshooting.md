@@ -42,6 +42,20 @@ The Development product intentionally disables signing. The `ZeoVPNBar-SignedInt
 
 The embedded helper binary exits immediately unless it was built with `ZEOVPN_LIVE_XPC`, and no build configuration defines that condition, so unsigned and ad hoc builds cannot register or contact it. This is expected and must not be bypassed by weakening code-signing requirements.
 
+## The helper is not responding
+
+The helper section shows "Helper: not responding", `zeovpn status --json` reports `notResponding`, and `zeovpn helper install` ends refused (exit 5) when the helper was already registered as it started. The helper is registered and enabled, but it has not answered for 60 seconds: at least two failed reads, at least 5 seconds apart, the last one a fresh read at or after the 60 seconds. An install that registers the helper itself keeps waiting instead, up to its own timeout (exit 75), since a freshly registered helper can be slow to start.
+
+One possible cause is an app update. macOS does not restart the helper daemon when the app bundle is replaced, so the replaced build's helper keeps running. When that bundle has also been deleted, as a drag-to-replace update does, the app cannot verify the running helper and never reaches it; `codesign --verify <helper pid>` then fails for that process. Other causes, such as a helper that is running but not serving requests, look the same to the app.
+
+Restarting the helper can interrupt a VPN tunnel that an earlier copy of the app opened; disconnect it first if you can. Then restart the helper in one of these ways:
+
+- `sudo launchctl kickstart -k system/io.github.vtmocanu.zeo-vpn-bar.helper`, which stops the running helper and starts the one in the current app, keeping the registration and the approval;
+- turn Zeo VPN Bar off and on in System Settings > General > Login Items & Extensions;
+- restart the Mac.
+
+Then choose Check Again. On start, the new helper attempts to tear down the VPN engines its journal recorded for the previous run before it serves any request. The attempt can leave cleanup pending: a record it cannot clear stays in its journal, and an engine account that still has processes is kept out of use. The app never restarts the helper by itself, because a helper it cannot reach may still hold another session's tunnel. To avoid this when updating, use Remove Helper before replacing the app, then Install Helper in the new one.
+
 ## VPN connections
 
 OpenConnect profiles can be configured, but current builds have no live helper

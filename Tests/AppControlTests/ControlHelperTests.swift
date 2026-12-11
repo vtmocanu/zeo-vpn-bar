@@ -87,6 +87,7 @@ struct ControlHelperTests {
         (ControlHelperOutcome.removed, Optional("notInstalled"), CLIExit.success),
         (.ready, "ready", .success),
         (.refused, "ready", .actionRefused),
+        (.refused, "notResponding", .actionRefused),
         (.failed, "paused", .actionFailed),
         (.incomplete, "removalIncomplete", .cleanupPending),
         (.approvalRequired, "approvalRequired", .endedDisconnected),
@@ -209,6 +210,23 @@ struct ControlHelperTests {
         #expect(CLIRunner.run(["helper", "install", "--no-wait"], transport: stillPending, output: pendingOutput) == .endedDisconnected)
         // The repeated state is printed once, then the result's line.
         #expect(pendingOutput.outText.components(separatedBy: "Helper: ").count == 3)
+    }
+
+    @Test("install --no-wait on a helper that is not responding exits 5 with the app's message, and asks for no approval")
+    func installNoWaitNotResponding() {
+        let unreachable = ControlHelperState(state: "unreachableOrUntrusted", text: "The privileged helper is unreachable or not trusted.")
+        let notResponding = ControlHelperState(state: "notResponding", text: "The privileged helper is registered but has not answered.")
+        let transport = HelperTransport(
+            progress: [unreachable, unreachable],
+            answer: ControlHelperResult(outcome: .refused, helper: notResponding, message: "restart it")
+        )
+        let output = HelperOutput()
+        #expect(CLIRunner.run(["helper", "install", "--no-wait", "--json"], transport: transport, output: output) == .actionRefused)
+        let object = Self.object(output.outText)
+        #expect(object?["outcome"] as? String == "refused")
+        #expect(object?["message"] as? String == "restart it")
+        #expect((object?["helper"] as? [String: Any])?["state"] as? String == "notResponding")
+        #expect(output.errText.isEmpty)
     }
 
     @Test("install --no-wait on an approved helper waits through startup states and exits 0 with no notice")

@@ -147,6 +147,22 @@ final class AppModel {
     @ObservationIgnored var helperWaitInterval: Duration = .seconds(2)
     /// The longest an install waiter is kept, whatever its client asked for.
     @ObservationIgnored var helperWaiterLifetime: Duration = .seconds(3600)
+    /// The current run of unreachable reads of an enabled registration, if
+    /// any; see ``HelperUnresponsiveness``.
+    @ObservationIgnored var helperUnresponsive: HelperUnresponsiveEpisode?
+    /// The one delayed status read for that episode, so an idle app still
+    /// confirms `notResponding`; keyed to the episode, cancelled when it ends.
+    @ObservationIgnored var helperUnresponsiveCheck: Task<Void, Never>?
+    /// How long an episode lasts before a fresh failed read is `notResponding`.
+    @ObservationIgnored var helperUnresponsiveThreshold: Duration = HelperUnresponsiveness.threshold
+    /// The least gap between counted failed reads; injectable for tests.
+    @ObservationIgnored var helperUnresponsiveSpacing: Duration = HelperUnresponsiveness.spacing
+    /// How long after the threshold the delayed read runs.
+    @ObservationIgnored var helperUnresponsiveMargin: Duration = .milliseconds(500)
+    /// The clock episodes are measured on; tests replace it.
+    @ObservationIgnored var helperNow: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// How the delayed read waits; tests replace it.
+    @ObservationIgnored var helperSleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     /// Quits the app as the menu's Quit does; tests replace it.
     @ObservationIgnored var terminateApp: @MainActor () -> Void = {}
     /// A `zeovpn quit` has been answered; later ones join it.
@@ -156,7 +172,17 @@ final class AppModel {
     /// under the old phase is then discarded instead of published.
     func setHelperRemovalPhase(_ phase: HelperRemovalPhase?) {
         helperRemovalPhase = phase
+        advanceHelperPhase()
+    }
+
+    /// The one way to advance ``helperPhaseGeneration``. An unresponsive
+    /// episode belongs to the generation it began in, so it ends here, with
+    /// its delayed read, before any read of the new generation is published.
+    func advanceHelperPhase() {
         helperPhaseGeneration &+= 1
+        helperUnresponsiveCheck?.cancel()
+        helperUnresponsiveCheck = nil
+        helperUnresponsive = nil
     }
 
     init(dependencies: AppDependencies) {

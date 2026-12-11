@@ -307,9 +307,11 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
 /// The helper's status as a helper operation reports it.
 public struct ControlHelperState: Codable, Equatable, Sendable {
     /// A stable machine token: `notIncludedInThisBuild`, `notInstalled`,
-    /// `approvalRequired`, `unreachableOrUntrusted`, `incompatible`,
-    /// `unavailable`, `paused`, `ready`, `removing`, `removalIncomplete` or
-    /// `removalNeedsAttention`.
+    /// `approvalRequired`, `unreachableOrUntrusted`, `notResponding`,
+    /// `incompatible`, `unavailable`, `paused`, `ready`, `removing`,
+    /// `removalIncomplete` or `removalNeedsAttention`. `notResponding` is a
+    /// registered helper that has failed as `unreachableOrUntrusted` past the
+    /// app's threshold (issue #29); its text names the manual restart.
     public let state: String
     /// The helper section's summary for the state.
     public let text: String

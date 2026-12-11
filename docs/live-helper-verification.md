@@ -92,7 +92,9 @@ Quit other app copies. Install the verified frozen app in `/Applications`
 after checking the destination. The SDK recommends this location and recommends
 unregistering before re-registering a changed daemon executable. Use the
 existing gated Remove Helper action before replacing a registered build.
-An unhealthy helper that cannot complete cleanup requires a separate decision.
+A helper left running from a replaced build that no longer answers is reported
+as not responding; [Troubleshooting](troubleshooting.md#the-helper-is-not-responding)
+gives the manual restart and its risk (issue #29).
 
 1. Launch the installed app. Use **Install Helper**. Record the resulting
    registration status. If approval is required, open System Settings and have
