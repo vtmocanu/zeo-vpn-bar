@@ -245,6 +245,7 @@ extension CLIRender {
         switch result.outcome {
         case .ready: out = "Helper: ready\n"
         case .removed: out = "Helper: removed\n"
+        case .resumed: out = "Helper: resumed\n"
         case .approvalRequired: out = "Helper: approval required in System Settings\n"
         case .refused: out = "Helper: not changed\n"
         case .failed: out = "Helper: failed\n"

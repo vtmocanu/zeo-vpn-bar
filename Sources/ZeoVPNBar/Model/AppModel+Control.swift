@@ -57,6 +57,8 @@ extension AppModel {
             return controlHelperRemove()
         case .helperInstall:
             return controlHelperInstall()
+        case .helperResume:
+            return controlHelperResume()
         case .quit:
             return controlQuit()
         case .showProfile:

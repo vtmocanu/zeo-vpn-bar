@@ -97,7 +97,7 @@ extension AppModel {
         case .removeAnyway:
             _ = await removeHelper(ledgerPolicy: .proceedWithOutstanding)
         case .resumeHelper:
-            await resumeHelper()
+            _ = await resumeHelper()
         }
     }
 
@@ -332,26 +332,37 @@ extension AppModel {
         return result
     }
 
-    private func resumeHelper() async {
+    /// Resume Helper, for the window and `zeovpn helper resume`: asks the
+    /// helper to leave its paused mode, sets the window's message as before,
+    /// and reads the status afresh. The result is in the window's words.
+    @discardableResult
+    func resumeHelper() async -> HelperResumeResult {
         guard helperRemovalPhase != .removing else {
             helperMessage = .helperRemovalBusy
-            return
+            return .busy(UIMessage.helperRemovalBusy.text)
         }
+        let result: HelperResumeResult
         switch await dependencies.helperRemoval.resume() {
         case .resumed:
             setHelperRemovalPhase(nil)
             helperMessage = nil
+            result = .resumed
         case .busy:
             helperMessage = .helperRemovalBusy
+            result = .busy(UIMessage.helperRemovalBusy.text)
         case .needsManualRecovery:
             setHelperRemovalPhase(.needsAttention(.manualRecovery))
             helperMessage = nil
+            result = .failed(HelperStatus.removalNeedsAttention(.manualRecovery).summary)
         case .helperRefused(let code):
             helperMessage = .helperResumeRefused(code)
+            result = .failed(UIMessage.helperResumeRefused(code).text)
         case .helperUnreachable(let failure):
             helperMessage = .helperUnreachable(failure)
+            result = .failed(UIMessage.helperUnreachable(failure).text)
         }
         await refreshHelperStatus()
+        return result
     }
 }
 
@@ -362,6 +373,17 @@ extension HelperRemovalProblem {
         case .permanentCleanupFailure: self = .permanentCleanupFailure
         }
     }
+}
+
+/// How one Resume Helper ended. Messages are the window's own wording.
+enum HelperResumeResult: Equatable, Sendable {
+    /// The helper answered active or already active.
+    case resumed
+    /// A removal or another resume is in progress.
+    case busy(String)
+    /// The helper refused (its records need manual recovery, or another
+    /// refusal), or could not be reached.
+    case failed(String)
 }
 
 /// How one removal ended, owned by the call that ran it. Messages are the

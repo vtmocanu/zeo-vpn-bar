@@ -147,6 +147,10 @@ final class AppModel {
     @ObservationIgnored var helperWaitInterval: Duration = .seconds(2)
     /// The longest an install waiter is kept, whatever its client asked for.
     @ObservationIgnored var helperWaiterLifetime: Duration = .seconds(3600)
+    /// Removals started in this app session: an install waiter compares it
+    /// with its value on arrival to tell a helper paused by a removal during
+    /// its wait from one paused by an earlier removal.
+    @ObservationIgnored var helperRemovalsStarted: UInt64 = 0
     /// The current run of unreachable reads of an enabled registration, if
     /// any; see ``HelperUnresponsiveness``.
     @ObservationIgnored var helperUnresponsive: HelperUnresponsiveEpisode?
@@ -171,6 +175,7 @@ final class AppModel {
     /// The one way to change the removal phase: a status read that started
     /// under the old phase is then discarded instead of published.
     func setHelperRemovalPhase(_ phase: HelperRemovalPhase?) {
+        if phase == .removing { helperRemovalsStarted &+= 1 }
         helperRemovalPhase = phase
         advanceHelperPhase()
     }
