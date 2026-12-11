@@ -308,7 +308,9 @@ public enum CLIRunner {
     says whether a password is saved.
     helper install does what the app's Install Helper does and waits until the
     helper is ready; approval, if macOS asks for it, is given in System
-    Settings. --no-wait stops at that point instead (exit 4).
+    Settings. --no-wait stops at that point instead (exit 4). A helper that
+    was already registered and does not answer is not waited for: install
+    ends refused (exit 5) and says how to restart it.
     helper remove does what the app's Remove Helper does and is refused while
     any profile has an attempt.
     quit quits the app as its menu's Quit does and waits until the app has

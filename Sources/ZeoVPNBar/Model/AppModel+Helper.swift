@@ -4,8 +4,10 @@ import VPNRuntime
 
 extension AppModel {
     /// Reads the helper status. Called on start, on app activation, after a
-    /// registration request, and from Check again; never on a timer. A removal
-    /// phase is laid over what the helper reports.
+    /// registration request, and from Check again; on a timer only while an
+    /// install waits, and once per unresponsive episode to confirm
+    /// `notResponding` (issue #29). A removal phase is laid over what the
+    /// helper reports.
     ///
     /// Reads are serialized. A call joins a read already running under the
     /// same phase generation; a call after a phase change waits for that read,
@@ -46,6 +48,17 @@ extension AppModel {
         // that may no longer exist in that form.
         guard helperPhaseGeneration == generation else { return }
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
+        let (status, episode) = HelperUnresponsiveness.apply(
+            resolved,
+            registration: observation.registration,
+            removing: helperRemovalPhase != nil,
+            episode: helperUnresponsive,
+            generation: generation,
+            now: helperNow(),
+            threshold: helperUnresponsiveThreshold,
+            spacing: helperUnresponsiveSpacing
+        )
+        setUnresponsiveEpisode(episode)
         // Manual recovery ends when the helper is ready or explicitly not
         // registered. A transient notFound or unreachable read preserves the
         // phase for the next paused read.
@@ -53,7 +66,7 @@ extension AppModel {
            Self.endsManualRecovery(resolved, registration: observation.registration) {
             setHelperRemovalPhase(nil)
         }
-        helperStatus = HelperStatus.overlay(resolved, phase: helperRemovalPhase)
+        helperStatus = HelperStatus.overlay(status, phase: helperRemovalPhase)
         helperPublishedGeneration = generation
         helperPublishedRegistration = observation.registration
         // A recorded approval or healthy service supersedes a register error,
@@ -100,12 +113,12 @@ extension AppModel {
         // whole registration, through its fresh read, so a caller arriving
         // at any point before that read is published joins it instead of
         // registering again.
-        helperPhaseGeneration &+= 1
+        advanceHelperPhase()
         let source = dependencies.helperStatusSource
         let registration = Task { @MainActor [weak self] in
             let result = await source.register()
             guard let self else { return result }
-            helperPhaseGeneration &+= 1
+            advanceHelperPhase()
             helperMessage = result == .failed ? .helperRegistrationFailed : nil
             await readFreshHelperStatus()
             helperRegistration = nil
@@ -147,6 +160,39 @@ extension AppModel {
     private static func endsManualRecovery(_ resolved: HelperStatus, registration: HelperRegistrationObservation?) -> Bool {
         if case .ready = resolved { return true }
         return registration == .notRegistered
+    }
+
+    /// Records the episode a published read left. A new episode replaces
+    /// the old one's delayed read with its own; an ended one cancels it; the
+    /// same episode with more counted reads keeps its delayed read. That
+    /// read, at the threshold, is the idle path's second counted read.
+    private func setUnresponsiveEpisode(_ episode: HelperUnresponsiveEpisode?) {
+        if let episode, let current = helperUnresponsive, episode.isSameEpisode(as: current) {
+            helperUnresponsive = episode
+            return
+        }
+        guard episode != helperUnresponsive else { return }
+        helperUnresponsiveCheck?.cancel()
+        helperUnresponsiveCheck = nil
+        helperUnresponsive = episode
+        guard let episode else { return }
+        let delay = (episode.since + helperUnresponsiveThreshold) - helperNow() + helperUnresponsiveMargin
+        let sleep = helperSleep
+        helperUnresponsiveCheck = Task { [weak self] in
+            try? await sleep(delay)
+            guard !Task.isCancelled else { return }
+            await self?.checkUnresponsiveHelper(episode)
+        }
+    }
+
+    /// The delayed read for `episode`: a fresh read, unless that episode has
+    /// ended or been replaced since, its generation is no longer current
+    /// (a phase change not yet followed by a published read), or the status
+    /// no longer shows it.
+    func checkUnresponsiveHelper(_ episode: HelperUnresponsiveEpisode) async {
+        guard helperUnresponsive?.isSameEpisode(as: episode) == true, episode.generation == helperPhaseGeneration,
+              helperStatus == .unreachableOrUntrusted else { return }
+        await refreshHelperStatus()
     }
 
     // MARK: Removal
