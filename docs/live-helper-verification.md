@@ -92,7 +92,9 @@ Quit other app copies. Install the verified frozen app in `/Applications`
 after checking the destination. The SDK recommends this location and recommends
 unregistering before re-registering a changed daemon executable. Use the
 existing gated Remove Helper action before replacing a registered build.
-An unhealthy helper that cannot complete cleanup requires a separate decision.
+A helper left running from a replaced build that no longer answers is reported
+as not responding; [Troubleshooting](troubleshooting.md#the-helper-is-not-responding)
+gives the manual restart and its risk (issue #29).
 
 1. Launch the installed app. Use **Install Helper**. Record the resulting
    registration status. If approval is required, open System Settings and have
@@ -137,7 +139,9 @@ separate persistence evidence; a neutral profile cannot provide that evidence.
 Use the app's gated Remove Helper flow for cleanup. It requires helper cleanup,
 a fresh quiescing health response with zero leases, and the app's ledger policy
 before service unregistration. The helper root is retained, so a reinstalled
-helper can be paused and need Resume. Record actual outcomes, including failures.
+helper comes back paused and needs Resume: `zeovpn helper install` then exits 5
+with the helper `paused`, and `zeovpn helper resume` (or Resume Helper) makes it
+ready. Record actual outcomes, including failures.
 
 Record the reviewed SHA, macOS version, signing identity class, registration
 and approval states, trusted XPC outcome, Keychain statuses, concurrent profile

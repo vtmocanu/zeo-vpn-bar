@@ -83,6 +83,11 @@ enum HelperStatus: Equatable, Sendable {
     case notInstalled
     case approvalRequired
     case unreachableOrUntrusted
+    /// Registered and enabled, but every probe has failed as
+    /// `unreachableOrUntrusted` for ``HelperUnresponsiveness/threshold``
+    /// within one registration generation: most likely a helper left running
+    /// from a replaced build. Diagnostic only: it offers no new action.
+    case notResponding
     case incompatible
     case unavailable
     case paused
@@ -173,7 +178,7 @@ enum HelperStatus: Equatable, Sendable {
             return [.openSystemSettings, .checkAgain]
         case .incompatible:
             return [.openSystemSettings]
-        case .unreachableOrUntrusted:
+        case .unreachableOrUntrusted, .notResponding:
             return [.openSystemSettings, .checkAgain]
         case .unavailable:
             return [.checkAgain]
@@ -187,6 +192,7 @@ enum HelperStatus: Equatable, Sendable {
         case .notInstalled: return "Helper: not installed"
         case .approvalRequired: return "Helper: approval required"
         case .unreachableOrUntrusted: return "Helper: unreachable or untrusted"
+        case .notResponding: return "Helper: not responding"
         case .incompatible: return "Helper: incompatible version"
         case .unavailable: return "Helper: unavailable"
         case .paused: return "Helper: paused"
@@ -207,6 +213,13 @@ enum HelperStatus: Equatable, Sendable {
             return "The privileged helper is waiting for approval in System Settings."
         case .unreachableOrUntrusted:
             return "The privileged helper is unreachable or not trusted."
+        case .notResponding:
+            return "The privileged helper is registered but has not answered. It may be an earlier build's helper "
+                + "that is still running. Restarting the helper can interrupt a VPN tunnel that an earlier copy of "
+                + "the app opened. To restart it, run sudo launchctl kickstart -k system/"
+                + PeerCodeSigningRequirements.helperIdentifier
+                + " (it keeps the registration and approval), turn Zeo VPN Bar off and on in System Settings > "
+                + "General > Login Items & Extensions, or restart the Mac. Then check again."
         case .incompatible:
             return "The installed privileged helper is incompatible with this version of the app."
         case .unavailable:
@@ -228,6 +241,81 @@ enum HelperStatus: Equatable, Sendable {
         case .removalNeedsAttention(.manualRecovery):
             return "The privileged helper is paused and could not resume: its records need manual recovery. Privileged actions are unavailable. Resume again once it is repaired."
         }
+    }
+}
+
+/// One run of consecutive `unreachableOrUntrusted` reads of an enabled
+/// registration: the phase generation it began under and when.
+struct HelperUnresponsiveEpisode: Equatable, Sendable {
+    let generation: UInt64
+    /// The episode's first failed read, which is also its first counted read.
+    let since: ContinuousClock.Instant
+    /// Failed reads that counted: the first, then each at least
+    /// ``HelperUnresponsiveness/spacing`` after the previous counted one.
+    var countedReads: Int = 1
+    /// When the last counted read happened.
+    var lastCounted: ContinuousClock.Instant
+
+    init(generation: UInt64, since: ContinuousClock.Instant) {
+        self.generation = generation
+        self.since = since
+        lastCounted = since
+    }
+
+    /// The same episode, whatever reads it has counted since.
+    func isSameEpisode(as other: HelperUnresponsiveEpisode) -> Bool {
+        generation == other.generation && since == other.since
+    }
+}
+
+/// Tells a registered helper that is still starting from one that does not
+/// answer at all. Pure, so the threshold, the generation keying and the
+/// resets are tested without a clock.
+enum HelperUnresponsiveness {
+    /// How long an episode must last. launchd starts a registered daemon in
+    /// well under a second, but the helper's startup recovery and a heavily
+    /// loaded or just-woken Mac can stretch that, and a helper that is
+    /// really stuck does not recover by waiting, so the bound is generous.
+    static let threshold: Duration = .seconds(60)
+    /// The least gap between two counted failed reads.
+    static let spacing: Duration = .seconds(5)
+    /// Counted failed reads needed to confirm.
+    static let requiredReads = 2
+
+    /// Applies one published read. `resolved` is the read's own status;
+    /// `removing` is whether a removal phase is set. A failed read (an
+    /// unreachable probe of an enabled registration) starts an episode, as
+    /// its first counted read, or continues the episode of the same
+    /// generation; it counts when it comes at least `spacing` after the
+    /// previous counted read. This read escalates to `notResponding` when the
+    /// episode has at least `requiredReads` counted reads and is at least
+    /// `threshold` old, so the confirming read is a fresh failed probe at or
+    /// after the threshold. Any other read, a removal phase, or a new
+    /// generation ends the episode. With `threshold` at least `spacing` (the
+    /// production values), a read at the threshold always finds two counted
+    /// reads: the start read and the threshold read itself, or one between.
+    static func apply(
+        _ resolved: HelperStatus,
+        registration: HelperRegistrationObservation?,
+        removing: Bool,
+        episode: HelperUnresponsiveEpisode?,
+        generation: UInt64,
+        now: ContinuousClock.Instant,
+        threshold: Duration = threshold,
+        spacing: Duration = spacing
+    ) -> (status: HelperStatus, episode: HelperUnresponsiveEpisode?) {
+        guard resolved == .unreachableOrUntrusted, registration == .enabled, !removing else {
+            return (resolved, nil)
+        }
+        guard var episode, episode.generation == generation else {
+            return (resolved, HelperUnresponsiveEpisode(generation: generation, since: now))
+        }
+        if now - episode.lastCounted >= spacing {
+            episode.countedReads += 1
+            episode.lastCounted = now
+        }
+        let confirmed = episode.countedReads >= requiredReads && now - episode.since >= threshold
+        return (confirmed ? .notResponding : resolved, episode)
     }
 }
 

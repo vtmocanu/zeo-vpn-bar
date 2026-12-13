@@ -21,6 +21,9 @@ public struct ControlRequest: Equatable, Sendable {
         /// Removes the helper exactly as Remove Helper does, then streams
         /// until the removal ends (PRD #17).
         case helperRemove
+        /// Resumes a paused helper exactly as Resume Helper does, then
+        /// answers with its result (PRD #17, issue #31).
+        case helperResume
         /// Quits the app exactly as the menu's Quit does, after answering
         /// (PRD #19). The tool then waits for the process to exit.
         case quit
@@ -34,7 +37,7 @@ public struct ControlRequest: Equatable, Sendable {
 
         /// Whether the operation acts on the helper. It takes no field
         /// beyond the envelope.
-        public var isHelper: Bool { self == .helperInstall || self == .helperRemove }
+        public var isHelper: Bool { self == .helperInstall || self == .helperRemove || self == .helperResume }
 
         /// Whether the request is the envelope alone, with no other field.
         public var isEnvelopeOnly: Bool { isHelper || self == .quit }
@@ -307,9 +310,11 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
 /// The helper's status as a helper operation reports it.
 public struct ControlHelperState: Codable, Equatable, Sendable {
     /// A stable machine token: `notIncludedInThisBuild`, `notInstalled`,
-    /// `approvalRequired`, `unreachableOrUntrusted`, `incompatible`,
-    /// `unavailable`, `paused`, `ready`, `removing`, `removalIncomplete` or
-    /// `removalNeedsAttention`.
+    /// `approvalRequired`, `unreachableOrUntrusted`, `notResponding`,
+    /// `incompatible`, `unavailable`, `paused`, `ready`, `removing`,
+    /// `removalIncomplete` or `removalNeedsAttention`. `notResponding` is a
+    /// registered helper that has failed as `unreachableOrUntrusted` past the
+    /// app's threshold (issue #29); its text names the manual restart.
     public let state: String
     /// The helper section's summary for the state.
     public let text: String
@@ -330,6 +335,8 @@ public enum ControlHelperOutcome: String, CaseIterable, Codable, Sendable {
     case ready
     /// Remove: the helper was removed.
     case removed
+    /// Resume: the helper left its paused mode, or was not paused.
+    case resumed
     /// Install: macOS needs the person's approval in System Settings.
     case approvalRequired
     /// The app would not do it now; `message` says why, in its own wording.

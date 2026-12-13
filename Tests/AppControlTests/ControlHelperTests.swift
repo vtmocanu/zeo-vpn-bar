@@ -24,7 +24,7 @@ struct ControlHelperTests {
 
     @Test("helper requests and frames round trip; the request is the bare envelope")
     func roundTrips() throws {
-        for operation in [ControlRequest.Operation.helperInstall, .helperRemove] {
+        for operation in [ControlRequest.Operation.helperInstall, .helperRemove, .helperResume] {
             let request = ControlRequest(operation: operation)
             #expect(request.isStream)
             let body = try ControlCodec.encode(request)
@@ -35,6 +35,7 @@ struct ControlHelperTests {
             .helperBegin(Self.ready),
             .helperEvent(Self.incomplete),
             .helperResult(ControlHelperResult(outcome: .removed, helper: Self.notInstalled)),
+            .helperResult(ControlHelperResult(outcome: .resumed, helper: Self.ready)),
             .helperResult(ControlHelperResult(outcome: .timedOut, helper: nil, message: "m")),
             .statusBegin(ControlAppStatus(store: "ready", helperText: "t", helper: "ready"), profileCount: 0),
         ] {
@@ -58,6 +59,7 @@ struct ControlHelperTests {
         "{\"version\":1,\"operation\":\"helperInstall\",\"force\":true}",
         "{\"version\":1,\"operation\":\"helperRemove\",\"operation\":\"helperRemove\"}",
         "{\"version\":1,\"operation\":\"helperRemove\",\"anyway\":{}}",
+        "{\"version\":1,\"operation\":\"helperResume\",\"profile\":\"Profile A\"}",
     ])
     func strictEnvelope(_ text: String) {
         #expect(Self.isMalformed(text))
@@ -68,6 +70,8 @@ struct ControlHelperTests {
     @Test("helper remove parses with and without --json; misuse is a usage error", arguments: [
         (["helper", "remove"], CLICommand.helperRemove(json: false)),
         (["helper", "remove", "--json"], .helperRemove(json: true)),
+        (["helper", "resume"], .helperResume(json: false)),
+        (["helper", "resume", "--json"], .helperResume(json: true)),
     ])
     func parses(_ arguments: [String], _ expected: CLICommand) {
         #expect(CLIParser.parse(arguments) == .success(expected))
@@ -75,6 +79,7 @@ struct ControlHelperTests {
 
     @Test("helper misuse is refused", arguments: [
         ["helper"], ["helper", "uninstall"], ["helper", "remove", "extra"], ["helper", "remove", "--anyway"],
+        ["helper", "resume", "extra"], ["helper", "resume", "--force"],
     ])
     func misuse(_ arguments: [String]) {
         guard case .failure = CLIParser.parse(arguments) else {
@@ -87,7 +92,11 @@ struct ControlHelperTests {
         (ControlHelperOutcome.removed, Optional("notInstalled"), CLIExit.success),
         (.ready, "ready", .success),
         (.refused, "ready", .actionRefused),
+        (.refused, "notResponding", .actionRefused),
         (.failed, "paused", .actionFailed),
+        (.resumed, "ready", .success),
+        (.refused, "paused", .actionRefused),
+        (.failed, "removalNeedsAttention", .actionFailed),
         (.incomplete, "removalIncomplete", .cleanupPending),
         (.approvalRequired, "approvalRequired", .endedDisconnected),
         (.timedOut, "approvalRequired", .endedDisconnected),
@@ -112,6 +121,28 @@ struct ControlHelperTests {
         let object = try? JSONSerialization.jsonObject(with: Data(json.outText.utf8)) as? [String: Any]
         #expect(object?["outcome"] as? String == "removed")
         #expect((object?["helper"] as? [String: Any])?["state"] as? String == "notInstalled")
+    }
+
+    @Test("helper resume asks for helperResume with no deadline, and prints the result or one JSON object")
+    func resumeOutput() {
+        let paused = ControlHelperState(state: "paused", text: "The privileged helper is paused.")
+        let transport = HelperTransport(progress: [paused], answer: ControlHelperResult(outcome: .resumed, helper: Self.ready))
+        let text = HelperOutput()
+        #expect(CLIRunner.run(["helper", "resume"], transport: transport, output: text) == .success)
+        #expect(text.outText == "Helper: " + paused.text + "\nHelper: resumed\n")
+        #expect(transport.asked == [.helperResume])
+        #expect(transport.deadlines == [false])
+
+        let json = HelperOutput()
+        #expect(CLIRunner.run(["helper", "resume", "--json"], transport: transport, output: json) == .success)
+        let object = try? JSONSerialization.jsonObject(with: Data(json.outText.utf8)) as? [String: Any]
+        #expect(object?["outcome"] as? String == "resumed")
+        #expect((object?["helper"] as? [String: Any])?["state"] as? String == "ready")
+
+        let refused = HelperTransport(progress: [Self.notInstalled], answer: ControlHelperResult(outcome: .refused, helper: Self.notInstalled, message: "m"))
+        #expect(CLIRunner.run(["helper", "resume"], transport: refused, output: HelperOutput()) == .actionRefused)
+        let failed = HelperTransport(progress: [paused], answer: ControlHelperResult(outcome: .failed, helper: paused, message: "m"))
+        #expect(CLIRunner.run(["helper", "resume"], transport: failed, output: HelperOutput()) == .actionFailed)
     }
 
     @Test("an incomplete removal names the profiles, or says the records could not be read")
@@ -209,6 +240,23 @@ struct ControlHelperTests {
         #expect(CLIRunner.run(["helper", "install", "--no-wait"], transport: stillPending, output: pendingOutput) == .endedDisconnected)
         // The repeated state is printed once, then the result's line.
         #expect(pendingOutput.outText.components(separatedBy: "Helper: ").count == 3)
+    }
+
+    @Test("install --no-wait on a helper that is not responding exits 5 with the app's message, and asks for no approval")
+    func installNoWaitNotResponding() {
+        let unreachable = ControlHelperState(state: "unreachableOrUntrusted", text: "The privileged helper is unreachable or not trusted.")
+        let notResponding = ControlHelperState(state: "notResponding", text: "The privileged helper is registered but has not answered.")
+        let transport = HelperTransport(
+            progress: [unreachable, unreachable],
+            answer: ControlHelperResult(outcome: .refused, helper: notResponding, message: "restart it")
+        )
+        let output = HelperOutput()
+        #expect(CLIRunner.run(["helper", "install", "--no-wait", "--json"], transport: transport, output: output) == .actionRefused)
+        let object = Self.object(output.outText)
+        #expect(object?["outcome"] as? String == "refused")
+        #expect(object?["message"] as? String == "restart it")
+        #expect((object?["helper"] as? [String: Any])?["state"] as? String == "notResponding")
+        #expect(output.errText.isEmpty)
     }
 
     @Test("install --no-wait on an approved helper waits through startup states and exits 0 with no notice")

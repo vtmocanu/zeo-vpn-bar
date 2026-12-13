@@ -77,7 +77,7 @@ struct AppControlHelperInstallTests {
     }
 
     @Test("a state without Install is refused and registers nothing",
-          arguments: [paused, incompatible, HelperObservation(registration: .unknown, probe: nil)])
+          arguments: [incompatible, HelperObservation(registration: .unknown, probe: nil)])
     func refused(_ observation: HelperObservation) async throws {
         let (rig, _) = try await Self.rig(observation)
         let result = Self.result(await Self.drain(rig.model.controlHelperInstall()).value)
@@ -130,7 +130,7 @@ struct AppControlHelperInstallTests {
         #expect(failed?.message == UIMessage.helperRegistrationFailed.text)
     }
 
-    @Test("terminal states while waiting fail the waiter", arguments: [incompatible, paused, notRegistered])
+    @Test("terminal states while waiting fail the waiter", arguments: [incompatible, notRegistered])
     func terminalWhileWaiting(_ observation: HelperObservation) async throws {
         let (rig, source) = try await Self.rig()
         source.afterRegister = Self.needsApproval
