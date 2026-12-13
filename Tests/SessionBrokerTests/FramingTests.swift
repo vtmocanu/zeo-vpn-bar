@@ -43,6 +43,28 @@ private func framed(_ body: String) -> [UInt8] { bytes("manifest \(body.utf8.cou
         #expect(long.feed(bytes("manifest " + String(repeating: "1", count: 40))) == [.command(.oversize)])
     }
 
+    @Test func abortKeepingEvidenceCarriesOneStrictCode() {
+        var framer = BrokerInputFramer()
+        _ = framer.feed(framed("{}"))
+        #expect(framer.feed(bytes("abort keep-evidence helper-state-changed\n")) ==
+                [.command(.abortKeepingEvidence("helper-state-changed"))])
+        let longest = String(repeating: "a", count: BrokerInputFramer.maximumTokenBytes)
+        var edge = BrokerInputFramer()
+        _ = edge.feed(framed("{}"))
+        #expect(edge.feed(bytes("abort keep-evidence \(longest)\n")) == [.command(.abortKeepingEvidence(longest))])
+    }
+
+    @Test func malformedAbortKeepingEvidenceIsInvalid() {
+        for line in ["abort keep-evidence", "abort keep-evidence ", "abort keep-evidence A", "abort keep-evidence a b",
+                     "abort keep-evidence a_b", "abort keep-evidence a\r", "abort  keep-evidence a", "abort keep-evidence\ta",
+                     "abort keep a", "abort keep-evidence " + String(repeating: "a", count: BrokerInputFramer.maximumTokenBytes + 1)] {
+            var framer = BrokerInputFramer()
+            _ = framer.feed(framed("{}"))
+            #expect(framer.feed(bytes(line + "\nabort\n")) == [.command(.invalid)], "\(line)")
+            #expect(framer.finish() == [])
+        }
+    }
+
     @Test func invalidCommandsEndTheStream() {
         for line in ["next", "next ", "next A", "next a b", "next a\r", "abort ", " abort", "ABORT", "next a_b",
                      "next " + String(repeating: "a", count: BrokerInputFramer.maximumTokenBytes + 1), "", "run lane"] {

@@ -350,7 +350,10 @@ public final class BrokerSession: @unchecked Sendable {
                                  "deadlineSeconds": Int(configuration.deadlines.running(step).seconds)])
                     startStep(step)
                 case .abort(let reason):
-                    return end(Self.describe(reason), cancel: command == .endOfInput ? .endOfInput : .abort)
+                    var kept: String?
+                    if case .keepEvidence(let code) = reason { kept = code }
+                    return end(Self.describe(reason), cancel: command == .endOfInput ? .endOfInput : .abort,
+                               keepEvidence: kept)
                 }
             case .stepDone(let result):
                 guard let step = cursor.running else { continue }
@@ -451,6 +454,7 @@ public final class BrokerSession: @unchecked Sendable {
     private static func describe(_ reason: AbortReason) -> String {
         switch reason {
         case .requested: return "abort requested"
+        case .keepEvidence(let code): return "abort requested, keeping the evidence: \(code)"
         case .invalidCommand: return "invalid command"
         case .oversizeLine: return "oversize command line"
         case .wrongStep(let expected, let got): return "wrong step: expected \(expected), got \(got)"
@@ -657,7 +661,11 @@ public final class BrokerSession: @unchecked Sendable {
 
     // MARK: Ending (session thread)
 
-    private func end(_ reason: String, cancel: CancelReason?, completed: Bool = false) -> SessionOutcome {
+    /// `keepEvidence`: the runner's code for a difference or an unconfirmed
+    /// change the broker cannot see; the session then ends as a safety stop
+    /// that keeps the bundle, after recording its own comparison as usual.
+    private func end(_ reason: String, cancel: CancelReason?, completed: Bool = false,
+                     keepEvidence: String? = nil) -> SessionOutcome {
         stepDeadline = nil
         idleDeadline = nil
         if let step = cursor.running {
@@ -693,6 +701,7 @@ public final class BrokerSession: @unchecked Sendable {
                 }
             }
         }
+        if safety == nil, let keepEvidence { safety = "runner safety stop: \(keepEvidence)" }
         if let safety { return keepBundle(reason, safety: safety) }
         do { try staging.remove() } catch {
             return keepBundle(reason, safety: "unstage failed: \(error)")

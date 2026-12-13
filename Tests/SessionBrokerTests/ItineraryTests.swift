@@ -158,11 +158,16 @@ func manifest(_ phases: String) throws -> SessionManifest { try parse(manifestJS
         _ = other.accept(.next("lane-root-cases"))
         #expect(other.accept(.abort) == .abort(.busy))
         #expect(other.currentStep == .lane(LaneAllowlist.rootCases))
+        // A request to keep the evidence is never lost to the busy reason.
+        var keeping = try cursorAfter(2)
+        _ = keeping.accept(.next("lane-root-cases"))
+        #expect(keeping.accept(.abortKeepingEvidence("c")) == .abort(.keepEvidence("c")))
     }
 
     @Test func abortInvalidOversizeAndEOFAllAbort() throws {
         let cases: [(BrokerCommand, AbortReason)] = [
             (.abort, .requested), (.invalid, .invalidCommand), (.oversize, .oversizeLine), (.endOfInput, .endOfInput),
+            (.abortKeepingEvidence("x"), .keepEvidence("x")),
         ]
         for (command, reason) in cases {
             var cursor = try cursorAfter(4)

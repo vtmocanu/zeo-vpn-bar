@@ -84,16 +84,20 @@ SECRET_PATTERNS = [
 BUNDLE_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
 TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+EVIDENCE_CODE_RE = re.compile(r"^[a-z0-9-]{1,64}$")  # the broker's token alphabet
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class Stop(Exception):
-    """Ends the run with an exit status and a reason."""
+    """Ends the run with an exit status and a reason. `keep` names why the
+    broker must keep its evidence (`abort keep-evidence <keep>`); every exit-9
+    stop asks for that when the broker is still running."""
 
-    def __init__(self, code, reason):
+    def __init__(self, code, reason, keep=None):
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        self.keep = keep
 
 
 def console(message):
@@ -792,15 +796,18 @@ class BrokerSession:
             if value["event"] == "session-ended":
                 raise Protocol(f"the session ended during the install: {value.get('reason')}")
 
-    def finish(self, abort):
-        """Ends the session: optional abort, then EOF. Returns the terminal
-        session-ended event, or None when none arrived in time."""
+    def finish(self, abort, keep=None):
+        """Ends the session: optional abort (keeping the evidence when `keep`
+        names why), then EOF. Returns the terminal session-ended event, or
+        None when none arrived in time."""
         if self.process is None or self.stuck or not self.readers_started:
             # No reader means no event can arrive: nothing to wait for.
             self.close()
             return None
+        if keep is not None and not EVIDENCE_CODE_RE.match(keep):
+            keep = "runner-safety-stop"
         if abort:
-            self.send("abort")
+            self.send(f"abort keep-evidence {keep}" if keep else "abort")
         # End of input after the abort, too: the broker treats it as one.
         self.close_input()
         deadline = self.host.monotonic() + STEP_DEADLINES["cleanup"] + END_MARGIN
@@ -961,14 +968,80 @@ def app_status(host, name):
 
 
 APP_NOT_RUNNING = 69  # zeovpn: the app is not running (no control socket answers)
+HELPER_WAIT_MARGIN = 60
+# Every helper token `zeovpn status --json` documents (docs/usage.md).
+HELPER_STATE_TOKENS = {"notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted",
+                       "notResponding", "incompatible", "unavailable", "paused", "ready", "removing", "removalIncomplete",
+                       "removalNeedsAttention"}
+# The documented `helper install --json` answer per call and exit (docs/usage.md):
+# (outcome, helper states allowed, None for any known state). The first call is
+# `--no-wait`; the wait call has no `--no-wait`, so its exit 4 is a timeout
+# while approval is pending.
+INSTALL_ANSWERS = {
+    ("first", 0): ("ready", {"ready"}),
+    ("first", 4): ("approvalRequired", {"approvalRequired"}),
+    ("first", 2): ("failed", None),
+    # Includes an already registered helper that is not responding: a
+    # documented answer, but notResponding is not settled (a person's
+    # recovery, or the helper itself, can still change it), so it grades as
+    # unconfirmed, never as a refusal.
+    ("first", 5): ("refused", None),
+    ("wait", 0): ("ready", {"ready"}),
+    ("wait", 4): ("timedOut", {"approvalRequired"}),
+    ("wait", 2): ("failed", None),
+    ("wait", 5): ("refused", None),
+}
+# The documented `helper resume --json` answer per exit (docs/usage.md), in
+# the install answer's shape. It runs only after the first install was
+# refused because the removal before the lanes left the helper paused.
+RESUME_ANSWERS = {
+    0: ("resumed", {"ready"}),
+    5: ("refused", None),
+    2: ("failed", None),
+}
+
+
+def install_answer_problem(answer, outcome, states):
+    """None when `answer` is exactly one install result with this outcome and
+    an allowed helper state; else what is wrong."""
+    if not isinstance(answer, dict) or not set(answer) <= {"outcome", "helper", "message"}:
+        return "not an install result object"
+    if answer.get("outcome") != outcome:
+        return f"outcome {answer.get('outcome')!r}, expected {outcome!r}"
+    if "message" in answer and not isinstance(answer["message"], str):
+        return "message is not a string"
+    helper = answer.get("helper")
+    if not isinstance(helper, dict) or not set(helper) <= {"state", "text", "profiles"}:
+        return "no helper state"
+    if helper.get("state") not in HELPER_STATE_TOKENS or not isinstance(helper.get("text"), str):
+        return f"helper state {helper.get('state')!r} is not a known state"
+    profiles = helper.get("profiles")
+    if profiles is not None and not (isinstance(profiles, list) and all(isinstance(p, str) for p in profiles)):
+        return "helper profiles are not a list of IDs"
+    if states is not None and helper["state"] not in states:
+        return f"helper state {helper['state']!r} with outcome {outcome!r}"
+    return None
+
+
+# Helper states after an install exit 2 or 5 that the app does not leave by
+# itself (approvalRequired, unreachableOrUntrusted, notResponding, unavailable
+# and removing can still change, so they do not confirm a refusal or failure).
+SETTLED_HELPER_STATES = {"notInstalled", "incompatible", "paused", "removalIncomplete",
+                         "removalNeedsAttention", "notIncludedInThisBuild"}
 STATE_ATTEMPTS, STATE_INTERVAL = 30, 2  # bounded polls for an app-side end state
 
 
-def app_probe(host, name):
+def app_probe(host, name, fresh=False):
     """('answering', status) | ('not-running', None) | ('unreadable', reason).
     Exit 69 is the CLI's "app not running"; a timeout, any other exit or
-    output that is not one status document is unreadable."""
-    call = host.zeovpn(name, ["status", "--json"], timeout=30)
+    output that is not one status document is unreadable. `fresh` asks
+    `status --refresh`, which has the app read the helper again before it
+    answers (never registering anything); an answer not marked fresh (an app
+    built before the flag) is unreadable, since it may be the app's earlier
+    reading."""
+    # A fresh read: the app answers within 20 s and the tool waits 30 s.
+    call = host.zeovpn(name, ["status", "--refresh", "--json"] if fresh else ["status", "--json"],
+                       timeout=60 if fresh else 30)
     if call.status == APP_NOT_RUNNING and not call.oversize:
         return "not-running", None
     if call.status is None:
@@ -981,6 +1054,8 @@ def app_probe(host, name):
         return "unreadable", error.reason
     if helper_token(status) is None:
         return "unreadable", f"{name}: no helper state"
+    if fresh and status["app"].get("helperFresh") is not True:
+        return "unreadable", f"{name}: the app answered without a fresh helper read"
     return "answering", status
 
 
@@ -1019,6 +1094,23 @@ def app_quit_state(host):
     return False, f"app: {shown}; process: {'unreadable' if process is None else 'running' if process else 'gone'}"
 
 
+def job_text(job):
+    return "unreadable" if job is None else "present" if job else "absent"
+
+
+def process_text(process):
+    return "unreadable" if process is None else "running" if process else "gone"
+
+
+def observation(kind, token, job, process):
+    """The app side as one comparable value. An answering app: its helper
+    token and the launchd job, in confirm_helper's words. An app not
+    running: also whether a process runs, so one that comes back differs."""
+    if kind == "answering":
+        return f"helper {token}, launchd job {job_text(job)}"
+    return f"app not running, process {process_text(process)}, launchd job {job_text(job)}"
+
+
 def await_state(host, check):
     """Polls `check` up to STATE_ATTEMPTS times. Returns (reached, last description)."""
     description = ""
@@ -1055,6 +1147,13 @@ class Runner:
         self.host = host
         self.run_dir = run_dir
         self.items = []  # (name, grade, detail)
+        # An app-side failure (no answer, approval timeout, install exit) is
+        # graded at the end; the session still captures F and cleans up.
+        self.app_failure = None
+        self.helper_at_f = None
+        # The app side the install outcome was graded on, as observe() gives
+        # it; before F, F and the final snapshot must all equal it.
+        self.graded_observation = None
         self.notes = []
         self.session = None
         self.artifacts = None
@@ -1092,7 +1191,8 @@ class Runner:
 
             def escalate(reason):
                 # A worse ending keeps the reason that led to it.
-                return Stop(EXIT_STOP, reason + (f" (after: {stop.reason})" if stop else ""))
+                return Stop(EXIT_STOP, reason + (f" (after: {stop.reason})" if stop else ""),
+                            keep=stop.keep if stop else None)
 
             def attempt(name, step):
                 # One failing cleanup step never skips the others; it is exit 9.
@@ -1111,7 +1211,10 @@ class Runner:
             if unverified:
                 stop = escalate(unverified)
             if session is not None and session.ended is None:
-                ended = attempt("end the broker session", lambda: session.finish(abort=True))
+                # Exit 9 means the runner saw what the broker may not (a changed
+                # helper, an unconfirmed app-side change): it keeps the bundle.
+                keep = (stop.keep or "runner-safety-stop") if stop and stop.code == EXIT_STOP else None
+                ended = attempt("end the broker session", lambda: session.finish(abort=True, keep=keep))
                 if ended is None:
                     stop = escalate("the broker ended without a final event; restoration is not verified")
             if session is not None and session.safety is not None:
@@ -1139,7 +1242,8 @@ class Runner:
         After interrupting a helper removal or a quit, its end state is polled
         (bounded); if it is not reached or cannot be read, the returned reason
         makes the run exit 9 with the state marked unverified. An interrupted
-        helper install has no single end state: its status is recorded."""
+        helper install or resume has no single end state: its status is
+        recorded."""
         problems = []
         for name in self.host.recorder.interrupted:
             check = helper_removed_state if name == "helper remove" else app_quit_state if name == "quit" else None
@@ -1148,7 +1252,7 @@ class Runner:
                 self.notes.append(f"after interrupting {name}: {state}" + ("" if reached else " (unverified)"))
                 if not reached:
                     problems.append(f"{name} interrupted and its end state is unverified: {state}")
-            elif name.startswith("helper install"):
+            elif name.startswith("helper install") or name == "helper resume":
                 kind, status = app_probe(self.host, "status after interruption")
                 shown = f"helper {helper_token(status)}" if kind == "answering" else kind if kind == "not-running" \
                     else f"unreadable ({status})"
@@ -1283,36 +1387,227 @@ class Runner:
                 break
             host.sleep(2)
         if status is None:
-            raise Stop(EXIT_FAIL, "the installed app did not answer within 60 s")
+            # Exited (status 69 and no process) is a definitive failure; an app
+            # alive but silent, or one that cannot be read, may still act.
+            kind, _, job, process, value = self.observe("status (app not answering)")
+            if kind == "not-running" and process is False:
+                # Graded too: an app that comes back later, answering or not,
+                # is a change, never a new baseline.
+                if value is None:
+                    self.item("app install", "fail", "installed, but the app exited without answering")
+                    raise Stop(EXIT_STOP, "the installed app exited, but its launchd job is unreadable",
+                               keep="app-side-unconfirmed")
+                self.graded_observation = value
+                self.item("app install", "fail", "installed, but the app exited without answering")
+                self.app_failure = Stop(EXIT_FAIL, "the installed app exited without answering")
+                return
+            self.item("app install", "fail", "installed, but the app did not answer within 60 s")
+            if kind != "not-running":
+                process = app_process(host)  # observe() reads it only after exit 69
+            state ="running" if process else "unreadable" if process is None else kind
+            raise Stop(EXIT_STOP, f"the installed app did not answer within 60 s and its state is unconfirmed "
+                                  f"(process {state})", keep="app-side-unconfirmed")
+        self.item("app install", "pass", f"executable sha256 {self.app_executable_sha}; the app answered")
         install = host.zeovpn("helper install", ["helper", "install", "--no-wait", "--json"], timeout=300)
         session.poll()
+        # Checked before anything else is asked of the app: only a documented,
+        # well-formed answer may lead to the approval wait.
+        response = self.install_response(install, "first", prompted=False)
+        if install.status == 5 and response == "paused":
+            # The removal before the lanes leaves the helper registered and
+            # paused, so install is refused; the app's Resume Helper is the
+            # documented way back (PRD #17, issue #31). No approval is asked.
+            self.resume_paused_helper()
+            return
+        # PRD #17's re-approval measurement: whether macOS asked again, and how it ended.
+        prompted, waited = False, None
         if install.status == 4:
             console("\n>>> Approve Zeo VPN Bar in System Settings (waiting up to 15 minutes)\n")
+            prompted, asked = True, host.monotonic()
+            # The CLI's own 900 s bound ends first and answers; the margin is
+            # only for a CLI that does not.
             install = host.zeovpn("helper install wait", ["helper", "install", "--timeout", "900", "--json"],
-                                  timeout=900)
+                                  timeout=900 + HELPER_WAIT_MARGIN)
+            waited = round(host.monotonic() - asked)
             session.poll()
-            if install.status == 4:
-                self.item("helper approval", "partial", "not approved within 15 minutes")
-                raise Stop(EXIT_PARTIAL, "the helper approval was not given")
-        if install.status != 0:
-            raise Stop(EXIT_FAIL, f"helper install failed (exit {install.status})")
+            response = self.install_response(install, "wait", prompted=True)
+            if install.status == 5 and response == "paused":
+                # The approval came, then the helper restored the paused mode
+                # the removal left (issue #31): resumed as above, keeping the
+                # approval measurement.
+                self.resume_paused_helper(waited=waited)
+                return
+        self.classify_helper_install(install, response, prompted, waited)
+
+    def unconfirmed_install(self, install, prompted, detail):
+        if prompted:
+            self.item("helper approval", "fail", "approval asked: yes, outcome unconfirmed")
+        ended = f"exit {install.status}" if install.status is not None else (install.error or "no exit status")
+        self.item("helper install", "fail", f"unconfirmed ({ended}; {detail})")
+        raise Stop(EXIT_STOP, f"the helper install outcome is unconfirmed ({ended}; {detail})",
+                   keep="app-side-unconfirmed")
+
+    def resume_paused_helper(self, waited=None):
+        """`waited` is the approval wait's length when the paused refusal
+        ended that wait, None when it was the first install's answer."""
+        host = self.host
+        if waited is None:
+            self.item("helper install", "pass", "refused as expected: the removal left the helper paused")
+        else:
+            self.item("helper approval", "pass", f"approval asked: yes, granted after {waited} s")
+            self.item("helper install", "pass",
+                      "refused as expected after the approval: the removal left the helper paused")
+        resume = host.zeovpn("helper resume", ["helper", "resume", "--json"], timeout=300)
+        self.session.poll()
+        expected = RESUME_ANSWERS.get(resume.status)
+        if expected is None or resume.oversize:
+            self.unconfirmed_resume(resume, "not a documented exit for this call")
+        outcome, states = expected
+        try:
+            answer = json.loads(resume.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            self.unconfirmed_resume(resume, f"--json answer unreadable ({error})")
+        problem = install_answer_problem(answer, outcome, states)
+        if problem:
+            self.unconfirmed_resume(resume, f"--json answer: {problem}")
+        token = answer["helper"]["state"]
+        # Graded as an install outcome would be: a fresh read and launchd
+        # must agree with the answer.
+        agreed, state, read = self.confirm_helper("ready" if resume.status == 0 else "settled")
+        if not agreed:
+            self.unconfirmed_resume(resume, state)
+        if read != token:
+            self.unconfirmed_resume(resume, f"{state}, but the answer said {token}")
+        self.graded_observation = state
+        if waited is None:
+            self.item("helper approval", "pass", "approval asked: no")
+        if resume.status == 0:
+            self.item("helper resume", "pass", f"resumed ({state})")
+        else:
+            self.item("helper resume", "fail", f"exit {resume.status} ({state})")
+            self.app_failure = Stop(EXIT_FAIL, f"helper resume failed (exit {resume.status}; {state})")
+
+    def unconfirmed_resume(self, resume, detail):
+        ended = f"exit {resume.status}" if resume.status is not None else (resume.error or "no exit status")
+        self.item("helper resume", "fail", f"unconfirmed ({ended}; {detail})")
+        raise Stop(EXIT_STOP, f"the helper resume outcome is unconfirmed ({ended}; {detail})",
+                   keep="app-side-unconfirmed")
+
+    def install_response(self, install, phase, prompted):
+        """The helper token of an install answer whose exit, `--json` outcome
+        and helper state are the documented combination for this call; any
+        other exit, a missing, malformed or mismatched answer is unconfirmed."""
+        expected = INSTALL_ANSWERS.get((phase, install.status))
+        if expected is None or install.oversize:
+            self.unconfirmed_install(install, prompted, "not a documented exit for this call")
+        outcome, states = expected
+        try:
+            answer = json.loads(install.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            self.unconfirmed_install(install, prompted, f"--json answer unreadable ({error})")
+        problem = install_answer_problem(answer, outcome, states)
+        if problem:
+            self.unconfirmed_install(install, prompted, f"--json answer: {problem}")
+        return answer["helper"]["state"]
+
+    def classify_helper_install(self, install, token, prompted, waited):
+        """Grades only a known outcome: a documented answer (see
+        install_response) whose helper state a status read and launchd then
+        agree with. Otherwise it is unconfirmed: the app may still finish a
+        submitted registration, so it is exit 9."""
+        code = install.status
+        expected = {0: "ready", 4: "pending", 2: "settled", 5: "settled"}[code]
+        agreed, state, read = self.confirm_helper(expected)
+        if not agreed:
+            self.unconfirmed_install(install, prompted, state)
+        if read != token:
+            self.unconfirmed_install(install, prompted, f"{state}, but the answer said {token}")
+        # The state this outcome was graded on; before F and at F it must
+        # still hold, or the grade no longer describes the session.
+        self.graded_observation = state
+        if code == 0:
+            self.item("helper approval", "pass",
+                      f"approval asked: yes, granted after {waited} s" if prompted else "approval asked: no")
+            self.item("helper install", "pass", "installed")
+        elif code == 4:
+            self.item("helper approval", "partial", "approval asked: yes, timed out after 15 minutes")
+            self.app_failure = Stop(EXIT_PARTIAL, f"the helper approval was not given ({state})")
+        else:
+            if prompted:
+                self.item("helper approval", "fail", f"approval asked: yes, then the wait exited {code}")
+            self.item("helper install", "fail", f"exit {code} ({state})")
+            self.app_failure = Stop(EXIT_FAIL, f"helper install failed (exit {code}; {state})")
+
+    def confirm_helper(self, expected):
+        """(agrees, description, token) for the helper state an install exit
+        implies: ready with the launchd job present, approvalRequired, or a
+        settled state the app will not leave by itself. The app reads the
+        helper afresh for it, so an approval given after its last reading is
+        seen here."""
+        kind, status, job, _, state = self.observe(f"status (confirm {expected})")
+        if kind != "answering" or state is None:
+            return False, f"app {kind}, launchd job {job_text(job)}", None
+        token = helper_token(status)
+        if expected == "ready":
+            return token == "ready" and job is True, state, token
+        if expected == "pending":
+            # How launchd shows a job awaiting approval is measured in the
+            # first live run; it is recorded and must not change after F.
+            return token == "approvalRequired", state, token
+        return token in SETTLED_HELPER_STATES and (token != "notInstalled" or job is False), state, token
 
     def verify_intended_state(self):
-        """Before baseline F: the installed app is the reviewed build, the
-        helper is ready and nothing owes cleanup."""
+        """Before baseline F: the installed app is the reviewed build, the app
+        side is settled (helper ready) or its failure recorded, and nothing
+        owes cleanup. After an app-side failure the original app's backup is
+        kept for the person."""
         host = self.host
         installed = digest_file(host.applications / APP_NAME / APP_EXECUTABLE)[1]
         if installed != self.app_executable_sha:
             raise Stop(EXIT_FAIL, "the installed app is not the reviewed build")
-        status = app_status(host, "status before F")
-        if status is None or helper_token(status) != "ready":
-            raise Stop(EXIT_FAIL, "the helper is not ready")
-        if not profiles_settled(status):
+        kind, status, job, process, now = self.observe("status before F")
+        if kind == "unreadable":
+            raise Stop(EXIT_STOP, f"the app state before F is unreadable: {status}")
+        if now is None:
+            raise Stop(EXIT_STOP, f"the app state before F is unreadable: launchd job {job_text(job)}"
+                                  + (f", process {process_text(process)}" if kind == "not-running" else ""))
+        if self.graded_observation is None:
+            raise Stop(EXIT_STOP, "the helper outcome was never graded")
+        # Graded on fresh reads, so any difference now (the app's kind, the
+        # helper token, the launchd job, a process) is a change.
+        if now != self.graded_observation:
+            raise Stop(EXIT_STOP, f"the helper state changed after it was graded: {self.graded_observation} -> "
+                                  f"{now}", keep="helper-state-changed")
+        if status is not None and not profiles_settled(status):
             raise Stop(EXIT_FAIL, "a profile has an attempt or owes cleanup")
+        if self.app_failure is not None:
+            self.notes.append(f"the original app's backup is kept (see {self.replacement.state_path})")
+            return
         # The last moment to keep the backup: a broker stop queued during the
         # status read above must not cost the original app.
         self.session.poll()
         self.replacement.discard_previous()
+
+    def observe(self, name):
+        """One fresh read of the app side, used at grading, before F, at F and
+        at the final snapshot: (kind, status, launchd job, process, value).
+        The process is read only for an app not answering (exit 69), so a
+        silent app that comes back is seen. `value` is observation(), None
+        when the app, the launchd job or that process cannot be read."""
+        kind, status = app_probe(self.host, name, fresh=True)
+        if kind == "unreadable":
+            return kind, status, None, None, None
+        job = launchd_job(self.host)
+        process = app_process(self.host) if kind == "not-running" else None
+        if job is None or (kind == "not-running" and process is None):
+            return kind, status, job, process, None
+        return kind, status, job, process, observation(kind, helper_token(status) if kind == "answering" else None,
+                                                       job, process)
+
+    def helper_state(self, when):
+        """The app side at F or the final snapshot as one comparable value;
+        None when any part of it cannot be read."""
+        return self.observe(f"status (helper {when})")[4]
 
     def grade_lane(self, lane_event, verify_event):
         status = lane_event.get("status")
@@ -1408,6 +1703,10 @@ class Runner:
         console("== Broker ready")
         lane_event = None
         for token in M1_ITINERARY:
+            if self.app_failure is not None and token.startswith("lane-"):
+                # No lane runs after an app-side failure. The broker accepts no
+                # skipped step, so such an itinerary ends as a stop instead.
+                raise Stop(EXIT_STOP, f"{token} would run after an app-side failure ({self.app_failure.reason})")
             event = self.session.step(token)
             ok = event.get("ok") is True
             console(f"   step {token}: {'ok' if ok else 'failed'}"
@@ -1424,10 +1723,27 @@ class Runner:
             elif token == "wait-install":
                 self.install_app_and_helper()
                 self.verify_intended_state()
+            elif token == "baseline-app":
+                # F holds whatever the app side left; it must not change before
+                # the final snapshot (a late approval included).
+                self.helper_at_f = self.helper_state("at F")
+                if self.helper_at_f is None:
+                    raise Stop(EXIT_STOP, "the helper state at F is unreadable")
+                if self.helper_at_f != self.graded_observation:
+                    raise Stop(EXIT_STOP, f"the helper state changed between its grading and F: "
+                                          f"{self.graded_observation} -> {self.helper_at_f}", keep="helper-state-changed")
+                self.notes.append(f"at F: {self.helper_at_f}")
+            elif token == "snapshot-app":
+                final = self.helper_state("at the final snapshot")
+                if final != self.helper_at_f:
+                    raise Stop(EXIT_STOP, f"the helper state changed between F and the final snapshot: "
+                                          f"{self.helper_at_f} -> {final or 'unreadable'}", keep="helper-state-changed")
         ended = self.session.finish(abort=False)
         if ended is None or ended.get("outcome") != "completed":
             raise Stop(EXIT_STOP, "the session did not end with verified cleanup")
         self.item("restoration and cleanup", "pass", "verified by the broker")
+        if self.app_failure is not None:
+            raise self.app_failure
 
 
 # MARK: Evidence and summary

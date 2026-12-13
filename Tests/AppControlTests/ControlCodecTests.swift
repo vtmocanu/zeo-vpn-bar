@@ -42,9 +42,51 @@ struct ControlCodecTests {
             ControlRequest(operation: .status),
             ControlRequest(operation: .logs),
             ControlRequest(operation: .logs, profile: "Profile A", follow: true),
+            ControlRequest(operation: .status, refresh: true),
         ] {
             #expect(try ControlCodec.decodeRequest(ControlCodec.encode(request)) == request)
         }
+    }
+
+    @Test("a plain status is the envelope alone on the wire; refresh adds only refresh: true")
+    func refreshOnTheWire() throws {
+        let plain = try JSONSerialization.jsonObject(with: ControlCodec.encode(ControlRequest(operation: .status))) as? [String: Any]
+        #expect(plain?.keys.sorted() == ["operation", "version"])
+        let fresh = try JSONSerialization.jsonObject(
+            with: ControlCodec.encode(ControlRequest(operation: .status, refresh: true))
+        ) as? [String: Any]
+        #expect(fresh?.keys.sorted() == ["operation", "refresh", "version"])
+        #expect(fresh?["refresh"] as? Bool == true)
+        let decoded = try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"status","refresh":true}"#))
+        #expect(decoded == ControlRequest(operation: .status, refresh: true))
+        #expect(try ControlCodec.decodeRequest(rawBody(#"{"version":1,"operation":"status"}"#)).refresh == false)
+    }
+
+    @Test("refresh is only true, only on a status, and only alone; anything else is malformed", arguments: [
+        #"{"version":1,"operation":"status","refresh":false}"#,
+        #"{"version":1,"operation":"status","refresh":"yes"}"#,
+        #"{"version":1,"operation":"status","refresh":1}"#,
+        #"{"version":1,"operation":"status","refresh":true,"profile":"A"}"#,
+        #"{"version":1,"operation":"status","refresh":true,"follow":true}"#,
+        #"{"version":1,"operation":"status","refresh":true,"follow":false}"#,
+        #"{"version":1,"operation":"logs","refresh":true}"#,
+        #"{"version":1,"operation":"connect","profile":"A","refresh":true}"#,
+        #"{"version":1,"operation":"helperInstall","refresh":true}"#,
+        #"{"version":1,"operation":"helperRemove","refresh":true}"#,
+        #"{"version":1,"operation":"quit","refresh":true}"#,
+        #"{"version":1,"operation":"showProfile","profile":"A","refresh":true}"#,
+    ])
+    func refreshMisuse(_ json: String) {
+        #expect(throws: ControlDecodeError.malformed) { try ControlCodec.decodeRequest(rawBody(json)) }
+    }
+
+    @Test("a status answer carries helperFresh only when it is true")
+    func helperFreshOnTheWire() throws {
+        let plain = try ControlCodec.encode(ControlResponse.statusBegin(Fixture.app, profileCount: 0))
+        #expect(!String(decoding: plain, as: UTF8.self).contains("helperFresh"))
+        let freshApp = ControlAppStatus(store: "ready", helperText: "Helper ready", helper: "ready", helperFresh: true)
+        let fresh = try ControlCodec.encode(ControlResponse.statusBegin(freshApp, profileCount: 0))
+        #expect(try ControlCodec.decodeResponse(fresh) == .statusBegin(freshApp, profileCount: 0))
     }
 
     @Test("a request larger than the cap is refused as tooLarge before it is parsed")

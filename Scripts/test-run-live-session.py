@@ -97,8 +97,8 @@ def stub_broker(scenario):
         return
     for line in stdin:
         command = line.decode().strip()
-        if command == "abort":
-            emit({"event": "session-ended", "outcome": "safety-stop", "reason": "abort requested",
+        if command == "abort" or command.startswith("abort keep-evidence "):
+            emit({"event": "session-ended", "outcome": "safety-stop", "reason": command,
                   "safety": "restoration unknown", "bundle": "/stub/bundle", "notes": "/stub/notes"})
             return
         token = command.split(" ", 1)[1]
@@ -144,6 +144,10 @@ def stub_broker(scenario):
           "reason": "end of input"})
 
 
+def install_json(outcome, state):
+    return json.dumps({"outcome": outcome, "helper": {"state": state, "text": "-"}}).encode()
+
+
 # MARK: Fake host
 
 
@@ -157,16 +161,24 @@ class FakeHost(runner.Host):
         self.scenario = scenario
         self.calls = []
         self.tools = tools or {}
+        self.clock_offset = 0  # seconds a fake wait adds to the monotonic clock
         self.renames = []
         self.rename_fault = None
         self.app_running = True
-        self.helper = "ready"
+        self.helper = "ready"  # the app's last published reading: what plain `status` says
+        # The helper's actual state when the app has not read it since it
+        # changed (an approval given in System Settings): `status --refresh`
+        # publishes it, plain `status` does not see it.
+        self.unread_helper = None
+        self.refresh_supported = True  # False: an app built before `status --refresh`
         self.real = {}  # call name -> argv run for real through the recorder
         self.sudo_statuses = []  # sudo -k results to return, in order; 0 after
         self.sudo_checks = []  # sudo -n true results, in order; 1 (refused) after
         self.before_status = {}  # zeovpn call name -> hook run before it answers
         self.status_answer = None  # (status, stdout) for every status read
         self.remove_noop = self.quit_noop = self.process_lingers = self.launchd_lingers = False
+        self.launchd_reading = None  # a fixed launchctl exit status, when set
+        self.zeovpn_calls = {}  # name -> (arguments, subprocess timeout) of the last call
         self.ticket_marker = self.root / "sudo-ticket"  # written by a stub sudo that authenticates
         self.launched = []
         self.after_launch = None
@@ -190,7 +202,10 @@ class FakeHost(runner.Host):
         if name == "console lock":
             return runner.Call(name, 0, ioreg("No"), b"", False, None)
         if name == "helper registration":
-            present = self.helper == "ready" and self.app_running or self.launchd_lingers
+            if self.launchd_reading is not None:
+                return runner.Call(name, self.launchd_reading, b"", b"", False, None)
+            actual = self.unread_helper or self.helper
+            present = actual == "ready" and self.app_running or self.launchd_lingers
             return runner.Call(name, 0 if present else 113, b"", b"", False, None)
         if name == "app process":
             return runner.Call(name, 0 if self.app_running or self.process_lingers else 1, b"", b"", False, None)
@@ -203,21 +218,52 @@ class FakeHost(runner.Host):
         return runner.Call(name, 0, b"", b"", False, None)
 
     def zeovpn(self, name, args, timeout=60, app=None):
+        self.zeovpn_calls[name] = (list(args), timeout)
         if name in self.real:
             return self.run(name, None, timeout)
         if name == "helper install" and self.tools.get("approval"):
             self.calls.append(name)
-            return runner.Call(name, 4, b"{}", b"", False, None)
+            self.helper = "approvalRequired"
+            return self.install_answer(name, "first", 4)
+        if name == "helper install wait" and "approval wait" in self.tools:
+            self.calls.append(name)
+            status, waited, *after = self.tools["approval wait"]
+            self.clock_offset += waited
+            self.helper = after[0] if after else {0: "ready", 4: "approvalRequired"}.get(status, "notInstalled")
+            return self.install_answer(name, "wait", status)
+        if name == "helper install" and self.tools.get("paused install"):
+            # After a removal (issue #31): registered, paused, install refused.
+            self.calls.append(name)
+            self.helper = "paused"
+            return self.install_answer(name, "first", 5)
+        if name == "helper install" and "install status" in self.tools:
+            self.calls.append(name)
+            status, *after = self.tools["install status"] if isinstance(self.tools["install status"], tuple) \
+                else (self.tools["install status"],)
+            if after:
+                self.helper = after[0]
+            return self.install_answer(name, "first", status)
         self.calls.append(name)
         if name in self.before_status:
             self.before_status[name]()
-        if args[:2] == ["status", "--json"] and self.status_answer is not None:
+        if args[:2] == ["helper", "resume"]:
+            status, *after = self.tools["resume status"] if isinstance(self.tools.get("resume status"), tuple) \
+                else (self.tools.get("resume status", 0),)
+            self.helper = after[0] if after else ("ready" if status == 0 else "paused")
+            return self.install_answer(name, "resume", status)
+        if args[:1] == ["status"] and self.status_answer is not None:
             status, out = self.status_answer
             return runner.Call(name, status, out, b"", False, None if status is not None else "timed out")
-        if args[:2] == ["status", "--json"]:
+        if args[:1] == ["status"]:
             if not self.app_running:
                 return runner.Call(name, 69, b"", b"", False, None)
-            status = {"app": {"store": "ok", "helperText": "-", "helper": self.helper},
+            fresh = "--refresh" in args and self.refresh_supported
+            if fresh and self.unread_helper is not None:
+                self.helper, self.unread_helper = self.unread_helper, None
+            app = {"store": "ok", "helperText": "-", "helper": self.helper}
+            if fresh:
+                app["helperFresh"] = True
+            status = {"app": app,
                       "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": None}]}
             return runner.Call(name, 0, json.dumps(status).encode(), b"", False, None)
         if args[:2] == ["helper", "remove"]:
@@ -228,7 +274,25 @@ class FakeHost(runner.Host):
                 self.app_running = False
         elif args[:2] == ["helper", "install"]:
             self.helper = "ready"
+            return self.install_answer(name, "wait" if name == "helper install wait" else "first", 0)
         return runner.Call(name, 0, b"{}", b"", False, None)
+
+    INSTALL_OUTCOMES = {"first": {0: "ready", 4: "approvalRequired", 2: "failed", 5: "refused"},
+                        "wait": {0: "ready", 4: "timedOut", 2: "failed", 5: "refused"},
+                        "resume": {0: "resumed", 2: "failed", 5: "refused"}}
+
+    def install_answer(self, name, phase, status):
+        """The documented `helper install --json` answer, unless a test
+        replaces it with tools["<name> json"]."""
+        override = self.tools.get(f"{name} json")
+        if override is not None:
+            out = override
+        else:
+            outcome = self.INSTALL_OUTCOMES[phase].get(status, "failed")
+            out = json.dumps({"outcome": outcome, "helper": {"state": self.helper, "text": "-"},
+                              "message": "-"}).encode()
+        return runner.Call(name, status, out if status is not None else b"", b"", False,
+                           None if status is not None else "timed out")
 
     def euid(self):
         return 501
@@ -276,6 +340,9 @@ class FakeHost(runner.Host):
 
     def sleep(self, seconds):
         pass
+
+    def monotonic(self):
+        return time.monotonic() + self.clock_offset
 
 
 def make_app(path, executable=b"app-binary"):
@@ -492,6 +559,22 @@ class AppProbeTests(FixtureCase):
             with self.subTest(answer=answer):
                 host.status_answer = answer
                 self.assertEqual(runner.app_probe(host, "status")[0], kind)
+
+    def test_a_fresh_probe_asks_for_a_refresh_and_needs_an_answer_marked_fresh(self):
+        fixture = self.fixture()
+        host = fixture.host
+        stale = {"app": {"helper": "ready"}, "profiles": []}
+        for app, kind in (({"helper": "ready"}, "unreadable"), ({"helper": "ready", "helperFresh": False}, "unreadable"),
+                          ({"helper": "ready", "helperFresh": "true"}, "unreadable"),
+                          ({"helper": "ready", "helperFresh": True}, "answering")):
+            with self.subTest(app=app):
+                host.status_answer = (0, json.dumps(dict(stale, app=app)).encode())
+                self.assertEqual(runner.app_probe(host, "fresh", fresh=True)[0], kind)
+                self.assertEqual(host.zeovpn_calls["fresh"][0], ["status", "--refresh", "--json"])
+        # Plain status never asks for a refresh and needs no mark.
+        host.status_answer = (0, json.dumps(stale).encode())
+        self.assertEqual(runner.app_probe(host, "plain")[0], "answering")
+        self.assertEqual(host.zeovpn_calls["plain"][0], ["status", "--json"])
 
 
 # MARK: Grading and exits
@@ -770,9 +853,670 @@ class WholeRunTests(FixtureCase):
         self.assertEqual((fixture.run_dir / "manifest.sha256").read_text().split()[0],
                          hashlib.sha256(manifest).hexdigest())
         summary = json.loads((fixture.run_dir / "summary.json").read_text())
-        self.assertEqual([i["grade"] for i in summary["items"]], ["pass", "pass"])
+        self.assertEqual([(i["name"], i["grade"]) for i in summary["items"]],
+                         [("lane root-cases", "pass"), ("app install", "pass"), ("helper approval", "pass"),
+                          ("helper install", "pass"), ("restoration and cleanup", "pass")])
+        details = {i["name"]: i["detail"] for i in summary["items"]}
+        self.assertEqual(details["helper approval"], "approval asked: no")
+        self.assertIn(fixture.runner.app_executable_sha, details["app install"])
         self.assertTrue((fixture.run_dir / "summary-share.txt").exists())
         self.assertIn("EXIT 0", fixture.output)
+
+    # The re-approval measurement and the install items
+
+    def approval_items(self, fixture):
+        summary = json.loads((fixture.run_dir / "summary.json").read_text())
+        return {i["name"]: (i["grade"], i["detail"]) for i in summary["items"]}
+
+    def test_an_approval_granted_during_the_wait_is_recorded_with_its_wait(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (0, 42)
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["helper approval"], ("pass", "approval asked: yes, granted after 42 s"))
+        self.assertEqual(items["helper install"], ("pass", "installed"))
+        self.assertEqual(fixture.output.count("Approve Zeo VPN Bar in System Settings"), 1)
+
+    def assert_verified_ending(self, fixture, items):
+        # The session ran on to F, the final snapshot and cleanup.
+        self.assertEqual(items["restoration and cleanup"], ("pass", "verified by the broker"))
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        for token in ("baseline-app", "quiescence-final", "snapshot-app", "cleanup"):
+            self.assertIn(f'"step": "{token}"', events)
+        self.assertNotIn("abort", " ".join(fixture.host.calls))
+        self.assertEqual(fixture.runner.session.ended["outcome"], "completed")
+
+    def test_the_approval_wait_outlasts_the_commands_own_timeout(self):
+        # The command's own bound must answer first; the subprocess bound is
+        # only for a command that does not.
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (0, 5)
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        args, timeout = fixture.host.zeovpn_calls["helper install wait"]
+        cli_timeout = int(args[args.index("--timeout") + 1])
+        self.assertGreaterEqual(timeout - cli_timeout, runner.HELPER_WAIT_MARGIN)
+        self.assertGreaterEqual(runner.HELPER_WAIT_MARGIN, 60)
+
+    def test_an_approval_that_times_out_is_partial_with_verified_restoration(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        self.assertEqual(fixture.execute(), runner.EXIT_PARTIAL, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["helper approval"], ("partial", "approval asked: yes, timed out after 15 minutes"))
+        self.assertNotIn("helper install", items)
+        self.assert_verified_ending(fixture, items)
+        self.assertIn("stopped: the helper approval was not given", fixture.output)
+        self.assertIn("note: at F: helper approvalRequired, launchd job absent", fixture.output)
+        # The original app's backup is kept after an app-side failure.
+        self.assertIn("the original app's backup is kept", fixture.output)
+        self.assertNotEqual(fixture.runner.replacement.leftovers(), [])
+
+    def test_a_failed_wait_after_the_approval_prompt_fails_the_install(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (5, 3)
+        self.assertEqual(fixture.execute(), runner.EXIT_FAIL, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["helper approval"], ("fail", "approval asked: yes, then the wait exited 5"))
+        self.assertEqual(items["helper install"], ("fail", "exit 5 (helper notInstalled, launchd job absent)"))
+        self.assert_verified_ending(fixture, items)
+
+    # After a removal the helper comes back paused (issue #31): resume it
+
+    def paused(self):
+        fixture = self.fixture()
+        fixture.host.tools["paused install"] = True
+        return fixture
+
+    def test_a_paused_refusal_is_resumed_and_then_passes_on_a_fresh_ready(self):
+        fixture = self.paused()
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["helper install"], ("pass", "refused as expected: the removal left the helper paused"))
+        self.assertEqual(items["helper resume"], ("pass", "resumed (helper ready, launchd job present)"))
+        self.assertEqual(items["helper approval"], ("pass", "approval asked: no"))
+        self.assertEqual(fixture.host.zeovpn_calls["helper resume"][0], ["helper", "resume", "--json"])
+        calls = fixture.host.calls
+        self.assertLess(calls.index("helper resume"), calls.index("status (confirm ready)"))
+        self.assertNotIn("helper install wait", calls)
+        self.assertEqual(fixture.host.zeovpn_calls["status (confirm ready)"][0], ["status", "--refresh", "--json"])
+        self.assert_verified_ending(fixture, items)
+
+    def test_a_resume_answer_that_is_not_documented_is_unconfirmed(self):
+        for status, json_override, text in (
+                (75, None, "(exit 75; not a documented exit for this call)"),
+                (None, None, "(timed out; not a documented exit for this call)"),
+                (0, b"not json", "(exit 0; --json answer unreadable"),
+                (0, json.dumps({"outcome": "ready", "helper": {"state": "ready", "text": "-"}}).encode(),
+                 "--json answer: outcome 'ready', expected 'resumed'"),
+                (0, json.dumps({"outcome": "resumed", "helper": {"state": "paused", "text": "-"}}).encode(),
+                 "--json answer: helper state 'paused' with outcome 'resumed'"),
+                (0, json.dumps({"outcome": "resumed", "helper": {"state": "ready", "text": "-"}, "x": 1}).encode(),
+                 "--json answer: not an install result object"),
+                (5, json.dumps({"outcome": "failed", "helper": {"state": "paused", "text": "-"}}).encode(),
+                 "--json answer: outcome 'failed', expected 'refused'")):
+            with self.subTest(status=status, answer=json_override):
+                fixture = self.paused()
+                fixture.host.tools["resume status"] = status
+                if json_override is not None:
+                    fixture.host.tools["helper resume json"] = json_override
+                self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+                self.assertIn(text, fixture.output)
+                self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence app-side-unconfirmed")
+
+    def test_a_resume_the_fresh_read_does_not_confirm_is_unconfirmed(self):
+        fixture = self.paused()
+        fixture.host.before_status["status (confirm ready)"] = (
+            lambda: setattr(fixture.host, "unread_helper", "paused"))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the helper resume outcome is unconfirmed (exit 0; helper paused, launchd job absent)",
+                      fixture.output)
+
+    def test_a_resume_answer_the_fresh_read_does_not_repeat_is_unconfirmed(self):
+        # A settled refusal whose answer names another settled state.
+        fixture = self.paused()
+        fixture.host.tools["resume status"] = (5, "paused")
+        fixture.host.tools["helper resume json"] = json.dumps(
+            {"outcome": "refused", "helper": {"state": "removalNeedsAttention", "text": "-"}}).encode()
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("helper paused, launchd job absent, but the answer said removalNeedsAttention", fixture.output)
+
+    def test_a_refused_or_failed_resume_on_a_settled_state_fails_with_verified_restoration(self):
+        for status in (5, 2):
+            with self.subTest(status=status):
+                fixture = self.paused()
+                fixture.host.tools["resume status"] = (status, "paused")
+                self.assertEqual(fixture.execute(), runner.EXIT_FAIL, fixture.output)
+                items = self.approval_items(fixture)
+                self.assertEqual(items["helper resume"], ("fail", f"exit {status} (helper paused, launchd job absent)"))
+                self.assert_verified_ending(fixture, items)
+                self.assertIn("note: at F: helper paused, launchd job absent", fixture.output)
+                # An app-side failure: the original app's backup is kept.
+                self.assertIn("stopped: helper resume failed", fixture.output)
+                self.assertIn("the original app's backup is kept", fixture.output)
+
+    def test_a_paused_helper_that_changes_after_a_failed_resume_stops(self):
+        fixture = self.paused()
+        fixture.host.tools["resume status"] = (5, "paused")
+        fixture.host.before_status["status (helper at F)"] = (
+            lambda: setattr(fixture.host, "unread_helper", "ready"))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the helper state changed between its grading and F", fixture.output)
+
+    def test_a_paused_refusal_after_the_approval_wait_is_resumed_and_keeps_the_measurement(self):
+        # Issue #31: the approval comes, then the helper restores the paused
+        # mode the removal left, so the wait itself ends refused and paused.
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (5, 42, "paused")
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["helper approval"], ("pass", "approval asked: yes, granted after 42 s"))
+        self.assertEqual(items["helper install"],
+                         ("pass", "refused as expected after the approval: the removal left the helper paused"))
+        self.assertEqual(items["helper resume"], ("pass", "resumed (helper ready, launchd job present)"))
+        self.assertEqual(fixture.output.count("Approve Zeo VPN Bar in System Settings"), 1)
+        calls = fixture.host.calls
+        self.assertEqual(calls.count("helper install"), 1)
+        self.assertEqual(calls.count("helper install wait"), 1)
+        self.assertEqual(calls.count("helper resume"), 1)
+        self.assertLess(calls.index("helper install wait"), calls.index("helper resume"))
+        self.assertLess(calls.index("helper resume"), calls.index("status (confirm ready)"))
+        self.assert_verified_ending(fixture, items)
+
+    def test_only_a_paused_refusal_leads_to_resume(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5  # refused, notInstalled after the removal
+        self.assertEqual(fixture.execute(), runner.EXIT_FAIL, fixture.output)
+        self.assertNotIn("helper resume", fixture.host.calls)
+
+    def test_a_refusal_for_a_helper_not_responding_is_unconfirmed_not_a_failure(self):
+        # Documented (exit 5, refused, notResponding), but not settled.
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = (5, "notResponding")
+        self.assertIsNone(runner.install_answer_problem(
+            {"outcome": "refused", "helper": {"state": "notResponding", "text": "-"}, "message": "-"},
+            "refused", None))
+        self.assert_unconfirmed(fixture, "(exit 5; helper notResponding, launchd job absent)")
+
+    def test_not_responding_after_an_approval_timeout_is_never_partial(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.before_status["status (confirm pending)"] = (
+            lambda: setattr(fixture.host, "unread_helper", "notResponding"))
+        self.assert_unconfirmed(fixture, "helper notResponding, launchd job absent")
+
+    def test_not_responding_at_f_after_a_ready_grade_stops(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status (helper at F)"] = (
+            lambda: setattr(fixture.host, "unread_helper", "notResponding"))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("helper ready, launchd job present -> helper notResponding", fixture.output)
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence helper-state-changed")
+
+    def test_a_failed_install_without_a_prompt_records_no_approval(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        self.assertEqual(fixture.execute(), runner.EXIT_FAIL, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertNotIn("helper approval", items)
+        self.assertEqual(items["helper install"], ("fail", "exit 5 (helper notInstalled, launchd job absent)"))
+        self.assertEqual(items["app install"][0], "pass")
+        self.assert_verified_ending(fixture, items)
+
+    def test_an_app_that_exited_without_answering_fails_the_app_install(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status after launch"] = lambda: setattr(fixture.host, "app_running", False)
+
+        def sleep(seconds):
+            fixture.host.clock_offset += seconds  # the 60 s answer wait passes at once
+
+        fixture.host.sleep = sleep
+        self.assertEqual(fixture.execute(), runner.EXIT_FAIL, fixture.output)
+        items = self.approval_items(fixture)
+        self.assertEqual(items["app install"], ("fail", "installed, but the app exited without answering"))
+        self.assertNotIn("helper install", fixture.host.calls)
+        self.assert_verified_ending(fixture, items)
+        self.assertIn("note: at F: app not running, process gone, launchd job absent", fixture.output)
+
+    def exited_app(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status after launch"] = lambda: setattr(fixture.host, "app_running", False)
+        fixture.host.sleep = lambda seconds: setattr(fixture.host, "clock_offset", fixture.host.clock_offset + seconds)
+        return fixture
+
+    def test_an_exited_app_that_comes_back_before_f_stops(self):
+        # Graded as exited with no process; a return is a change, never the
+        # new baseline, whether it answers or only runs.
+        def answers(host):
+            host.app_running = True
+
+        def runs(host):
+            host.process_lingers = True
+
+        for comes_back, now in ((answers, "helper notInstalled, launchd job absent"),
+                                (runs, "app not running, process running, launchd job absent")):
+            with self.subTest(now=now):
+                fixture = self.exited_app()
+                fixture.host.before_status["status before F"] = lambda: comes_back(fixture.host)
+                self.assert_changed(fixture, "the helper state changed after it was graded: "
+                                             f"app not running, process gone, launchd job absent -> {now}")
+                events = (fixture.run_dir / "broker-events.jsonl").read_text()
+                self.assertNotIn('"step": "baseline-app"', events)
+
+    def test_an_exited_app_that_comes_back_at_f_is_not_a_new_baseline(self):
+        fixture = self.exited_app()
+        fixture.host.before_status["status (helper at F)"] = lambda: setattr(fixture.host, "app_running", True)
+        self.assert_changed(fixture, "the helper state changed between its grading and F: "
+                                     "app not running, process gone, launchd job absent -> helper notInstalled, launchd job absent")
+        self.assertNotIn("note: at F:", fixture.output)
+
+    def test_an_exited_app_that_comes_back_silently_is_never_verified_cleanup(self):
+        # Only a process returns: no answer (exit 69), launchd unchanged.
+        for when, text in (
+                ("status (helper at F)", "the helper state changed between its grading and F: "
+                 "app not running, process gone, launchd job absent -> "
+                 "app not running, process running, launchd job absent"),
+                ("status (helper at the final snapshot)", "the helper state changed between F and the final "
+                 "snapshot: app not running, process gone, launchd job absent -> "
+                 "app not running, process running, launchd job absent")):
+            with self.subTest(when=when):
+                fixture = self.exited_app()
+                fixture.host.before_status[when] = lambda: setattr(fixture.host, "process_lingers", True)
+                self.assert_changed(fixture, text)
+                self.assertNotIn("restoration and cleanup", self.approval_items(fixture))
+
+    def test_an_exited_app_with_an_unreadable_launchd_job_is_unconfirmed(self):
+        fixture = self.exited_app()
+        fixture.host.before_status["status (app not answering)"] = (
+            lambda: setattr(fixture.host, "launchd_reading", 1))
+        self.assert_unconfirmed(fixture, "the installed app exited, but its launchd job is unreadable")
+
+    def test_an_unreadable_process_is_never_accepted_as_a_baseline(self):
+        for when, text in (("status before F", "the app state before F is unreadable: "
+                                                "launchd job absent, process unreadable"),
+                           ("status (helper at F)", "the helper state at F is unreadable"),
+                           ("status (helper at the final snapshot)", "the helper state changed between F and "
+                            "the final snapshot: app not running, process gone, launchd job absent -> unreadable")):
+            with self.subTest(when=when):
+                fixture = self.exited_app()
+                real = fixture.host.run
+                reached = []
+                fixture.host.before_status[when] = lambda: reached.append(True)
+
+                def run(name, argv, timeout, **kwargs):
+                    if name == "app process" and reached:
+                        fixture.host.calls.append(name)
+                        return runner.Call(name, 2, b"", b"", False, None)  # neither running nor none
+                    return real(name, argv, timeout, **kwargs)
+
+                fixture.host.run = run
+                self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+                self.assertIn(text, fixture.output)
+                self.assertNotIn("restoration and cleanup", self.approval_items(fixture))
+
+    def test_a_launchd_job_that_disappears_between_grading_and_f_stops(self):
+        # The helper token is unchanged; only launchd's job is gone.
+        fixture = self.fixture()
+        fixture.host.before_status["status before F"] = lambda: setattr(fixture.host, "launchd_reading", 113)
+        self.assert_changed(fixture, "the helper state changed after it was graded: "
+                                     "helper ready, launchd job present -> helper ready, launchd job absent")
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        self.assertNotIn('"step": "baseline-app"', events)
+
+    def test_a_late_approval_after_f_is_a_restoration_difference(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.before_status["status (helper at the final snapshot)"] = (
+            lambda: setattr(fixture.host, "helper", "ready"))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the helper state changed between F and the final snapshot: "
+                      "helper approvalRequired, launchd job absent -> helper ready, launchd job present", fixture.output)
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        self.assertNotIn('"step": "cleanup"', events)  # aborted instead of a clean end
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence helper-state-changed")
+
+    def test_approval_required_to_ready_with_the_launchd_job_present_keeps_the_evidence(self):
+        # launchd shows the job both before and after, so only the runner sees the change.
+        fixture = self.fixture()
+        # From the app launch on (the removal before the lane must still verify).
+        fixture.host.before_status["status after launch"] = lambda: setattr(fixture.host, "launchd_lingers", True)
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.before_status["status (helper at the final snapshot)"] = (
+            lambda: setattr(fixture.host, "helper", "ready"))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("helper approvalRequired, launchd job present -> helper ready, launchd job present", fixture.output)
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence helper-state-changed")
+        self.assertIn("recovery: bundle /stub/bundle", fixture.output)
+
+    # Fresh helper reads: an approval the app has not read yet
+
+    def assert_changed(self, fixture, text):
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn(text, fixture.output)
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence helper-state-changed")
+
+    def late_approval(self, before):
+        """An approval wait that times out, then an approval the app has not
+        read when `before` runs: plain status still says approvalRequired."""
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.before_status[before] = lambda: setattr(fixture.host, "unread_helper", "ready")
+        return fixture
+
+    def test_an_unread_approval_is_seen_when_the_outcome_is_graded(self):
+        # The stale-approval race: plain status would grade this PARTIAL.
+        fixture = self.late_approval("status (confirm pending)")
+        self.assert_unconfirmed(fixture, "unconfirmed (exit 4; helper ready, launchd job present)")
+        self.assertNotIn("helper approval", {k: v for k, v in self.approval_items(fixture).items() if v[0] == "partial"})
+
+    def test_an_unread_approval_between_grading_and_f_stops(self):
+        fixture = self.late_approval("status before F")
+        self.assert_changed(fixture, "the helper state changed after it was graded: "
+                                     "helper approvalRequired, launchd job absent -> helper ready")
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        self.assertNotIn('"step": "baseline-app"', events)
+
+    def test_an_unread_approval_at_f_is_not_a_new_baseline(self):
+        fixture = self.late_approval("status (helper at F)")
+        self.assert_changed(fixture, "the helper state changed between its grading and F: "
+                                     "helper approvalRequired, launchd job absent -> helper ready, launchd job present")
+        self.assertNotIn("note: at F:", fixture.output)
+
+    def test_an_unread_approval_at_the_final_snapshot_stops(self):
+        fixture = self.late_approval("status (helper at the final snapshot)")
+        self.assert_changed(fixture, "the helper state changed between F and the final snapshot: "
+                                     "helper approvalRequired, launchd job absent -> helper ready, launchd job present")
+
+    def test_partial_needs_the_documented_timeout_and_a_fresh_approval_required(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        self.assertEqual(fixture.execute(), runner.EXIT_PARTIAL, fixture.output)
+        self.assertEqual(fixture.host.zeovpn_calls["status (confirm pending)"][0], ["status", "--refresh", "--json"])
+
+    def test_grading_before_f_at_f_and_the_final_snapshot_read_the_helper_afresh(self):
+        fixture = self.fixture()
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        calls = fixture.host.zeovpn_calls
+        for name in ("status (confirm ready)", "status before F", "status (helper at F)",
+                     "status (helper at the final snapshot)"):
+            self.assertEqual(calls[name][0], ["status", "--refresh", "--json"], name)
+            # The tool waits 30 s for a fresh answer; the call must outlast it.
+            self.assertGreater(calls[name][1], 30, name)
+        self.assertEqual(calls["status before"][0], ["status", "--json"])
+
+    def test_an_app_without_fresh_reads_leaves_the_outcome_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.refresh_supported = False
+        self.assert_unconfirmed(fixture, "app unreadable")
+
+    def test_a_fresh_read_that_times_out_leaves_the_outcome_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status (confirm ready)"] = (
+            lambda: setattr(fixture.host, "status_answer", (75, b"")))
+        self.assert_unconfirmed(fixture, "(exit 0; app unreadable")
+
+    def test_a_fresh_read_failure_state_is_graded_as_read(self):
+        # The read reported the helper unreachable: not ready, so not a pass.
+        fixture = self.fixture()
+        fixture.host.before_status["status (confirm ready)"] = (
+            lambda: setattr(fixture.host, "unread_helper", "unreachableOrUntrusted"))
+        self.assert_unconfirmed(fixture, "helper unreachableOrUntrusted")
+
+    # Unconfirmed app-side outcomes are exit 9 and keep the evidence
+
+    def assert_unconfirmed(self, fixture, text):
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn(text, fixture.output)
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence app-side-unconfirmed")
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        self.assertNotIn('"step": "baseline-app"', events)  # no F after an unknown outcome
+
+    def test_an_app_alive_but_silent_is_unconfirmed(self):
+        fixture = self.fixture()
+
+        def silent():
+            fixture.host.app_running = False
+            fixture.host.process_lingers = True
+
+        fixture.host.before_status["status after launch"] = silent
+        fixture.host.sleep = lambda seconds: setattr(fixture.host, "clock_offset", fixture.host.clock_offset + seconds)
+        self.assert_unconfirmed(fixture, "did not answer within 60 s and its state is unconfirmed (process running)")
+
+    def test_a_cli_timeout_during_the_approval_wait_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (None, 960)
+        self.assert_unconfirmed(fixture, "the helper install outcome is unconfirmed (timed out; "
+                                         "not a documented exit for this call)")
+        self.assertIn("approval asked: yes, outcome unconfirmed", fixture.output)
+
+    def test_a_cli_timeout_on_the_first_install_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = None
+        self.assert_unconfirmed(fixture, "the helper install outcome is unconfirmed (timed out; "
+                                         "not a documented exit for this call)")
+
+    def test_an_exit_without_a_documented_install_meaning_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 75
+        self.assert_unconfirmed(fixture, "the helper install outcome is unconfirmed (exit 75; not a documented exit for this call)")
+
+    def test_exit_0_with_a_helper_that_is_not_ready_is_unconfirmed(self):
+        fixture = self.fixture()
+        # The answer says ready; the status read that should confirm it does not.
+        fixture.host.tools["install status"] = (0, "notInstalled")
+        fixture.host.tools["helper install json"] = install_json("ready", "ready")
+        self.assert_unconfirmed(fixture, "(exit 0; helper notInstalled, launchd job absent)")
+
+    def test_a_refusal_with_a_state_that_can_still_change_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = (5, "removing")
+        self.assert_unconfirmed(fixture, "(exit 5; helper removing, launchd job absent)")
+
+    def test_a_refusal_whose_launchd_job_disagrees_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status after launch"] = lambda: setattr(fixture.host, "launchd_lingers", True)
+        fixture.host.tools["install status"] = 5
+        self.assert_unconfirmed(fixture, "(exit 5; helper notInstalled, launchd job present)")
+
+    def test_a_timeout_whose_state_is_not_pending_approval_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900, "notInstalled")
+        fixture.host.tools["helper install wait json"] = install_json("timedOut", "approvalRequired")
+        self.assert_unconfirmed(fixture, "(exit 4; helper notInstalled, launchd job absent)")
+
+    # The --json answer must be the documented one for the exit and the call
+
+    def assert_answer_unconfirmed(self, fixture, text, waited):
+        self.assert_unconfirmed(fixture, text)
+        self.assertEqual("helper install wait" in fixture.host.calls, waited)
+
+    def test_a_first_answer_that_is_not_json_never_leads_to_the_wait(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["helper install json"] = b"approval needed\n"
+        self.assert_answer_unconfirmed(fixture, "(exit 4; --json answer unreadable", waited=False)
+
+    def test_a_first_exit_4_with_another_outcome_never_leads_to_the_wait(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["helper install json"] = install_json("ready", "approvalRequired")
+        self.assert_answer_unconfirmed(fixture, "(exit 4; --json answer: outcome 'ready', expected 'approvalRequired')",
+                                       waited=False)
+
+    def test_a_first_exit_4_with_another_state_never_leads_to_the_wait(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["helper install json"] = install_json("approvalRequired", "notInstalled")
+        self.assert_answer_unconfirmed(
+            fixture, "(exit 4; --json answer: helper state 'notInstalled' with outcome 'approvalRequired')", waited=False)
+
+    def test_a_wait_exit_4_must_be_a_timeout(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.tools["helper install wait json"] = install_json("approvalRequired", "approvalRequired")
+        self.assert_answer_unconfirmed(fixture, "(exit 4; --json answer: outcome 'approvalRequired', expected 'timedOut')",
+                                       waited=True)
+
+    def test_a_timeout_without_a_helper_state_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.tools["helper install wait json"] = b'{"outcome": "timedOut", "helper": null}'
+        self.assert_answer_unconfirmed(fixture, "(exit 4; --json answer: no helper state)", waited=True)
+
+    def test_exit_0_must_answer_ready_with_a_ready_helper(self):
+        fixture = self.fixture()
+        fixture.host.tools["helper install json"] = install_json("ready", "unreachableOrUntrusted")
+        self.assert_answer_unconfirmed(
+            fixture, "(exit 0; --json answer: helper state 'unreachableOrUntrusted' with outcome 'ready')", waited=False)
+
+    def test_exit_5_must_answer_refused(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        fixture.host.tools["helper install json"] = install_json("failed", "notInstalled")
+        self.assert_answer_unconfirmed(fixture, "(exit 5; --json answer: outcome 'failed', expected 'refused')",
+                                       waited=False)
+
+    def test_an_unknown_helper_state_token_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 2
+        fixture.host.tools["helper install json"] = install_json("failed", "gone")
+        self.assert_answer_unconfirmed(fixture, "(exit 2; --json answer: helper state 'gone' is not a known state)",
+                                       waited=False)
+
+    def test_an_answer_with_extra_or_duplicate_keys_is_unconfirmed(self):
+        for answer, text in (
+                (b'{"outcome": "ready", "helper": {"state": "ready", "text": "-"}, "extra": 1}',
+                 "--json answer: not an install result object"),
+                (b'{"outcome": "ready", "outcome": "ready", "helper": {"state": "ready", "text": "-"}}',
+                 "--json answer unreadable (duplicate key 'outcome')"),
+                (b'{"outcome": "ready", "helper": {"state": "ready", "text": "-", "x": 1}}',
+                 "--json answer: no helper state"),
+                (b"", "--json answer unreadable")):
+            with self.subTest(answer=answer):
+                fixture = self.fixture()
+                fixture.host.tools["helper install json"] = answer
+                self.assert_answer_unconfirmed(fixture, text, waited=False)
+
+    def test_an_answer_state_the_status_read_does_not_repeat_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = (5, "notInstalled")
+        # Not paused: a paused answer leads to the resume instead.
+        fixture.host.tools["helper install json"] = install_json("refused", "incompatible")
+        self.assert_answer_unconfirmed(
+            fixture, "(exit 5; helper notInstalled, launchd job absent, but the answer said incompatible)", waited=False)
+
+    def test_exit_0_without_the_launchd_job_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status (confirm ready)"] = lambda: setattr(fixture.host, "launchd_reading", 113)
+        self.assert_unconfirmed(fixture, "(exit 0; helper ready, launchd job absent)")
+
+    def test_an_unreadable_launchd_job_after_a_documented_exit_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        fixture.host.before_status["status (confirm settled)"] = lambda: setattr(fixture.host, "launchd_reading", 1)
+        self.assert_unconfirmed(fixture, "(exit 5; app answering, launchd job unreadable)")
+
+    def test_a_later_cleanup_failure_keeps_the_reason_to_keep_the_evidence(self):
+        fixture = self.fixture()
+        fixture.host.tools["approval"] = True
+        fixture.host.tools["approval wait"] = (4, 900)
+        fixture.host.before_status["status (helper at the final snapshot)"] = (
+            lambda: setattr(fixture.host, "helper", "ready"))
+
+        def broken():
+            raise RuntimeError("reap failed")
+
+        fixture.host.recorder.reap_all = broken
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("cleanup step 'reap children' failed", fixture.output)
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence helper-state-changed")
+
+    def test_an_unreadable_state_after_a_documented_exit_is_unconfirmed(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 2
+        fixture.host.before_status["status (confirm settled)"] = (
+            lambda: setattr(fixture.host, "status_answer", (None, b"")))
+        self.assert_unconfirmed(fixture, "(exit 2; app unreadable")
+
+    def test_an_unreadable_helper_state_at_f_stops(self):
+        fixture = self.fixture()
+        fixture.host.before_status["status (helper at F)"] = (
+            lambda: setattr(fixture.host, "status_answer", (None, b"")))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the helper state at F is unreadable", fixture.output)
+
+    def test_a_profile_owing_cleanup_after_an_app_side_failure_fails_before_f(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        fixture.host.before_status["status before F"] = lambda: setattr(fixture.host, "status_answer", (0, json.dumps(
+            {"app": {"store": "ok", "helperText": "-", "helper": "notInstalled", "helperFresh": True},
+             "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": "owed"}]}).encode()))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)  # aborted before F
+        self.assertIn("a profile has an attempt or owes cleanup", fixture.output)
+
+    def test_an_unreadable_app_before_f_after_an_app_side_failure_stops(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        fixture.host.before_status["status before F"] = (
+            lambda: setattr(fixture.host, "status_answer", (None, b"")))
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the app state before F is unreadable", fixture.output)
+
+    def test_an_unreadable_launchd_job_at_f_stops(self):
+        fixture = self.fixture()
+        real = fixture.host.run
+        at_f = []
+        fixture.host.before_status["status (helper at F)"] = lambda: at_f.append(True)
+
+        def run(name, argv, timeout, **kwargs):
+            if name == "helper registration" and at_f:
+                fixture.host.calls.append(name)
+                return runner.Call(name, 1, b"", b"", False, None)  # neither loaded nor 113
+            return real(name, argv, timeout, **kwargs)
+
+        fixture.host.run = run
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the helper state at F is unreadable", fixture.output)
+        # Any exit-9 stop while the broker runs keeps its evidence.
+        self.assertEqual(fixture.runner.session.ended["reason"], "abort keep-evidence runner-safety-stop")
+
+    def test_no_lane_runs_after_an_app_side_failure(self):
+        fixture = self.fixture()
+        fixture.host.tools["install status"] = 5
+        itinerary = list(runner.M1_ITINERARY)
+        itinerary.insert(itinerary.index("baseline-app"), "lane-extra")
+        real, real_ready = runner.M1_ITINERARY, runner.BrokerSession.wait_ready
+
+        def ready_then_extend(session):
+            real_ready(session)  # the broker's ready names the real itinerary
+            runner.M1_ITINERARY = itinerary
+
+        runner.BrokerSession.wait_ready = ready_then_extend
+        self.addCleanup(setattr, runner, "M1_ITINERARY", real)
+        self.addCleanup(setattr, runner.BrokerSession, "wait_ready", real_ready)
+        code = fixture.execute()
+        runner.BrokerSession.wait_ready = real_ready
+        runner.M1_ITINERARY = real
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("lane-extra would run after an app-side failure", fixture.output)
+        self.assertNotIn('"step": "lane-extra"', (fixture.run_dir / "broker-events.jsonl").read_text())
+
+    def test_the_m1_itinerary_has_no_lane_after_the_install_wait(self):
+        after = runner.M1_ITINERARY[runner.M1_ITINERARY.index("wait-install"):]
+        self.assertEqual([t for t in after if t.startswith("lane-")], [])
 
     def test_a_session_that_ends_without_completing_is_not_verified(self):
         fixture = self.fixture("not-completed")
@@ -935,6 +1679,17 @@ class WholeRunTests(FixtureCase):
         self.assertEqual(fixture.host.recorder.active, {})
         # The app-side install may have gone on: its state is read, not assumed.
         self.assertIn("note: after interrupting helper install wait: helper", fixture.output)
+
+    def test_a_broker_stop_during_the_resume_records_the_helper_state(self):
+        fixture = self.fixture("late-safety")
+        fixture.host.tools["paused install"] = True
+        fixture.host.real["helper resume"] = ["/bin/sleep", "30"]
+        started = time.monotonic()
+        code = fixture.execute()
+        self.assertLess(time.monotonic() - started, 15, fixture.output)
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("helper resume", fixture.host.recorder.interrupted)
+        self.assertIn("note: after interrupting helper resume: helper", fixture.output)
 
     def test_a_failed_sudo_reset_stops_the_run(self):
         fixture = self.fixture()
@@ -1224,11 +1979,26 @@ class WholeRunTests(FixtureCase):
         self.assertEqual((fixture.run_dir / "calls" / "999-note.out").read_bytes(), b"password=hunter2\n")
 
 
+# The suite is part of task test, so a hung test must fail it, with every
+# thread's stack, instead of holding the gate. The guard is per test, not per
+# suite: the slowest test takes about 2.5 s, while a whole run reached 59 s on a
+# host with a load average above 100, so a suite-wide minute also failed
+# healthy runs under load.
+PER_TEST_GUARD = 60
+
+
+class GuardedResult(unittest.TextTestResult):
+    def startTest(self, test):
+        faulthandler.dump_traceback_later(PER_TEST_GUARD, exit=True)
+        super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        faulthandler.cancel_dump_traceback_later()
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--stub-broker"]:
         stub_broker(sys.argv[2])
         sys.exit(0)
-    # The suite is part of task test: a hang fails it within a minute, with
-    # every thread's stack, instead of holding the gate.
-    faulthandler.dump_traceback_later(60, exit=True)
-    unittest.main()
+    unittest.main(testRunner=unittest.TextTestRunner(resultclass=GuardedResult))

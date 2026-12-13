@@ -12,6 +12,10 @@ public final class ControlServer: @unchecked Sendable {
         /// always has a slot.
         public var maximumFollowers: Int
         public var requestTimeoutSeconds: Int
+        /// The handler deadline for `status --refresh`, which reads the
+        /// helper before answering; every other request has
+        /// `requestTimeoutSeconds`.
+        public var freshStatusTimeoutSeconds: Int
         public var writeTimeoutSeconds: Int
         /// How often an idle follower checks whether its peer hung up.
         public var followIdleCheckSeconds: TimeInterval
@@ -29,11 +33,13 @@ public final class ControlServer: @unchecked Sendable {
             maximumFollowers: Int,
             requestTimeoutSeconds: Int,
             writeTimeoutSeconds: Int,
-            followIdleCheckSeconds: TimeInterval
+            followIdleCheckSeconds: TimeInterval,
+            freshStatusTimeoutSeconds: Int = ControlContract.freshStatusAnswerSeconds
         ) {
             self.maximumConnections = maximumConnections
             self.maximumFollowers = maximumFollowers
             self.requestTimeoutSeconds = requestTimeoutSeconds
+            self.freshStatusTimeoutSeconds = freshStatusTimeoutSeconds
             self.writeTimeoutSeconds = writeTimeoutSeconds
             self.followIdleCheckSeconds = followIdleCheckSeconds
         }
@@ -340,7 +346,9 @@ public final class ControlServer: @unchecked Sendable {
             state.withLock { outstandingHandlers -= 1 }
             done.signal()
         }
-        let waited = done.wait(timeout: .now() + .seconds(limits.requestTimeoutSeconds))
+        let seconds = request.operation == .status && request.refresh
+            ? limits.freshStatusTimeoutSeconds : limits.requestTimeoutSeconds
+        let waited = done.wait(timeout: .now() + .seconds(seconds))
         if waited == .success { return slot.take() }
         return slot.abandon()
     }

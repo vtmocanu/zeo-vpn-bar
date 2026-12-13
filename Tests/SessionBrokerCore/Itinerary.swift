@@ -109,6 +109,8 @@ public struct Itinerary: Equatable, Sendable {
 /// Why a session moves straight to cleanup.
 public enum AbortReason: Equatable, Sendable {
     case requested
+    /// The runner asked for a safety stop that keeps the evidence.
+    case keepEvidence(String)
     case invalidCommand
     case oversizeLine
     case wrongStep(expected: String, got: String)
@@ -147,9 +149,11 @@ public struct ItineraryCursor: Sendable {
 
     public mutating func accept(_ command: BrokerCommand) -> Decision {
         if let aborted { return .abort(aborted) }
+        if case .abortKeepingEvidence(let code) = command { return abort(.keepEvidence(code)) }
         if running != nil { return abort(command == .endOfInput ? .endOfInput : .busy) }
         switch command {
         case .abort: return abort(.requested)
+        case .abortKeepingEvidence(let code): return abort(.keepEvidence(code))
         case .invalid: return abort(.invalidCommand)
         case .oversize: return abort(.oversizeLine)
         case .endOfInput: return abort(.endOfInput)

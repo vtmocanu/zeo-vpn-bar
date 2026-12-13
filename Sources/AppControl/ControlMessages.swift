@@ -50,17 +50,25 @@ public struct ControlRequest: Equatable, Sendable {
     public let follow: Bool
     /// For `createProfile`, and only for it: the profile to create.
     public let profileSpec: ControlProfileSpec?
+    /// For `status`, and only for it: read the helper afresh before
+    /// answering, instead of answering the app's last published reading. It
+    /// only reads: nothing is registered, installed or removed.
+    public let refresh: Bool
 
     /// Whether the connection stays open after the first answer: a follow,
     /// a connect or disconnect waiting for a final state, or a helper
     /// operation waiting for its result. These share the follower slots.
     public var isStream: Bool { follow || operation.requiresProfile || operation.isHelper }
 
-    public init(operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil) {
+    public init(
+        operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil,
+        refresh: Bool = false
+    ) {
         self.operation = operation
         self.profile = profile
         self.follow = follow
         self.profileSpec = profileSpec
+        self.refresh = refresh
     }
 }
 
@@ -299,11 +307,17 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
     /// ``ControlHelperState/state``. Optional on the wire, so a status from
     /// an app built before it still decodes.
     public let helper: String?
+    /// True only when the helper fields come from a read started for this
+    /// request (`status --refresh`); absent otherwise, so a plain status is
+    /// unchanged on the wire and an app built before `--refresh`, which
+    /// ignores the request's flag, is told apart by its absence.
+    public let helperFresh: Bool?
 
-    public init(store: String, helperText: String, helper: String? = nil) {
+    public init(store: String, helperText: String, helper: String? = nil, helperFresh: Bool? = nil) {
         self.store = store
         self.helperText = helperText
         self.helper = helper
+        self.helperFresh = helperFresh
     }
 }
 

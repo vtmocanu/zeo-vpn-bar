@@ -88,9 +88,25 @@ extension AppModel {
 
     // MARK: Status
 
-    private func statusAnswer() -> ControlAnswer {
+    /// `status --refresh`: joins the serialized helper read (a read already
+    /// running joins it; one started before a phase change is not trusted),
+    /// waits until a read of the current phase is published, then answers.
+    /// It only reads: nothing is registered, installed or removed. A read
+    /// that fails publishes the state it found, and that is the answer; a
+    /// read the server stops waiting for is answered `timedOut` by the
+    /// server, never with the earlier reading.
+    func controlFreshStatus(stillWanted: () -> Bool = { true }) async -> ControlAnswer {
+        guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        if storeStatus == .loading { return .refusal(ControlError(.notReady)) }
+        await readFreshHelperStatus()
+        guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        return statusAnswer(fresh: true)
+    }
+
+    private func statusAnswer(fresh: Bool = false) -> ControlAnswer {
         let app = ControlAppStatus(
-            store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus)
+            store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus),
+            helperFresh: fresh ? true : nil
         )
         var frames: [ControlResponse] = [.statusBegin(app, profileCount: profiles.count)]
         for profile in profiles {
@@ -279,6 +295,9 @@ struct AppControlHandler: ControlRequestHandling {
     let model: AppModel
 
     func answer(_ request: ControlRequest, stillWanted: @escaping @Sendable () -> Bool) async -> ControlAnswer {
+        if request.operation == .status, request.refresh {
+            return await model.controlFreshStatus(stillWanted: stillWanted)
+        }
         if request.operation == .createProfile {
             guard let spec = request.profileSpec else { return .refusal(ControlError(.malformedRequest)) }
             return await model.controlCreateProfile(spec, stillWanted: stillWanted)

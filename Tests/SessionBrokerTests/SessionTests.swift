@@ -483,6 +483,37 @@ while :; do sleep 0.05; done
         #expect(!harness.stagingPresent)
     }
 
+    @Test func anAbortKeepingEvidenceIsASafetyStopEvenWhenRestored() async throws {
+        let harness = try SessionHarness(lane: passingLane)
+        harness.start()
+        #expect(await offPool { harness.steps(through: "verify-root-cases") })
+        harness.send("abort keep-evidence helper-state-changed")
+        // R applies and still matches, which alone would unstage; the runner's request keeps everything.
+        let outcome = await offPool { harness.outcome() }
+        #expect(isSafetyStop(outcome))
+        #expect(harness.stagingPresent)
+        let ended = try #require(harness.output.events("session-ended").first)
+        #expect(ended["outcome"] as? String == "safety-stop")
+        #expect(ended["safety"] as? String == "runner safety stop: helper-state-changed")
+        #expect(ended["reason"] as? String == "abort requested, keeping the evidence: helper-state-changed")
+        #expect(ended["bundle"] as? String == harness.staging.path)
+        #expect(harness.notes.contains("runner safety stop: helper-state-changed"))
+        // Its own comparison still ran and found nothing.
+        #expect(harness.output.events("restoration-check").isEmpty)
+    }
+
+    @Test func anAbortKeepingEvidenceKeepsTheBrokersOwnDifference() async throws {
+        let harness = try SessionHarness(lane: passingLane)
+        harness.start()
+        #expect(await offPool { harness.steps(through: "wait-install") })
+        harness.send("abort keep-evidence app-side-unconfirmed")
+        // Between R and F restoration is unknown: the broker's own reason wins.
+        #expect(isSafetyStop(await offPool { harness.outcome() }))
+        let ended = try #require(harness.output.events("session-ended").first)
+        #expect((ended["safety"] as? String)?.hasPrefix("restoration unknown") == true)
+        #expect(harness.stagingPresent)
+    }
+
     @Test func theWrongFirstTokenEndsWithNothingToRestore() async throws {
         let harness = try SessionHarness(lane: passingLane)
         harness.start()

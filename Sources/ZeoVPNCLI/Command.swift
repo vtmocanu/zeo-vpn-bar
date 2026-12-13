@@ -4,7 +4,7 @@ import Foundation
 /// A parsed command line.
 public enum CLICommand: Equatable, Sendable {
     case help
-    case status(json: Bool)
+    case status(json: Bool, refresh: Bool)
     case logs(profile: String?, follow: Bool, json: Bool)
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
@@ -74,8 +74,9 @@ public enum CLIParser {
             return .success(.help)
         case "status":
             let json = take("--json", from: &rest)
+            let refresh = take("--refresh", from: &rest)
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
-            return .success(.status(json: json))
+            return .success(.status(json: json, refresh: refresh))
         case "logs":
             // Options end at the first `--`; what follows is a profile even
             // if it starts with a dash.
@@ -288,7 +289,7 @@ public struct CLIUsageError: Error, Equatable, Sendable {
 /// Runs one command against the app.
 public enum CLIRunner {
     public static let usage = """
-    usage: zeovpn status [--json]
+    usage: zeovpn status [--json] [--refresh]
            zeovpn logs [--follow] [--json] [PROFILE]
            zeovpn connect [--json] PROFILE
            zeovpn disconnect [--json] PROFILE
@@ -302,6 +303,8 @@ public enum CLIRunner {
            zeovpn quit [--json] [--timeout SECONDS]
 
     PROFILE is a profile ID or its exact display name. The app must be running.
+    status --refresh makes the app read the helper afresh before answering,
+    instead of reporting its last reading; it only reads.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
     profile add creates a profile as the editor's Save does; passwords and
@@ -335,8 +338,8 @@ public enum CLIRunner {
             switch command {
             case .help:
                 output.out(usage + "\n")
-            case .status(let json):
-                let status = try transport.status()
+            case .status(let json, let refresh):
+                let status = try refresh ? transport.freshStatus() : transport.status()
                 output.out(json ? CLIRender.json(status) : CLIRender.text(status))
             case .logs(let profile, let follow, let json):
                 if follow {

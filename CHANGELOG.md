@@ -22,6 +22,7 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - `zeovpn profile show [--json] PROFILE` prints one profile's settings that are not secret (name, protocol, GlobalProtect entry, group, username, endpoints, server pins); it never prints a secret or says whether a password is saved. See [Usage](docs/usage.md#command-line).
 - Two local fixture gateways for unattended app-level checks, with published dummy credentials, and a one-time `Scripts/setup-live-fixtures` that creates or adopts their profiles and asks you to type the dummy password in the app once. See [Verification](docs/verification.md#local-fixture-gateways).
 - `zeovpn quit [--timeout SECONDS] [--json]` quits the running app exactly as its menu's Quit does and waits until the process has exited: exit 0 once it is gone, 75 if it did not quit in time. Waiting commands and log follows end as with the menu's Quit. See [Usage](docs/usage.md#command-line).
+- `zeovpn status --refresh` has the app read the helper again before it answers, instead of reporting its last reading; it only reads and never registers, installs or removes the helper. A read the app cannot finish in time exits 75, never reports the earlier reading. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 

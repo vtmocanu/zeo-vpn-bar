@@ -4,6 +4,11 @@ import Foundation
 public enum BrokerCommand: Equatable, Sendable {
     case next(String)
     case abort
+    /// `abort keep-evidence <code>`: the runner found a restoration
+    /// difference or an unconfirmed change the broker cannot see, so the
+    /// session ends as a safety stop that keeps the bundle and the note,
+    /// whatever the broker's own comparison says.
+    case abortKeepingEvidence(String)
     case invalid
     case oversize
     case endOfInput
@@ -21,7 +26,8 @@ public enum BrokerInput: Equatable, Sendable {
 /// The stream begins with one header line `manifest <length>\n` (length 1 to
 /// 65536, decimal, no leading zero) followed by exactly that many bytes. After
 /// it come newline-terminated command lines of at most 256 bytes including the
-/// newline: `next <token>` (token: 1 to 64 of `a-z`, `0-9`, `-`) or `abort`.
+/// newline: `next <token>` (token: 1 to 64 of `a-z`, `0-9`, `-`), `abort`, or
+/// `abort keep-evidence <code>` (code: the same alphabet and length as a token).
 /// Any other line is `invalid`, a line past the cap is `oversize`, and both
 /// end the stream: after them, and after end of input, nothing more is
 /// produced. A bad header ends the stream the same way.
@@ -122,12 +128,18 @@ public struct BrokerInputFramer: Sendable {
 
     static func parseCommand(_ line: [UInt8]) -> BrokerCommand {
         if line == Array("abort".utf8) { return .abort }
-        let prefix = Array("next ".utf8)
-        guard line.starts(with: prefix) else { return .invalid }
+        if let code = token(after: "abort keep-evidence ", in: line) { return .abortKeepingEvidence(code) }
+        if let token = token(after: "next ", in: line) { return .next(token) }
+        return .invalid
+    }
+
+    /// The token after `prefix` when the rest of the line is exactly one.
+    private static func token(after prefix: String, in line: [UInt8]) -> String? {
+        let prefix = Array(prefix.utf8)
+        guard line.starts(with: prefix) else { return nil }
         let token = line.dropFirst(prefix.count)
-        guard !token.isEmpty, token.count <= maximumTokenBytes,
-              token.allSatisfy(isTokenByte) else { return .invalid }
-        return .next(String(decoding: token, as: UTF8.self))
+        guard !token.isEmpty, token.count <= maximumTokenBytes, token.allSatisfy(isTokenByte) else { return nil }
+        return String(decoding: token, as: UTF8.self)
     }
 }
 
