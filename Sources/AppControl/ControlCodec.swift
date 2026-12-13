@@ -23,6 +23,7 @@ public enum ControlCodec {
         let operation: String
         let profile: String?
         let follow: Bool?
+        let refresh: Bool?
     }
 
     /// The create request has its own shape; the other operations keep theirs.
@@ -43,7 +44,8 @@ public enum ControlCodec {
             version: ControlContract.version,
             operation: request.operation.rawValue,
             profile: request.profile,
-            follow: request.follow ? true : nil
+            follow: request.follow ? true : nil,
+            refresh: request.refresh ? true : nil
         ))
     }
 
@@ -83,6 +85,13 @@ public enum ControlCodec {
                 throw ControlDecodeError.malformed
             }
             return ControlRequest(operation: operation)
+        }
+        // `refresh` is `true` on a status with nothing else, or absent.
+        if let refresh = body.refresh {
+            guard refresh, operation == .status, body.profile == nil, body.follow == nil else {
+                throw ControlDecodeError.malformed
+            }
+            return ControlRequest(operation: .status, refresh: true)
         }
         // A connect or disconnect names one profile and is never a log
         // follow; anything else is malformed.

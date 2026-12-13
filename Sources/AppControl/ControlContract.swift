@@ -10,6 +10,15 @@ public enum ControlContract {
     /// version is refused with ``ControlErrorCode/unsupportedVersion``.
     public static let version = 1
 
+    /// How long the app waits for its own fresh helper read before it
+    /// answers `status --refresh` with `timedOut` (never its earlier
+    /// reading). The read is the app's ordinary one: a registration lookup
+    /// and, when registered, an XPC negotiate and health exchange that carry
+    /// no deadline of their own, and a helper launchd starts on demand
+    /// answers later than a running one. So this is well above the plain
+    /// request deadline, and the tool waits longer still.
+    public static let freshStatusAnswerSeconds = 20
+
     /// The largest request frame body, in bytes, refused before it is
     /// parsed. Most requests are a few dozen bytes; a profile creation is the
     /// largest. This cap and the create field ceilings below are independent

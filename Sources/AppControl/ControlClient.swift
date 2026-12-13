@@ -34,6 +34,10 @@ public enum ControlClientError: Error, Equatable, Sendable {
 /// command.
 public protocol ControlTransport: Sendable {
     func status() throws(ControlClientError) -> ControlStatus
+    /// `status --refresh`: the app reads the helper afresh, then answers.
+    /// An app that answered without that read (one built before the flag)
+    /// is a version mismatch.
+    func freshStatus() throws(ControlClientError) -> ControlStatus
     func logs(profile: String?) throws(ControlClientError) -> ControlLogs
     /// Prints the retained lines through `initial`, then each event through
     /// `event` until the app ends the stream or the connection fails.
@@ -157,10 +161,28 @@ public struct ControlSocketClient: ControlTransport {
     }
 
     public func status() throws(ControlClientError) -> ControlStatus {
+        try status(ControlRequest(operation: .status), seconds: answerTimeoutSeconds)
+    }
+
+    public func freshStatus() throws(ControlClientError) -> ControlStatus {
+        // The app answers `timedOut` once its read passes
+        // ``ControlContract/freshStatusAnswerSeconds``; this deadline is later,
+        // so that answer, not a client timeout, ends the call.
+        let answer = try status(ControlRequest(operation: .status, refresh: true), seconds: Self.freshStatusSeconds(answerTimeoutSeconds))
+        guard answer.app.helperFresh == true else { throw .versionMismatch }
+        return answer
+    }
+
+    /// The tool's deadline for `status --refresh`.
+    public static func freshStatusSeconds(_ answerTimeoutSeconds: Int) -> Int {
+        max(answerTimeoutSeconds, ControlContract.freshStatusAnswerSeconds + 10)
+    }
+
+    private func status(_ request: ControlRequest, seconds: Int) throws(ControlClientError) -> ControlStatus {
         let connection = try open()
         defer { close(connection) }
-        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
-        try send(ControlRequest(operation: .status), to: connection, deadline: deadline)
+        let deadline = ControlDeadline.after(seconds: seconds)
+        try send(request, to: connection, deadline: deadline)
         guard case .statusBegin(let app, let count) = try receive(from: connection, deadline: deadline) else {
             throw .protocolFailure
         }

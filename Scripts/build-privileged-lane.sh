@@ -30,6 +30,7 @@ case "$*" in
     *) echo 'Usage: build-privileged-lane.sh [--route-slice]' >&2; exit 64 ;;
 esac
 swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNPrivilegedLane
+swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNSessionBroker
 swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
     --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture
 fixture_bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"

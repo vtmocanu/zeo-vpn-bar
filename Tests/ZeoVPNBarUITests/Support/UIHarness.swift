@@ -8,6 +8,19 @@ import VPNCore
 import VPNRuntime
 @testable import ZeoVPNBarUI
 
+extension AppModel {
+    /// Keeps the wall-clock unresponsive-helper rule (issue #29) out of tests
+    /// that do not test it: under a loaded sanitizer run a rig can sit at
+    /// `unreachableOrUntrusted` longer than the real 15 s threshold and
+    /// escalate to `notResponding`. The rule's own tests set their threshold
+    /// and clock explicitly.
+    @discardableResult
+    func ignoringUnresponsiveHelper() -> AppModel {
+        helperUnresponsiveThreshold = .seconds(365 * 24 * 3600)
+        return self
+    }
+}
+
 // Neutral example names and hosts only: no real hosts, orgs, or secrets.
 enum UIFixtures {
     static let nameA = "Profile A"
@@ -201,7 +214,7 @@ struct UIHarness {
             helper: helper,
             engine: engine,
             status: status,
-            model: AppModel(dependencies: dependencies)
+            model: AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
         )
     }
 

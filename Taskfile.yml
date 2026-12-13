@@ -42,6 +42,11 @@
 # - scan:secrets run locally scans every local ref, including unpushed
 #   branches and branches checked out in other worktrees, so it is stricter
 #   than CI, which sees only the refs its checkout fetched.
+# - gate runs privileged:self-test:checks, which rebuilds the debug lane
+#   executables in the worktree it runs in. One whose inputs changed is
+#   relinked with SwiftPM's debug signature, replacing any re-signing; an
+#   unchanged one is kept as is. After a gate on a changed tree, rebuild any
+#   lane artifact pinned for a live session.
 
 version: '3'
 
@@ -76,6 +81,7 @@ tasks:
       - task: build:live-xpc
       - task: test:route-slice
       - task: test:tsan
+      - task: privileged:self-test:checks
       - task: app:build
       - task: privileged:route-slice:self-test
       - task: app:verifier-controls
@@ -113,6 +119,7 @@ tasks:
     cmds:
       - task: test:engine-driver
       - swift test
+      - task: test:live-session-runner
 
   test:tsan:
     desc: Run launch-shim and remaining unit tests in separate Thread Sanitizer processes
@@ -206,6 +213,17 @@ tasks:
     desc: Reverify the frozen signed live app for ZEOVPN_LIVE_SHA and ZEOVPN_LIVE_RUN
     cmds:
       - Scripts/build-live-app.sh --verify
+
+  live:session:
+    desc: Run the unattended live session (PRD 20) for ZEOVPN_LIVE_SHA, the frozen app ZEOVPN_LIVE_RUN and ZEOVPN_SESSION_RUN; asks for one sudo password (local only, not in gate)
+    interactive: true
+    cmds:
+      - Scripts/run-live-session
+
+  test:live-session-runner:
+    desc: Self-test the live session runner with a stub broker and fake host (hermetic, about 15 seconds; part of test)
+    cmds:
+      - /usr/bin/python3 -I Scripts/test-run-live-session.py
 
   app:build:
     desc: Build the unsigned universal app into DerivedData
@@ -324,6 +342,11 @@ tasks:
     desc: Verify lane role guards and root/UI/crypto linkage separation
     cmds:
       - task: test:engine-driver
+      - task: privileged:self-test:checks
+
+  privileged:self-test:checks:
+    desc: The lane self-tests without building the engine driver (gate runs it after test, which builds the driver)
+    cmds:
       - task: privileged:build
       - Scripts/check-privileged-lane.sh
 

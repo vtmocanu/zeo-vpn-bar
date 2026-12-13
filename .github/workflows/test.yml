@@ -99,6 +99,8 @@ jobs:
         run: task test
       - name: Test publication scanner controls
         run: task test:public-content-scanner
+      - name: Self-test the privileged lanes
+        run: task privileged:self-test:checks
       - name: Check public content
         run: task check:public-content
 

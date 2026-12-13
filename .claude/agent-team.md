@@ -327,6 +327,7 @@ Every command lives in `Taskfile.yml`; name targets here, never command lines. R
 - live-lane compile: `task build:live-xpc` (type check only, never run)
 - move-only secrets: `task check:move-only-secrets`
 - forged removal evidence: `task check:forged-removal`
+- privileged lane self-test: `task privileged:self-test:checks` (in `gate` after `test`; `task privileged:self-test` adds the engine driver build; rebuilds the debug lane executables in place: a relinked one gets SwiftPM's debug signature, replacing any re-signing, an unchanged one is kept; after a gate on a changed tree, rebuild lane artifacts pinned for a live session)
 - product build: `task app:build` (universal unsigned Development app)
 - bundle contract: `task app:verify` (after `app:build`)
 - bundle-verifier control: `task app:verifier-controls` (after `app:build`)

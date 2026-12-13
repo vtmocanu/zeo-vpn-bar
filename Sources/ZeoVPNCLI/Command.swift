@@ -4,13 +4,14 @@ import Foundation
 /// A parsed command line.
 public enum CLICommand: Equatable, Sendable {
     case help
-    case status(json: Bool)
+    case status(json: Bool, refresh: Bool)
     case logs(profile: String?, follow: Bool, json: Bool)
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
     case profileAdd(spec: ControlProfileSpec, json: Bool)
     case profileShow(profile: String, json: Bool)
     case helperRemove(json: Bool)
+    case helperResume(json: Bool)
     case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
     case quit(json: Bool, timeoutSeconds: Int)
 }
@@ -73,8 +74,9 @@ public enum CLIParser {
             return .success(.help)
         case "status":
             let json = take("--json", from: &rest)
+            let refresh = take("--refresh", from: &rest)
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
-            return .success(.status(json: json))
+            return .success(.status(json: json, refresh: refresh))
         case "logs":
             // Options end at the first `--`; what follows is a profile even
             // if it starts with a dash.
@@ -111,14 +113,14 @@ public enum CLIParser {
             }
             return .success(verb == "connect" ? .connect(profile: profile, json: json) : .disconnect(profile: profile, json: json))
         case "helper":
-            guard let sub = rest.first, sub == "remove" || sub == "install" else {
-                return .failure(CLIUsageError(rest.isEmpty ? "helper needs a subcommand: install or remove" : "unknown helper subcommand: " + CLIText.clean(rest[0])))
+            guard let sub = rest.first, sub == "remove" || sub == "install" || sub == "resume" else {
+                return .failure(CLIUsageError(rest.isEmpty ? "helper needs a subcommand: install, remove or resume" : "unknown helper subcommand: " + CLIText.clean(rest[0])))
             }
             rest.removeFirst()
             let json = take("--json", from: &rest)
-            if sub == "remove" {
+            if sub == "remove" || sub == "resume" {
                 guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
-                return .success(.helperRemove(json: json))
+                return .success(sub == "remove" ? .helperRemove(json: json) : .helperResume(json: json))
             }
             let noWait = take("--no-wait", from: &rest)
             var timeout = CLIRunner.defaultHelperTimeoutSeconds
@@ -287,7 +289,7 @@ public struct CLIUsageError: Error, Equatable, Sendable {
 /// Runs one command against the app.
 public enum CLIRunner {
     public static let usage = """
-    usage: zeovpn status [--json]
+    usage: zeovpn status [--json] [--refresh]
            zeovpn logs [--follow] [--json] [PROFILE]
            zeovpn connect [--json] PROFILE
            zeovpn disconnect [--json] PROFILE
@@ -297,9 +299,12 @@ public enum CLIRunner {
            zeovpn profile show [--json] PROFILE
            zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
            zeovpn helper remove [--json]
+           zeovpn helper resume [--json]
            zeovpn quit [--json] [--timeout SECONDS]
 
     PROFILE is a profile ID or its exact display name. The app must be running.
+    status --refresh makes the app read the helper afresh before answering,
+    instead of reporting its last reading; it only reads.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
     profile add creates a profile as the editor's Save does; passwords and
@@ -308,9 +313,15 @@ public enum CLIRunner {
     says whether a password is saved.
     helper install does what the app's Install Helper does and waits until the
     helper is ready; approval, if macOS asks for it, is given in System
-    Settings. --no-wait stops at that point instead (exit 4).
+    Settings. --no-wait stops at that point instead (exit 4). A helper that
+    was already registered and does not answer is not waited for: install
+    ends refused (exit 5) and says how to restart it. A helper installed again
+    after a removal comes back paused: install ends refused (exit 5), and
+    helper resume makes it ready.
     helper remove does what the app's Remove Helper does and is refused while
     any profile has an attempt.
+    helper resume does what the app's Resume Helper does: a paused helper
+    becomes ready (exit 0, also when it was not paused).
     quit quits the app as its menu's Quit does and waits until the app has
     exited (by default up to 30 seconds).
     """
@@ -327,8 +338,8 @@ public enum CLIRunner {
             switch command {
             case .help:
                 output.out(usage + "\n")
-            case .status(let json):
-                let status = try transport.status()
+            case .status(let json, let refresh):
+                let status = try refresh ? transport.freshStatus() : transport.status()
                 output.out(json ? CLIRender.json(status) : CLIRender.text(status))
             case .logs(let profile, let follow, let json):
                 if follow {
@@ -357,13 +368,16 @@ public enum CLIRunner {
                 return addProfile(spec, json: json, transport: transport, output: output)
             case .profileShow(let profile, let json):
                 return showProfile(profile, json: json, transport: transport, output: output)
-            case .helperRemove(let json):
-                let answer = try transport.helper(.helperRemove, deadline: nil) { state in
+            case .helperRemove(let json), .helperResume(let json):
+                let operation: ControlRequest.Operation
+                if case .helperRemove = command { operation = .helperRemove } else { operation = .helperResume }
+                let answer = try transport.helper(operation, deadline: nil) { state in
                     if !json { output.out(CLIRender.progress(state)) }
                     return true
                 }
                 guard let result = answer else {
-                    // Remove never stops early; a nil answer is a broken exchange.
+                    // Remove and resume never stop early; a nil answer is a
+                    // broken exchange.
                     let (exit, message) = describe(.protocolFailure)
                     output.err("zeovpn: " + message + "\n")
                     return exit
@@ -535,7 +549,7 @@ public enum CLIRunner {
 
     static func exit(for result: ControlHelperResult) -> CLIExit {
         switch result.outcome {
-        case .ready, .removed: return .success
+        case .ready, .removed, .resumed: return .success
         case .refused: return .actionRefused
         case .failed: return .actionFailed
         case .incomplete: return .cleanupPending

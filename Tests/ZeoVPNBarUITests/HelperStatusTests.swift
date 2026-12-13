@@ -55,7 +55,7 @@ struct HelperStatusTests {
     @Test("only ready allows privileged actions")
     func onlyReadyAllows() {
         let all: [HelperStatus] = [
-            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .unreachableOrUntrusted,
+            .notIncludedInThisBuild, .notInstalled, .approvalRequired, .unreachableOrUntrusted, .notResponding,
             .incompatible, .unavailable, .paused, .ready(activeLeaseCount: 0), .removing,
             .removalIncomplete(profiles: []), .removalNeedsAttention(.retryLimitReached),
             .removalNeedsAttention(.permanentCleanupFailure), .removalNeedsAttention(.manualRecovery),
