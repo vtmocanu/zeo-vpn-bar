@@ -126,6 +126,7 @@ Acceptance examples (documentation prefixes and `.test` domains):
 | 2026-12-01 | IPv4 same-kind unscoped re-pointing enabled; IPv6 stays off | Run C's `network-repoint-readback` passed on 2026-12-01: an unscoped IPv4 host route through an address next hop, changed in place with `RTM_CHANGE` to another address next hop on the same interface and on another interface, read back exactly as the target each time with the previous identity gone; cleanup and the baseline restore passed. That is the agreed evidence gate for this scope. IPv6 re-pointing was not exercised | Production helpers execute a re-point only when it stays an unscoped IPv4 address-to-address change (`Repoint.executable`). On-link (`link` to `link`) changes were not exercised either and stay off with IPv6, scoped routes and gateway kind changes: those keep the existing path (a connect withholds the new lease's covering prefixes as `unprotectable`, or is refused when an installed route needs the record; a release keeps the stale record with its holder cleanup pending). A live shared-protection re-point is queued for the next combined session | User, recommended by lead and peer reviewer |
 | 2026-12-02 | Record measurement 7b and narrow measurement 7's consequence to the equal key; LAN recovery stays withdrawal-first, and production address reassignment stays out of the design | Measurement 7b (Run B, 2026-12-01, fake-Ethernet fixture, route and source selection only): when the LAN prefix contains a more specific tunnel prefix, the tunnel route captures its addresses in both orders, and withdrawing it restored LAN selection at the first sample; a covering tunnel route never displaced the LAN's connected route; an equal-key tunnel route installed before the LAN suppressed the connected route for 10 s and for 10 s after withdrawal, and only removing and re-adding the LAN address restored it; in the other order the kernel refused the tunnel route with `EEXIST` | M5 acceptance gains the LAN-appearance checks: when a new LAN prefix contains an installed, more specific tunnel prefix, reconcile withdraws that tunnel route and verifies LAN selection for an address it captured beforehand (IPv4 fixture; real-interface validation open); an equal-key LAN under an installed route is detected and reported, with recovery open. The 2026-11-27 row stands. Not established: IPv6, real interfaces, DHCP, delivery, convergence after 10 s | Lead and peer reviewer |
 | 2026-12-02 | Measurement 7's equal-key design: prevent with a pre-install local-network check, recover by withdrawing the owned tunnel route and suppressing its reinstall while that LAN assignment stays active; never reassign addresses or add interface routes; splitting a pushed prefix into halves is not adopted | Measurement 7b: an equal-key tunnel route installed before the LAN suppressed the LAN's connected route, withdrawal alone did not restore it within 10 s, and only removing and re-adding the LAN address did; in the other order the kernel refused the tunnel route. Address reassignment changes the user's interface and is outside the helper's authority. Splitting the prefix into two halves would avoid the equal key, but whether the kernel keeps a connected /24 beside two tunnel /25s, and how selection, source choice and delivery behave in each half, is unmeasured | Prevention: the existing local-network rule, with the LAN prefix derived from each interface's assigned address and mask (not from the route table, where the connected route may be missing), skips an equal prefix at install time. Recovery (M5): on an equal key with a verified owned tunnel route, withdraw it, suppress its reinstall while that LAN assignment stays active, then verify the connected route and LAN selection return; if they do not, report **LAN recovery incomplete** and suggest reconnecting the interface (a manual step whose effectiveness needs live validation). A LAN known at install time always takes precedence (its equal prefix is skipped, never split). Splitting stays only a candidate mitigation for a LAN that appears after installation, pending measurement 7c and planner tests for child-key conflicts, route caps and rollback when the second child fails | Lead and peer reviewer |
+| 2026-12-13 | Splitting a pushed prefix into halves is rejected, also for a LAN that appears after installation; the 2026-12-02 equal-key design stands | Measurement 7c (2026-12-11, fake-Ethernet fixture, selection and receipts): two tunnel halves kept the LAN's connected /24 present in both orders, but while installed they captured the whole LAN range (the LAN-scoped lookup found no route), so splitting gives the LAN no precedence; a LAN equal to one half reproduced the equal-key suppression one level down. Because the LAN is unknown at install time, splitting would have to apply to every pushed prefix, doubling route use against the per-lease cap and adding a partial-install rollback case, and restoring LAN selection at the first fixture sample after withdrawal (when the LAN equals the original prefix) does not justify the added routes and rollback complexity | M5 keeps install-time prevention, verified withdrawal, reinstall suppression while the LAN assignment stays active, and **LAN recovery incomplete** with the reconnect suggestion, a manual fallback whose effectiveness needs live validation; its acceptance gate stays open. No split criteria are added. Delivery to a LAN host, IPv6 and real interfaces remain unverified | Lead and peer reviewer |
 
 ## Modules and seams
 
@@ -1041,11 +1042,13 @@ outside the product contract.
 pre-install local-network check, recovery by verified withdrawal with
 reinstall suppression, and **LAN recovery incomplete** with a manual
 reconnect suggestion when that does not restore the LAN (decision log). Next:
-implement both in M5's reconcile with fixture tests, and run the
-`lan-prefix-7c` batch (Measurement 7c, implemented, not yet run) in the next
-combined user session. A LAN known at install time keeps precedence (skip).
-Splitting a pushed prefix stays a candidate mitigation only for a LAN that
-appears after installation, until 7c and the planner tests exist.
+implement both in M5's reconcile with fixture tests. A LAN known at install
+time keeps precedence (skip). Measurement 7c
+ran on 2026-12-11 (results under "Measurement 7c"): on the fixture, two
+tunnel halves kept the LAN's connected route in both orders and made
+withdrawal a sufficient recovery, while a LAN equal to one half reproduced
+the suppression. Splitting was rejected on 2026-12-13, also for a LAN that
+appears after installation (decision log).
 
 **Run C rerun (2026-12-02, `daa2ece`): passed** with lane exit 0, every case
 passing (pass record `s7-and-m2-cases-and-owned-resource-cleanup`), including
@@ -1802,7 +1805,7 @@ assignment, delivery to LAN hosts, convergence after 10 s, any recovery
 other than withdrawal and the final address reassignment, and the kernel
 mechanism behind the equal-key suppression.
 
-### Measurement 7c: split tunnel halves against an equal LAN (implemented, not yet run)
+### Measurement 7c: split tunnel halves against an equal LAN (2026-12-11)
 
 Purpose: test splitting an installed pushed prefix into two tunnel halves
 as a mitigation for a LAN that appears after installation with the same
@@ -1890,6 +1893,84 @@ equal-key suppression for that half.
 Not covered: IPv6, real interfaces, DHCP, product planner behaviour (the
 child-key conflict, route cap and rollback tests are planner work, not lane
 work).
+
+#### Measurement 7c results (2026-12-11)
+
+The user ran `lan-prefix-7c` at `5209271` (clean tree) on macOS build
+`26B131` in an unattended session. The launcher, the batch and the
+independent verification each exited 0. All seven cases completed: 510
+observation records, 466 `observed` and 44 `inconclusive`, all with
+`measured` confidence; no critical fixture rejects, dropped or
+uninspectable packets, interface-set changes, resolver baseline changes or
+probe egress leaks. Both control cases published `probeControlPassed`
+(tunnel receipt; an ARP request at the peer), every case closed with
+`probeFinalWindowClean` (no late or conflicting receipts), and every probe
+that was sent got its receipt on the path its pre-send selection named; no
+fresh probe was warm. The per-case baseline verification, the run's overall
+verification (`network-spike`, `owned-state-and-resolver-baseline-restored`),
+the separate verify (`network-spike-verify`,
+`manifest-resources-absent-and-baseline-restored`) and the session's own
+route, interface and resolver snapshots taken around the batch all showed
+the baseline restored.
+
+The 44 inconclusive records are all fixed-host `lanSelected` records
+(unscoped and scoped) taken while 192.0.2.30 had a host entry, which the
+lane grades as warm-path evidence by design: 16 in `lanUnsplitAssignFirst`
+(collision and withdrawal windows) and 14 each in `lanSplitAssignFirst` and
+`lanSplitTunnelFirst` (from the second lower-withdrawal sample on). The cold
+fresh probes in the same samples agree with them.
+
+Notation as in 7b ("U", "S", "ESRCH", "other"), for both fixed hosts.
+"Lower probe" and "upper probe" are the fresh addresses in each half;
+"tunnel receipt" is `deliveredTunnel`, "ARP" is `lanARPObserved` and
+"skipped" is `probeSkippedNotFixture` (the selection was not a fixture
+interface, so nothing was sent). The source address matched the interface U
+selected in every sample, and every sample in a window (0, 1, 3 and 10 s)
+agreed, so each cell holds for all four.
+
+| Case | Before the collision | After the collision (0 to 10 s) | After withdrawal (0 to 10 s) | After reassignment |
+|---|---|---|---|---|
+| `lanProbeTunnelControl` | Tunnel /24 installed; no connected route; U on the tunnel, S ESRCH; both probes tunnel receipt | (no collision step) | U on other, S ESRCH; both probes skipped | (none) |
+| `lanProbeLANControl` | Connected /24 present; U and S on the LAN; both probes ARP | (none) | (none) | (none) |
+| `lanUnsplitAssignFirst` | Connected /24 present; U and S on the LAN; both probes ARP | Tunnel /24 add refused with `EEXIST` (17); connected route present; U and S on the LAN (.30 warm, inconclusive); both probes ARP | Nothing to withdraw; unchanged | Connected /24 present; LAN selected; both probes ARP |
+| `lanUnsplitTunnelFirst` | Tunnel /24 installed; no connected route; U on the tunnel, S ESRCH; both probes tunnel receipt | Address assigned (status 0); connected route absent in every sample; U on the tunnel, S ESRCH; both probes tunnel receipt | Connected route still absent in every sample; U on other, S ESRCH; both probes skipped | Connected /24 present; LAN selected; both probes ARP |
+| `lanSplitAssignFirst` | Connected /24 present; U and S on the LAN; both probes ARP | Both halves installed (status 0 each); connected /24 present in every sample; U on the tunnel, S ESRCH; both probes tunnel receipt | Lower half withdrawn: from the first sample .30 U and S on the LAN, lower probe ARP; .130 U on the tunnel, S ESRCH, upper probe tunnel receipt. Upper half withdrawn: from the first sample both on the LAN, both probes ARP. Connected /24 present throughout | Connected /24 present; LAN selected; both probes ARP |
+| `lanSplitTunnelFirst` | Both halves installed; no connected route; U on the tunnel, S ESRCH; both probes tunnel receipt | Address assigned (status 0); connected /24 present from the first sample; U on the tunnel, S ESRCH; both probes tunnel receipt | As `lanSplitAssignFirst` | Connected /24 present; LAN selected; both probes ARP |
+| `lanSplitExactChildTunnelFirst` (LAN /25) | Both halves installed; no connected route; U on the tunnel, S ESRCH; both probes tunnel receipt | Address 192.0.2.20/25 assigned (status 0); connected /25 absent in every sample; U on the tunnel, S ESRCH; both probes tunnel receipt | Lower half withdrawn: connected /25 still absent; .30 U on other, S ESRCH, lower probe skipped; .130 and the upper probe still on the tunnel (receipt). Upper half withdrawn: connected /25 still absent; both U on other, S ESRCH; both probes skipped | Connected /25 present; .30 U and S on the LAN, lower probe ARP; .130 U on other, S ESRCH, upper probe skipped (outside the /25) |
+
+Product consequence, for this fake-Ethernet fixture (route selection, source
+selection, tunnel receipt and ARP at the peer; no LAN host answered, so
+frame delivery to a LAN host is not established):
+
+- Splitting removes the equal key. With two tunnel /25s the LAN's connected
+  /24 was installed in both orders and stayed present, whereas the unsplit
+  tunnel-first case repeated measurement 7: its connected route stayed
+  absent through the collision and the withdrawal windows and returned only
+  after the address was removed and re-added. With delivery probes added,
+  that case also showed the LAN's addresses selecting a non-fixture route
+  ("other") after withdrawal, so the lane sent nothing there.
+- While both halves are installed they capture the whole LAN range: both
+  fixed hosts selected the tunnel route and source, every fresh probe was
+  received on the tunnel, and the LAN-scoped lookup found no route even
+  with the connected /24 present. Splitting does not give the LAN
+  precedence; it keeps the recovery cheap.
+- Withdrawing a half restored LAN selection for that half from the first
+  sample, and in this fixture fresh probes to it produced ARP at the peer;
+  the other half's tunnel selection and receipts were unchanged. With
+  halves installed, withdrawal is a sufficient recovery of LAN selection,
+  as for 7b's more specific tunnel prefix. Delivery to a LAN host remains
+  unverified.
+- The exact-child control reproduced the equal-key suppression one level
+  down: a LAN equal to one half lost its connected route, which did not
+  return after both withdrawals, only after the address was re-added.
+  Splitting moves the hazard to a LAN whose prefix equals a child.
+- On these results splitting was rejected on 2026-12-13, also for a LAN
+  that appears after installation (decision log).
+
+Not established: IPv6, real Wi-Fi or Ethernet interfaces, DHCP-driven
+assignment, frame delivery to a LAN host, convergence after 10 s, product
+planner behaviour, and the kernel mechanism behind the equal-key
+suppression.
 
 ### Measurement 9: scoped resolver confinement (2026-11-21)
 
@@ -2652,8 +2733,9 @@ fixture. Still open:
   written up under "Measurement 7b", and the decisions they and the
   no-search case affect were reviewed on 2026-12-02 (decision log, M5 row,
   open question 3). Measurement 7's equal-key prevention and recovery were
-  designed on 2026-12-02 (decision log; M5 row); measurement 7c is
-  implemented and not yet run. Remaining: find out why the no-search controls'
+  designed on 2026-12-02 (decision log; M5 row); measurement 7c ran on
+  2026-12-11 (results under "Measurement 7c"), and splitting was rejected
+  on 2026-12-13 (decision log). Remaining: find out why the no-search controls'
   rejected DDR SVCB query counted as critical and whether a clean rerun
   validates suppression. M5's LAN design and its recovery and roam
   acceptance gate stay open. The search-domain, measurement 2

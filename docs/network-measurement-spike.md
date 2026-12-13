@@ -2831,8 +2831,9 @@ control.
 
 ## LAN split halves (measurement 7c)
 
-Implemented, not yet run. PRD #4 (`prds/4-split-routing-and-scoped-dns.md`,
-"Measurement 7c") states its purpose and questions.
+The user ran this batch on 2026-12-11 at `5209271`; the results are in PRD #4
+(`prds/4-split-routing-and-scoped-dns.md`, "Measurement 7c results"), which
+also states its purpose and questions.
 
 The `lan-prefix-7c` batch reuses measurement 7b's fixture, step loop,
 windows and records. It adds the upper /25, 192.0.2.128/25 (native route id
