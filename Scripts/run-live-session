@@ -1,12 +1,14 @@
 #!/usr/bin/python3 -I
-"""Unattended live test session runner (PRD #20, M1: --phases root,helper).
+"""Unattended live test session runner (PRD #20).
 
 Runs as the desktop user. It builds the session broker and lanes from the
 reviewed clean tree, takes the live app frozen by `task app:build-live` for the
 same SHA, shows the manifest digest, starts the broker with one sudo password,
 steps it through its itinerary, installs the reviewed app and the helper
-through `zeovpn` while the broker waits, and writes one private evidence
-folder and one summary.
+through `zeovpn` while the broker waits; with `--phases all` it then starts
+PRD #19's fixture gateways and runs the unattended checks against their
+profiles while the broker waits again. It writes one private evidence folder
+and one summary.
 
 Inputs come from arguments or, for `task live:session` (which splices no
 variable into a command), from ZEOVPN_LIVE_SHA, ZEOVPN_LIVE_RUN (the frozen app
@@ -117,6 +119,19 @@ FIXTURE_SLOTS = {
 PROFILE_ID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 PIN_RE = re.compile(r"^pin-sha256:[A-Za-z0-9+/]{43}=$")
 FIXTURE_REASON_RE = re.compile(r"^[a-z-]{1,63}$")
+# The unattended checks: each fixture slot's network, as `netstat -rn` shows
+# its destination, and the bounds on the zeovpn calls they make.
+FIXTURE_CLIENT_HOST = ".10"  # the address the fixture assigns in each slot's network
+FIXTURE_NETWORKS = {"A": "192.0.2", "B": "198.51.100"}
+ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+TOOL_LINE_MAX = 64 * 1024
+TOOL_STOP_WAIT = 10  # after SIGTERM, then after SIGKILL
+CHECK_CONNECT = 90  # a connect or disconnect against a fixture slot
+CHECK_INPUT_WAIT = 60  # until the tracked connect waits for the challenge
+CHECK_TOOL_EXIT = 30  # a background tool's exit after the action that ends it
+CHECK_NOTICE_WAIT = 5  # the needs-input notice after the waiting state
+NETWORK_SETTLE = 15  # polls (1 s apart) for routes and utuns to match
+APP_RELAUNCH = 60
 PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
 
 
@@ -358,9 +373,23 @@ class Host:
         except (OSError, subprocess.TimeoutExpired):
             return None
 
+    def zeovpn_tool(self, app=None):
+        return (app or self.applications / APP_NAME) / ZEOVPN_IN_APP
+
     def zeovpn(self, name, args, timeout=60, app=None):
-        tool = (app or self.applications / APP_NAME) / ZEOVPN_IN_APP
-        return self.run(name, [str(tool)] + args, timeout + 30)
+        return self.run(name, [str(self.zeovpn_tool(app))] + args, timeout + 30)
+
+    def start_background(self, argv):
+        """A tool that runs while the runner acts: its own process group,
+        no input, both outputs piped."""
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, close_fds=True)
+
+    def signal_group(self, pid, number):
+        try:
+            os.killpg(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def euid(self):
         return os.geteuid()
@@ -1548,6 +1577,207 @@ class GatewayFixture:
         return True, "; ".join(problems) or None
 
 
+# MARK: Unattended checks (PRD #20 M2)
+
+
+class CheckFailed(Exception):
+    """Ends one unattended check as FAIL; the next checks are skipped (they
+    would start from an unknown state) and the teardown runs."""
+
+
+class BackgroundTool:
+    """A zeovpn command that keeps running while the runner acts (a tracked
+    connect, `logs --follow`): its own process group, standard output read
+    as lines (each at most 64 KiB, at most MAX_TOOL_OUTPUT in all), standard
+    error kept up to the same bound, both saved in the calls folder. It is
+    stopped with bounded waits (SIGTERM, then SIGKILL), holding a signal
+    until that is done, and is no longer the recorder's afterwards, reaped
+    or not."""
+
+    def __init__(self, host, name, argv):
+        self.host = host
+        self.name = name
+        self.argv = argv
+        self.lines = queue.Queue()  # bytes lines without the newline; None at end of output
+        self.out = bytearray()
+        self.err = bytearray()
+        self.problem = None  # an over-long line, or output over the bound
+        self.process = None
+        self.readers = []
+        self.released = False
+        self.interrupted_by = None
+        self.record = None
+
+    def start(self):
+        recorder = self.host.recorder
+        self.record = {"name": self.name, "argv": list(self.argv), "background": True,
+                       "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        recorder.spawning = True
+        try:
+            self.process = self.host.start_background(self.argv)
+        except OSError as error:
+            recorder.spawning = False
+            self.record.update(status=None, error=str(error))
+            recorder.calls.append(self.record)
+            recorder.save()
+            raise CheckFailed(f"{self.name} did not start ({error})")
+        recorder.active[self.process.pid] = self.name
+        recorder.spawning = False
+        self.readers = [threading.Thread(target=self.read_output, daemon=True),
+                        threading.Thread(target=self.read_errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+        return self
+
+    def read_output(self):
+        while True:
+            line = self.process.stdout.readline(TOOL_LINE_MAX + 1)
+            if not line:
+                break
+            if len(line) > TOOL_LINE_MAX or not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):
+                    line = self.process.stdout.readline(65536)
+                self.problem = self.problem or "an output line over 64 KiB"
+                continue
+            if len(self.out) + len(line) > MAX_TOOL_OUTPUT:
+                self.problem = self.problem or f"output over {MAX_TOOL_OUTPUT} bytes"
+                continue
+            self.out += line
+            self.lines.put(bytes(line[:-1]))
+        self.lines.put(None)
+
+    def read_errors(self):
+        # read1: what has arrived, not a full buffer, so a notice is seen
+        # while the tool still runs.
+        while True:
+            chunk = self.process.stderr.read1(65536)
+            if not chunk:
+                break
+            room = MAX_TOOL_OUTPUT - len(self.err)
+            if room > 0:
+                self.err += chunk[:room]
+
+    def next_line(self, deadline):
+        """The next output line, None at end of output, or the string
+        "timeout" at the deadline. A broker stop meanwhile ends the wait."""
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            remaining = deadline - self.host.monotonic()
+            if remaining <= 0:
+                return "timeout"
+            try:
+                return self.lines.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+
+    def wait_exit(self, seconds):
+        """The exit status within `seconds`, else None (still running)."""
+        deadline = self.host.monotonic() + seconds
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            try:
+                status = self.process.wait(timeout=0.2)
+                for reader in self.readers:
+                    reader.join(timeout=5)
+                return status
+            except subprocess.TimeoutExpired:
+                pass
+            if self.host.monotonic() >= deadline:
+                return None
+
+    def stop(self):
+        """Ends the tool if it still runs and records it. Returns whether it
+        was reaped. A signal that arrives meanwhile is kept in
+        `interrupted_by` for the caller."""
+        process = self.process
+        recorder = self.host.recorder
+        forced = None
+        deferring, recorder.deferring = recorder.deferring, True
+        try:
+            for signal_number in (None, signal.SIGTERM, signal.SIGKILL):
+                if signal_number is not None:
+                    forced = signal.Signals(signal_number).name
+                    self.host.signal_group(process.pid, signal_number)
+                try:
+                    process.wait(timeout=0 if signal_number is None else TOOL_STOP_WAIT)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            recorder.active.pop(process.pid, None)
+            self.released = True
+            recorder.deferring = deferring
+            if not deferring and recorder.pending is not None:
+                self.interrupted_by, recorder.pending = recorder.pending, None
+        reaped = process.returncode is not None
+        if reaped:
+            for reader in self.readers:
+                reader.join(timeout=5)
+        index = len(recorder.calls) + 1
+        stem = recorder.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', self.name)}"
+        stem.with_suffix(".out").write_bytes(bytes(self.out))
+        stem.with_suffix(".err").write_bytes(bytes(self.err))
+        self.record.update(status=process.returncode, forced=forced, outputProblem=self.problem)
+        recorder.calls.append(self.record)
+        recorder.save()
+        return reaped
+
+
+def parse_line(line):
+    try:
+        value = json.loads(line, object_pairs_hook=strict_object)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def fixture_network(host, name):
+    """(utuns, routes): the utun interfaces (`ifconfig -l`) and, for each
+    fixture slot with any route inside its network (`netstat -rn -f inet`),
+    the (destination, interface) pairs of those routes; read as the user;
+    None when either cannot be read."""
+    interfaces = host.run(f"{name} interfaces", ["/sbin/ifconfig", "-l"], 30)
+    routes = host.run(f"{name} routes", ["/usr/sbin/netstat", "-rn", "-f", "inet"], 30)
+    if not interfaces.ok or not routes.ok:
+        return None
+    utuns = frozenset(n for n in interfaces.stdout.decode(errors="replace").split() if n.startswith("utun"))
+    routed = {}
+    for line in routes.stdout.decode(errors="replace").splitlines():
+        fields = line.split()
+        for slot, prefix in FIXTURE_NETWORKS.items():
+            if fields and (fields[0] == prefix or fields[0].startswith((prefix + ".", prefix + "/"))):
+                # Destination, Gateway, Flags, Netif[, Expire]
+                routed.setdefault(slot, set()).add((fields[0], fields[3] if len(fields) >= 4 else "?"))
+    return utuns, {slot: frozenset(pairs) for slot, pairs in routed.items()}
+
+
+def profile_idle(shown):
+    """A status entry that is disconnected or failed with no cleanup owed."""
+    return shown is not None and shown.get("state") in ("disconnected", "failed") and shown.get("cleanup") is None
+
+
+def result_problem(result, outcome, state, profile_id, cause=None):
+    """None when `result` is one action result with this outcome, for this
+    profile, ending in `state` (and failure cause); else what differs."""
+    if not isinstance(result, dict):
+        return "not an action result"
+    shown = result.get("state") if isinstance(result.get("state"), dict) else {}
+    if result.get("outcome") != outcome:
+        return f"outcome {result.get('outcome')!r}, expected {outcome!r}"
+    if shown.get("id") != profile_id:
+        return "a result for another profile"
+    if shown.get("state") != state:
+        return f"state {shown.get('state')!r}, expected {state!r}"
+    if cause is not None and shown.get("failureCause") != cause:
+        return f"failure cause {shown.get('failureCause')!r}, expected {cause!r}"
+    return None
+
+
 # MARK: The session
 
 
@@ -2116,6 +2346,13 @@ class Runner:
         try:
             directory = getattr(self.args, "fixture_state", None) or self.host.home / FIXTURE_STATE_DIRECTORY
             ids = read_fixture_state(directory, self.host.uid())
+            kind, status = app_probe(self.host, "status before the fixture", fresh=True)
+            leases = status["app"].get("helperLeases") if kind == "answering" else None
+            if kind != "answering" or helper_token(status) != "ready" or leases != 0 or type(leases) is not int:
+                raise FixtureFailed("before the fixture the app must answer a fresh read with the helper ready and "
+                                    f"no lease (it answered {kind}"
+                                    + (f", helper {helper_token(status)}, leases {leases!r}" if kind == "answering"
+                                       else "") + ")")
             expected = json.loads(self.manifest)["files"]["ZeoVPNPrivilegedGatewayFixture"]["sha256"]
             path = private_copy(self.artifacts.fixture, self.run_dir / "fixture-bin", expected)
             fixture = GatewayFixture(self.host, path, directory, self.run_dir)
@@ -2124,6 +2361,7 @@ class Runner:
             self.revalidate_profiles(ids, pins)
             self.item("fixture profiles", "pass", ", ".join(f"{slot} {ids[slot]}" for slot in sorted(ids))
                       + " match their slots and the fixture's pins")
+            self.run_checks(ids, pins)
         except FixtureFailed as error:
             self.item("fixture phase", "fail", str(error))
         except BaseException as error:
@@ -2144,12 +2382,438 @@ class Runner:
                 # Held during the stop; acted on once the fixture is reaped.
                 raise Interrupted(fixture.interrupted_by)
 
+    # Unattended checks (step 7), while the fixture runs.
+    def run_checks(self, ids, pins):
+        """The checks in order, each one item; after a failed one the rest are
+        skipped, since they would start from an unknown state. Every connect
+        is tracked and its attempt kept as owned until its end is verified;
+        only owned attempts are ever disconnected, by their token. Background
+        tools are always stopped (bounded), then the teardown ends what is
+        still owned, and the leases check runs last. A teardown that cannot
+        be verified, an attempt the runner does not own, or a guarded quit
+        whose result is unconfirmed is exit 9."""
+        console("== Unattended checks")
+        self.background = []
+        self.owned = {}  # slot -> token of an attempt this run started and has not seen end
+        self.app_uncertain = None  # once set, nothing more is sent to the app
+        self.check_ids, self.check_pins = ids, pins
+        before = fixture_network(self.host, "network before the checks")
+        if before is None or before[1]:
+            self.item("unattended checks", "fail", "the network before the checks is unreadable" if before is None
+                      else f"a fixture network already has a route ({', '.join(sorted(before[1]))})")
+            return
+        self.base_utuns = before[0]
+        checks = [("check A: connects with no input", self.check_a),
+                  ("check B: needs input, cancelled", self.check_b),
+                  ("check two at once", self.check_two),
+                  ("check quit while waiting", self.check_quit)]
+        try:
+            failed = None
+            for name, check in checks:
+                if failed is not None:
+                    self.item(name, "skipped", f"after '{failed}' failed")
+                    continue
+                try:
+                    self.item(name, "pass", check(ids))
+                except CheckFailed as error:
+                    self.item(name, "fail", str(error))
+                    failed = name
+        except BaseException as error:
+            # An interrupt, a broker stop or a safety stop: stop the tools,
+            # then end what this run owns (bounded) and record whether that
+            # was verified; the run still ends with exit 9.
+            try:
+                self.stop_background()
+            finally:
+                self.end_owned_on_stop(error)
+            raise
+        self.stop_background()
+        self.teardown(ids)
+        self.check_leases()
+
+    def end_owned_on_stop(self, cause):
+        """After a stop in the checks: unless the app's state is uncertain
+        (a refused or unconfirmed guarded quit, an attempt that was not
+        ours), end each owned attempt by its token (bounded). Then both
+        fixture profiles must read idle, owned or not: an empty ledger does
+        not prove the app idle. Verified, the stop goes on; otherwise exit 9
+        with the evidence kept."""
+        ended = []
+        try:
+            if self.app_uncertain is None:
+                for slot in sorted(self.owned):
+                    shown = self.profiles_now(f"status of {slot} on stop").get(self.check_ids[slot])
+                    if not profile_idle(shown):
+                        call = self.host.zeovpn(f"disconnect --attempt {slot} on stop",
+                                                ["disconnect", "--json", "--attempt", self.owned[slot],
+                                                 self.check_ids[slot]], timeout=30)
+                        ended.append(f"{slot} exit {call.status}")
+            for slot in sorted(self.check_ids):
+                self.expect_idle(slot, f"status of {slot} after the stop")
+            kind, status = app_probe(self.host, "status (leases) after the stop", fresh=True)
+            leases = status["app"].get("helperLeases") if kind == "answering" else None
+            if kind != "answering" or helper_token(status) != "ready" or type(leases) is not int or leases != 0:
+                raise CheckFailed(f"the helper's leases are not verified zero ({kind}"
+                                  + (f", helper {helper_token(status)}, leases {leases!r}" if kind == "answering"
+                                     else "") + ")")
+        except Exception as problem:
+            raise Stop(EXIT_STOP, f"checks stopped ({cause}); the fixture profiles were not verified idle"
+                                  + (f" (no app action after {self.app_uncertain})" if self.app_uncertain else "")
+                                  + f": {problem}", keep="fixture-stop") from cause
+        self.notes.append(f"checks stopped ({cause}); the fixture profiles were verified idle with no helper lease"
+                          + (f" (ended by token: {', '.join(ended)})" if ended else ""))
+
+    def stop_background(self):
+        """Stops every background tool still listed. One that cannot be
+        reaped is exit 9; a signal held meanwhile is acted on afterwards."""
+        held = None
+        unreaped = []
+        # Every tool gets its bounded stop before any outcome is acted on.
+        while self.background:
+            tool = self.background.pop()
+            if tool.released:
+                continue
+            if not tool.stop():
+                unreaped.append(tool.name)
+            held = held or tool.interrupted_by
+        if unreaped:
+            raise Stop(EXIT_STOP, f"{', '.join(unreaped)} could not be stopped"
+                                  + (f" (after: interrupted by {held})" if held else ""), keep="fixture-checks")
+        if held:
+            raise Interrupted(held)
+
+    def background_tool(self, name, args):
+        tool = BackgroundTool(self.host, name, [str(self.host.zeovpn_tool())] + args)
+        self.background.append(tool)
+        return tool.start()
+
+    def profiles_now(self, name):
+        status = app_status(self.host, name)
+        if status is None:
+            raise CheckFailed(f"{name}: the app did not answer")
+        return {p.get("id"): p for p in status.get("profiles") or [] if isinstance(p, dict)}
+
+    def ready_to_connect(self, slot):
+        """Before each connect: the profile still matches its slot and the
+        fixture's pin, and it is idle (disconnected or failed, nothing owed)."""
+        profile_id = self.check_ids[slot]
+        try:
+            self.revalidate_profiles({slot: profile_id}, self.check_pins)
+        except FixtureFailed as error:
+            raise CheckFailed(f"before connecting {slot}: {error}")
+        shown = self.profiles_now(f"status before connecting {slot}").get(profile_id)
+        if not profile_idle(shown):
+            raise CheckFailed(f"before connecting {slot}: the profile is not idle "
+                              f"({(shown or {}).get('state', 'missing')})")
+
+    def start_tracked(self, slot, until):
+        """`connect --json-lines` in the background. Its token is owned from
+        the first line on. `until` is "connected" (the result reached with
+        the profile connected, exit 0) or "challenge" (its own attempt waits
+        for the gateway's challenge, with the needs-input notice on its error
+        stream). Returns (tool, token)."""
+        self.ready_to_connect(slot)
+        profile_id = self.check_ids[slot]
+        tool = self.background_tool(f"connect --json-lines {slot}", ["connect", "--json-lines", profile_id])
+        deadline = self.host.monotonic() + (CHECK_CONNECT if until == "connected" else CHECK_INPUT_WAIT)
+        token = None
+        while True:
+            line = tool.next_line(deadline)
+            if line == "timeout":
+                raise CheckFailed(f"connect {slot} did not reach {until} in time")
+            if line is None:
+                raise CheckFailed(f"connect {slot} ended before {until}"
+                                  + (f" ({tool.problem})" if tool.problem else ""))
+            value = parse_line(line)
+            event = value.get("event") if value else None
+            if token is None:
+                if event != "accepted" or not isinstance(value.get("attempt"), str) \
+                        or not ATTEMPT_RE.match(value["attempt"]):
+                    raise CheckFailed(f"connect {slot} did not begin with its attempt token")
+                # Not yet owned: the begin frame only names the token. The
+                # attempt is ours once the app reports it (a state or a
+                # reached result carrying the token); a stream lost before
+                # that sends no cancel, and the teardown needs it settled.
+                token = value["attempt"]
+                continue
+            if value.get("attempt") == token and (
+                    (event == "state" and isinstance(value.get("state"), dict)
+                     and value["state"].get("id") == profile_id)
+                    or (event == "result" and (value.get("result") or {}).get("outcome") == "reached")):
+                self.owned[slot] = token
+            if event == "result":
+                if until == "connected" and value.get("attempt") == token:
+                    problem = result_problem(value.get("result"), "reached", "connected", profile_id)
+                    if problem:
+                        raise CheckFailed(f"connect {slot}: {problem}")
+                    code = tool.wait_exit(CHECK_TOOL_EXIT)
+                    if code != 0:
+                        raise CheckFailed(f"connect {slot} exit {code} after reaching connected")
+                    return tool, token
+                raise CheckFailed(f"connect {slot} ended before {until}: "
+                                  f"{(value.get('result') or {}).get('outcome')!r}")
+            state = value.get("state") if event == "state" and isinstance(value.get("state"), dict) else None
+            if state is None:
+                raise CheckFailed(f"connect {slot} printed an unexpected line")
+            if until == "challenge" and value.get("attempt") == token and state.get("id") == profile_id \
+                    and state.get("state") == "waitingForChallenge" \
+                    and str(state.get("inputRequest") or "").startswith("challenge-"):
+                break
+        notice_deadline = self.host.monotonic() + CHECK_NOTICE_WAIT
+        while b"needs input in the app" not in tool.err:
+            if self.host.monotonic() >= notice_deadline:
+                raise CheckFailed(f"connect {slot} waited without the needs-input notice")
+            self.host.sleep(0.2)
+        return tool, token
+
+    def finish_tracked(self, tool, token, slot, status, outcome=None, state=None, cause=None):
+        """The tracked connect's exit status, and its last line (a result for
+        this attempt) when an outcome is expected."""
+        code = tool.wait_exit(CHECK_TOOL_EXIT)
+        if code is None:
+            raise CheckFailed(f"connect {slot} did not end within {CHECK_TOOL_EXIT} s")
+        if code != status:
+            raise CheckFailed(f"connect {slot} exit {code}, expected {status}")
+        if tool.problem:
+            raise CheckFailed(f"connect {slot}: {tool.problem}")
+        if outcome is not None:
+            lines = bytes(tool.out).splitlines()
+            last = parse_line(lines[-1]) if lines else None
+            if not last or last.get("event") != "result" or last.get("attempt") != token:
+                raise CheckFailed(f"connect {slot} did not end with its attempt's result")
+            problem = result_problem(last.get("result"), outcome, state, self.check_ids[slot], cause)
+            if problem:
+                raise CheckFailed(f"connect {slot}: {problem}")
+
+    def end_owned(self, slot, cancelled):
+        """`disconnect --attempt` for the owned attempt: a waiting attempt
+        ends failed (userCancelled), exit 2; a connected one disconnected,
+        exit 0. Exit 7 means the profile's current attempt is not ours: exit
+        9, nothing else is touched. The token stays owned until the status
+        shows the profile idle."""
+        profile_id, token = self.check_ids[slot], self.owned[slot]
+        call = self.host.zeovpn(f"disconnect --attempt {slot}", ["disconnect", "--json", "--attempt", token,
+                                                                  profile_id], timeout=CHECK_CONNECT)
+        if call.status == 7:
+            self.app_uncertain = "an attempt that was not this run's"
+            raise Stop(EXIT_STOP, f"the current attempt on fixture profile {slot} is not this run's",
+                       keep="fixture-ownership")
+        expected = (2, "failed", "failed", "userCancelled") if cancelled else (0, "reached", "disconnected", None)
+        if call.status != expected[0]:
+            raise CheckFailed(f"disconnect --attempt {slot} exit {call.status}, expected {expected[0]}")
+        problem = result_problem(parse_line(call.stdout), *expected[1:3], profile_id, expected[3])
+        if problem:
+            raise CheckFailed(f"disconnect --attempt {slot}: {problem}")
+
+    def expect_idle(self, slot, name):
+        """The profile is idle with nothing owed; its attempt is no longer owned."""
+        shown = self.profiles_now(name).get(self.check_ids[slot])
+        if not profile_idle(shown):
+            raise CheckFailed(f"{name}: {slot} is {(shown or {}).get('state', 'missing')!r}"
+                              + (", cleanup owed" if shown and shown.get("cleanup") is not None else ""))
+        self.owned.pop(slot, None)
+
+    def expect_states(self, expected, name):
+        """`status --json` shows each slot's profile in one of its states."""
+        profiles = self.profiles_now(name)
+        for slot, states in expected.items():
+            shown = profiles.get(self.check_ids[slot])
+            if shown is None:
+                raise CheckFailed(f"{name}: profile {slot} is missing")
+            if shown.get("state") not in states:
+                raise CheckFailed(f"{name}: {slot} is {shown.get('state')!r}, expected {' or '.join(sorted(states))}")
+
+    def expect_network(self, routed, name):
+        """Polls until exactly the slots in `routed` have a fixture route: the
+        slot's whole network (/24, no host or other route inside it) on the
+        interface the app reports for that profile, a new utun of its own;
+        no utun added otherwise."""
+        reading = None
+        problem = None
+        for attempt in range(NETWORK_SETTLE):
+            reading = fixture_network(self.host, name)
+            interfaces = self.connection_interfaces(routed, name) if routed else {}
+            problem = None if reading is None else self.network_problem(reading, routed, interfaces)
+            if reading is not None and problem is None:
+                return
+            self.host.sleep(1)
+        raise CheckFailed(f"{name}: " + (problem or "the routes or interfaces could not be read"))
+
+    def connection_interfaces(self, routed, name):
+        """The tunnel interface `status --json` reports for each routed slot's
+        profile (None when it reports none)."""
+        try:
+            profiles = self.profiles_now(f"{name} (status)")
+        except CheckFailed:
+            return {}
+        found = {}
+        for slot in routed:
+            connection = (profiles.get(self.check_ids[slot]) or {}).get("connection")
+            interface = connection.get("interface") if isinstance(connection, dict) else None
+            found[slot] = interface if isinstance(interface, str) else None
+        return found
+
+    def network_problem(self, reading, routed, interfaces):
+        utuns, routes = reading
+        new = utuns - self.base_utuns
+        if not self.base_utuns <= utuns:
+            return f"missing utuns {sorted(self.base_utuns - utuns)}"
+        if set(routes) != set(routed):
+            return f"fixture routes {sorted(routes) or 'none'}, new utuns {sorted(new) or 'none'}"
+        if len(new) != len(routed):
+            return f"fixture routes {sorted(routes) or 'none'}, new utuns {sorted(new) or 'none'}"
+        used = set()
+        for slot in sorted(routed):
+            interface = interfaces.get(slot)
+            if interface is None or interface not in new or interface in used:
+                return f"{slot}: the app reports interface {interface!r}, not a new utun of its own ({sorted(new)})"
+            # The tunnel's own address (the fixture assigns .10) must have
+            # its host route on that utun. The session runs the normal build,
+            # which applies no split routes (they come with PRD #4), so the
+            # /24 (netstat prints "192.0.2" or "192.0.2/24") is allowed there
+            # but not required: split routing is unmeasured here. Nothing
+            # else inside the network, nor on another interface.
+            prefix = FIXTURE_NETWORKS[slot]
+            host = (prefix + FIXTURE_CLIENT_HOST, interface)
+            allowed = {host, (prefix, interface), (prefix + "/24", interface)}
+            if host not in routes[slot] or not routes[slot] <= allowed:
+                return (f"{slot}'s routes are {sorted(routes[slot])}, expected the host route of "
+                        f"{prefix}{FIXTURE_CLIENT_HOST} on {interface} (and at most its /24 there)")
+            used.add(interface)
+        return None
+
+    def check_a(self, ids):
+        tool, _ = self.start_tracked("A", "connected")
+        self.expect_states({"A": {"connected"}}, "status with A connected")
+        self.expect_network({"A"}, "network with A connected")
+        self.end_owned("A", cancelled=False)
+        self.expect_idle("A", "status after A disconnected")
+        self.expect_network(set(), "network after A disconnected")
+        return ("connected with no input through its own utun and host route; disconnected by its token, none left "
+                "(split routing unmeasured: the normal build applies none)")
+
+    def check_b(self, ids):
+        tool, token = self.start_tracked("B", "challenge")
+        self.expect_states({"B": {"waitingForChallenge"}}, "status with B waiting")
+        self.end_owned("B", cancelled=True)
+        self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
+        self.expect_idle("B", "status after B was cancelled")
+        self.expect_network(set(), "network after B was cancelled")
+        return "waited for the challenge with the notice; cancelled by its token (exit 2, userCancelled)"
+
+    def check_two(self, ids):
+        self.start_tracked("A", "connected")
+        tool, token = self.start_tracked("B", "challenge")
+        self.expect_states({"A": {"connected"}, "B": {"waitingForChallenge"}}, "status with both")
+        self.expect_network({"A"}, "network with A connected and B waiting")
+        self.end_owned("B", cancelled=True)
+        self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
+        self.end_owned("A", cancelled=False)
+        self.expect_idle("A", "status of A after both ended")
+        self.expect_idle("B", "status of B after both ended")
+        self.expect_network(set(), "network after both ended")
+        return "A connected while B waited; both ended by their tokens, clean"
+
+    def check_quit(self, ids):
+        tool, token = self.start_tracked("B", "challenge")
+        follow = self.background_tool("logs --follow", ["logs", "--follow"])
+        if follow.wait_exit(1) is not None:
+            raise CheckFailed("logs --follow ended before the quit")
+        call = self.host.zeovpn("quit --expect-attempt", ["quit", "--json", "--expect-attempt", token], timeout=60)
+        answer = parse_line(call.stdout)
+        if call.status == 75 or call.status is None:
+            # Unconfirmed: the app may or may not quit, and another quit may
+            # have won, so nothing about the attempt is known.
+            self.app_uncertain = "the guarded quit"
+            raise Stop(EXIT_STOP, f"the guarded quit is unconfirmed (exit {call.status})", keep="fixture-quit")
+        if call.status != 0 or not answer or answer.get("outcome") != "quit":
+            # Refused (5 or 7) or malformed: the app's view of the attempt
+            # differs from the runner's, so nothing more is sent to it.
+            self.app_uncertain = "the guarded quit"
+            raise Stop(EXIT_STOP, f"the guarded quit was refused: exit {call.status}, outcome "
+                                  f"{(answer or {}).get('outcome')!r}", keep="fixture-quit")
+        self.finish_tracked(tool, token, "B", 75)
+        code = follow.wait_exit(CHECK_TOOL_EXIT)
+        if code != 0:
+            raise CheckFailed("logs --follow " + ("did not end" if code is None else f"exit {code}") + " after the quit")
+        reached, state = await_state(self.host, app_quit_state)
+        if not reached:
+            raise CheckFailed(f"the app did not exit after the quit: {state}")
+        self.relaunch_app()
+        self.expect_states({"B": {"disconnected"}}, "status after the relaunch")
+        self.expect_idle("B", "status of B after the relaunch")
+        self.expect_network(set(), "network after the relaunch")
+        return "guarded quit accepted; connect exit 75, follow exit 0; after the relaunch B is disconnected, nothing owed"
+
+    def relaunch_app(self):
+        self.host.run("open app (relaunch)", ["/usr/bin/open", str(self.host.applications / APP_NAME)], 60)
+        deadline = self.host.monotonic() + APP_RELAUNCH
+        while self.host.monotonic() < deadline:
+            kind, status = app_probe(self.host, "status after the relaunch", fresh=True)
+            if kind == "answering" and helper_token(status) == "ready":
+                return
+            self.host.sleep(2)
+        raise CheckFailed(f"the relaunched app did not answer with the helper ready within {APP_RELAUNCH} s")
+
+    def teardown(self, ids):
+        """Ends every attempt this run still owns, by its token only; then
+        both fixture profiles must be idle with no fixture route or new utun.
+        A profile active with no owned attempt, or a teardown that cannot be
+        verified, is exit 9 (the evidence is kept): the runner never ends an
+        attempt it did not start."""
+        problems = []
+        kind, _ = app_probe(self.host, "app before the teardown")
+        if kind == "not-running":
+            try:
+                self.relaunch_app()
+            except CheckFailed as error:
+                raise Stop(EXIT_STOP, f"teardown: {error}", keep="fixture-teardown")
+            problems.append("the app had to be relaunched")
+        try:
+            profiles = self.profiles_now("status before the teardown")
+            for slot in sorted(ids):
+                shown = profiles.get(ids[slot])
+                if shown is not None and shown.get("cleanup") is not None:
+                    raise Stop(EXIT_STOP, f"teardown: fixture profile {slot} owes cleanup", keep="fixture-teardown")
+                if profile_idle(shown):
+                    self.owned.pop(slot, None)
+                    continue
+                if slot not in self.owned:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"teardown: fixture profile {slot} is "
+                                          f"{(shown or {}).get('state', 'missing')!r} with no attempt of this run",
+                               keep="fixture-ownership")
+                problems.append(f"{slot} was still active")
+                self.end_owned(slot, cancelled=shown.get("state") not in ("connected",
+                                                                          "connectedWithPersistenceWarning"))
+            for slot in sorted(ids):
+                self.expect_idle(slot, f"status of {slot} after the teardown")
+            self.expect_network(set(), "network after the teardown")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"the fixture teardown could not be verified: {error}", keep="fixture-teardown")
+        self.item("fixture teardown", "fail" if problems else "pass",
+                  "; ".join(problems) or "both profiles idle, no fixture route or new utun")
+
+    def check_leases(self):
+        """A lease count that is not a verified zero, or a profile not
+        settled, is a safety stop: the helper may still hold network state."""
+        kind, status = app_probe(self.host, "status (leases)", fresh=True)
+        if kind != "answering":
+            raise Stop(EXIT_STOP, f"the helper's leases could not be read: the app did not answer a fresh read "
+                                  f"({kind})", keep="fixture-leases")
+        leases = status["app"].get("helperLeases")
+        if helper_token(status) != "ready" or type(leases) is not int or leases != 0 or not profiles_settled(status):
+            raise Stop(EXIT_STOP, f"the helper's leases are not verified zero: helper {helper_token(status)}, "
+                                  f"leases {leases!r}, profiles settled: {profiles_settled(status)}",
+                       keep="fixture-leases")
+        self.item("check leases", "pass", "no helper lease, no attempt, no cleanup owed")
+
     def revalidate_profiles(self, ids, pins):
         """`zeovpn profile show --json` for each recorded ID must match the
         slot exactly; any difference or a missing profile is FixtureFailed,
         naming them, before any connect."""
         problems = []
-        for name in sorted(FIXTURE_SLOTS):
+        for name in sorted(ids):
             slot, recorded = FIXTURE_SLOTS[name], ids[name]
             call = self.host.zeovpn(f"profile show {name}", ["profile", "show", "--json", recorded], timeout=30)
             if call.status == 65:
@@ -2324,8 +2988,8 @@ def parse_arguments(argv, environ):
             parser.error(f"--{name.replace('_', '-')} must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
     if args.phases not in ("root,helper", "all"):
         parser.error("--phases must be root,helper or all")
-    if args.phases == "all" or args.real_gateways:
-        parser.error("--phases all and --real-gateways arrive with M2 (the fixture phase)")
+    if args.real_gateways:
+        parser.error("--real-gateways is not available yet")
     return args
 
 

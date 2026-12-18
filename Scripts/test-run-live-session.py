@@ -225,6 +225,244 @@ def stat_mode(path):
     return os.stat(path).st_mode & 0o7777
 
 
+class FakeProcess:
+    """A background zeovpn the fake app drives: real pipes, a fake pid no
+    process has (signals and waits on it fail harmlessly)."""
+    next_pid = 1_000_000
+
+    def __init__(self, ignore_term=False, unkillable=False):
+        FakeProcess.next_pid += 1
+        self.pid = FakeProcess.next_pid
+        out_r, out_w = os.pipe()
+        err_r, err_w = os.pipe()
+        self.stdout, self.stderr = os.fdopen(out_r, "rb"), os.fdopen(err_r, "rb")
+        self.out, self.err = os.fdopen(out_w, "wb", buffering=0), os.fdopen(err_w, "wb", buffering=0)
+        self.returncode = None
+        self.done = threading.Event()
+        self.ignore_term, self.unkillable = ignore_term, unkillable
+        self.signals = []
+        self.lock = threading.Lock()
+
+    def line(self, value):
+        with self.lock:
+            if not self.done.is_set():
+                self.out.write((value if isinstance(value, bytes) else json.dumps(value).encode()) + b"\n")
+
+    def note(self, text):
+        with self.lock:
+            if not self.done.is_set():
+                self.err.write(text.encode())
+
+    def exit(self, code):
+        with self.lock:
+            if self.done.is_set():
+                return
+            self.returncode = code
+            self.out.close()
+            self.err.close()
+            self.done.set()
+
+    def wait(self, timeout=None):
+        if not self.done.wait(timeout):
+            raise subprocess.TimeoutExpired("fake", timeout)
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self, number):
+        self.signals.append(number)
+        if self.unkillable or (number == signal.SIGTERM and self.ignore_term):
+            return
+        self.exit(-number)
+
+
+class FakeApp:
+    """The fixture profiles as the app runs them (ProfileRuntime.disconnect:
+    a waiting attempt ends failed/userCancelled, exit 2; a connected one
+    disconnected, exit 0; another attempt's token is staleAttempt, exit 7)."""
+
+    def __init__(self, host):
+        self.host = host
+        self.profiles = {ID_A: {"name": "Fixture Gateway A", "state": "disconnected", "cleanup": None,
+                                "failureCause": None},
+                         ID_B: {"name": "Fixture Gateway B", "state": "disconnected", "cleanup": None,
+                                "failureCause": None}}
+        self.slots = {ID_A: "A", ID_B: "B"}
+        self.connected = set()  # slots with a tunnel (a utun and the slot's route)
+        self.current = {}  # profile id -> token of its current attempt
+        self.waiting = {}  # profile id -> the tracked connect process still waiting
+        self.follows = []
+        self.processes = []  # every background process, for signals
+        self.faults = set()
+        self.pre_routed = set()
+        self.count = 0
+
+    def event(self, profile_id, attempt=None, **fields):
+        profile = self.profiles[profile_id]
+        state = {"id": profile_id, "name": profile["name"], "state": profile["state"], "stateText": "-",
+                 "droppedFrames": 0}
+        if profile["failureCause"]:
+            state["failureCause"] = profile["failureCause"]
+        state.update(fields)
+        if attempt:
+            state["attempt"] = attempt
+        return state
+
+    def set(self, profile_id, state, cause=None, cleanup=None):
+        profile = self.profiles[profile_id]
+        profile.update(state=state, failureCause=cause, cleanup=cleanup)
+        slot = self.slots[profile_id]
+        if state == "connected" and "no route" not in self.faults:
+            self.connected.add(slot)
+        elif state != "connected" and not (slot == "A" and "route left" in self.faults):
+            self.connected.discard(slot)
+        if state in ("disconnected", "failed"):
+            self.current.pop(profile_id, None)
+
+    UTUNS = {"A": "utun10", "B": "utun11"}
+
+    def status_profiles(self):
+        def connection(profile_id):
+            slot = self.slots[profile_id]
+            if self.profiles[profile_id]["state"] != "connected":
+                return {}
+            interface = "utun12" if "app names another utun" in self.faults else self.UTUNS[slot]
+            return {"connection": {"interface": interface, "reconnecting": False, "settings": [],
+                                   "settingsOverflow": False}}
+        return [{"id": i, "name": p["name"], "state": p["state"], "cleanup": p["cleanup"],
+                 **({"failureCause": p["failureCause"]} if p["failureCause"] else {}), **connection(i)}
+                for i, p in self.profiles.items()]
+
+    def result(self, outcome, profile_id, attempt=None):
+        value = {"outcome": outcome, "state": self.event(profile_id)}
+        if attempt:
+            value["attempt"] = attempt
+        return value
+
+    def zeovpn(self, args):
+        """(status, stdout) for a fixture command, or None for another."""
+        if args[:3] == ["disconnect", "--json", "--attempt"]:
+            token, profile_id = args[3], args[4]
+            if "stale on disconnect" in self.faults or self.current.get(profile_id) != token:
+                return 7, json.dumps(self.result("staleAttempt", profile_id))
+            if self.profiles[profile_id]["state"] == "connected":
+                self.set(profile_id, "disconnected")
+                return 0, json.dumps(self.result("reached", profile_id))
+            self.cancel(profile_id)
+            return 2, json.dumps(self.result("failed", profile_id))
+        if args[:3] == ["quit", "--json", "--expect-attempt"]:
+            token = args[3]
+            if "quit unconfirmed" in self.faults:
+                return 75, json.dumps({"outcome": "unconfirmed", "message": "-"})
+            if "quit refused" in self.faults or token not in self.current.values():
+                return 7, json.dumps({"outcome": "refused", "reason": "staleAttempt", "message": "-"})
+            self.quit()
+            return 0, json.dumps({"outcome": "quit"})
+        return None
+
+    def cancel(self, profile_id):
+        token = self.current[profile_id]
+        process = self.waiting.pop(profile_id, None)
+        self.set(profile_id, "failed", "wrongCause" if "wrong cause" in self.faults else "userCancelled")
+        if process is not None:
+            process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+            process.line({"attempt": token, "event": "result", "result": self.result("failed", profile_id, token)})
+            process.exit(2)
+
+    def quit(self):
+        self.host.app_running = False
+        for profile_id, process in list(self.waiting.items()):
+            process.exit(0 if "connect exit 0 after quit" in self.faults else 75)
+            self.set(profile_id, "disconnected", cleanup={"owed": True} if "owes after relaunch" in self.faults
+                     else None)
+        self.waiting.clear()
+        for follow in self.follows:
+            follow.exit(76 if "follow fails" in self.faults else 0)
+
+    def start(self, args):
+        if args[:2] == ["logs", "--follow"]:
+            process = FakeProcess()
+            self.follows.append(process)
+            self.processes.append(process)
+            return process
+        assert args[:2] == ["connect", "--json-lines"], args
+        profile_id = args[2]
+        slot = self.slots[profile_id]
+        process = FakeProcess(ignore_term="tool ignores TERM" in self.faults,
+                              unkillable="tool unkillable" in self.faults)
+        self.processes.append(process)
+        self.count += 1
+        token = f"{self.count:08x}-0000-4000-8000-000000000000"
+        process.line({"attempt": token, "event": "accepted"})
+        self.current[profile_id] = token
+        if "lost after accept" in self.faults and slot == "B":
+            # The stream ends before the app reports the attempt; it is left
+            # connecting.
+            self.set(profile_id, "connecting")
+            process.exit(70)
+            return process
+        if "refused after accept" in self.faults and slot == "A":
+            self.current.pop(profile_id)
+            process.line({"attempt": token, "event": "result", "result": self.result("refused", profile_id, token)})
+            process.exit(5)
+            return process
+        self.set(profile_id, "connecting")
+        process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+        if slot == "A":
+            if "connect fails" in self.faults:
+                self.set(profile_id, "failed", "gatewayRefused")
+                process.line({"attempt": token, "event": "result", "result": self.result("failed", profile_id, token)})
+                process.exit(2)
+                return process
+            self.set(profile_id, "connected")
+            process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+            process.line({"attempt": token, "event": "result", "result": self.result("reached", profile_id, token)})
+            process.exit(0)
+            return process
+        if "never waits" in self.faults:
+            self.waiting[profile_id] = process
+            return process
+        if "foreign state" in self.faults:
+            # Another attempt's state: no attempt token on it.
+            process.line({"event": "state", "state": self.event(profile_id, inputRequest="challenge-code",
+                                                                state="waitingForChallenge")})
+            self.waiting[profile_id] = process
+            return process
+        self.set(profile_id, "waitingForChallenge")
+        process.line({"attempt": token, "event": "state",
+                      "state": self.event(profile_id, token, inputRequest="challenge-code")})
+        if "no notice" not in self.faults:
+            process.note(f"zeovpn: {self.profiles[profile_id]['name']} needs input in the app: open Zeo VPN Bar.\n")
+        self.waiting[profile_id] = process
+        return process
+
+    def interfaces(self):
+        utuns = self.UTUNS
+        if "no utun" in self.faults:
+            return b"lo0 en0 utun0"
+        return ("lo0 en0 utun0 " + " ".join(utuns[s] for s in sorted(self.connected))).encode()
+
+    def routes(self):
+        lines = ["Routing tables", "", "Internet:", "Destination        Gateway            Flags  Netif Expire",
+                 "default            203.0.113.1        UGScg  en0"]
+        networks = {"A": ("192.0.2", "utun10"), "B": ("198.51.100", "utun11")}
+        for slot in sorted(self.connected | self.pre_routed):
+            prefix, interface = networks[slot]
+            if "wrong interface" in self.faults:
+                interface = "utun0"
+            # The shapes a live session captured: the /24 printed without its
+            # length, and the tunnel's own .10 host route.
+            # The normal build's shape: only the tunnel's own .10 host route.
+            if "split route" in self.faults:
+                lines.append(f"{prefix}            link#50            US1c              {interface}")
+            if "no host route" not in self.faults:
+                lines.append(f"{prefix}.10         {prefix}.10         UH                {interface}")
+            if "host route" in self.faults:
+                lines.append(f"{prefix}.7         link#30            UHS    {interface}")
+        return "\n".join(lines).encode()
+
+
 def install_json(outcome, state):
     return json.dumps({"outcome": outcome, "helper": {"state": state, "text": "-"}}).encode()
 
@@ -272,11 +510,22 @@ class FakeHost(runner.Host):
         self.fixture_ran = None
         self.before_fixture = None
         self.unreapable = None
+        self.app = FakeApp(self)
+        self.leases = 0
         # profile show answers by slot: (status, settings dict or raw bytes)
         self.profile_answers = {"A": (0, profile_settings(ID_A, "A")), "B": (0, profile_settings(ID_B, "B"))}
 
     def uid(self):
         return os.getuid()
+
+    def start_background(self, argv):
+        self.calls.append("background " + " ".join(argv[1:3]))
+        return self.app.start(list(argv[1:]))
+
+    def signal_group(self, pid, number):
+        for process in self.app.processes:
+            if process.pid == pid:
+                process.kill(number)
 
     def start_gateway_fixture(self, argv):
         self.calls.append("gateway fixture")
@@ -316,8 +565,12 @@ class FakeHost(runner.Host):
             return runner.Call(name, 0 if self.app_running or self.process_lingers else 1, b"", b"", False, None)
         if name.startswith("pgrep"):
             return runner.Call(name, 1, b"", b"", False, None)
-        if name == "open app":
+        if name in ("open app", "open app (relaunch)"):
             self.app_running = True
+        if name.endswith(" interfaces"):
+            return runner.Call(name, 0, self.app.interfaces(), b"", False, None)
+        if name.endswith(" routes"):
+            return runner.Call(name, 0, self.app.routes(), b"", False, None)
         if name == "ditto app":
             shutil.copytree(argv[1], argv[2], symlinks=True, dirs_exist_ok=True)
         return runner.Call(name, 0, b"", b"", False, None)
@@ -349,8 +602,14 @@ class FakeHost(runner.Host):
                 self.helper = after[0]
             return self.install_answer(name, "first", status)
         self.calls.append(name)
+        if args[:1] in (["connect"], ["disconnect"], ["quit"]) and self.app_running:
+            answer = self.app.zeovpn(args)
+            if answer is not None:
+                return runner.Call(name, answer[0], answer[1].encode(), b"", False, None)
         if args[:2] == ["profile", "show"]:
             status, answer = self.profile_answers[name.split()[-1]]
+            if callable(answer):
+                answer = answer()
             out = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
             return runner.Call(name, status, out if status == 0 else b"", b"", False, None)
         if name in self.before_status:
@@ -372,8 +631,11 @@ class FakeHost(runner.Host):
             app = {"store": "ok", "helperText": "-", "helper": self.helper}
             if fresh:
                 app["helperFresh"] = True
+                if self.helper == "ready":
+                    app["helperLeases"] = self.leases + (1 if "lease left" in self.app.faults and self.app.count else 0)
             status = {"app": app,
-                      "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": None}]}
+                      "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": None}]
+                      + self.app.status_profiles()}
             return runner.Call(name, 0, json.dumps(status).encode(), b"", False, None)
         if args[:2] == ["helper", "remove"]:
             if not self.remove_noop:
@@ -540,8 +802,8 @@ class ArgumentTests(unittest.TestCase):
         args = self.parse(environ={"ZEOVPN_LIVE_SHA": SHA, "ZEOVPN_LIVE_RUN": "app1", "ZEOVPN_SESSION_RUN": "r1"})
         self.assertEqual((args.sha, args.app_run, args.run), (SHA, "app1", "r1"))
 
-    def test_refuses_all_phases_and_real_gateways_until_m2(self):
-        self.refused("--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all")
+    def test_accepts_all_phases_and_refuses_real_gateways_until_s3(self):
+        self.assertEqual(self.parse("--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all").phases, "all")
         self.refused("--sha", SHA, "--app-run", "a", "--run", "r", "--real-gateways")
 
     def test_the_fixture_state_override_comes_from_the_environment_and_must_be_absolute(self):
@@ -2559,6 +2821,369 @@ class FixturePhaseTests(FixtureCase):
         fixture, code = self.run_all(setup=override)
         self.assertEqual(code, runner.EXIT_PASS, fixture.output)
         self.assertEqual(fixture.host.fixture_argv[2], str(fixture.host.home / "other"))
+
+
+class CheckTests(FixtureCase):
+    CHECKS = ["check A: connects with no input", "check B: needs input, cancelled", "check two at once",
+              "check quit while waiting"]
+
+    def setUp(self):
+        for name, value in (("NETWORK_SETTLE", 2), ("CHECK_NOTICE_WAIT", 0.5), ("CHECK_INPUT_WAIT", 2),
+                            ("CHECK_TOOL_EXIT", 2), ("TOOL_STOP_WAIT", 0.3), ("APP_RELAUNCH", 2),
+                            ("CHECK_CONNECT", 2)):
+            self.addCleanup(setattr, runner, name, getattr(runner, name))
+            setattr(runner, name, value)
+
+    def run_checks(self, *faults, setup=None):
+        fixture = self.fixture(phases="all")
+        fixture.host.app.faults.update(faults)
+        if setup is not None:
+            setup(fixture)
+        code = fixture.execute()
+        return fixture, code, fixture.items()
+
+    def records(self, fixture, name):
+        return [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == name]
+
+    def assert_after(self, items, failed, fragment):
+        """The failed check names `fragment`; later checks are skipped; the
+        teardown, leases, fixture stop and restoration still ran."""
+        self.assertEqual(items[failed][0], "fail", items)
+        self.assertIn(fragment, items[failed][1])
+        for name in self.CHECKS[self.CHECKS.index(failed) + 1:]:
+            self.assertEqual(items[name][0], "skipped")
+        for name in ("fixture teardown", "check leases", "fixture stop", "restoration and cleanup"):
+            self.assertIn(name, items)
+
+    def assert_stopped(self, fixture, code, fragment):
+        """Exit 9 with the reason; the fixture and every tool were still stopped."""
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn(fragment, fixture.output)
+        self.assertEqual([c["status"] for c in self.records(fixture, "gateway fixture")], [0])
+        self.assertEqual(fixture.host.recorder.active, {})
+
+    def test_every_check_passes_in_order(self):
+        fixture, code, items = self.run_checks()
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        for name in self.CHECKS + ["fixture teardown", "check leases", "fixture stop"]:
+            self.assertEqual(items[name][0], "pass", (name, items[name]))
+        names = list(items)
+        self.assertLess(names.index("fixture profiles"), names.index(self.CHECKS[0]))
+        self.assertLess(names.index("check leases"), names.index("fixture stop"))
+        calls = fixture.host.calls
+        # Every connect is tracked and every disconnect names its attempt.
+        self.assertFalse([n for n in fixture.host.zeovpn_calls if n.startswith(("connect ", "disconnect "))
+                          and not n.startswith("disconnect --attempt")])
+        quit_args = fixture.host.zeovpn_calls["quit --expect-attempt"][0]
+        self.assertEqual(quit_args[:3], ["quit", "--json", "--expect-attempt"])
+        self.assertLess(calls.index("quit --expect-attempt"), calls.index("open app (relaunch)"))
+        # Each connect was preceded by a profile check of its slot.
+        self.assertEqual(calls.count("profile show A"), 1 + 2)
+        self.assertEqual(calls.count("profile show B"), 1 + 3)
+        self.assertEqual(sum(1 for c in json.loads((fixture.run_dir / "calls.json").read_text())
+                             if c.get("background")), 6)  # A, B, A and B, then B and the follow
+        self.assertEqual(fixture.host.recorder.active, {})
+        self.assertEqual(fixture.runner.owned, {})
+        self.assertEqual(json.loads((fixture.run_dir / "summary.json").read_text())["secretHits"], [])
+
+    def test_a_lease_before_the_fixture_runs_no_fixture(self):
+        fixture, code, items = self.run_checks(setup=lambda f: setattr(f.host, "leases", 1))
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertIn("helper ready and no lease", items["fixture phase"][1])
+        self.assertIn("leases 1", items["fixture phase"][1])
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+
+    def test_a_lease_left_after_the_checks_is_exit_9(self):
+        fixture, code, items = self.run_checks("lease left")
+        self.assert_stopped(fixture, code, "the helper's leases are not verified zero: helper ready, leases 1")
+        self.assertNotIn("check leases", items)
+
+    def test_a_fixture_route_before_the_checks_runs_none(self):
+        fixture, code, items = self.run_checks(setup=lambda f: f.host.app.pre_routed.add("B"))
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertEqual(items["unattended checks"], ("fail", "a fixture network already has a route (B)"))
+        self.assertFalse(any(name in items for name in self.CHECKS))
+        self.assertNotIn("background connect --json-lines", fixture.host.calls)
+
+    def test_a_connect_with_no_route_fails_a_and_the_teardown_ends_its_own_attempt(self):
+        fixture, code, items = self.run_checks("no route")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assert_after(items, self.CHECKS[0], "network with A connected: fixture routes none, new utuns none")
+        self.assertEqual(items["fixture teardown"], ("fail", "A was still active"))
+        self.assertIn("disconnect --attempt A", fixture.host.calls)
+
+    def test_a_route_on_another_interface_fails_a(self):
+        fixture, code, items = self.run_checks("wrong interface")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun0')], expected the host route "
+                                                 "of 192.0.2.10 on utun10")
+
+    def test_a_host_route_inside_the_fixture_network_fails_a(self):
+        fixture, code, items = self.run_checks("host route")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2.10', 'utun10'), ('192.0.2.7', 'utun10')]")
+
+    def test_a_split_route_on_the_same_utun_also_passes(self):
+        fixture, code, items = self.run_checks("split route")
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertIn("split routing unmeasured", items[self.CHECKS[0]][1])
+
+    def test_a_tunnel_without_its_host_route_fails_a(self):
+        fixture, code, items = self.run_checks("split route", "no host route")
+        self.assert_after(items, self.CHECKS[0], "A's routes are [('192.0.2', 'utun10')], expected the host route")
+
+    def test_a_route_on_a_utun_the_app_does_not_report_fails_a(self):
+        fixture, code, items = self.run_checks("app names another utun")
+        self.assert_after(items, self.CHECKS[0], "A: the app reports interface 'utun12', not a new utun of its own")
+
+    def test_a_stream_lost_before_the_attempt_is_reported_sends_no_cancel(self):
+        fixture, code, items = self.run_checks("lost after accept")
+        self.assertIn("connect B ended before challenge", items[self.CHECKS[1]][1])
+        self.assert_stopped(fixture, code, "fixture profile B is 'connecting' with no attempt of this run")
+        self.assertNotIn("disconnect --attempt B", fixture.host.calls)
+
+    def test_a_connect_refused_after_accept_is_not_owned(self):
+        fixture, code, items = self.run_checks("refused after accept")
+        self.assert_after(items, self.CHECKS[0], "connect A: outcome 'refused', expected 'reached'")
+        self.assertEqual(items["fixture teardown"][0], "pass")
+        self.assertNotIn("disconnect --attempt A", fixture.host.calls)
+
+    def test_a_route_without_its_own_utun_fails_a(self):
+        fixture, code, items = self.run_checks("no utun")
+        self.assert_after(items, self.CHECKS[0], "network with A connected: fixture routes ['A'], new utuns none")
+
+    def test_a_failed_connect_fails_a(self):
+        fixture, code, items = self.run_checks("connect fails")
+        self.assert_after(items, self.CHECKS[0], "connect A: outcome 'failed', expected 'reached'")
+        self.assertEqual(items["fixture teardown"][0], "pass")
+
+    def test_a_route_left_after_disconnect_is_an_unverified_teardown(self):
+        fixture, code, items = self.run_checks("route left")
+        self.assertEqual(items[self.CHECKS[0]][0], "fail")
+        self.assertIn("network after A disconnected: fixture routes ['A']", items[self.CHECKS[0]][1])
+        self.assert_stopped(fixture, code, "the fixture teardown could not be verified")
+
+    def test_b_without_the_notice_fails_and_the_teardown_cancels_it_by_its_token(self):
+        fixture, code, items = self.run_checks("no notice")
+        self.assert_after(items, self.CHECKS[1], "waited without the needs-input notice")
+        self.assertEqual(items["fixture teardown"], ("fail", "B was still active"))
+        self.assertEqual(fixture.host.zeovpn_calls["disconnect --attempt B"][0][2], "--attempt")
+
+    def test_b_that_never_waits_is_stopped_with_bounded_waits(self):
+        fixture, code, items = self.run_checks("never waits")
+        self.assert_after(items, self.CHECKS[1], "connect B did not reach challenge in time")
+        self.assertEqual(self.records(fixture, "connect --json-lines B")[0]["forced"], "SIGTERM")
+
+    def test_a_waiting_state_of_another_attempt_is_not_its_own(self):
+        fixture, code, items = self.run_checks("foreign state")
+        self.assert_after(items, self.CHECKS[1], "connect B did not reach challenge in time")
+
+    def test_a_cancel_with_another_cause_fails(self):
+        fixture, code, items = self.run_checks("wrong cause")
+        self.assert_after(items, self.CHECKS[1], "failure cause 'wrongCause', expected 'userCancelled'")
+
+    def test_an_attempt_that_is_no_longer_ours_is_exit_9(self):
+        fixture, code, items = self.run_checks("stale on disconnect")
+        self.assert_stopped(fixture, code, "the current attempt on fixture profile A is not this run's")
+
+    def test_an_active_profile_with_no_attempt_of_this_run_is_never_touched(self):
+        def foreign(fixture):
+            def check_a(ids):
+                app = fixture.host.app
+                app.current[ID_A] = "ffffffff-0000-4000-8000-000000000000"
+                app.set(ID_A, "connected")
+                raise runner.CheckFailed("simulated")
+            fixture.runner.check_a = check_a
+        fixture, code, items = self.run_checks(setup=foreign)
+        self.assert_stopped(fixture, code, "fixture profile A is 'connected' with no attempt of this run")
+        self.assertNotIn("disconnect --attempt A", fixture.host.calls)
+
+    def test_an_ended_attempt_is_no_longer_owned(self):
+        # A passed, so its attempt ended; a later attempt on A is not this run's
+        # and is never sent a disconnect, not even with A's old token.
+        def foreign_later(fixture):
+            def check_b(ids):
+                app = fixture.host.app
+                app.current[ID_A] = "ffffffff-0000-4000-8000-000000000000"
+                app.set(ID_A, "connected")
+                raise runner.CheckFailed("simulated")
+            fixture.runner.check_b = check_b
+        fixture, code, items = self.run_checks(setup=foreign_later)
+        self.assertEqual(items[self.CHECKS[0]][0], "pass")
+        self.assert_stopped(fixture, code, "fixture profile A is 'connected' with no attempt of this run")
+        self.assertEqual(fixture.host.calls.count("disconnect --attempt A"), 1)  # check A's own
+
+    def test_a_profile_that_changes_before_a_connect_is_never_connected(self):
+        def changing(fixture):
+            answers = iter([profile_settings(ID_B, "B"), profile_settings(ID_B, "B", serverPins=[PIN_A])])
+            fixture.host.profile_answers["B"] = (0, lambda: next(answers, profile_settings(ID_B, "B")))
+        fixture, code, items = self.run_checks(setup=changing)
+        self.assert_after(items, self.CHECKS[1], "before connecting B: fixture profiles do not match: slot B: pin")
+        self.assertNotIn("background connect --json-lines B", fixture.host.calls)
+
+    def test_a_refused_guarded_quit_is_exit_9_with_no_further_app_action(self):
+        fixture, code, items = self.run_checks("quit refused")
+        self.assert_stopped(fixture, code, "the fixture profiles were not verified idle (no app action after the "
+                                           "guarded quit)")
+        self.assertIn("the guarded quit was refused: exit 7, outcome 'refused'", fixture.output)
+        self.assertNotIn("open app (relaunch)", fixture.host.calls)
+        calls = fixture.host.calls
+        self.assertFalse([c for c in calls[calls.index("quit --expect-attempt"):] if c.startswith("disconnect")])
+
+    def test_an_unconfirmed_guarded_quit_is_exit_9_with_no_further_app_action(self):
+        fixture, code, items = self.run_checks("quit unconfirmed")
+        self.assert_stopped(fixture, code, "(no app action after the guarded quit)")
+        self.assertIn("the guarded quit is unconfirmed (exit 75)", fixture.output)
+        calls = fixture.host.calls
+        self.assertFalse([c for c in calls[calls.index("quit --expect-attempt"):] if c.startswith("disconnect")])
+
+    def test_a_connect_that_does_not_exit_75_after_the_quit_fails(self):
+        fixture, code, items = self.run_checks("connect exit 0 after quit")
+        self.assert_after(items, self.CHECKS[3], "connect B exit 0, expected 75")
+
+    def test_a_follow_that_fails_after_the_quit_relaunches_the_app_in_the_teardown(self):
+        fixture, code, items = self.run_checks("follow fails")
+        self.assert_after(items, self.CHECKS[3], "logs --follow exit 76 after the quit")
+        self.assertEqual(items["fixture teardown"], ("fail", "the app had to be relaunched"))
+        self.assertEqual(items["restoration and cleanup"][0], "pass")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+
+    def test_cleanup_owed_after_the_relaunch_is_exit_9(self):
+        fixture, code, items = self.run_checks("owes after relaunch")
+        self.assertIn("cleanup owed", items[self.CHECKS[3]][1])
+        self.assert_stopped(fixture, code, "teardown: fixture profile B owes cleanup")
+
+    def test_an_interrupt_whose_cleanup_cannot_be_verified_says_so(self):
+        def interrupt(fixture):
+            real = fixture.runner.expect_states
+
+            def raising(expected, name):
+                if name == "status with B waiting":
+                    fixture.host.app.faults.add("stale on disconnect")
+                    raise runner.Interrupted("SIGINT")
+                return real(expected, name)
+            fixture.runner.expect_states = raising
+        fixture, code, items = self.run_checks(setup=interrupt)
+        self.assert_stopped(fixture, code, "checks stopped (SIGINT); the fixture profiles were not verified idle")
+
+    def test_an_interrupt_with_no_owned_attempt_still_verifies_the_profiles(self):
+        def interrupt(fixture):
+            def check_a(ids):
+                app = fixture.host.app
+                app.current[ID_A] = "ffffffff-0000-4000-8000-000000000000"
+                app.set(ID_A, "connected")
+                raise runner.Interrupted("SIGINT")
+            fixture.runner.check_a = check_a
+        fixture, code, items = self.run_checks(setup=interrupt)
+        self.assert_stopped(fixture, code, "the fixture profiles were not verified idle")
+        self.assertFalse([c for c in fixture.host.calls if c.startswith("disconnect")])
+
+    def test_a_tool_that_ignores_sigterm_is_killed(self):
+        fixture, code, items = self.run_checks("never waits", "tool ignores TERM")
+        record = self.records(fixture, "connect --json-lines B")
+        self.assertEqual((record[0]["forced"], record[0]["status"]), ("SIGKILL", -signal.SIGKILL))
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+
+    def test_a_tool_that_cannot_be_stopped_is_exit_9(self):
+        fixture, code, items = self.run_checks("never waits", "tool unkillable")
+        self.assert_stopped(fixture, code, "connect --json-lines B could not be stopped")
+
+    def test_an_interrupt_during_a_check_stops_the_tools_and_the_fixture(self):
+        def interrupt(fixture):
+            real = fixture.runner.expect_states
+
+            def raising(expected, name):
+                if name == "status with B waiting":
+                    raise runner.Interrupted("SIGINT")
+                return real(expected, name)
+            fixture.runner.expect_states = raising
+        fixture, code, items = self.run_checks(setup=interrupt)
+        self.assert_stopped(fixture, code, "(after: interrupted by SIGINT)")
+        self.assertEqual(self.records(fixture, "connect --json-lines B")[0]["forced"], "SIGTERM")
+        # B was waiting with this run's attempt: it is ended by its token.
+        self.assertIn("disconnect --attempt B on stop", fixture.host.calls)
+        self.assertIn("the fixture profiles were verified idle with no helper lease (ended by token: B exit 2)", fixture.output)
+
+    def test_the_fixture_network_reading(self):
+        host = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(
+            name, 0, b"lo0 utun3 en0 utun4" if "ifconfig" in argv[0] else
+            b"Destination Gateway Flags Netif Expire\n192.0.2 link#5 UCS utun4\n198.51.100.7 link#6 UHS utun3 12\n"
+            b"203.0.113 link#1 UCS en0\n", b"", False, None))
+        self.assertEqual(runner.fixture_network(host, "n"),
+                         (frozenset({"utun3", "utun4"}), {"A": frozenset({("192.0.2", "utun4")}),
+                                                          "B": frozenset({("198.51.100.7", "utun3")})}))
+        failing = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(name, 1, b"", b"", False, None))
+        self.assertIsNone(runner.fixture_network(failing, "n"))
+
+    def test_the_captured_normal_build_route_shape_passes(self):
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.base_utuns = frozenset({"utun0"})
+        host = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(
+            name, 0, b"lo0 utun0 utun256" if "ifconfig" in argv[0] else
+            b"Destination        Gateway            Flags               Netif Expire\n"
+            b"192.0.2.10         192.0.2.10         UH                utun256       \n", b"", False, None))
+        reading = runner.fixture_network(host, "n")
+        self.assertIsNone(checker.network_problem(reading, {"A"}, {"A": "utun256"}))
+
+    def test_the_captured_live_route_shapes_pass(self):
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.base_utuns = frozenset({"utun0"})
+        host = SimpleNamespace(run=lambda name, argv, timeout: runner.Call(
+            name, 0, b"lo0 utun0 utun256 utun257" if "ifconfig" in argv[0] else
+            b"Destination        Gateway            Flags               Netif Expire\n"
+            b"192.0.2            link#50            US1c              utun256       \n"
+            b"192.0.2.10         192.0.2.10         UH                utun256       \n"
+            b"198.51.100         link#51            US1c              utun257       \n"
+            b"198.51.100.10      198.51.100.10      UH                utun257       \n", b"", False, None))
+        reading = runner.fixture_network(host, "n")
+        self.assertIsNone(checker.network_problem(reading, {"A", "B"}, {"A": "utun256", "B": "utun257"}))
+        self.assertIn("expected the host route", checker.network_problem(reading, {"A", "B"},
+                                                                         {"A": "utun257", "B": "utun256"}))
+
+    def test_routes_must_use_distinct_new_utuns(self):
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.base_utuns = frozenset({"utun0"})
+        problem = checker.network_problem
+        a5, b5, b6 = ("192.0.2.10", "utun5"), ("198.51.100.10", "utun5"), ("198.51.100.10", "utun6")
+        both = frozenset({"utun0", "utun5", "utun6"})
+        self.assertIsNone(problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}), {"A"}, {"A": "utun5"}))
+        self.assertIsNone(problem((both, {"A": frozenset({a5}), "B": frozenset({b6})}), {"A", "B"},
+                                  {"A": "utun5", "B": "utun6"}))
+        self.assertIn("not a new utun of its own", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
+                                                           {"A", "B"}, {"A": "utun5", "B": "utun5"}))
+        self.assertIn("expected the host route", problem((both, {"A": frozenset({a5}), "B": frozenset({b5})}),
+                                                         {"A", "B"}, {"A": "utun5", "B": "utun6"}))
+        self.assertIn("expected the host route", problem((frozenset({"utun0", "utun5"}),
+                                                          {"A": frozenset({a5, ("192.0.2/24", "en0")})}), {"A"},
+                                                         {"A": "utun5"}))
+        self.assertIn("not a new utun of its own", problem((frozenset({"utun0", "utun5"}), {"A": frozenset({a5})}),
+                                                           {"A"}, {"A": None}))
+        self.assertIn("missing utuns", problem((frozenset({"utun5"}), {"A": frozenset({a5})}), {"A"},
+                                               {"A": "utun5"}))
+
+    def test_every_background_tool_gets_its_bounded_stop(self):
+        stopped = []
+
+        def tool(name, reaped):
+            return SimpleNamespace(name=name, released=False, interrupted_by=None,
+                                   stop=lambda: stopped.append(name) or reaped)
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.background = [tool("first", True), tool("second", False), tool("third", True)]
+        with self.assertRaises(runner.Stop) as raised:
+            checker.stop_background()
+        self.assertEqual(sorted(stopped), ["first", "second", "third"])
+        self.assertIn("second could not be stopped", raised.exception.reason)
+
+    def test_a_lease_left_after_an_interrupt_is_exit_9(self):
+        def interrupt(fixture):
+            real = fixture.runner.expect_states
+
+            def raising(expected, name):
+                if name == "status with B waiting":
+                    fixture.host.leases = 1
+                    raise runner.Interrupted("SIGINT")
+                return real(expected, name)
+            fixture.runner.expect_states = raising
+        fixture, code, items = self.run_checks(setup=interrupt)
+        self.assert_stopped(fixture, code, "the helper's leases are not verified zero (answering, helper ready, leases 1)")
 
 
 # The suite is part of task test, so a hung test must fail it, with every
