@@ -30,6 +30,15 @@ let package = Package(
     ],
     targets: [
         .target(name: "PrivilegedLaneSupport", path: "Tests/PrivilegedLaneSupport"),
+        // PRD #20's session broker: manifest, allowlist, itinerary and input
+        // framing. Pure logic, so it is tested without root.
+        .target(name: "SessionBrokerCore", dependencies: ["StrictJSON"], path: "Tests/SessionBrokerCore"),
+        // The broker's file-system and process side, with the root paths and
+        // owner injected so it is tested as the desktop user.
+        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore"], path: "Tests/SessionBrokerRuntime"),
+        // The broker executable: started once with sudo, it stages itself and
+        // re-executes the staged copy (see prds/20).
+        .executableTarget(name: "ZeoVPNSessionBroker", dependencies: ["SessionBrokerRuntime"], path: "Tests/SessionBroker"),
         .executableTarget(
             name: "ZeoVPNPrivilegedLane",
             dependencies: [
@@ -232,6 +241,7 @@ let package = Package(
             name: "ZeoVPNBarUITests",
             dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl"]
         ),
+        .testTarget(name: "SessionBrokerTests", dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC"]),
         .testTarget(
             name: "IntegrationTests",
             dependencies: [

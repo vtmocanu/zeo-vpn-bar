@@ -32,7 +32,7 @@ extension AppModel {
         switch request.operation {
         case .status:
             return statusAnswer()
-        case .connect, .disconnect:
+        case .connect, .disconnect, .connectTracked, .disconnectAttempt:
             guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
             switch resolveControlProfile(selector) {
             case .found(let profile): return controlAction(request, profile: profile)
@@ -61,6 +61,10 @@ extension AppModel {
             return controlHelperResume()
         case .quit:
             return controlQuit()
+        case .quitGuarded:
+            // Answered by ``controlGuardedQuit(_:stillWanted:)``, which awaits
+            // the runtimes; the handler routes it there.
+            return .refusal(ControlError(.malformedRequest))
         case .showProfile:
             guard let selector = request.profile else { return .refusal(ControlError(.malformedRequest)) }
             return controlShowProfile(selector)
@@ -88,9 +92,29 @@ extension AppModel {
 
     // MARK: Status
 
-    private func statusAnswer() -> ControlAnswer {
+    /// `status --refresh`: joins the serialized helper read (a read already
+    /// running joins it; one started before a phase change is not trusted),
+    /// waits until a read of the current phase is published, then answers.
+    /// It only reads: nothing is registered, installed or removed. A read
+    /// that fails publishes the state it found, and that is the answer; a
+    /// read the server stops waiting for is answered `timedOut` by the
+    /// server, never with the earlier reading.
+    func controlFreshStatus(stillWanted: () -> Bool = { true }) async -> ControlAnswer {
+        guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        if storeStatus == .loading { return .refusal(ControlError(.notReady)) }
+        await readFreshHelperStatus()
+        guard stillWanted() else { return .refusal(ControlError(.timedOut)) }
+        return statusAnswer(fresh: true)
+    }
+
+    private func statusAnswer(fresh: Bool = false) -> ControlAnswer {
+        // The lease count only from this request's own read, and only when
+        // it found the helper ready; otherwise unknown, never zero.
+        var leases: Int?
+        if fresh, case .ready(let count) = helperStatus { leases = Int(count) }
         let app = ControlAppStatus(
-            store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus)
+            store: Self.controlToken(storeStatus), helperText: helperStatus.summary, helper: Self.controlToken(helperStatus),
+            helperFresh: fresh ? true : nil, helperLeases: leases
         )
         var frames: [ControlResponse] = [.statusBegin(app, profileCount: profiles.count)]
         for profile in profiles {
@@ -279,9 +303,16 @@ struct AppControlHandler: ControlRequestHandling {
     let model: AppModel
 
     func answer(_ request: ControlRequest, stillWanted: @escaping @Sendable () -> Bool) async -> ControlAnswer {
+        if request.operation == .status, request.refresh {
+            return await model.controlFreshStatus(stillWanted: stillWanted)
+        }
         if request.operation == .createProfile {
             guard let spec = request.profileSpec else { return .refusal(ControlError(.malformedRequest)) }
             return await model.controlCreateProfile(spec, stillWanted: stillWanted)
+        }
+        if request.operation == .quitGuarded {
+            guard let attempt = request.attempt else { return .refusal(ControlError(.malformedRequest)) }
+            return await model.controlGuardedQuit(attempt, stillWanted: stillWanted)
         }
         return await model.controlAnswer(request, stillWanted: stillWanted)
     }

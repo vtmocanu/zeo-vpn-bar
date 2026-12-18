@@ -37,7 +37,7 @@ struct MenuContentView: View {
             NSApp.activate()
         }
         Button("Quit") {
-            NSApplication.shared.terminate(nil)
+            model.quitFromMenu()
         }
         .keyboardShortcut("q")
     }

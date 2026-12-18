@@ -23,6 +23,9 @@ public enum RuntimeError: Error, Equatable, Sendable {
     case attemptInProgress
     /// The helper is being removed; no new attempt may start until it ends.
     case helperRemovalInProgress
+    /// The app is quitting, or checking whether it may quit; no new attempt
+    /// may start.
+    case appQuitting
     /// The named attempt is not the profile's current attempt.
     case staleAttempt
     /// The request does not apply to the attempt's current phase.

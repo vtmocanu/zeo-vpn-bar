@@ -1,0 +1,518 @@
+import Darwin
+import Foundation
+import SessionBrokerCore
+
+/// What may run beside a session: the allowlisted content filter identities
+/// and the agent process names to refuse. Data only, never executed.
+public struct QuiescencePolicy: Equatable, Sendable {
+    public var filters: Set<FilterIdentity>
+    /// Exact executable basenames.
+    public var agentNames: Set<String>
+
+    public init(filters: Set<FilterIdentity> = [], agentNames: Set<String> = []) {
+        self.filters = filters
+        self.agentNames = agentNames
+    }
+
+    /// The manifest's private data.
+    public init(_ manifest: ManifestQuiescence) {
+        self.init(filters: manifest.filters, agentNames: manifest.agents)
+    }
+
+    /// The generic agent names kept in the repository: the open-source VPN
+    /// engines. Machine-specific names come from the private data.
+    public static let genericAgentNames: Set<String> = ["openconnect", "openvpn", "wireguard-go"]
+}
+
+// MARK: systemextensionsctl
+
+public struct SystemExtensionRow: Equatable, Sendable {
+    public let category: String
+    public let enabled: Bool
+    public let active: Bool
+    public let team: String
+    public let bundle: String
+    public let state: [String]
+
+    /// Activated and enabled, with both columns marked.
+    public var isRunning: Bool { enabled && active && state == ["activated", "enabled"] }
+    /// Any sign of being in use; anything that is not plainly inactive.
+    public var isInUse: Bool { enabled || active || state.contains("activated") || state.contains("enabled") }
+}
+
+public enum SystemExtensionList {
+    public static let networkCategory = "com.apple.system_extension.network_extension"
+    static let header = "enabled\tactive\tteamID\tbundleID (version)\tname\t[state]"
+
+    /// Parses `systemextensionsctl list`. Nil unless every line is understood
+    /// and the row count matches the stated total.
+    public static func parse(_ text: String) -> [SystemExtensionRow]? {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.last == "" else { return nil }
+        lines.removeLast()
+        guard let first = lines.first, first.hasSuffix(" extension(s)"),
+              let total = Int(first.dropLast(" extension(s)".count)), total >= 0 else { return nil }
+        var rows: [SystemExtensionRow] = []
+        var category: String?
+        var expectHeader = false
+        for line in lines.dropFirst() {
+            if line.hasPrefix("--- ") {
+                guard !expectHeader, let name = line.dropFirst(4).split(separator: " ").first else { return nil }
+                category = String(name)
+                expectHeader = true
+                continue
+            }
+            if expectHeader {
+                guard line == header else { return nil }
+                expectHeader = false
+                continue
+            }
+            guard let category else { return nil }
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 6, fields[0] == "*" || fields[0] == "", fields[1] == "*" || fields[1] == "",
+                  !fields[2].isEmpty, fields[2].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }),
+                  let open = fields[3].range(of: " ("), fields[3].hasSuffix(")"),
+                  fields[5].hasPrefix("["), fields[5].hasSuffix("]") else { return nil }
+            let bundle = String(fields[3][..<open.lowerBound])
+            guard !bundle.isEmpty, !bundle.contains(" ") else { return nil }
+            let state = fields[5].dropFirst().dropLast().split(separator: " ").map(String.init)
+            guard !state.isEmpty else { return nil }
+            rows.append(SystemExtensionRow(category: category, enabled: fields[0] == "*", active: fields[1] == "*",
+                                           team: fields[2], bundle: bundle, state: state))
+        }
+        guard !expectHeader, rows.count == total else { return nil }
+        return rows
+    }
+}
+
+// MARK: Network services (scutil --nc)
+
+public enum NetworkServiceStatus {
+    /// Parses `scutil --nc list` into each service's state by configuration
+    /// ID. Nil unless every service line is understood and no ID repeats.
+    public static func parseList(_ text: String) -> [String: String]? {
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.last == "" else { return nil }
+        lines.removeLast()
+        guard let first = lines.first, first.hasPrefix("Available network connection services") else { return nil }
+        var states: [String: String] = [:]
+        for line in lines.dropFirst() {
+            // "* (Disconnected)   <UUID> VPN (...) ..." or with a leading space when not enabled.
+            let characters = Array(line)
+            guard characters.count > 4, characters[0] == "*" || characters[0] == " ", characters[1] == " ",
+                  characters[2] == "(", let close = characters.firstIndex(of: ")") else { return nil }
+            let state = String(characters[3..<close])
+            let rest = String(characters[(close + 1)...]).drop(while: { $0 == " " })
+            guard let id = rest.split(separator: " ").first.map(String.init), NetworkExtensionStore.isUUID(id),
+                  !state.isEmpty, states[id] == nil else { return nil }
+            states[id] = state
+        }
+        return states
+    }
+
+    /// Whether `scutil --nc status <id>` shows the service disconnected with
+    /// no interface: the first line is exactly `Disconnected` and no line
+    /// names an interface. Nil when the output is not understood.
+    public static func isDisconnected(status text: String) -> Bool? {
+        let lines = text.split(separator: "\n").map(String.init)
+        guard let first = lines.first else { return nil }
+        let namesInterface = lines.contains { $0.contains("InterfaceName") }
+        return first == "Disconnected" && !namesInterface
+    }
+}
+
+// MARK: Sources
+
+/// Everything the check reads from the host, injected so tests can supply
+/// fixtures. A throw or nil means the input could not be read.
+public protocol QuiescenceSources: Sendable {
+    func networkExtensionStore() throws -> [UInt8]
+    func systemExtensionList() throws -> String
+    func networkServiceList() throws -> String
+    func networkServiceStatus(_ id: String) throws -> String
+    /// Every installed bundle of the system extension with this bundle ID.
+    func extensionBundles(_ bundle: String) throws -> [String]
+    /// Whether the bundle's signature is valid and satisfies exactly this
+    /// bundle ID and team ID.
+    func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool
+    /// Every live process's pid and executable path; nil if the list cannot
+    /// be read, or if any live process's path cannot.
+    func processes() -> [(pid: pid_t, path: String)]?
+    /// Every process with a TCP or UDP socket bound to local port 53; nil if
+    /// any process's sockets cannot be read.
+    func port53Owners() -> [(pid: pid_t, path: String)]?
+}
+
+public struct QuiescenceFailure: Error, CustomStringConvertible, Sendable {
+    public let description: String
+    public init(_ description: String) { self.description = description }
+}
+
+// MARK: The check
+
+/// The independent quiescence check. Every part runs, so a blocked result
+/// lists everything found, and anything unreadable blocks.
+public struct SystemQuiescence: QuiescenceChecking {
+    let policy: QuiescencePolicy
+    let sources: QuiescenceSources
+
+    public init(policy: QuiescencePolicy, sources: QuiescenceSources = SystemQuiescenceSources()) {
+        self.policy = policy
+        self.sources = sources
+    }
+
+    public func check(_ point: QuiescencePoint) -> QuiescenceResult {
+        var blockers: [String] = []
+        var allowed: [QuiescenceFilter] = []
+
+        // The configuration store.
+        var store = StoreClassification()
+        do {
+            store = NetworkExtensionStore.classify(try sources.networkExtensionStore(), allowlist: policy.filters)
+        } catch {
+            store.blockers.append("network extension store unreadable: \(error)")
+        }
+        blockers += store.blockers
+
+        // Installed network system extensions.
+        var rows: [SystemExtensionRow] = []
+        do {
+            if let parsed = SystemExtensionList.parse(try sources.systemExtensionList()) {
+                rows = parsed.filter { $0.category == SystemExtensionList.networkCategory }
+            } else {
+                blockers.append("system extension list not understood")
+            }
+        } catch {
+            blockers.append("system extension list unreadable: \(error)")
+        }
+        let allowedProviders = Set(store.filters.flatMap(\.providers))
+        for row in rows where row.isInUse {
+            let identity = FilterIdentity(bundle: row.bundle, team: row.team)
+            if allowedProviders.contains(identity) && row.isRunning { continue }
+            blockers.append("network system extension \(row.bundle) (team \(row.team)) is \(row.state.joined(separator: " "))")
+        }
+
+        // Each allowlisted filter's providers against the installed, signed extensions.
+        var verifiedBundles: [String] = []
+        for filter in store.filters {
+            var matched = true
+            for provider in filter.providers {
+                switch verify(provider, rows: rows) {
+                case .success(let path): verifiedBundles.append(path)
+                case .failure(let reason):
+                    matched = false
+                    blockers.append("content filter \(provider.bundle) (team \(provider.team)): \(reason)")
+                }
+            }
+            if matched {
+                allowed.append(QuiescenceFilter(configuration: filter.configuration, providers: filter.providers,
+                                                fingerprint: filter.fingerprint))
+            }
+        }
+
+        // Enabled packet tunnels block. Their service state is still read and
+        // recorded: it becomes the pass condition once utun and route
+        // attribution is established.
+        if !store.tunnels.isEmpty {
+            blockers += tunnelBlockers(store.tunnels)
+        }
+
+        // Agent processes, apart from the verified filter's own.
+        let names = QuiescencePolicy.genericAgentNames.union(policy.agentNames)
+        if let processes = sources.processes() {
+            for process in processes {
+                let name = (process.path as NSString).lastPathComponent
+                guard names.contains(name) else { continue }
+                if verifiedBundles.contains(where: { process.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) { continue }
+                blockers.append("agent process \(process.pid) \(process.path)")
+            }
+        } else {
+            blockers.append("process list unreadable")
+        }
+
+        // Anything serving DNS on port 53.
+        if let owners = sources.port53Owners() {
+            for owner in owners { blockers.append("port 53 socket held by \(owner.pid) \(owner.path)") }
+        } else {
+            blockers.append("port 53 sockets unreadable")
+        }
+
+        if !blockers.isEmpty { return .blocked(blockers) }
+        return allowed.isEmpty ? .quiet : .filtered(allowed)
+    }
+
+    func verify(_ provider: FilterIdentity, rows: [SystemExtensionRow]) -> Result<String, QuiescenceFailure> {
+        let installed = rows.filter { $0.bundle == provider.bundle }
+        guard installed.count == 1, let row = installed.first else {
+            return .failure(QuiescenceFailure("expected exactly one installed system extension, found \(installed.count)"))
+        }
+        guard row.team == provider.team else { return .failure(QuiescenceFailure("installed extension has team \(row.team)")) }
+        guard row.isRunning else {
+            return .failure(QuiescenceFailure("installed extension is \(row.state.joined(separator: " "))"))
+        }
+        let bundles: [String]
+        do { bundles = try sources.extensionBundles(provider.bundle) } catch {
+            return .failure(QuiescenceFailure("extension bundle unreadable: \(error)"))
+        }
+        guard bundles.count == 1, let path = bundles.first else {
+            return .failure(QuiescenceFailure("expected exactly one extension bundle on disk, found \(bundles.count)"))
+        }
+        do {
+            guard try sources.signatureMatches(path: path, identity: provider) else {
+                return .failure(QuiescenceFailure("code signature does not match"))
+            }
+        } catch {
+            return .failure(QuiescenceFailure("code signature unreadable: \(error)"))
+        }
+        return .success(path)
+    }
+
+    func tunnelBlockers(_ tunnels: [TunnelCandidate]) -> [String] {
+        let states: [String: String]
+        do {
+            guard let parsed = NetworkServiceStatus.parseList(try sources.networkServiceList()) else {
+                return ["network service list not understood; \(tunnels.count) enabled packet tunnel(s) unverified"]
+            }
+            states = parsed
+        } catch {
+            return ["network service list unreadable: \(error)"]
+        }
+        var blockers: [String] = []
+        for tunnel in tunnels {
+            let label = "enabled packet tunnel \(tunnel.configuration) (\(tunnel.provider))"
+            guard let state = states[tunnel.configuration] else {
+                blockers.append("\(label): no service state")
+                continue
+            }
+            guard state == "Disconnected" else {
+                blockers.append("\(label): \(state)")
+                continue
+            }
+            do {
+                switch NetworkServiceStatus.isDisconnected(status: try sources.networkServiceStatus(tunnel.configuration)) {
+                case true?:
+                    // Recorded, not a pass: until utun and route attribution
+                    // is established, an enabled tunnel must be disabled.
+                    blockers.append("\(label): reported disconnected, but enabled VPN configurations must be disabled "
+                        + "before a session (utun and route attribution not yet established)")
+                case false?: blockers.append("\(label): status shows it in use")
+                case nil: blockers.append("\(label): status not understood")
+                }
+            } catch {
+                blockers.append("\(label): status unreadable: \(error)")
+            }
+        }
+        return blockers
+    }
+}
+
+// MARK: Host sources
+
+/// Reads the real host. Tools run through `ToolCommand` with fixed arguments.
+public struct SystemQuiescenceSources: QuiescenceSources {
+    static let systemExtensionsRoot = "/Library/SystemExtensions"
+
+    public init() {}
+
+    public func networkExtensionStore() throws -> [UInt8] {
+        try Self.readRootFile(NetworkExtensionStore.path, limit: BinaryPlist.maximumBytes)
+    }
+
+    public func systemExtensionList() throws -> String {
+        try Self.tool("/usr/bin/systemextensionsctl", ["list"])
+    }
+
+    public func networkServiceList() throws -> String {
+        try Self.tool("/usr/sbin/scutil", ["--nc", "list"])
+    }
+
+    public func networkServiceStatus(_ id: String) throws -> String {
+        guard NetworkExtensionStore.isUUID(id) else { throw QuiescenceFailure("invalid service ID") }
+        return try Self.tool("/usr/sbin/scutil", ["--nc", "status", id])
+    }
+
+    /// Installed system extension bundles live at
+    /// `/Library/SystemExtensions/<UUID>/<name>.systemextension`; a bundle
+    /// matches when its `Info.plist` names the bundle ID.
+    public func extensionBundles(_ bundle: String) throws -> [String] {
+        let manager = FileManager.default
+        var matches: [String] = []
+        for directory in try manager.contentsOfDirectory(atPath: Self.systemExtensionsRoot).sorted()
+        where NetworkExtensionStore.isUUID(directory) {
+            let parent = Self.systemExtensionsRoot + "/" + directory
+            for entry in try manager.contentsOfDirectory(atPath: parent).sorted() where entry.hasSuffix(".systemextension") {
+                let path = parent + "/" + entry
+                let info = try Self.readRootFile(path + "/Contents/Info.plist", limit: 1 << 20)
+                guard let plist = try PropertyListSerialization.propertyList(from: Data(info), format: nil) as? [String: Any],
+                      let identifier = plist["CFBundleIdentifier"] as? String else {
+                    throw QuiescenceFailure("unreadable Info.plist in \(path)")
+                }
+                if identifier == bundle { matches.append(path) }
+            }
+        }
+        return matches
+    }
+
+    public func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool {
+        guard Self.isSafeToken(identity.bundle), identity.team.utf8.count == 10, Self.isSafeToken(identity.team) else {
+            throw QuiescenceFailure("identity not usable in a requirement")
+        }
+        let requirement = "=anchor apple generic and identifier \"\(identity.bundle)\" "
+            + "and certificate leaf[subject.OU] = \"\(identity.team)\""
+        let output = try ToolCommand.run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, path],
+                                         timeout: .seconds(60))
+        switch output.status {
+        case .exited(0): return true
+        case .exited: return false
+        default: throw QuiescenceFailure("codesign did not exit normally")
+        }
+    }
+
+    public func processes() -> [(pid: pid_t, path: String)]? {
+        guard let pids = SystemProcessScanner.allPIDs() else { return nil }
+        var result: [(pid: pid_t, path: String)] = []
+        for pid in pids where pid > 0 {
+            switch Self.path(of: pid) {
+            case .path(let path): result.append((pid, path))
+            case .gone: continue
+            case .unreadable: return nil
+            }
+        }
+        return result
+    }
+
+    public func port53Owners() -> [(pid: pid_t, path: String)]? {
+        guard let pids = SystemProcessScanner.allPIDs() else { return nil }
+        var owners: [(pid: pid_t, path: String)] = []
+        for pid in pids where pid > 0 {
+            switch HostSockets.holdsPort53(pid) {
+            case .some(true):
+                switch Self.path(of: pid) {
+                case .path(let path): owners.append((pid, path))
+                case .gone: continue
+                case .unreadable: owners.append((pid, "(path unreadable)"))
+                }
+            case .some(false): continue
+            case .none: return nil
+            }
+        }
+        return owners
+    }
+
+    // MARK: Helpers
+
+    enum ProcessPath { case path(String), gone, unreadable }
+
+    static func path(of pid: pid_t) -> ProcessPath {
+        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = buffer.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
+        if let count = IOCount.checked(Int(length), offered: buffer.count), count > 0 {
+            return .path(String(decoding: buffer[..<count], as: UTF8.self))
+        }
+        switch LaneRun.processState(pid) {
+        case .gone, .zombie: return .gone
+        case .running, .unknown: return .unreadable
+        }
+    }
+
+    static func tool(_ path: String, _ arguments: [String]) throws -> String {
+        let output = try ToolCommand.run(path, arguments, timeout: .seconds(30), maximumBytes: 1 << 20)
+        guard output.status == .exited(0) else { throw QuiescenceFailure("\(path) exited \(output.status)") }
+        return String(decoding: output.stdout, as: UTF8.self)
+    }
+
+    static func isSafeToken(_ text: String) -> Bool {
+        !text.isEmpty && text.utf8.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || $0 == 0x2E || $0 == 0x2D
+        }
+    }
+
+    /// A regular, root-owned file that only root can write, read without
+    /// following a symlink or blocking, up to `limit` bytes.
+    static func readRootFile(_ path: String, limit: Int) throws -> [UInt8] {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw QuiescenceFailure("cannot open \(path): errno \(errno)") }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw QuiescenceFailure("cannot stat \(path): errno \(errno)") }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw QuiescenceFailure("\(path) is not a regular file") }
+        guard info.st_uid == 0, info.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
+            throw QuiescenceFailure("\(path) is not root-owned and root-only writable")
+        }
+        guard info.st_size >= 0, Int(info.st_size) <= limit else { throw QuiescenceFailure("\(path) is too large") }
+        var bytes: [UInt8] = []
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let got = chunk.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            guard let count = IOCount.checked(got, offered: chunk.count) else {
+                throw QuiescenceFailure("cannot read \(path): errno \(errno)")
+            }
+            if count == 0 { break }
+            bytes += chunk[..<count]
+            guard bytes.count <= limit else { throw QuiescenceFailure("\(path) is too large") }
+        }
+        return bytes
+    }
+}
+
+// MARK: Sockets
+
+enum HostSockets {
+    /// Whether the process holds a TCP or UDP socket bound to local port 53.
+    /// Nil when its descriptors or a socket cannot be read; a process that
+    /// exits meanwhile, or a descriptor closed meanwhile, holds nothing.
+    static func holdsPort53(_ pid: pid_t) -> Bool? {
+        guard let descriptors = socketDescriptors(pid) else { return nil }
+        for fd in descriptors {
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.stride)
+            errno = 0
+            let got = proc_pidfdinfo(pid, fd, PROC_PIDFDSOCKETINFO, &info, size)
+            if got != size {
+                if errno == EBADF || errno == ESRCH { continue }
+                return nil
+            }
+            let socket = info.psi
+            let localPort: Int32
+            switch Int(socket.soi_kind) {
+            case Int(SOCKINFO_TCP): localPort = socket.soi_proto.pri_tcp.tcpsi_ini.insi_lport
+            case Int(SOCKINFO_IN): localPort = socket.soi_proto.pri_in.insi_lport
+            default: continue
+            }
+            guard socket.soi_protocol == IPPROTO_TCP || socket.soi_protocol == IPPROTO_UDP else { continue }
+            // The port is stored in network byte order.
+            if UInt16(bigEndian: UInt16(truncatingIfNeeded: localPort)) == 53 { return true }
+        }
+        return false
+    }
+
+    /// The process's socket descriptors; empty when it has exited.
+    static func socketDescriptors(_ pid: pid_t) -> [Int32]? {
+        let size = MemoryLayout<proc_fdinfo>.stride
+        var capacity = 256
+        while capacity <= 1 << 18 {
+            var entries = [proc_fdinfo](repeating: proc_fdinfo(), count: capacity)
+            errno = 0
+            let bytes = entries.withUnsafeMutableBytes {
+                proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+            }
+            if bytes == 0 {
+                // Zero with ESRCH is an exited process. Any other zero is
+                // unreadable unless the process is gone or a zombie by now:
+                // a live process with no descriptors at all is suspicious.
+                if errno == ESRCH { return [] }
+                switch LaneRun.processState(pid) {
+                case .gone, .zombie: return []
+                case .running, .unknown: return nil
+                }
+            }
+            guard let filled = IOCount.checked(Int(bytes), offered: capacity * size), filled % size == 0 else { return nil }
+            let count = filled / size
+            if count < capacity {
+                return entries.prefix(count).filter { $0.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) }.map(\.proc_fd)
+            }
+            capacity *= 4
+        }
+        return nil
+    }
+}

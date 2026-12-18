@@ -4,7 +4,7 @@ import Foundation
 /// A parsed command line.
 public enum CLICommand: Equatable, Sendable {
     case help
-    case status(json: Bool)
+    case status(json: Bool, refresh: Bool)
     case logs(profile: String?, follow: Bool, json: Bool)
     case connect(profile: String, json: Bool)
     case disconnect(profile: String, json: Bool)
@@ -14,6 +14,13 @@ public enum CLICommand: Equatable, Sendable {
     case helperResume(json: Bool)
     case helperInstall(json: Bool, timeoutSeconds: Int, noWait: Bool)
     case quit(json: Bool, timeoutSeconds: Int)
+    /// `connect --json-lines PROFILE` (PRD #20): one JSON object per line,
+    /// naming the attempt.
+    case connectTracked(profile: String)
+    /// `disconnect --attempt TOKEN PROFILE` (PRD #20).
+    case disconnectAttempt(profile: String, attempt: String, json: Bool)
+    /// `quit --expect-attempt TOKEN` (PRD #20).
+    case quitGuarded(attempt: String, json: Bool, timeoutSeconds: Int)
 }
 
 /// The tool's exit statuses, from sysexits(3) where one fits, so scripts can
@@ -35,6 +42,10 @@ public enum CLIExit: Int32, CaseIterable, Sendable {
     case actionRefused = 5
     /// connect or disconnect: the profile was deleted while waiting.
     case profileDeleted = 6
+    /// disconnect --attempt, quit --expect-attempt: the named attempt is not
+    /// the one the app has (it ended, was replaced, or is not the only
+    /// activity). Nothing was changed.
+    case staleAttempt = 7
     /// The command line was wrong (EX_USAGE).
     case usage = 64
     /// No profile has that name or ID, the name is ambiguous, or a profile
@@ -74,8 +85,9 @@ public enum CLIParser {
             return .success(.help)
         case "status":
             let json = take("--json", from: &rest)
+            let refresh = take("--refresh", from: &rest)
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
-            return .success(.status(json: json))
+            return .success(.status(json: json, refresh: refresh))
         case "logs":
             // Options end at the first `--`; what follows is a profile even
             // if it starts with a dash.
@@ -100,6 +112,15 @@ public enum CLIParser {
             let operands = separator.map { Array(rest[($0 + 1)...]) } ?? []
             if let separator { rest = Array(rest[..<separator]) }
             let json = take("--json", from: &rest)
+            let jsonLines = verb == "connect" && take("--json-lines", from: &rest)
+            var attempt: String?
+            if verb == "disconnect" {
+                switch takeAttempt("--attempt", from: &rest) {
+                case .success(let token): attempt = token
+                case .failure(let error): return .failure(error)
+                }
+            }
+            guard !(json && jsonLines) else { return .failure(CLIUsageError("--json and --json-lines cannot be combined")) }
             if let option = rest.first(where: { $0.hasPrefix("-") }) {
                 return .failure(CLIUsageError("unknown option: " + CLIText.clean(option)))
             }
@@ -110,6 +131,8 @@ public enum CLIParser {
             guard !profile.isEmpty, profile.utf8.count <= ControlContract.maximumSelectorBytes else {
                 return .failure(CLIUsageError("profile name or ID is empty or too long"))
             }
+            if jsonLines { return .success(.connectTracked(profile: profile)) }
+            if let attempt { return .success(.disconnectAttempt(profile: profile, attempt: attempt, json: json)) }
             return .success(verb == "connect" ? .connect(profile: profile, json: json) : .disconnect(profile: profile, json: json))
         case "helper":
             guard let sub = rest.first, sub == "remove" || sub == "install" || sub == "resume" else {
@@ -136,6 +159,11 @@ public enum CLIParser {
             return .success(.helperInstall(json: json, timeoutSeconds: timeout, noWait: noWait))
         case "quit":
             let json = take("--json", from: &rest)
+            let expected: String?
+            switch takeAttempt("--expect-attempt", from: &rest) {
+            case .success(let token): expected = token
+            case .failure(let error): return .failure(error)
+            }
             var timeout = CLIRunner.defaultQuitTimeoutSeconds
             if let index = rest.firstIndex(of: "--timeout") {
                 guard index + 1 < rest.count, let seconds = Int(rest[index + 1]),
@@ -147,6 +175,7 @@ public enum CLIParser {
                 rest.removeSubrange(index...(index + 1))
             }
             guard rest.isEmpty else { return .failure(CLIUsageError("unexpected argument: " + CLIText.clean(rest[0]))) }
+            if let expected { return .success(.quitGuarded(attempt: expected, json: json, timeoutSeconds: timeout)) }
             return .success(.quit(json: json, timeoutSeconds: timeout))
         case "profile":
             switch rest.first {
@@ -273,6 +302,18 @@ public enum CLIParser {
         return .init(host: text, port: "443")
     }
 
+    /// `flag TOKEN`, where TOKEN is an attempt token as `connect --json-lines`
+    /// prints it; nil when the flag is absent.
+    private static func takeAttempt(_ flag: String, from arguments: inout [String]) -> Result<String?, CLIUsageError> {
+        guard let index = arguments.firstIndex(of: flag) else { return .success(nil) }
+        guard index + 1 < arguments.count, ControlContract.isAttemptToken(arguments[index + 1]) else {
+            return .failure(CLIUsageError(flag + " needs an attempt token as connect --json-lines prints it"))
+        }
+        let token = arguments[index + 1]
+        arguments.removeSubrange(index...(index + 1))
+        return .success(token)
+    }
+
     private static func take(_ flag: String, from arguments: inout [String]) -> Bool {
         guard let index = arguments.firstIndex(of: flag) else { return false }
         arguments.remove(at: index)
@@ -288,10 +329,10 @@ public struct CLIUsageError: Error, Equatable, Sendable {
 /// Runs one command against the app.
 public enum CLIRunner {
     public static let usage = """
-    usage: zeovpn status [--json]
+    usage: zeovpn status [--json] [--refresh]
            zeovpn logs [--follow] [--json] [PROFILE]
-           zeovpn connect [--json] PROFILE
-           zeovpn disconnect [--json] PROFILE
+           zeovpn connect [--json | --json-lines] PROFILE
+           zeovpn disconnect [--json] [--attempt TOKEN] PROFILE
            zeovpn profile add [--json] --protocol anyconnect|globalprotect
                   [--gp-entry portal|gateway] [--group GROUP] [--username USER]
                   --endpoint HOST[:PORT]... --pin pin-sha256:...  NAME
@@ -299,11 +340,17 @@ public enum CLIRunner {
            zeovpn helper install [--json] [--timeout SECONDS] [--no-wait]
            zeovpn helper remove [--json]
            zeovpn helper resume [--json]
-           zeovpn quit [--json] [--timeout SECONDS]
+           zeovpn quit [--json] [--timeout SECONDS] [--expect-attempt TOKEN]
 
     PROFILE is a profile ID or its exact display name. The app must be running.
+    status --refresh makes the app read the helper afresh before answering,
+    instead of reporting its last reading; it only reads.
     connect and disconnect wait for the final state; any password or sign-in
     answer is entered in the app, never here. Ctrl-C stops waiting only.
+    connect --json-lines prints one JSON object per line: the token of the
+    attempt the connect asked for, then each state, then the result.
+    disconnect --attempt TOKEN disconnects only that attempt; if it is no
+    longer the profile's current attempt, nothing changes (exit 7).
     profile add creates a profile as the editor's Save does; passwords and
     certificates are added in the app, never here.
     profile show prints a profile's settings that are not secret; it never
@@ -320,7 +367,11 @@ public enum CLIRunner {
     helper resume does what the app's Resume Helper does: a paused helper
     becomes ready (exit 0, also when it was not paused).
     quit quits the app as its menu's Quit does and waits until the app has
-    exited (by default up to 30 seconds).
+    exited (by default up to 30 seconds). With --expect-attempt TOKEN it
+    quits only while that attempt is the only one and waits for a sign-in
+    answer, and nothing else is active or owes cleanup: otherwise the app
+    keeps running (exit 7, or exit 5 when another quit or a helper removal
+    is under way).
     """
 
     public static func run(_ arguments: [String], transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
@@ -335,8 +386,8 @@ public enum CLIRunner {
             switch command {
             case .help:
                 output.out(usage + "\n")
-            case .status(let json):
-                let status = try transport.status()
+            case .status(let json, let refresh):
+                let status = try refresh ? transport.freshStatus() : transport.status()
                 output.out(json ? CLIRender.json(status) : CLIRender.text(status))
             case .logs(let profile, let follow, let json):
                 if follow {
@@ -385,6 +436,12 @@ public enum CLIRunner {
                 return installHelper(json: json, timeoutSeconds: timeout, noWait: noWait, transport: transport, output: output)
             case .quit(let json, let timeout):
                 return quit(json: json, timeoutSeconds: timeout, transport: transport, output: output)
+            case .connectTracked(let profile):
+                return connectTracked(profile, transport: transport, output: output)
+            case .disconnectAttempt(let profile, let attempt, let json):
+                return disconnectAttempt(profile, attempt: attempt, json: json, transport: transport, output: output)
+            case .quitGuarded(let attempt, let json, let timeout):
+                return quit(json: json, timeoutSeconds: timeout, expecting: attempt, transport: transport, output: output)
             }
             return .success
         } catch {
@@ -480,20 +537,41 @@ public enum CLIRunner {
     /// connection without answering but then exited), 75 when it did not
     /// quit in time or closed without answering and was still running at the
     /// deadline; any other failure as for the other commands.
-    static func quit(json: Bool, timeoutSeconds: Int, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+    /// With `expecting`, exit 5 or 7 when the app refused the quit and keeps
+    /// running.
+    static func quit(
+        json: Bool, timeoutSeconds: Int, expecting: String? = nil, transport: any ControlTransport, output: any CLIOutput
+    ) -> CLIExit {
         let result: CLIQuitResult
         do throws(ControlClientError) {
-            try transport.quit(deadline: .after(seconds: timeoutSeconds))
+            if let expecting {
+                try transport.guardedQuit(attempt: expecting, deadline: .after(seconds: timeoutSeconds))
+            } else {
+                try transport.quit(deadline: .after(seconds: timeoutSeconds))
+            }
             result = CLIQuitResult(outcome: .quit, message: nil)
+        } catch .quitRefused(let refusal) {
+            let refused = CLIQuitResult(outcome: .refused, message: refusal.message, reason: refusal.reason.rawValue)
+            output.out(json ? CLIRender.json(refused) : CLIRender.text(refused))
+            return refusal.reason == .busy ? .actionRefused : .staleAttempt
         } catch .timedOut {
             result = CLIQuitResult(outcome: .timedOut, message: "Zeo VPN Bar did not quit in time.")
+        } catch .quitUnconfirmed where expecting != nil {
+            result = CLIQuitResult(
+                outcome: .unconfirmed,
+                message: "Zeo VPN Bar ended the request without accepting the guarded quit, so the attempt check is not confirmed; the app may quit, keep running, or have quit for another reason. Check zeovpn status."
+            )
         } catch .quitUnconfirmed {
             result = CLIQuitResult(
                 outcome: .unconfirmed,
                 message: "Zeo VPN Bar closed the connection without confirming the quit and was still running when the time ran out; it may still quit. Check zeovpn status."
             )
         } catch .versionMismatch {
-            output.err("zeovpn: the running app cannot quit from the command line; it is a different version. Use the tool inside the running app.\n")
+            if expecting != nil {
+                output.err("zeovpn: the running app cannot check an attempt before quitting; it is a different version. Use the tool inside the running app.\n")
+            } else {
+                output.err("zeovpn: the running app cannot quit from the command line; it is a different version. Use the tool inside the running app.\n")
+            }
             return .protocolFailure
         } catch {
             let (exit, message) = describe(error)
@@ -502,6 +580,52 @@ public enum CLIRunner {
         }
         output.out(json ? CLIRender.json(result) : CLIRender.text(result))
         return result.outcome == .quit ? .success : .tryAgain
+    }
+
+    /// `connect --json-lines`: one object per line, flushed as it comes, so a
+    /// script has the token before the first state.
+    static func connectTracked(_ profile: String, transport: any ControlTransport, output: any CLIOutput) -> CLIExit {
+        var noticed = Set<String>()
+        do throws(ControlClientError) {
+            let result = try transport.trackedConnect(
+                profile: profile,
+                accepted: { output.out(CLIRender.jsonLine(CLITrackedLine(event: .accepted, attempt: $0))) },
+                progress: { state in
+                    output.out(CLIRender.jsonLine(CLITrackedLine(event: .state, attempt: state.attempt, state: state)))
+                    if let request = state.inputRequest, noticed.insert(request).inserted {
+                        output.err(CLIRender.inputNotice(state))
+                    }
+                }
+            )
+            output.out(CLIRender.jsonLine(CLITrackedLine(event: .result, attempt: result.attempt, result: result)))
+            return exit(for: result.outcome)
+        } catch .versionMismatch {
+            output.err("zeovpn: the running app cannot name its attempts; it is a different version. Use the tool inside the running app.\n")
+            return .protocolFailure
+        } catch {
+            let (exit, message) = describe(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
+    }
+
+    static func disconnectAttempt(
+        _ profile: String, attempt: String, json: Bool, transport: any ControlTransport, output: any CLIOutput
+    ) -> CLIExit {
+        do throws(ControlClientError) {
+            let result = try transport.disconnectAttempt(profile: profile, attempt: attempt) { state in
+                if !json { output.out(CLIRender.progress(state)) }
+            }
+            output.out(json ? CLIRender.json(result) : CLIRender.text(result))
+            return exit(for: result.outcome)
+        } catch .versionMismatch {
+            output.err("zeovpn: the running app cannot disconnect a named attempt; it is a different version. Use the tool inside the running app.\n")
+            return .protocolFailure
+        } catch {
+            let (exit, message) = describe(error)
+            output.err("zeovpn: " + message + "\n")
+            return exit
+        }
     }
 
     /// A create that may have reached the store says how to find out.
@@ -541,6 +665,7 @@ public enum CLIRunner {
         case .endedDisconnected: return .endedDisconnected
         case .refused: return .actionRefused
         case .deleted: return .profileDeleted
+        case .staleAttempt: return .staleAttempt
         }
     }
 
@@ -561,6 +686,8 @@ public enum CLIRunner {
             return (.tryAgain, "the app quit before the action finished; open the app to see its state.")
         case .quitUnconfirmed:
             return (.tryAgain, "the app did not confirm the quit and is still running; it may still quit. Check zeovpn status.")
+        case .quitRefused(let refusal):
+            return (refusal.reason == .busy ? .actionRefused : .staleAttempt, "the app refused to quit: " + CLIText.clean(refusal.message))
         case .appNotRunning:
             return (.appNotRunning, "Zeo VPN Bar is not running. Start the app and try again.")
         case .untrustedEndpoint:

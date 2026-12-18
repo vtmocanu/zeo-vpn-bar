@@ -72,7 +72,8 @@ private final class FollowLedger: @unchecked Sendable {
             switch request.operation {
             case .status:
                 return ControlAnswer(frames: Fixture.statusFrames([Fixture.profile(1), Fixture.profile(2)]))
-            case .connect, .disconnect, .createProfile, .helperInstall, .helperRemove, .helperResume, .quit, .showProfile:
+            case .connect, .disconnect, .createProfile, .helperInstall, .helperRemove, .helperResume, .quit, .showProfile,
+                 .connectTracked, .disconnectAttempt, .quitGuarded:
                 return .refusal(ControlError(.unknownProfile))
             case .logs:
                 guard request.follow else { return ControlAnswer(frames: Fixture.emptyLogsFrames) }
@@ -129,6 +130,62 @@ struct ControlServerTests {
         let status = try running.client.status()
         #expect(status == ControlStatus(app: Fixture.app, profiles: profiles))
         #expect(running.stop())
+    }
+
+    @Test("status --refresh sends refresh and accepts only an answer marked fresh")
+    func freshStatusRequiresFreshAnswer() throws {
+        let profiles = [Fixture.profile(1)]
+        let freshApp = ControlAppStatus(store: "ready", helperText: "Helper ready", helper: "ready", helperFresh: true)
+        let handler = FakeHandler { request in
+            let app = request.refresh ? freshApp : Fixture.app
+            return ControlAnswer(frames: [.statusBegin(app, profileCount: 1), .profileStatus(profiles[0]), .end(profileCount: 1)])
+        }
+        let fresh = try RunningServer(handler: handler)
+        #expect(try fresh.client.freshStatus() == ControlStatus(app: freshApp, profiles: profiles))
+        #expect(try fresh.client.status() == ControlStatus(app: Fixture.app, profiles: profiles))
+        #expect(handler.requests.get().map(\.refresh) == [true, false])
+        #expect(fresh.stop())
+
+        // An app built before the flag ignores it and answers its last
+        // reading: the tool refuses that as a version mismatch.
+        let old = try RunningServer(handler: FakeHandler { _ in ControlAnswer(frames: Fixture.statusFrames(profiles)) })
+        #expect(throws: ControlClientError.versionMismatch) { try old.client.freshStatus() }
+        #expect(old.stop())
+    }
+
+    @Test("status --refresh has its own, longer handler deadline; every other request keeps the plain one")
+    func freshStatusDeadline() throws {
+        let slow = Locked(true)
+        let handler = FakeHandler { _ in
+            if slow.get() { Thread.sleep(forTimeInterval: 2) }
+            return ControlAnswer(frames: Fixture.statusFrames([]))
+        }
+        var limits = RunningServer.limits(requestTimeout: 1)
+        limits.freshStatusTimeoutSeconds = 4
+        let running = try RunningServer(handler: handler, limits: limits)
+        // A 2 s answer: past the plain deadline, within the refresh one. The
+        // fake answers without the fresh mark, so the client reports a
+        // version mismatch: proof the answer arrived instead of a timeout.
+        #expect(throws: ControlClientError.timedOut) { try running.client.status() }
+        #expect(throws: ControlClientError.versionMismatch) { try running.client.freshStatus() }
+        #expect(running.stop())
+
+        var tight = RunningServer.limits(requestTimeout: 30)
+        tight.freshStatusTimeoutSeconds = 1
+        let refreshOnly = try RunningServer(handler: handler, limits: tight)
+        #expect(throws: ControlClientError.timedOut) { try refreshOnly.client.freshStatus() }
+        // The same 2 s answer to a plain status is within its 30 s deadline.
+        #expect(try refreshOnly.client.status().profiles.isEmpty)
+        slow.set(false)
+        #expect(refreshOnly.stop())
+    }
+
+    @Test("the refresh deadline exceeds the plain one, and the tool waits longer than the app")
+    func freshStatusDeadlineOrder() {
+        #expect(ControlContract.freshStatusAnswerSeconds > ControlContract.requestReadTimeoutSeconds)
+        #expect(ControlServer.Limits.standard.freshStatusTimeoutSeconds == ControlContract.freshStatusAnswerSeconds)
+        #expect(ControlSocketClient.freshStatusSeconds(10) >= ControlContract.freshStatusAnswerSeconds + 10)
+        #expect(ControlSocketClient.freshStatusSeconds(60) == 60)
     }
 
     @Test("logs assembles its chunks and passes the selector through")

@@ -9,6 +9,7 @@ if [[ "${ZEOVPN_DISABLE_SWIFT_SANDBOX:-0}" == 1 ]]; then
     swift_args+=(--disable-sandbox)
 fi
 swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNPrivilegedLane
+swift "${swift_args[@]}" --scratch-path .build/privileged-lane --product ZeoVPNSessionBroker
 swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures \
     --scratch-path "$root/.build/privileged-gateway-fixture" --product ZeoVPNPrivilegedGatewayFixture
 fixture_bin="$(swift "${swift_args[@]}" --package-path Tests/PrivilegedGatewayFixtures --scratch-path "$root/.build/privileged-gateway-fixture" --show-bin-path)"

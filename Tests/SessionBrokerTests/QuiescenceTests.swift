@@ -1,0 +1,717 @@
+import Darwin
+import Foundation
+import SessionBrokerCore
+@testable import SessionBrokerRuntime
+import Testing
+
+// MARK: Archive fixtures
+
+/// An archived object with a chosen class name and fields, so fixtures go
+/// through the real `NSKeyedArchiver` encoding the store uses.
+class Archived: NSObject, NSCoding {
+    let fields: [String: Any?]
+    init(_ fields: [String: Any?]) { self.fields = fields }
+    required init?(coder: NSCoder) { nil }
+
+    func encode(with coder: NSCoder) {
+        for (key, value) in fields {
+            switch value {
+            case let flag as Bool: coder.encode(flag, forKey: key)
+            case let number as Int: coder.encode(Int64(number), forKey: key)
+            case nil: coder.encode(nil as Any?, forKey: key)
+            case let object?: coder.encode(object, forKey: key)
+            }
+        }
+    }
+}
+
+final class FixtureConfiguration: Archived {}
+final class FixtureVPN: Archived {}
+final class FixtureTunnelProtocol: Archived {}
+final class FixtureIKEv2Protocol: Archived {}
+final class FixtureFilter: Archived {}
+final class FixtureFilterProvider: Archived {}
+final class FixtureSection: Archived {}
+
+enum StoreFixture {
+    static let first = "11111111-2222-3333-4444-555555555555"
+    static let second = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+    static let filterBundle = "com.example.filter.data"
+    static let filterTeam = "ABCDE12345"
+    static let allowed = FilterIdentity(bundle: filterBundle, team: filterTeam)
+
+    static func archive(_ entries: [String: Any], metadata: Bool = true) -> [UInt8] {
+        let archiver = NSKeyedArchiver(requiringSecureCoding: false)
+        archiver.setClassName("NEConfiguration", for: FixtureConfiguration.self)
+        archiver.setClassName("NEVPN", for: FixtureVPN.self)
+        archiver.setClassName("NETunnelProviderProtocol", for: FixtureTunnelProtocol.self)
+        archiver.setClassName("NEVPNProtocolIKEv2", for: FixtureIKEv2Protocol.self)
+        archiver.setClassName("NEContentFilter", for: FixtureFilter.self)
+        archiver.setClassName("NEFilterProviderConfiguration", for: FixtureFilterProvider.self)
+        archiver.setClassName("NEFixtureSection", for: FixtureSection.self)
+        if metadata {
+            archiver.encode(Int64(1), forKey: "Version")
+            archiver.encode(Int64(7), forKey: "Generation")
+            archiver.encode(["UserMap": [String: String]()] as NSDictionary, forKey: "Index")
+        }
+        for (key, value) in entries { archiver.encode(value, forKey: key) }
+        archiver.finishEncoding()
+        return Array(archiver.encodedData)
+    }
+
+    static func configuration(_ kinds: [String: Any?]) -> FixtureConfiguration {
+        var fields: [String: Any?] = ["Name": "Example", "Grade": 1]
+        for (kind, value) in kinds { fields[kind] = value }
+        return FixtureConfiguration(fields)
+    }
+
+    static func vpn(enabled: Bool = true, onDemand: Bool? = false, tunnelType: Int? = 1,
+                    protocol proto: Archived? = FixtureTunnelProtocol(["NEProviderBundleIdentifier": "com.example.tunnel"]))
+        -> FixtureVPN {
+        var fields: [String: Any?] = ["Enabled": enabled]
+        if let onDemand { fields["OnDemandEnabled"] = onDemand }
+        if let tunnelType { fields["TunnelType"] = tunnelType }
+        if let proto { fields["Protocol"] = proto }
+        return FixtureVPN(fields)
+    }
+
+    static func requirement(bundle: String = filterBundle, team: String = filterTeam, quoted: Bool = true) -> String {
+        let teamValue = quoted ? "\"\(team)\"" : team
+        return "anchor apple generic and identifier \"\(bundle)\" and (certificate leaf[field.1.2.840.113635.100.6.1.9] "
+            + "/* exists */ or certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and "
+            + "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \(teamValue))"
+    }
+
+    static func filter(enabled: Bool = true, sockets: Bool? = true, packets: Bool? = false,
+                       bundle: String = filterBundle, requirement: String = requirement(),
+                       organization: String = "Example") -> FixtureFilter {
+        var provider: [String: Any?] = [
+            "DataProviderBundleIdentifier": bundle, "DataProviderDesignatedRequirement": requirement,
+            "PacketProviderBundleIdentifier": nil, "PacketProviderDesignatedRequirement": nil,
+            "Organization": organization,
+        ]
+        if let sockets { provider["FilterSockets"] = sockets }
+        if let packets { provider["FilterPackets"] = packets }
+        return FixtureFilter(["Enabled": enabled, "FilterGrade": 1, "Provider": FixtureFilterProvider(provider)])
+    }
+
+    static func classify(_ entries: [String: Any], allowlist: Set<FilterIdentity> = []) -> StoreClassification {
+        NetworkExtensionStore.classify(archive(entries), allowlist: allowlist)
+    }
+}
+
+// MARK: Binary property lists
+
+@Suite struct BinaryPlistTests {
+    func binary(_ object: Any) throws -> [UInt8] {
+        Array(try PropertyListSerialization.data(fromPropertyList: object, format: .binary, options: 0))
+    }
+
+    @Test func readsWhatFoundationWrites() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 1234.5)
+        let source: [String: Any] = [
+            "small": 7, "large": 1 << 40, "negative": -3, "huge": UInt64.max, "real": 2.5, "flag": true, "off": false,
+            "data": Data([0, 1, 255]), "ascii": "plain", "unicode": "caf\u{e9} \u{1F600}", "date": date,
+            "list": [1, "two", [3]], "nested": ["inner": ["deep": "value"]],
+        ]
+        let parsed = try BinaryPlist.parse(try binary(source))
+        guard case .dictionary(let fields) = parsed else { Issue.record("not a dictionary"); return }
+        #expect(fields["small"] == .integer(7))
+        #expect(fields["large"] == .integer(1 << 40))
+        #expect(fields["negative"] == .integer(-3))
+        #expect(fields["huge"] == .unsignedInteger(UInt64.max))
+        #expect(fields["real"] == .real(2.5))
+        #expect(fields["flag"] == .bool(true))
+        #expect(fields["off"] == .bool(false))
+        #expect(fields["data"] == .data([0, 1, 255]))
+        #expect(fields["ascii"] == .string("plain"))
+        #expect(fields["unicode"] == .string("caf\u{e9} \u{1F600}"))
+        #expect(fields["date"] == .date(1234.5))
+        #expect(fields["list"] == .array([.integer(1), .string("two"), .array([.integer(3)])]))
+        #expect(fields["nested"] == .dictionary(["inner": .dictionary(["deep": .string("value")])]))
+    }
+
+    @Test func readsKeyedArchiverReferences() throws {
+        let parsed = try BinaryPlist.parse(StoreFixture.archive([StoreFixture.first: StoreFixture.configuration([:])]))
+        let archive = try KeyedArchive(parsed)
+        let configuration = try #require(archive.instance(archive.top[StoreFixture.first]))
+        #expect(configuration.className == "NEConfiguration")
+        #expect(archive.string(configuration.fields["Name"]) == "Example")
+    }
+
+    /// A file of `objects` (each already encoded), the first being the top.
+    static func handmade(_ objects: [[UInt8]], referenceSize: UInt8 = 1) -> [UInt8] {
+        var bytes = Array("bplist00".utf8)
+        var offsets: [Int] = []
+        for object in objects {
+            offsets.append(bytes.count)
+            bytes += object
+        }
+        let table = bytes.count
+        for offset in offsets { bytes.append(UInt8(offset)) }
+        bytes += [0, 0, 0, 0, 0, 0, 1, referenceSize]
+        bytes += withUnsafeBytes(of: UInt64(objects.count).bigEndian, Array.init)
+        bytes += withUnsafeBytes(of: UInt64(0).bigEndian, Array.init)
+        bytes += withUnsafeBytes(of: UInt64(table).bigEndian, Array.init)
+        return bytes
+    }
+
+    static func ascii(_ text: String) -> [UInt8] { [0x50 | UInt8(text.utf8.count)] + Array(text.utf8) }
+
+    @Test(arguments: [
+        ("header", Array("bplist01".utf8) + [UInt8](repeating: 0, count: 40), BinaryPlistFailure.malformed("header")),
+        ("cycle", handmade([[0xA1, 0x00]]), .malformed("reference cycle")),
+        ("non-string key", handmade([[0xD1, 0x01, 0x01], [0x10, 0x05]]), .malformed("dictionary key")),
+        ("duplicate key", handmade([[0xD2, 0x01, 0x01, 0x02, 0x02], ascii("k"), ascii("v")]), .malformed("duplicate key")),
+        ("set", handmade([[0xC0]]), .malformed("marker")),
+        ("128-bit integer past 64 bits", handmade([[0x14, 1] + [UInt8](repeating: 0, count: 15)]), .malformed("integer")),
+        ("wide uid", handmade([[0x8F] + [UInt8](repeating: 1, count: 16)]), .malformed("uid size")),
+        ("dangling reference", handmade([[0xA1, 0x09]]), .malformed("reference")),
+        ("content past the table", handmade([[0x5F, 0x10, 0x7F, 0x41]]), .malformed("content bounds")),
+        ("non-ASCII in an ASCII string", handmade([[0x51, 0xC3]]), .malformed("ASCII string")),
+        ("unpaired surrogate", handmade([[0x61, 0xD8, 0x00]]), .malformed("UTF-16 string")),
+    ] as [(String, [UInt8], BinaryPlistFailure)])
+    func refusesMalformedInput(_ name: String, _ bytes: [UInt8], _ failure: BinaryPlistFailure) {
+        #expect(throws: failure, "\(name)") { try BinaryPlist.parse(bytes) }
+    }
+
+    @Test func refusesATruncatedFile() throws {
+        let bytes = try binary(["key": "value"])
+        #expect(throws: BinaryPlistFailure.self) { try BinaryPlist.parse(Array(bytes.dropLast())) }
+        #expect(throws: BinaryPlistFailure.self) { try BinaryPlist.parse(Array(bytes.prefix(20))) }
+    }
+
+    @Test func refusesExcessiveNesting() throws {
+        var value: Any = "leaf"
+        for _ in 0..<80 { value = [value] }
+        #expect(throws: BinaryPlistFailure.malformed("nesting")) { try BinaryPlist.parse(try binary(value)) }
+    }
+
+    @Test func decodesSharedReferencesOnce() throws {
+        // Each array holds its successor twice: 2^40 paths, 41 objects.
+        var objects: [[UInt8]] = []
+        for index in 0..<40 { objects.append([0xA2, UInt8(index + 1), UInt8(index + 1)]) }
+        objects.append(BinaryPlistTests.ascii("leaf"))
+        let parsed = try BinaryPlist.parse(BinaryPlistTests.handmade(objects))
+        guard case .array(let top) = parsed else { Issue.record("not an array"); return }
+        #expect(top.count == 2)
+    }
+
+    @Test func refusesOversizeInput() {
+        #expect(throws: BinaryPlistFailure.oversize) {
+            try BinaryPlist.parse([UInt8](repeating: 0, count: BinaryPlist.maximumBytes + 1))
+        }
+    }
+
+    @Test func refusesANonArchive() throws {
+        #expect(throws: BinaryPlistFailure.self) { try KeyedArchive(try BinaryPlist.parse(try binary(["$top": [:]]))) }
+    }
+}
+
+// MARK: The store classifier
+
+@Suite struct NetworkExtensionStoreTests {
+    typealias F = StoreFixture
+
+    @Test func anEmptyStoreIsQuiet() {
+        #expect(F.classify([:]) == StoreClassification())
+    }
+
+    @Test func disabledAndIgnoredKindsAreQuiet() {
+        let result = F.classify([
+            F.first: F.configuration([
+                "VPN": F.vpn(enabled: false, tunnelType: 2), "DNSProxy": FixtureSection(["Enabled": false]),
+                "ContentFilter": nil, "AppPush": FixtureSection(["Enabled": false]),
+            ]),
+            F.second: F.configuration(["PathController": FixtureSection(["Enabled": true])]),
+        ])
+        #expect(result == StoreClassification())
+    }
+
+    @Test(arguments: ["DNSProxy", "AppVPN", "AlwaysOnVPN", "Relay", "URLFilter", "DNSSettings"])
+    func anEnabledInterceptingKindBlocks(_ kind: String) {
+        let result = F.classify([F.first: F.configuration([kind: FixtureSection(["Enabled": true])])])
+        #expect(result.blockers == ["configuration \(F.first): enabled \(kind)"])
+    }
+
+    @Test func anEnabledUnknownKindBlocks() {
+        let result = F.classify([F.first: F.configuration(["AppPush": FixtureSection(["Enabled": true])])])
+        #expect(result.blockers == ["configuration \(F.first): enabled AppPush is not classified"])
+    }
+
+    @Test func unreadableSectionsBlock() {
+        let result = F.classify([
+            F.first: F.configuration(["DNSProxy": FixtureSection(["Protocol": "x"]), "Relay": "not an object"]),
+        ])
+        #expect(result.blockers == [
+            "configuration \(F.first): DNSProxy has no readable Enabled value",
+            "configuration \(F.first): Relay unreadable",
+        ])
+    }
+
+    @Test func unrecognizedEntriesBlock() {
+        let result = F.classify(["Surprise": Int64(1) as NSNumber, F.first: FixtureSection(["Enabled": false])])
+        // Entries are read in sorted key order: digits before letters.
+        #expect(result.blockers == [
+            "configuration \(F.first): unreadable",
+            "network extension store: unrecognized entry Surprise",
+        ])
+    }
+
+    @Test func anUnreadableStoreBlocks() {
+        let result = NetworkExtensionStore.classify(Array("not a plist".utf8), allowlist: [])
+        #expect(result.blockers.count == 1)
+        #expect(result.blockers.first?.hasPrefix("network extension store unreadable") == true)
+    }
+
+    @Test func tunnelClassification() {
+        let result = F.classify([
+            "00000000-0000-0000-0000-000000000001": F.configuration(["VPN": F.vpn(tunnelType: 2)]),
+            "00000000-0000-0000-0000-000000000002": F.configuration(["VPN": F.vpn(onDemand: true)]),
+            "00000000-0000-0000-0000-000000000003": F.configuration(["VPN": F.vpn(tunnelType: 3)]),
+            "00000000-0000-0000-0000-000000000004": F.configuration(["VPN": F.vpn(onDemand: nil)]),
+            "00000000-0000-0000-0000-000000000005": F.configuration(["VPN": F.vpn(protocol: FixtureTunnelProtocol([:]))]),
+            "00000000-0000-0000-0000-000000000006": F.configuration(["VPN": F.vpn()]),
+            "00000000-0000-0000-0000-000000000007": F.configuration(["VPN": F.vpn(protocol: FixtureIKEv2Protocol([:]))]),
+            "00000000-0000-0000-0000-000000000008": F.configuration(["VPN": F.vpn(protocol: FixtureSection([:]))]),
+        ])
+        #expect(result.blockers == [
+            "configuration 00000000-0000-0000-0000-000000000001: enabled app-layer tunnel provider (com.example.tunnel)",
+            "configuration 00000000-0000-0000-0000-000000000002: enabled on-demand packet tunnel (com.example.tunnel)",
+            "configuration 00000000-0000-0000-0000-000000000003: enabled VPN with unknown tunnel type 3 (com.example.tunnel)",
+            "configuration 00000000-0000-0000-0000-000000000004: enabled VPN unreadable",
+            "configuration 00000000-0000-0000-0000-000000000005: enabled VPN provider unreadable",
+            "configuration 00000000-0000-0000-0000-000000000008: enabled VPN with unrecognized protocol NEFixtureSection",
+        ])
+        #expect(result.tunnels == [
+            TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000006", provider: "com.example.tunnel"),
+            TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000007", provider: "built-in NEVPNProtocolIKEv2"),
+        ])
+    }
+
+    @Test func anUnlistedFilterBlocks() {
+        let result = F.classify([F.first: F.configuration(["ContentFilter": F.filter()])])
+        #expect(result.blockers == ["configuration \(F.first): content filter \(F.filterBundle) (team \(F.filterTeam)) is not allowlisted"])
+        #expect(result.filters.isEmpty)
+    }
+
+    @Test func anAllowlistedFilterIsACandidateWithAStableFingerprint() throws {
+        let entries = [F.first: F.configuration(["ContentFilter": F.filter()])]
+        let one = F.classify(entries, allowlist: [F.allowed])
+        let two = F.classify(entries, allowlist: [F.allowed])
+        #expect(one.blockers.isEmpty)
+        let candidate = try #require(one.filters.first)
+        #expect(candidate.configuration == F.first)
+        #expect(candidate.providers == [F.allowed])
+        #expect(candidate.fingerprint.count == 64)
+        #expect(two.filters.first?.fingerprint == candidate.fingerprint)
+        let changed = F.classify([F.first: F.configuration(["ContentFilter": F.filter(organization: "Other")])],
+                                 allowlist: [F.allowed])
+        #expect(changed.filters.first.map { $0.fingerprint != candidate.fingerprint } == true)
+    }
+
+    @Test func aFilterWhoseEncodingExpandsPastTheCapBlocks() {
+        // One ~200 KB array referenced 20 times: the archive stores it once.
+        let big = (0..<2_000).map { String(repeating: "x", count: 90) + String($0) } as NSArray
+        let vendor = NSMutableDictionary()
+        for index in 0..<20 { vendor["key\(index)"] = big }
+        let filter = F.filter()
+        var provider = ((filter.fields["Provider"] ?? nil) as? FixtureFilterProvider)?.fields ?? [:]
+        provider["VendorConfiguration"] = vendor
+        let expanded = FixtureFilter(["Enabled": true, "FilterGrade": 1, "Provider": FixtureFilterProvider(provider)])
+        let bytes = F.archive([F.first: F.configuration(["ContentFilter": expanded])])
+        #expect(bytes.count < 1 << 20)
+        let result = NetworkExtensionStore.classify(bytes, allowlist: [F.allowed])
+        #expect(result.blockers == ["configuration \(F.first): content filter configuration unreadable: "
+            + "canonical encoding exceeds 1048576 bytes"])
+        #expect(result.filters.isEmpty)
+    }
+
+    /// An archive whose objects form a chain where each level is an array
+    /// referencing the next level twice.
+    static func doublingArchive(levels: Int) throws -> KeyedArchive {
+        var objects: [PlistValue] = [.string("$null")]
+        for level in 0..<levels {
+            let next = PlistValue.uid(UInt64(level + 2))
+            objects.append(.array([next, next]))
+        }
+        objects.append(.array([]))
+        return try KeyedArchive(.dictionary([
+            "$archiver": .string("NSKeyedArchiver"), "$version": .integer(100_000),
+            "$objects": .array(objects), "$top": .dictionary(["root": .uid(1)]),
+        ]))
+    }
+
+    @Test func sharedReferencesExhaustTheWorkBudget() throws {
+        let archive = try Self.doublingArchive(levels: 30)
+        #expect(throws: KeyedArchive.CanonicalFailure.workBudget(65_536)) { try archive.canonical(archive.top["root"]) }
+        // Small enough: it encodes.
+        let small = try Self.doublingArchive(levels: 4)
+        #expect(throws: Never.self) { try small.canonical(small.top["root"]) }
+    }
+
+    @Test func theOutputCapAppliesIndependently() throws {
+        var limits = KeyedArchive.CanonicalLimits()
+        limits.bytes = 64
+        let archive = try Self.doublingArchive(levels: 6)
+        #expect(throws: KeyedArchive.CanonicalFailure.outputCap(64)) { try archive.canonical(archive.top["root"], limits: limits) }
+    }
+
+    @Test func aBareTeamValueIsRead() {
+        let result = F.classify([F.first: F.configuration(["ContentFilter": F.filter(requirement: F.requirement(quoted: false))])],
+                                allowlist: [F.allowed])
+        #expect(result.blockers.isEmpty)
+        #expect(result.filters.count == 1)
+    }
+
+    @Test func filterIdentityProblemsBlock() {
+        let unreadable = "content filter provider identity unreadable"
+        let cases: [(FixtureFilter, String)] = [
+            (F.filter(requirement: F.requirement(bundle: "com.example.other")), unreadable),
+            (F.filter(requirement: "anchor apple generic and identifier \"\(F.filterBundle)\""), unreadable),
+            (F.filter(requirement: F.requirement() + " or certificate leaf[subject.OU] = \"ZZZZZ99999\""), unreadable),
+            (F.filter(sockets: false, packets: false), "enabled content filter with no active provider"),
+            (F.filter(sockets: nil), "enabled content filter unreadable"),
+            (F.filter(requirement: F.requirement(team: "ZZZZZ99999")),
+             "content filter \(F.filterBundle) (team ZZZZZ99999) is not allowlisted"),
+        ]
+        for (filter, reason) in cases {
+            let result = F.classify([F.first: F.configuration(["ContentFilter": filter])], allowlist: [F.allowed])
+            #expect(result.blockers == ["configuration \(F.first): \(reason)"])
+            #expect(result.filters.isEmpty)
+        }
+    }
+
+    @Test func requirementParsing() {
+        #expect(NetworkExtensionStore.identity(fromRequirement: F.requirement()) == F.allowed)
+        #expect(NetworkExtensionStore.identity(fromRequirement: "identifier \"a.b\" and certificate leaf[subject.OU] = lower12345") == nil)
+        #expect(NetworkExtensionStore.identity(fromRequirement: "identifiers \"a.b\" and certificate leaf[subject.OU] = ABCDE12345") == nil)
+        #expect(NetworkExtensionStore.identity(fromRequirement: "identifier \"a.b and certificate leaf[subject.OU] = ABCDE12345") == nil)
+        #expect(NetworkExtensionStore.identity(fromRequirement: "identifier a.b and certificate leaf[subject.OU] = ABCDE12345")
+            == FilterIdentity(bundle: "a.b", team: "ABCDE12345"))
+    }
+}
+
+// MARK: Tool output parsers
+
+@Suite struct QuiescenceParserTests {
+    static let extensions = """
+        3 extension(s)
+        --- com.apple.system_extension.network_extension (Go to 'System Settings' to modify these system extension(s))
+        enabled\tactive\tteamID\tbundleID (version)\tname\t[state]
+        *\t*\tABCDE12345\tcom.example.filter.data (1.0/1)\tExample Filter\t[activated enabled]
+        \t\tFGHIJ67890\tcom.example.old (2.0/2)\tOld\t[terminated waiting to uninstall on reboot]
+        --- com.apple.system_extension.driver_extension (Go to 'System Settings' to modify these system extension(s))
+        enabled\tactive\tteamID\tbundleID (version)\tname\t[state]
+        *\t*\tKLMNO12345\tcom.example.driver (1.0/1)\tDriver\t[activated enabled]
+
+        """
+
+    @Test func parsesTheExtensionList() throws {
+        let rows = try #require(SystemExtensionList.parse(Self.extensions))
+        #expect(rows.count == 3)
+        #expect(rows[0] == SystemExtensionRow(category: SystemExtensionList.networkCategory, enabled: true, active: true,
+                                              team: "ABCDE12345", bundle: "com.example.filter.data", state: ["activated", "enabled"]))
+        #expect(rows[0].isRunning && rows[0].isInUse)
+        #expect(!rows[1].isInUse)
+        #expect(rows[2].category == "com.apple.system_extension.driver_extension")
+    }
+
+    @Test(arguments: [
+        ("count mismatch", extensions.replacingOccurrences(of: "3 extension(s)", with: "4 extension(s)")),
+        ("no final newline", String(extensions.dropLast())),
+        ("bad header", extensions.replacingOccurrences(of: "\tname\t", with: "\tlabel\t")),
+        ("short row", extensions.replacingOccurrences(of: "\tOld\t", with: "\t")),
+        ("no state", extensions.replacingOccurrences(of: "[activated enabled]\n\t\t", with: "[]\n\t\t")),
+        ("bad mark", extensions.replacingOccurrences(of: "*\t*\tABCDE", with: "x\t*\tABCDE")),
+        ("row before category", "1 extension(s)\n*\t*\tA\tb (1)\tc\t[activated enabled]\n"),
+    ])
+    func refusesAnExtensionListItDoesNotUnderstand(_ name: String, _ text: String) {
+        #expect(SystemExtensionList.parse(text) == nil, "\(name)")
+    }
+
+    static let services = """
+        Available network connection services in the current set (*=enabled):
+        * (Disconnected)   11111111-2222-3333-4444-555555555555 VPN (com.example.tunnel) "Example"   [VPN:com.example.tunnel]
+          (Connected)      66666666-7777-8888-9999-AAAAAAAAAAAA VPN (com.example.other) "Other"     [VPN:com.example.other]
+
+        """
+
+    @Test func parsesTheServiceList() throws {
+        let states = try #require(NetworkServiceStatus.parseList(Self.services))
+        #expect(states == [StoreFixture.first: "Disconnected", StoreFixture.second: "Connected"])
+        let duplicate = Self.services + Self.services.split(separator: "\n")[1] + "\n"
+        #expect(NetworkServiceStatus.parseList(duplicate) == nil)
+        #expect(NetworkServiceStatus.parseList("Available network connection services\n* (Disconnected) not-an-id\n") == nil)
+        #expect(NetworkServiceStatus.parseList("something else\n") == nil)
+    }
+
+    @Test func readsTheServiceStatus() {
+        #expect(NetworkServiceStatus.isDisconnected(status: "Disconnected\n") == true)
+        #expect(NetworkServiceStatus.isDisconnected(status: "Connected\n<dictionary> {\n  InterfaceName : utun9\n}\n") == false)
+        #expect(NetworkServiceStatus.isDisconnected(status: "Disconnected\n  InterfaceName : utun9\n") == false)
+        #expect(NetworkServiceStatus.isDisconnected(status: "") == nil)
+    }
+}
+
+// MARK: The composed check
+
+final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
+    var store: () throws -> [UInt8] = { StoreFixture.archive([:]) }
+    var extensions = "0 extension(s)\n"
+    var extensionsError: Error?
+    var services = "Available network connection services in the current set (*=enabled):\n"
+    var status: [String: String] = [:]
+    var bundles: [String: [String]] = [:]
+    var signature: (String, FilterIdentity) throws -> Bool = { _, _ in true }
+    var processList: [(pid: pid_t, path: String)]? = [(1, "/sbin/launchd")]
+    var port53: [(pid: pid_t, path: String)]? = []
+
+    func networkExtensionStore() throws -> [UInt8] { try store() }
+    func systemExtensionList() throws -> String {
+        if let extensionsError { throw extensionsError }
+        return extensions
+    }
+    func networkServiceList() throws -> String { services }
+    func networkServiceStatus(_ id: String) throws -> String {
+        guard let text = status[id] else { throw QuiescenceFailure("no status") }
+        return text
+    }
+    func extensionBundles(_ bundle: String) throws -> [String] { bundles[bundle] ?? [] }
+    func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool { try signature(path, identity) }
+    func processes() -> [(pid: pid_t, path: String)]? { processList }
+    func port53Owners() -> [(pid: pid_t, path: String)]? { port53 }
+}
+
+@Suite struct SystemQuiescenceTests {
+    typealias F = StoreFixture
+    static let bundlePath = "/Library/SystemExtensions/AAAAAAAA-0000-0000-0000-000000000000/com.example.filter.data.systemextension"
+    static let row = "*\t*\tABCDE12345\tcom.example.filter.data (1.0/1)\tExample Filter\t[activated enabled]"
+
+    static func extensions(_ rows: [String]) -> String {
+        "\(rows.count) extension(s)\n--- \(SystemExtensionList.networkCategory) (Go to Settings)\n"
+            + "enabled\tactive\tteamID\tbundleID (version)\tname\t[state]\n" + rows.map { $0 + "\n" }.joined()
+    }
+
+    func filtered() -> FakeQuiescenceSources {
+        let sources = FakeQuiescenceSources()
+        sources.store = { F.archive([F.first: F.configuration(["ContentFilter": F.filter()])]) }
+        sources.extensions = Self.extensions([Self.row])
+        sources.bundles = [F.filterBundle: [Self.bundlePath]]
+        return sources
+    }
+
+    func check(_ sources: FakeQuiescenceSources, policy: QuiescencePolicy = QuiescencePolicy(filters: [F.allowed])) -> QuiescenceResult {
+        SystemQuiescence(policy: policy, sources: sources).check(.root)
+    }
+
+    func blockers(_ result: QuiescenceResult) -> [String] {
+        if case .blocked(let reasons) = result { return reasons }
+        return []
+    }
+
+    @Test func thePolicyComesFromTheManifest() {
+        let policy = QuiescencePolicy(ManifestQuiescence(filters: [F.allowed], agents: ["example-agent"]))
+        #expect(policy == QuiescencePolicy(filters: [F.allowed], agentNames: ["example-agent"]))
+        #expect(QuiescencePolicy(ManifestQuiescence()) == QuiescencePolicy())
+    }
+
+    @Test func aQuietHostIsQuiet() {
+        #expect(check(FakeQuiescenceSources()) == .quiet)
+    }
+
+    @Test func aMatchingAllowlistedFilterIsPublished() throws {
+        let sources = filtered()
+        var seen: [(String, FilterIdentity)] = []
+        sources.signature = { path, identity in seen.append((path, identity)); return true }
+        guard case .filtered(let filters) = check(sources) else { Issue.record("not filtered"); return }
+        #expect(filters.count == 1)
+        #expect(filters.first?.providers == [F.allowed])
+        #expect(filters.first?.fingerprint.count == 64)
+        #expect(seen.count == 1 && seen.first?.0 == Self.bundlePath && seen.first?.1 == F.allowed)
+    }
+
+    @Test func anAllowlistedFilterWithoutAMatchingExtensionBlocks() {
+        let prefix = "content filter \(F.filterBundle) (team \(F.filterTeam)): "
+        let setups: [(String, (FakeQuiescenceSources) -> Void)] = [
+            ("expected exactly one installed system extension, found 0", { $0.extensions = Self.extensions([]) }),
+            ("installed extension has team ZZZZZ99999", {
+                $0.extensions = Self.extensions([Self.row.replacingOccurrences(of: "ABCDE12345", with: "ZZZZZ99999")])
+            }),
+            ("installed extension is activated waiting for user", {
+                $0.extensions = Self.extensions([Self.row.replacingOccurrences(of: "[activated enabled]", with: "[activated waiting for user]")])
+            }),
+            ("expected exactly one extension bundle on disk, found 0", { $0.bundles = [:] }),
+            ("expected exactly one extension bundle on disk, found 2", {
+                $0.bundles = [F.filterBundle: [Self.bundlePath, Self.bundlePath + "2"]]
+            }),
+            ("code signature does not match", { $0.signature = { _, _ in false } }),
+            ("code signature unreadable: boom", { $0.signature = { _, _ in throw QuiescenceFailure("boom") } }),
+        ]
+        for (reason, setup) in setups {
+            let sources = filtered()
+            setup(sources)
+            #expect(blockers(check(sources)).contains(prefix + reason), "\(reason)")
+        }
+    }
+
+    @Test func networkExtensionsInUseBlockUnlessTheyAreTheVerifiedFilter() {
+        let sources = FakeQuiescenceSources()
+        sources.extensions = Self.extensions([
+            Self.row,
+            "\t\tFGHIJ67890\tcom.example.old (2.0/2)\tOld\t[terminated waiting to uninstall on reboot]",
+        ])
+        #expect(blockers(check(sources)) == ["network system extension com.example.filter.data (team ABCDE12345) is activated enabled"])
+    }
+
+    @Test func unreadableExtensionListsBlock() {
+        let garbled = FakeQuiescenceSources()
+        garbled.extensions = "nonsense\n"
+        #expect(blockers(check(garbled)) == ["system extension list not understood"])
+        let failing = FakeQuiescenceSources()
+        failing.extensionsError = QuiescenceFailure("boom")
+        #expect(blockers(check(failing)) == ["system extension list unreadable: boom"])
+    }
+
+    @Test func anUnreadableStoreBlocks() {
+        let sources = FakeQuiescenceSources()
+        sources.store = { throw QuiescenceFailure("denied") }
+        #expect(blockers(check(sources)) == ["network extension store unreadable: denied"])
+    }
+
+    @Test func enabledPacketTunnelsBlockWithTheirEvidenceRecorded() {
+        let label = "enabled packet tunnel \(F.first) (com.example.tunnel)"
+        let cases: [(String?, String?, [String])] = [
+            // Even a confirmed disconnected tunnel blocks until utun and
+            // route attribution is established.
+            ("Disconnected", "Disconnected\n", ["\(label): reported disconnected, but enabled VPN configurations must be "
+                + "disabled before a session (utun and route attribution not yet established)"]),
+            ("Connected", "Connected\n", ["\(label): Connected"]),
+            (nil, nil, ["\(label): no service state"]),
+            ("Disconnected", "Disconnected\n  InterfaceName : utun9\n", ["\(label): status shows it in use"]),
+            ("Disconnected", "", ["\(label): status not understood"]),
+            ("Disconnected", nil, ["\(label): status unreadable: no status"]),
+        ]
+        for (state, status, expected) in cases {
+            let sources = FakeQuiescenceSources()
+            sources.store = { F.archive([F.first: F.configuration(["VPN": F.vpn()])]) }
+            if let state {
+                sources.services += "* (\(state))   \(F.first) VPN (com.example.tunnel) \"Example\"   [VPN:com.example.tunnel]\n"
+            }
+            if let status { sources.status[F.first] = status }
+            #expect(blockers(check(sources)) == expected, "\(String(describing: state)) \(String(describing: status))")
+        }
+        let garbled = FakeQuiescenceSources()
+        garbled.store = { F.archive([F.first: F.configuration(["VPN": F.vpn()])]) }
+        garbled.services = "nonsense\n"
+        #expect(blockers(check(garbled)) == ["network service list not understood; 1 enabled packet tunnel(s) unverified"])
+    }
+
+    @Test func agentProcessesBlock() {
+        let sources = FakeQuiescenceSources()
+        sources.processList = [(10, "/usr/local/bin/openvpn"), (11, "/opt/example/bin/example-agent"), (12, "/bin/sh")]
+        let policy = QuiescencePolicy(agentNames: ["example-agent"])
+        #expect(blockers(check(sources, policy: policy)) == [
+            "agent process 10 /usr/local/bin/openvpn", "agent process 11 /opt/example/bin/example-agent",
+        ])
+    }
+
+    @Test func theVerifiedFiltersOwnProcessIsSpared() {
+        let sources = filtered()
+        sources.processList = [(20, Self.bundlePath + "/Contents/MacOS/example-agent"), (21, "/elsewhere/example-agent")]
+        let policy = QuiescencePolicy(filters: [F.allowed], agentNames: ["example-agent"])
+        #expect(blockers(check(sources, policy: policy)) == ["agent process 21 /elsewhere/example-agent"])
+    }
+
+    @Test func unreadableProcessesAndSocketsBlock() {
+        let sources = FakeQuiescenceSources()
+        sources.processList = nil
+        sources.port53 = nil
+        #expect(blockers(check(sources)) == ["process list unreadable", "port 53 sockets unreadable"])
+    }
+
+    @Test func aPort53SocketBlocks() {
+        let sources = FakeQuiescenceSources()
+        sources.port53 = [(30, "/usr/local/sbin/example-dns")]
+        #expect(blockers(check(sources)) == ["port 53 socket held by 30 /usr/local/sbin/example-dns"])
+    }
+
+    @Test func everyProblemIsListed() {
+        let sources = FakeQuiescenceSources()
+        sources.store = { F.archive([F.first: F.configuration(["DNSProxy": FixtureSection(["Enabled": true])])]) }
+        sources.port53 = [(30, "/usr/local/sbin/example-dns")]
+        #expect(blockers(check(sources)).count == 2)
+    }
+}
+
+// MARK: The session's use of the result
+
+struct FilteredQuiescence: QuiescenceChecking {
+    static let filter = QuiescenceFilter(configuration: StoreFixture.first, providers: [StoreFixture.allowed],
+                                         fingerprint: String(repeating: "a", count: 64))
+    func check(_ point: QuiescencePoint) -> QuiescenceResult { .filtered([Self.filter]) }
+}
+
+@Suite struct QuiescenceStepTests {
+    @Test func aFilteredResultPassesAndPublishesTheFilter() async throws {
+        let harness = try SessionHarness(lane: passingLane, quiescence: FilteredQuiescence())
+        harness.start()
+        let result = await offPool { harness.step("quiescence-root") }
+        #expect(result?["ok"] as? Bool == true)
+        let filters = try #require(result?["filters"] as? [[String: Any]])
+        #expect(filters.count == 1)
+        #expect(filters.first?["configuration"] as? String == StoreFixture.first)
+        #expect(filters.first?["fingerprint"] as? String == FilteredQuiescence.filter.fingerprint)
+        let providers = filters.first?["providers"] as? [[String: String]]
+        #expect(providers == [["bundle": StoreFixture.filterBundle, "team": StoreFixture.filterTeam]])
+        harness.send("abort")
+        #expect(isEnded(await offPool { harness.outcome() }))
+        #expect(!harness.stagingPresent)
+    }
+}
+
+// MARK: Host readers (unprivileged, against this machine)
+
+@Suite struct HostQuiescenceReaderTests {
+    @Test func listsThisProcessSockets() async throws {
+        // A UDP socket bound to an ephemeral port is not port 53.
+        let held = await offPool { () -> Bool? in
+            let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            defer { close(fd) }
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+            address.sin_port = 0
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+            }
+            guard bound == 0 else { return nil }
+            return HostSockets.holdsPort53(getpid())
+        }
+        #expect(held == false)
+    }
+
+    @Test func aGoneProcessHoldsNothing() async {
+        #expect(await offPool { HostSockets.socketDescriptors(Int32.max) } == [])
+    }
+
+    @Test func refusesASymlinkOrAUserOwnedFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let file = directory + "/store.plist"
+        FileManager.default.createFile(atPath: file, contents: Data("x".utf8))
+        // The target passes every other check (root-owned, not group or
+        // world writable, regular), so only the refusal to follow refuses it.
+        try FileManager.default.createSymbolicLink(atPath: directory + "/link", withDestinationPath: "/usr/bin/true")
+        let results = await offPool { () -> [Bool] in
+            [file, directory + "/link"].map { path in
+                (try? SystemQuiescenceSources.readRootFile(path, limit: 1 << 20)) == nil
+            }
+        }
+        #expect(results == [true, true])
+        // The real store is root-owned and world-readable, so it is readable unprivileged.
+        let store = await offPool { try? SystemQuiescenceSources.readRootFile(NetworkExtensionStore.path, limit: BinaryPlist.maximumBytes) }
+        if let store { #expect(throws: Never.self) { try KeyedArchive(try BinaryPlist.parse(store)) } }
+    }
+}

@@ -49,6 +49,9 @@ final class AppControlEndpoint: Sendable {
     /// command, then stop the endpoint.
     @MainActor
     static func shutDown(model: AppModel, endpoint: AppControlEndpoint?) {
+        // Every terminate path ends here: from now on no new attempt starts,
+        // also one already on its way to the runtime.
+        model.coordinator.markQuitting()
         model.finishControlFollows()
         endpoint?.stop()
     }

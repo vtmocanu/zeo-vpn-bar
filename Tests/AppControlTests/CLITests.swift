@@ -14,6 +14,9 @@ private final class RecordingOutput: CLIOutput {
 /// Answers every call from fixed values, or throws a fixed error.
 private struct FakeTransport: ControlTransport {
     var statusAnswer = ControlStatus(app: Fixture.app, profiles: [])
+    /// What `status --refresh` answers; nil records an issue, so a refresh
+    /// that took the plain call (or the reverse) cannot pass unnoticed.
+    var freshAnswer: ControlStatus?
     var logsAnswer = ControlLogs(profiles: [])
     var events: [ControlLogEvent] = []
     var progress: [ControlStateEvent] = []
@@ -26,6 +29,15 @@ private struct FakeTransport: ControlTransport {
     func status() throws(ControlClientError) -> ControlStatus {
         if let error { throw error }
         return statusAnswer
+    }
+
+    func freshStatus() throws(ControlClientError) -> ControlStatus {
+        if let error { throw error }
+        guard let freshAnswer else {
+            Issue.record("status --refresh was not expected here")
+            throw .protocolFailure
+        }
+        return freshAnswer
     }
 
     func logs(profile: String?) throws(ControlClientError) -> ControlLogs {
@@ -79,8 +91,11 @@ struct CLITests {
     // MARK: Parser
 
     @Test("well-formed command lines parse to the expected command", arguments: [
-        (["status"], CLICommand.status(json: false)),
-        (["status", "--json"], .status(json: true)),
+        (["status"], CLICommand.status(json: false, refresh: false)),
+        (["status", "--json"], .status(json: true, refresh: false)),
+        (["status", "--refresh"], .status(json: false, refresh: true)),
+        (["status", "--refresh", "--json"], .status(json: true, refresh: true)),
+        (["status", "--json", "--refresh"], .status(json: true, refresh: true)),
         (["logs"], .logs(profile: nil, follow: false, json: false)),
         (["logs", "-f"], .logs(profile: nil, follow: true, json: false)),
         (["logs", "--follow", "--json", "Profile A"], .logs(profile: "Profile A", follow: true, json: true)),
@@ -103,6 +118,8 @@ struct CLITests {
         ["logs", String(repeating: "a", count: ControlContract.maximumSelectorBytes + 1)],
         ["status", "extra"],
         ["status", "--follow"],
+        ["status", "--refresh", "--refresh"],
+        ["status", "--refresh=yes"],
         ["reconnect"],
         ["help", "status"],
     ])
@@ -176,7 +193,7 @@ struct CLITests {
     private func check(_ error: ControlClientError, _ expected: CLIExit) {
         let (_, message) = CLIRunner.describe(error)
         #expect(CLIRunner.describe(error).0 == expected)
-        for arguments in [["status"], ["status", "--json"], ["logs"], ["logs", "-f", "Profile A"]] {
+        for arguments in [["status"], ["status", "--json"], ["status", "--refresh"], ["logs"], ["logs", "-f", "Profile A"]] {
             let (exit, output) = run(arguments, FakeTransport(error: error))
             #expect(exit == expected, "\(arguments)")
             #expect(output.outText.isEmpty, "\(arguments)")
@@ -277,6 +294,22 @@ struct CLITests {
         }
 
         """)
+    }
+
+    @Test("status --refresh asks for the fresh reading and prints it; plain status never does")
+    func refreshRoutesToFreshStatus() throws {
+        let cached = ControlStatus(app: ControlAppStatus(store: "ready", helperText: "Needs approval", helper: "approvalRequired"), profiles: [])
+        let fresh = ControlStatus(
+            app: ControlAppStatus(store: "ready", helperText: "Helper ready", helper: "ready", helperFresh: true), profiles: []
+        )
+        let transport = FakeTransport(statusAnswer: cached, freshAnswer: fresh)
+        let (refreshExit, refreshed) = run(["status", "--refresh", "--json"], transport)
+        #expect(refreshExit == .success)
+        #expect(try JSONDecoder().decode(ControlStatus.self, from: Data(refreshed.outText.utf8)) == fresh)
+        let (plainExit, plain) = run(["status", "--json"], FakeTransport(statusAnswer: cached))
+        #expect(plainExit == .success)
+        #expect(try JSONDecoder().decode(ControlStatus.self, from: Data(plain.outText.utf8)) == cached)
+        #expect(!plain.outText.contains("helperFresh"))
     }
 
     @Test("follow --json writes one compact document per line")

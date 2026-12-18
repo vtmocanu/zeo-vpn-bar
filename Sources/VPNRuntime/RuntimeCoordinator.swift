@@ -108,6 +108,96 @@ public actor RuntimeCoordinator {
         dependencies.removalGate.open(token)
     }
 
+    // MARK: Quit
+
+    /// Refuses every new attempt from now on (an accepted quit). Admission
+    /// never reopens, whatever hold is released later.
+    public nonisolated func markQuitting() {
+        dependencies.removalGate.markQuitting()
+    }
+
+    /// Closes the admission gate, then checks the runtimes' own states: the
+    /// app may quit only if `expected` is the one attempt any profile has,
+    /// waiting for an engine's sign-in challenge, and every other profile is
+    /// disconnected or failed, with no cleanup owed and no deletion. On
+    /// `ready` the gate stays held; the caller then either commits with
+    /// ``commitGuardedQuit(_:)`` or releases with ``endGuardedQuit(_:)``. On
+    /// any other verdict the gate is already released.
+    public func beginGuardedQuit(expected: AttemptID) async -> GuardedQuitScan {
+        guard let token = dependencies.removalGate.close(for: .quitScan) else { return .busy }
+        // Read the matched attempt again last: the scan awaited, and the
+        // gate stops only new attempts, not this one moving on.
+        guard let match = await guardedQuitMatch(expected),
+              let runtime = runtimes[match],
+              case .waitingForAuthentication(expected, .engineChallenge) = await runtime.state,
+              await !runtime.deleting
+        else {
+            dependencies.removalGate.open(token)
+            return .staleAttempt
+        }
+        return .ready(GuardedQuitHold(token: token, profileID: match, expected: expected))
+    }
+
+    /// Commits the quit `hold` was checked for, after checking everything
+    /// again: every other profile still disconnected or failed with no
+    /// deletion, then, in one job of the matched profile's own runtime, its
+    /// state still `expected` waiting for an engine challenge and the app
+    /// marked as quitting, so that attempt cannot move on between the check
+    /// and the mark. `stillWanted` is asked in that same job, right before
+    /// the mark; false is `withdrawn`. On `accepted` admission is refused for
+    /// good and the gate is never released. On `staleAttempt` and `withdrawn`
+    /// the hold is released (admission reopens unless the app is quitting by
+    /// then). `busy` when the hold no
+    /// longer owns the gate or another quit already marked the app.
+    ///
+    /// The other profiles are read before the commit job, so one of them can
+    /// still start a deletion or a cleanup retry in between; neither starts
+    /// an attempt (the gate is held), and both resume from the cleanup
+    /// records at the next launch. A caller that stops waiting after the
+    /// mark still quits the app; its own answer then does not confirm it.
+    public func commitGuardedQuit(
+        _ hold: GuardedQuitHold, stillWanted: @escaping @Sendable () -> Bool = { true }
+    ) async -> GuardedQuitCommit {
+        guard dependencies.removalGate.isHeld(by: hold.token) else { return .busy }
+        guard await guardedQuitMatch(hold.expected) == hold.profileID, let runtime = runtimes[hold.profileID] else {
+            dependencies.removalGate.open(hold.token)
+            return .staleAttempt
+        }
+        let commit = await runtime.commitQuit(expected: hold.expected, holding: hold.token, stillWanted: stillWanted)
+        if commit == .staleAttempt || commit == .withdrawn { dependencies.removalGate.open(hold.token) }
+        return commit
+    }
+
+    /// Releases a guarded quit's hold without quitting. Admission reopens
+    /// only if the app is not quitting by then.
+    public nonisolated func endGuardedQuit(_ hold: GuardedQuitHold) {
+        dependencies.removalGate.open(hold.token)
+    }
+
+    /// The profile whose runtime has `expected` waiting for an engine
+    /// challenge, when every other runtime is disconnected or failed and none
+    /// is being deleted; nil otherwise.
+    private func guardedQuitMatch(_ expected: AttemptID) async -> ProfileID? {
+        var match: ProfileID?
+        for (id, runtime) in runtimes {
+            await dependencies.beforeRemovalScanQuery?(id)
+            let state = await runtime.state
+            let deleting = await runtime.deleting
+            if !deleting, case .waitingForAuthentication(expected, .engineChallenge) = state, match == nil {
+                match = id
+                continue
+            }
+            switch state {
+            case .disconnected, .failed:
+                if !deleting { continue }
+            default:
+                break
+            }
+            return nil
+        }
+        return match
+    }
+
     // MARK: Attempt lifecycle
 
     /// Starts a new attempt. Slots in `promptingFor` skip the saved value and
@@ -415,4 +505,37 @@ public actor RuntimeCoordinator {
             return .profileStore(storeError)
         }
     }
+}
+
+/// The admission gate held for a guarded quit; only the scan that closed it
+/// can accept or release it.
+public struct GuardedQuitHold: Equatable, Sendable {
+    let token: HelperRemovalToken
+    let profileID: ProfileID
+    let expected: AttemptID
+}
+
+/// The verdict of ``RuntimeCoordinator/commitGuardedQuit(_:)``.
+public enum GuardedQuitCommit: Equatable, Sendable {
+    /// The app is quitting; admission is closed for good.
+    case accepted
+    /// The checked state changed since the scan; the hold is released.
+    case staleAttempt
+    /// The caller stopped waiting before the mark; the hold is released and
+    /// the app keeps running.
+    case withdrawn
+    /// The hold no longer owns the gate, or another quit already marked the
+    /// app as quitting.
+    case busy
+}
+
+/// The verdict of ``RuntimeCoordinator/beginGuardedQuit(expected:)``.
+public enum GuardedQuitScan: Equatable, Sendable {
+    /// Another hold (a helper removal or another guarded quit) owns the
+    /// gate, or the app is already quitting. Nothing was checked.
+    case busy
+    /// The expected attempt is not the only activity. The gate is released.
+    case staleAttempt
+    /// The app may quit; the gate is held.
+    case ready(GuardedQuitHold)
 }

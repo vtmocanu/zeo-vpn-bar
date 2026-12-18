@@ -138,6 +138,8 @@ enum UIText {
             return "The profile is already connecting or disconnecting."
         case .helperRemovalInProgress:
             return "Connecting waits until the helper removal finishes."
+        case .appQuitting:
+            return "Zeo VPN Bar is quitting; it starts no new connection."
         case .staleAttempt:
             return "That connection attempt has already ended."
         case .invalidPhase:
