@@ -83,7 +83,11 @@ def stub_broker(scenario):
         stdin.read()  # until the runner closes input
         return
     digest = hashlib.sha256(body).hexdigest()
-    itinerary = list(runner.M1_ITINERARY)
+    try:
+        phases = json.loads(body).get("phases")
+    except (ValueError, AttributeError):
+        phases = None
+    itinerary = runner.itinerary(phases)
     if scenario in ("wrong-digest", "wrong-digest-slow"):
         digest = "0" * 64
     if scenario == "wrong-itinerary":
@@ -144,6 +148,83 @@ def stub_broker(scenario):
           "reason": "end of input"})
 
 
+# MARK: Stub fixture gateways (a separate process)
+
+PIN_A = "pin-sha256:" + "A" * 43 + "="
+PIN_B = "pin-sha256:" + "B" * 43 + "="
+ID_A = "11111111-2222-4333-8444-555555555555"
+ID_B = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+
+
+def stub_fixture(scenario):
+    """Speaks the fixture's `--serve-live --stop-on-eof` output."""
+    def say(line):
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+    def ready(slot, port, pin):
+        say(json.dumps({"event": "ready", "pin": pin, "port": port, "slot": slot}, sort_keys=True))
+
+    if scenario == "refuse":
+        say('{"caseID":"desktop-gateway","reason":"port-unavailable","status":"fail"}')
+        sys.exit(69)
+    if scenario == "exit-early":
+        sys.exit(70)
+    if scenario == "never-ready":
+        time.sleep(30)
+        return
+    if scenario == "long-line":
+        say('{"event":"ready","pad":"' + "x" * 2000 + '"}')
+    ready("A", 1 if scenario == "wrong-port" else 18443, PIN_A)
+    if scenario == "duplicate-slot":
+        ready("A", 18443, PIN_A)
+    ready("B", 18444, PIN_B)
+    if scenario == "ready-again":
+        ready("A", 18443, PIN_A)
+    if scenario == "unknown-event":
+        say('{"event":"session-hijacked","slot":"A"}')
+    if scenario == "events":
+        say('{"event":"login-accepted","slot":"A"}')
+        say('{"event":"tunnel-open","slot":"A"}')
+    if scenario == "ignore-eof":
+        signal.signal(signal.SIGTERM, lambda *_: (say('{"event":"stopped","reason":"requested"}'), sys.exit(0)))
+        while True:
+            time.sleep(0.1)
+    sys.stdin.read()
+    if scenario == "bad-exit":
+        sys.exit(70)
+    say('{"event":"stopped","reason":"end-of-input"}')
+    if scenario == "after-stopped":
+        say('{"event":"tunnel-closed","slot":"B"}')
+
+
+class Unreapable:
+    """A fixture process whose waits always time out, as one stuck in the
+    kernel would; the real child is reaped by the test."""
+
+    def __init__(self, process):
+        self.real = process
+        self.pid, self.stdin, self.stdout, self.stderr = process.pid, process.stdin, process.stdout, process.stderr
+        self.returncode = None
+
+    def wait(self, timeout=None):
+        time.sleep(timeout)  # the whole bound passes, as with a stuck process
+        raise subprocess.TimeoutExpired("fixture", timeout)
+
+
+def profile_settings(profile_id, slot, **changes):
+    port = {"A": "18443", "B": "18444"}[slot]
+    settings = {"id": profile_id, "name": f"Fixture Gateway {slot}", "engineProtocol": "anyConnect",
+                "username": "fixture-user", "endpoints": [{"host": runner.FIXTURE_HOST, "port": port}],
+                "serverPins": [{"A": PIN_A, "B": PIN_B}[slot]]}
+    settings.update(changes)
+    return {key: value for key, value in settings.items() if value is not None}
+
+
+def stat_mode(path):
+    return os.stat(path).st_mode & 0o7777
+
+
 def install_json(outcome, state):
     return json.dumps({"outcome": outcome, "helper": {"state": state, "text": "-"}}).encode()
 
@@ -186,6 +267,30 @@ class FakeHost(runner.Host):
         self.signals_blocked = False
         self.resets_with_launch_alive = []
         self.watch = None
+        self.fixture_scenario = "pass"
+        self.fixture_argv = None
+        self.fixture_ran = None
+        self.before_fixture = None
+        self.unreapable = None
+        # profile show answers by slot: (status, settings dict or raw bytes)
+        self.profile_answers = {"A": (0, profile_settings(ID_A, "A")), "B": (0, profile_settings(ID_B, "B"))}
+
+    def uid(self):
+        return os.getuid()
+
+    def start_gateway_fixture(self, argv):
+        self.calls.append("gateway fixture")
+        self.fixture_argv = list(argv)
+        self.fixture_ran = Path(argv[0]).read_bytes()  # what the launched copy holds
+        if self.before_fixture is not None:
+            self.before_fixture(argv)
+        process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "--stub-fixture",
+                                 self.fixture_scenario], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        if self.fixture_scenario == "unreapable":
+            self.unreapable = Unreapable(process)
+            return self.unreapable
+        return process
 
     def run(self, name, argv, timeout, **kwargs):
         self.calls.append(name)
@@ -244,6 +349,10 @@ class FakeHost(runner.Host):
                 self.helper = after[0]
             return self.install_answer(name, "first", status)
         self.calls.append(name)
+        if args[:2] == ["profile", "show"]:
+            status, answer = self.profile_answers[name.split()[-1]]
+            out = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+            return runner.Call(name, status, out if status == 0 else b"", b"", False, None)
         if name in self.before_status:
             self.before_status[name]()
         if args[:2] == ["helper", "resume"]:
@@ -356,7 +465,7 @@ def make_app(path, executable=b"app-binary"):
 class Fixture:
     """A temp repo with built products, a live app, an installed app and a run directory."""
 
-    def __init__(self, scenario="pass"):
+    def __init__(self, scenario="pass", phases="root,helper"):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.repo = root / "repo"
@@ -371,7 +480,11 @@ class Fixture:
         self.run_dir = root / "run"
         self.run_dir.mkdir(mode=0o700)
         self.host.recorder = runner.Recorder(self.run_dir)
-        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases="root,helper", real_gateways=False)
+        self.state_dir = self.host.home / runner.FIXTURE_STATE_DIRECTORY
+        self.state_dir.mkdir(parents=True)
+        self.state_dir.chmod(0o700)
+        self.write_state({"profileA": ID_A, "profileB": ID_B})
+        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases=phases, real_gateways=False)
         self.runner = runner.Runner(args, self.host, self.run_dir, repo=self.repo)
 
     def execute(self):
@@ -379,6 +492,17 @@ class Fixture:
             code = self.runner.execute()
         self.output = out.getvalue()
         return code
+
+    def write_state(self, value, mode=0o600):
+        path = self.state_dir / runner.FIXTURE_STATE_FILE
+        path.unlink(missing_ok=True)
+        path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
+        path.chmod(mode)
+        return path
+
+    def items(self):
+        summary = json.loads((self.run_dir / "summary.json").read_text())
+        return {i["name"]: (i["grade"], i["detail"]) for i in summary["items"]}
 
     def installed(self):
         return (self.host.applications / runner.APP_NAME / runner.APP_EXECUTABLE).read_bytes()
@@ -388,8 +512,8 @@ class Fixture:
 
 
 class FixtureCase(unittest.TestCase):
-    def fixture(self, scenario="pass"):
-        fixture = Fixture(scenario)
+    def fixture(self, scenario="pass", phases="root,helper"):
+        fixture = Fixture(scenario, phases)
         self.addCleanup(fixture.close)
         return fixture
 
@@ -419,6 +543,15 @@ class ArgumentTests(unittest.TestCase):
     def test_refuses_all_phases_and_real_gateways_until_m2(self):
         self.refused("--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all")
         self.refused("--sha", SHA, "--app-run", "a", "--run", "r", "--real-gateways")
+
+    def test_the_fixture_state_override_comes_from_the_environment_and_must_be_absolute(self):
+        base = {"ZEOVPN_LIVE_SHA": SHA, "ZEOVPN_LIVE_RUN": "app1", "ZEOVPN_SESSION_RUN": "r1"}
+        self.assertIsNone(self.parse(environ=base).fixture_state)
+        self.assertEqual(self.parse(environ=dict(base, ZEOVPN_FIXTURE_STATE_DIR="/x/y")).fixture_state, "/x/y")
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            import contextlib
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.parse(environ=dict(base, ZEOVPN_FIXTURE_STATE_DIR="relative"))
 
     def test_refuses_bad_values(self):
         self.refused("--sha", "abc", "--app-run", "a", "--run", "r")
@@ -1496,20 +1629,16 @@ class WholeRunTests(FixtureCase):
     def test_no_lane_runs_after_an_app_side_failure(self):
         fixture = self.fixture()
         fixture.host.tools["install status"] = 5
-        itinerary = list(runner.M1_ITINERARY)
-        itinerary.insert(itinerary.index("baseline-app"), "lane-extra")
-        real, real_ready = runner.M1_ITINERARY, runner.BrokerSession.wait_ready
+        real_ready = runner.BrokerSession.wait_ready
 
         def ready_then_extend(session):
             real_ready(session)  # the broker's ready names the real itinerary
-            runner.M1_ITINERARY = itinerary
+            session.itinerary.insert(session.itinerary.index("baseline-app"), "lane-extra")
 
         runner.BrokerSession.wait_ready = ready_then_extend
-        self.addCleanup(setattr, runner, "M1_ITINERARY", real)
         self.addCleanup(setattr, runner.BrokerSession, "wait_ready", real_ready)
         code = fixture.execute()
         runner.BrokerSession.wait_ready = real_ready
-        runner.M1_ITINERARY = real
         self.assertEqual(code, runner.EXIT_STOP, fixture.output)
         self.assertIn("lane-extra would run after an app-side failure", fixture.output)
         self.assertNotIn('"step": "lane-extra"', (fixture.run_dir / "broker-events.jsonl").read_text())
@@ -1979,6 +2108,459 @@ class WholeRunTests(FixtureCase):
         self.assertEqual((fixture.run_dir / "calls" / "999-note.out").read_bytes(), b"password=hunter2\n")
 
 
+# MARK: Fixture phase (PRD #19's gateways)
+
+
+class FixtureStateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name) / "state"
+        self.directory.mkdir(mode=0o700)
+        self.directory.chmod(0o700)
+        self.path = self.directory / runner.FIXTURE_STATE_FILE
+
+    def write(self, data, mode=0o600):
+        self.path.unlink(missing_ok=True)
+        self.path.write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+        self.path.chmod(mode)
+
+    def refused(self, fragment, directory=None):
+        with self.assertRaises(runner.FixtureFailed) as raised:
+            runner.read_fixture_state(directory or self.directory, os.getuid())
+        self.assertIn(fragment, str(raised.exception))
+
+    def test_reads_both_ids(self):
+        self.write({"profileA": ID_A, "profileB": ID_B})
+        self.assertEqual(runner.read_fixture_state(self.directory, os.getuid()), {"A": ID_A, "B": ID_B})
+
+    def test_a_missing_directory_or_file_names_the_setup(self):
+        self.refused("Scripts/setup-live-fixtures", self.directory / "absent")
+        self.refused("run Scripts/setup-live-fixtures")
+
+    def test_refuses_a_directory_that_is_not_private_or_is_a_link(self):
+        self.write({"profileA": ID_A, "profileB": ID_B})
+        self.directory.chmod(0o755)
+        self.refused("mode 0700")
+        self.directory.chmod(0o700)
+        link = Path(self.temp.name) / "link"
+        link.symlink_to(self.directory)
+        self.refused("could not be opened", link)
+
+    def test_refuses_a_file_that_is_not_private_regular_and_small(self):
+        self.write({"profileA": ID_A, "profileB": ID_B}, mode=0o644)
+        self.refused("private regular file")
+        self.write({"profileA": ID_A, "profileB": ID_B})
+        os.link(self.path, self.directory / "second")
+        self.refused("private regular file")
+        (self.directory / "second").unlink()
+        self.write(b"{" + b" " * 4096 + b"}")
+        self.refused("private regular file")
+        target = self.directory / "target"
+        target.write_text("{}")
+        self.path.unlink()
+        self.path.symlink_to(target)
+        self.refused("could not be opened")
+
+    def test_refuses_anything_but_exactly_two_distinct_ids(self):
+        for value, fragment in [
+            (b'{"profileA":"%s","profileA":"%s"}' % (ID_A.encode(), ID_B.encode()), "not one JSON object"),
+            (b"[]", "exactly profileA and profileB"),
+            (b"\xff", "not one JSON object"),
+            ({"profileA": ID_A}, "exactly profileA and profileB"),
+            ({"profileA": ID_A, "profileB": ID_B, "extra": ID_A}, "exactly profileA and profileB"),
+            ({"profileA": ID_A, "profileB": "--json"}, "profileB is not a profile ID"),
+            ({"profileA": 1, "profileB": ID_B}, "profileA is not a profile ID"),
+            ({"profileA": ID_A, "profileB": ID_A.upper()}, "one profile for both slots"),
+        ]:
+            with self.subTest(value=value):
+                self.write(value)
+                self.refused(fragment)
+
+
+class FixturePhaseTests(FixtureCase):
+    def run_all(self, scenario="pass", setup=None):
+        fixture = self.fixture(phases="all")
+        fixture.host.fixture_scenario = scenario
+        if setup is not None:
+            setup(fixture)
+        code = fixture.execute()
+        return fixture, code
+
+    def assert_restored(self, fixture):
+        items = fixture.items()
+        self.assertEqual(items["restoration and cleanup"], ("pass", "verified by the broker"))
+        events = (fixture.run_dir / "broker-events.jsonl").read_text()
+        for token in ("wait-fixture-checks", "quiescence-final", "snapshot-app", "cleanup"):
+            self.assertIn(f'"step": "{token}"', events)
+
+    def assert_no_connect(self, fixture):
+        self.assertFalse([name for name in fixture.host.calls if name.startswith(("connect", "disconnect"))])
+
+    def test_the_itinerary_adds_the_fixture_wait_only_for_all(self):
+        self.assertNotIn("wait-fixture-checks", runner.itinerary("root,helper"))
+        steps = runner.itinerary("all")
+        self.assertEqual(steps[steps.index("baseline-app") + 1], "wait-fixture-checks")
+        self.assertEqual(len(steps), len(runner.M1_ITINERARY) + 1)
+
+    def test_a_passing_fixture_phase(self):
+        fixture, code = self.run_all()
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        items = fixture.items()
+        self.assertEqual(items["fixture profiles"][0], "pass")
+        self.assertIn(ID_A, items["fixture profiles"][1])
+        self.assertEqual(items["fixture stop"], ("pass", "stopped on end of input"))
+        self.assert_restored(fixture)
+        calls = fixture.host.calls
+        # Started after F, revalidated, stopped before the final snapshot.
+        self.assertLess(calls.index("status (helper at F)"), calls.index("gateway fixture"))
+        self.assertLess(calls.index("gateway fixture"), calls.index("profile show A"))
+        self.assertLess(calls.index("profile show B"), calls.index("status (helper at the final snapshot)"))
+        self.assertEqual(fixture.host.zeovpn_calls["profile show A"][0], ["profile", "show", "--json", ID_A])
+        self.assertEqual(fixture.host.zeovpn_calls["profile show B"][0], ["profile", "show", "--json", ID_B])
+        copy = fixture.run_dir / "fixture-bin" / "ZeoVPNPrivilegedGatewayFixture"
+        self.assertEqual(fixture.host.fixture_argv, [str(copy), "--serve-live", str(fixture.state_dir),
+                                                     "--stop-on-eof"])
+        self.assertEqual(fixture.host.fixture_ran, b"ZeoVPNPrivilegedGatewayFixture")
+        # The copy is not evidence: it is gone once the fixture has stopped.
+        self.assertFalse((fixture.run_dir / "fixture-bin").exists())
+        log = (fixture.run_dir / "gateway-fixture.jsonl").read_text().splitlines()
+        self.assertEqual(len(log), 3)
+        record = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "gateway fixture"]
+        self.assertEqual((record[0]["status"], record[0]["stopped"], record[0]["forced"]), (0, "end-of-input", None))
+        self.assertEqual(fixture.host.recorder.active, {})
+
+    def test_root_helper_runs_no_fixture_phase(self):
+        fixture = self.fixture()
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assertNotIn("fixture profiles", fixture.items())
+
+    def test_a_missing_state_file_fails_the_phase_without_starting_the_fixture(self):
+        fixture, code = self.run_all(setup=lambda f: (f.state_dir / runner.FIXTURE_STATE_FILE).unlink())
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        grade, detail = fixture.items()["fixture phase"]
+        self.assertEqual(grade, "fail")
+        self.assertIn("run Scripts/setup-live-fixtures", detail)
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assertNotIn("profile show A", fixture.host.calls)
+        self.assert_restored(fixture)
+
+    def test_a_fixture_executable_that_differs_from_the_manifest_is_never_started(self):
+        def change(fixture):
+            original = fixture.runner.artifacts_ready
+
+            def tampered():
+                original()
+                fixture.runner.artifacts.fixture.write_bytes(b"changed")
+            fixture.runner.artifacts_ready = tampered
+        fixture, code = self.run_all(setup=change)
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertEqual(fixture.items()["fixture phase"], ("fail", "the fixture executable differs from the manifest"))
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assert_restored(fixture)
+
+    def mismatch(self, slot, status=0, fragment=None, **changes):
+        def setup(fixture):
+            profile_id = {"A": ID_A, "B": ID_B}[slot]
+            fixture.host.profile_answers[slot] = (status, profile_settings(profile_id, slot, **changes))
+        fixture, code = self.run_all(setup=setup)
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        grade, detail = fixture.items()["fixture phase"]
+        self.assertEqual(grade, "fail")
+        self.assertIn(fragment, detail)
+        # Revalidation fails with no connect, and the fixture is still stopped.
+        self.assert_no_connect(fixture)
+        self.assertEqual(fixture.items()["fixture stop"][0], "pass")
+        self.assert_restored(fixture)
+        return detail
+
+    def test_each_profile_difference_is_named_and_nothing_connects(self):
+        cases = [
+            ("A", {"endpoints": [{"host": runner.FIXTURE_HOST, "port": "18444"}]}, "slot A: endpoint differ"),
+            ("A", {"endpoints": [{"host": "localhost", "port": "18443"}]}, "slot A: endpoint differ"),
+            ("B", {"username": "someone"}, "slot B: username differ"),
+            ("B", {"serverPins": [PIN_A]}, "slot B: pin differ"),
+            ("B", {"serverPins": [PIN_B, PIN_A]}, "slot B: pin differ"),
+            ("A", {"name": "Fixture Gateway B"}, "slot A: name differ"),
+            ("A", {"engineProtocol": "globalProtect"}, "slot A: protocol differ"),
+            ("A", {"authGroup": "staff"}, "slot A: group differ"),
+            ("A", {"gpEntry": "gateway"}, "slot A: gp-entry differ"),
+            ("A", {"id": ID_B}, "slot A: id differ"),
+        ]
+        for slot, changes, fragment in cases:
+            with self.subTest(changes=changes):
+                self.mismatch(slot, fragment=fragment, **changes)
+
+    def test_a_missing_profile_or_a_failed_show_is_named(self):
+        self.mismatch("B", status=65, fragment=f"slot B: no profile {ID_B}")
+        self.mismatch("A", status=76, fragment="slot A: profile show exit 76")
+
+    def test_an_answer_with_an_unknown_key_or_bad_json_fails(self):
+        def unknown(fixture):
+            fixture.host.profile_answers["A"] = (0, dict(profile_settings(ID_A, "A"), password="x"))
+        fixture, code = self.run_all(setup=unknown)
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertIn("slot A: profile show answered an unexpected shape", fixture.items()["fixture phase"][1])
+
+        def duplicate(fixture):
+            fixture.host.profile_answers["B"] = (0, b'{"id":"x","id":"y"}')
+        fixture, code = self.run_all(setup=duplicate)
+        self.assertIn("slot B: profile show answered an unexpected shape", fixture.items()["fixture phase"][1])
+        self.assert_no_connect(fixture)
+
+    def fixture_failure(self, scenario, fragment):
+        fixture, code = self.run_all(scenario)
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        grade, detail = fixture.items()["fixture phase"]
+        self.assertEqual(grade, "fail")
+        self.assertIn(fragment, detail)
+        self.assertNotIn("profile show A", fixture.host.calls)
+        self.assertEqual(fixture.host.recorder.active, {})
+        self.assert_restored(fixture)
+        return fixture
+
+    def test_a_fixture_that_refuses_or_ends_before_ready_fails(self):
+        fixture = self.fixture_failure("refuse", "the fixture refused to start (port-unavailable)")
+        self.assertIn("exit 69", fixture.items()["fixture stop"][1])
+        self.fixture_failure("exit-early", "the fixture ended before it was ready")
+
+    def test_unexpected_readiness_lines_fail(self):
+        self.fixture_failure("wrong-port", "an unexpected fixture readiness line")
+        self.fixture_failure("duplicate-slot", "an unexpected fixture readiness line")
+        self.fixture_failure("long-line", "over 1 KiB")
+
+    def test_a_fixture_that_is_never_ready_is_stopped(self):
+        previous = runner.FIXTURE_READY_DEADLINE
+        runner.FIXTURE_READY_DEADLINE = 1
+        self.addCleanup(setattr, runner, "FIXTURE_READY_DEADLINE", previous)
+        fixture = self.fixture_failure("never-ready", "not ready within 1 s")
+        self.assertIn("stopped line missing", fixture.items()["fixture stop"][1])
+
+    def test_a_fixture_that_ignores_end_of_input_needs_sigterm_and_fails_its_stop(self):
+        previous = runner.FIXTURE_STOP_WAIT
+        runner.FIXTURE_STOP_WAIT = 1
+        self.addCleanup(setattr, runner, "FIXTURE_STOP_WAIT", previous)
+        fixture, code = self.run_all("ignore-eof")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertEqual(fixture.items()["fixture profiles"][0], "pass")
+        grade, detail = fixture.items()["fixture stop"]
+        self.assertEqual(grade, "fail")
+        self.assertIn("it needed SIGTERM to stop", detail)
+        self.assertIn("stopped line requested", detail)
+        self.assert_restored(fixture)
+
+    def test_a_fixture_that_exits_non_zero_fails_its_stop(self):
+        fixture, code = self.run_all("bad-exit")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertIn("exit 70", fixture.items()["fixture stop"][1])
+
+    def test_the_private_copy_runs_whatever_happens_to_the_source(self):
+        def replace_source(fixture):
+            def swap(argv):
+                source = fixture.lane_bin / "ZeoVPNPrivilegedGatewayFixture"
+                source.unlink()
+                source.write_bytes(b"replaced after the copy")
+            fixture.host.before_fixture = swap
+        fixture, code = self.run_all(setup=replace_source)
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertTrue(fixture.host.fixture_argv[0].startswith(str(fixture.run_dir) + "/"))
+        self.assertEqual(fixture.host.fixture_ran, b"ZeoVPNPrivilegedGatewayFixture")
+
+    def test_the_copy_is_what_is_verified(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        source = root / "fixture"
+        source.write_bytes(b"bad")
+        expected = hashlib.sha256(b"good").hexdigest()
+        real = runner.digest_file
+
+        def digest(path):
+            # The source turns good after the copy: only the copy may count.
+            source.write_bytes(b"good")
+            return real(path)
+        runner.digest_file = digest
+        self.addCleanup(setattr, runner, "digest_file", real)
+        with self.assertRaises(runner.FixtureFailed):
+            runner.private_copy(source, root / "copy", expected)
+        runner.digest_file = real
+        source.write_bytes(b"good")
+        copy = runner.private_copy(source, root / "copy2", expected)
+        self.assertEqual(copy.read_bytes(), b"good")
+        self.assertEqual(stat_mode(copy.parent), 0o700)
+        self.assertEqual(stat_mode(copy), 0o500)
+
+    def test_a_symlinked_source_is_never_copied(self):
+        def link(fixture):
+            original = fixture.runner.artifacts_ready
+
+            def linked():
+                original()
+                source = fixture.runner.artifacts.fixture
+                target = source.with_name("elsewhere")
+                source.rename(target)
+                source.symlink_to(target)
+            fixture.runner.artifacts_ready = linked
+        fixture, code = self.run_all(setup=link)
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertIn("could not be opened", fixture.items()["fixture phase"][1])
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assertFalse((fixture.run_dir / "fixture-bin").exists())
+
+    def test_an_interrupt_during_the_phase_stops_the_fixture_with_bounded_waits(self):
+        def interrupt(fixture):
+            def raising(ids, pins):
+                raise runner.Interrupted("SIGINT")
+            fixture.runner.revalidate_profiles = raising
+        fixture, code = self.run_all(setup=interrupt)
+        # The broker is aborted (the stub answers with a safety stop).
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("(after: interrupted by SIGINT)", fixture.output)
+        record = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "gateway fixture"]
+        self.assertEqual((record[0]["status"], record[0]["stopped"]), (0, "end-of-input"))
+        self.assertEqual(fixture.host.recorder.active, {})
+        self.assertFalse((fixture.run_dir / "fixture-bin").exists())
+
+    def test_a_fixture_that_cannot_be_reaped_is_exit_9_and_never_waited_on_without_a_bound(self):
+        previous = runner.FIXTURE_STOP_WAIT
+        runner.FIXTURE_STOP_WAIT = 0.2
+        self.addCleanup(setattr, runner, "FIXTURE_STOP_WAIT", previous)
+        fixture = self.fixture(phases="all")
+        fixture.host.fixture_scenario = "unreapable"
+        self.addCleanup(lambda: fixture.host.unreapable and fixture.host.unreapable.real.wait())
+        seen = []
+        reap_all = fixture.host.recorder.reap_all
+
+        def recording():
+            seen.append(dict(fixture.host.recorder.active))
+            reap_all()
+        fixture.host.recorder.reap_all = recording
+        code = fixture.execute()
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("the fixture gateways could not be stopped", fixture.output)
+        # Released by the bounded stop, so reap_all never waits on it.
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn(fixture.host.unreapable.pid, seen[0])
+        record = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "gateway fixture"]
+        self.assertEqual((record[0]["status"], record[0]["forced"]), (None, "SIGKILL"))
+
+    def test_an_interrupt_with_an_unreapable_fixture_is_exit_9(self):
+        previous = runner.FIXTURE_STOP_WAIT
+        runner.FIXTURE_STOP_WAIT = 0.2
+        self.addCleanup(setattr, runner, "FIXTURE_STOP_WAIT", previous)
+        fixture = self.fixture(phases="all")
+        fixture.host.fixture_scenario = "unreapable"
+        self.addCleanup(lambda: fixture.host.unreapable and fixture.host.unreapable.real.wait())
+
+        def raising(ids, pins):
+            raise runner.Interrupted("SIGTERM")
+        fixture.runner.revalidate_profiles = raising
+        code = fixture.execute()
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("could not be stopped (after: SIGTERM)", fixture.output)
+        self.assertNotIn(fixture.host.unreapable.pid, fixture.host.recorder.active)
+
+    def signal_during_stop(self, scenario, number=signal.SIGINT):
+        """Sends `number` to this process 0.3 s into the fixture's stop, so it
+        lands in the end-of-input wait of a fixture that ignores end of input."""
+        previous = runner.FIXTURE_STOP_WAIT
+        runner.FIXTURE_STOP_WAIT = 1
+        self.addCleanup(setattr, runner, "FIXTURE_STOP_WAIT", previous)
+        real_stop = runner.GatewayFixture.stop
+        self.addCleanup(setattr, runner.GatewayFixture, "stop", real_stop)
+        sent = []
+
+        def stop(fixture_self):
+            timer = threading.Timer(0.3, lambda: (sent.append(number), os.kill(os.getpid(), number)))
+            timer.start()
+            try:
+                return real_stop(fixture_self)
+            finally:
+                timer.join()
+        runner.GatewayFixture.stop = stop
+        fixture = self.fixture(phases="all")
+        fixture.host.fixture_scenario = scenario
+        if scenario == "unreapable":
+            self.addCleanup(lambda: fixture.host.unreapable and fixture.host.unreapable.real.wait())
+        code = fixture.execute()
+        self.assertEqual(sent, [number])
+        return fixture, code
+
+    def test_a_signal_in_the_end_of_input_wait_still_completes_the_bounded_stop(self):
+        fixture, code = self.signal_during_stop("ignore-eof")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("(after: interrupted by SIGINT)", fixture.output)
+        record = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "gateway fixture"]
+        # SIGTERM was still sent after the interrupted end-of-input wait, and it ended the fixture.
+        self.assertEqual((record[0]["status"], record[0]["forced"], record[0]["stopped"]), (0, "SIGTERM", "requested"))
+        self.assertEqual(fixture.items()["fixture stop"][0], "fail")
+        self.assertEqual(fixture.host.recorder.active, {})
+        self.assertIsNone(fixture.host.recorder.pending)
+        self.assertFalse(fixture.host.recorder.deferring)
+
+    def test_a_signal_during_the_stop_of_an_unreapable_fixture_is_exit_9(self):
+        fixture, code = self.signal_during_stop("unreapable", signal.SIGTERM)
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("could not be stopped (after: interrupted by SIGTERM)", fixture.output)
+        record = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "gateway fixture"]
+        self.assertEqual((record[0]["status"], record[0]["forced"]), (None, "SIGKILL"))
+
+    def test_output_after_readiness_is_validated(self):
+        for scenario, fragment in [("ready-again", "an unexpected fixture readiness line"),
+                                   ("unknown-event", "an unexpected fixture event line"),
+                                   ("after-stopped", "a fixture output line after its stopped line")]:
+            with self.subTest(scenario=scenario):
+                fixture, code = self.run_all(scenario)
+                self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+                details = " ".join(detail for _, detail in fixture.items().values())
+                self.assertIn(fragment, details)
+                self.assert_restored(fixture)
+
+    def test_fixed_slot_events_after_readiness_pass(self):
+        fixture, code = self.run_all("events")
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(fixture.items()["fixture stop"], ("pass", "stopped on end of input"))
+
+    def test_the_validator_orders_lines(self):
+        fixture = runner.GatewayFixture(None, Path("/x"), Path("/y"), Path("/z"))
+        ready_a = {"event": "ready", "pin": PIN_A, "port": 18443, "slot": "A"}
+        ready_b = {"event": "ready", "pin": PIN_B, "port": 18444, "slot": "B"}
+        self.assertFalse(fixture.validate({"event": "login-accepted", "slot": "A"}))  # before ready
+        fixture = runner.GatewayFixture(None, Path("/x"), Path("/y"), Path("/z"))
+        self.assertTrue(fixture.validate(ready_a))
+        self.assertFalse(fixture.validate({"caseID": "desktop-gateway", "reason": "late", "status": "fail"}))
+        fixture = runner.GatewayFixture(None, Path("/x"), Path("/y"), Path("/z"))
+        for line in (ready_a, ready_b, {"event": "tunnel-open", "slot": "B"}):
+            self.assertTrue(fixture.validate(line))
+        self.assertFalse(fixture.validate({"event": "tunnel-open", "slot": "C"}))
+        self.assertFalse(fixture.validate({"event": "stopped", "reason": "bored"}))
+        self.assertTrue(fixture.validate({"event": "stopped", "reason": "requested"}))
+        self.assertFalse(fixture.validate({"event": "stopped", "reason": "requested"}))
+        self.assertEqual(fixture.problem, "an unexpected fixture event line")  # the first problem is kept
+
+    def test_an_app_side_failure_skips_the_phase(self):
+        def approval_timeout(fixture):
+            fixture.host.tools["approval"] = True
+            fixture.host.tools["approval wait"] = (4, 900)
+        fixture, code = self.run_all(setup=approval_timeout)
+        self.assertEqual(code, runner.EXIT_PARTIAL, fixture.output)
+        self.assertEqual(fixture.items()["fixture phase"], ("skipped", "after an app-side failure"))
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assert_restored(fixture)
+
+    def test_the_state_directory_override_is_used(self):
+        def override(fixture):
+            other = fixture.host.home / "other"
+            other.mkdir(mode=0o700)
+            other.chmod(0o700)
+            (fixture.state_dir / runner.FIXTURE_STATE_FILE).rename(other / runner.FIXTURE_STATE_FILE)
+            fixture.runner.args.fixture_state = str(other)
+        fixture, code = self.run_all(setup=override)
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(fixture.host.fixture_argv[2], str(fixture.host.home / "other"))
+
+
 # The suite is part of task test, so a hung test must fail it, with every
 # thread's stack, instead of holding the gate. The guard is per test, not per
 # suite: the slowest test takes about 2.5 s, while a whole run reached 59 s on a
@@ -2000,5 +2582,8 @@ class GuardedResult(unittest.TextTestResult):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--stub-broker"]:
         stub_broker(sys.argv[2])
+        sys.exit(0)
+    if sys.argv[1:2] == ["--stub-fixture"]:
+        stub_fixture(sys.argv[2])
         sys.exit(0)
     unittest.main(testRunner=unittest.TextTestRunner(resultclass=GuardedResult))

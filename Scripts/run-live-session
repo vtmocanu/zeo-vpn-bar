@@ -20,6 +20,7 @@ import argparse
 import datetime
 import errno
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -27,6 +28,7 @@ import re
 import select
 import signal
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -69,6 +71,15 @@ M1_ITINERARY = [
     "wait-install", "quiescence-app", "baseline-app", "quiescence-final", "snapshot-app", "cleanup",
 ]
 
+
+def itinerary(phases):
+    """The broker's step order for the manifest's phases (Itinerary.swift):
+    `all` adds the fixture-checks wait point right after baseline F."""
+    steps = list(M1_ITINERARY)
+    if phases == "all":
+        steps.insert(steps.index("baseline-app") + 1, "wait-fixture-checks")
+    return steps
+
 # Per-invocation lane exit tables (PRD "Lane exit statuses differ per
 # invocation"). None marks the safety stop; anything unlisted is FAIL.
 EXIT_TABLES = {
@@ -86,6 +97,27 @@ TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 EVIDENCE_CODE_RE = re.compile(r"^[a-z0-9-]{1,64}$")  # the broker's token alphabet
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+# PRD #19's fixture gateways: the setup's state directory and file, the slots
+# and the profiles `Scripts/setup-live-fixtures` created for them.
+FIXTURE_STATE_DIRECTORY = Path("Library/Application Support/ZeoVPNBar Fixture Gateways")
+FIXTURE_STATE_FILE = "setup-state.json"
+MAX_FIXTURE_STATE = 4096
+MAX_FIXTURE_LINE = 1024  # one readiness or event line
+MAX_FIXTURE_LINES = 4096  # kept in the evidence; later lines are counted only
+FIXTURE_READY_DEADLINE = 15
+FIXTURE_STOP_WAIT = 10  # after end of input, then after SIGTERM, then after SIGKILL
+# The IPv4 loopback address, as the fixture derives it (INADDR_LOOPBACK).
+FIXTURE_HOST = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+FIXTURE_USER = "fixture-user"
+FIXTURE_SLOTS = {
+    "A": {"key": "profileA", "name": "Fixture Gateway A", "port": 18443},
+    "B": {"key": "profileB", "name": "Fixture Gateway B", "port": 18444},
+}
+PROFILE_ID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+PIN_RE = re.compile(r"^pin-sha256:[A-Za-z0-9+/]{43}=$")
+FIXTURE_REASON_RE = re.compile(r"^[a-z-]{1,63}$")
+PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
 
 
 class Stop(Exception):
@@ -133,6 +165,9 @@ class Recorder:
         # can be reaped (blocking signals instead would hand the child a
         # blocked mask).
         self.spawning = False
+        # Set while a bounded stop must finish its steps (the fixture's): a
+        # signal then is only recorded in `pending`, like while spawning.
+        self.deferring = False
         self.pending = None
         self.interrupted = []  # names of calls ended by an exception (a signal or a broker stop)
 
@@ -330,6 +365,9 @@ class Host:
     def euid(self):
         return os.geteuid()
 
+    def uid(self):
+        return os.getuid()
+
     def open_tty(self):
         fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
         os.close(fd)
@@ -337,6 +375,12 @@ class Host:
     def launch_broker(self, broker_path):
         return subprocess.Popen(["/usr/bin/sudo", "--", str(broker_path)], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0)
+
+    def start_gateway_fixture(self, argv):
+        """The fixture gateways as the desktop user, in their own process
+        group; a pipe on standard input, so closing it stops them."""
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, close_fds=True)
 
     def start_caffeinate(self):
         return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-i", "-w", str(os.getpid())],
@@ -542,6 +586,11 @@ class BrokerSession:
         self.host = host
         self.manifest = manifest
         self.manifest_digest = hashlib.sha256(manifest).hexdigest()
+        try:
+            phases = json.loads(manifest).get("phases")
+        except (ValueError, AttributeError):
+            phases = None
+        self.itinerary = itinerary(phases)
         self.events = queue.Queue()
         self.ended = None  # the terminal session-ended event
         self.safety = None
@@ -750,7 +799,7 @@ class BrokerSession:
             if kind == "ready":
                 if event.get("manifestDigest") != self.manifest_digest:
                     raise Protocol("ready names a different manifest digest")
-                if event.get("itinerary") != M1_ITINERARY:
+                if event.get("itinerary") != self.itinerary:
                     raise Protocol("ready names an unexpected itinerary")
                 return event
             raise Protocol(f"unexpected event before ready: {kind}")
@@ -1137,6 +1186,368 @@ def profiles_settled(status):
                for p in profiles)
 
 
+# MARK: Fixture gateways (PRD #19)
+
+
+class FixtureFailed(Exception):
+    """Ends the fixture phase as FAIL; the session goes on to the final
+    snapshot and cleanup, and no profile is connected."""
+
+
+def read_fixture_state(directory, uid):
+    """PRD #19's setup state: {slot: profile ID}. The directory is opened
+    without following a link and must be the user's, mode 0700; the file is
+    opened relative to it and must be a private regular file (the user's,
+    mode 0600, one link) of at most 4 KiB holding exactly `profileA` and
+    `profileB`, two different profile IDs. Anything else is FixtureFailed."""
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            raise FixtureFailed(f"no fixture state directory at {directory}: run Scripts/setup-live-fixtures")
+        raise FixtureFailed(f"the fixture state directory could not be opened ({error.strerror})")
+    try:
+        info = os.fstat(dir_fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise FixtureFailed("the fixture state directory is not yours with mode 0700")
+        try:
+            fd = os.open(FIXTURE_STATE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                raise FixtureFailed("no fixture setup state: run Scripts/setup-live-fixtures")
+            raise FixtureFailed(f"the fixture setup state could not be opened ({error.strerror})")
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600 \
+                    or info.st_nlink != 1 or info.st_size > MAX_FIXTURE_STATE:
+                raise FixtureFailed("the fixture setup state is not a private regular file of at most 4 KiB")
+            data = b""
+            while len(data) <= MAX_FIXTURE_STATE:
+                chunk = os.read(fd, MAX_FIXTURE_STATE + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+    if len(data) > MAX_FIXTURE_STATE:
+        raise FixtureFailed("the fixture setup state is over 4 KiB")
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=strict_object)
+    except (UnicodeDecodeError, ValueError):
+        raise FixtureFailed("the fixture setup state is not one JSON object")
+    keys = {slot["key"] for slot in FIXTURE_SLOTS.values()}
+    if not isinstance(value, dict) or set(value) != keys:
+        raise FixtureFailed("the fixture setup state must hold exactly profileA and profileB: "
+                            "run Scripts/setup-live-fixtures")
+    ids = {}
+    for name, slot in FIXTURE_SLOTS.items():
+        recorded = value[slot["key"]]
+        if not isinstance(recorded, str) or not PROFILE_ID_RE.match(recorded):
+            raise FixtureFailed(f"the fixture setup state's {slot['key']} is not a profile ID")
+        ids[name] = recorded
+    if len({recorded.lower() for recorded in ids.values()}) != len(ids):
+        raise FixtureFailed("the fixture setup state names one profile for both slots")
+    return ids
+
+
+def profile_differences(settings, slot, recorded, pin):
+    """The fields of a `profile show --json` answer that differ from the
+    slot's approved profile, by name (the same fields setup checks)."""
+    out = []
+    if settings.get("id") != recorded:
+        out.append("id")
+    if settings.get("name") != slot["name"]:
+        out.append("name")
+    if settings.get("engineProtocol") != "anyConnect":
+        out.append("protocol")
+    if "gpEntry" in settings:
+        out.append("gp-entry")
+    if "authGroup" in settings:
+        out.append("group")
+    if settings.get("username") != FIXTURE_USER:
+        out.append("username")
+    if settings.get("endpoints") != [{"host": FIXTURE_HOST, "port": str(slot["port"])}]:
+        out.append("endpoint")
+    if settings.get("serverPins") != [pin]:
+        out.append("pin")
+    return out
+
+
+def private_copy(source, directory, expected):
+    """Copies an executable into a new private directory (0700) of the run
+    directory, then verifies the copy (not the source) against the manifest
+    digest. The copy is what runs, so a later change to the build tree
+    cannot change it. A mismatch is FixtureFailed."""
+    directory.mkdir(mode=0o700)
+    target = directory / source.name
+    try:
+        source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise FixtureFailed(f"the fixture executable could not be opened ({error.strerror})")
+    try:
+        if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+            raise FixtureFailed("the fixture executable is not a regular file")
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+        try:
+            while True:
+                chunk = os.read(source_fd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+        finally:
+            os.close(fd)
+    finally:
+        os.close(source_fd)
+    if digest_file(target)[1] != expected:
+        raise FixtureFailed("the fixture executable differs from the manifest")
+    return target
+
+
+def remove_private_copy(directory):
+    """The copy is a build product, not evidence: it leaves the run directory
+    once the fixture has stopped, so the secret scan never reads it."""
+    if directory.is_dir() and not directory.is_symlink():
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+
+
+class GatewayFixture:
+    """PRD #19's fixture gateways (`--serve-live STATE --stop-on-eof`), run
+    as the desktop user in their own process group while the broker waits.
+    Standard output is fixed JSON lines of at most 1 KiB, validated as they
+    arrive: an optional start refusal, or both slots' readiness lines once
+    each, then only slot events with fixed tokens, then one `stopped` line
+    last. Every line is kept in the evidence folder; the first line that
+    breaks that order is the output problem. Closing standard input stops
+    the fixture."""
+
+    EVENTS = {"login-accepted", "login-refused", "tunnel-open", "tunnel-closed", "attempt-limit"}
+    STOP_REASONS = {"requested", "end-of-input", "lifetime", "attempt-limit", "failed"}
+
+    def __init__(self, host, path, state_directory, run_dir):
+        self.host = host
+        self.path = path
+        self.state_directory = state_directory
+        self.log_path = run_dir / "gateway-fixture.jsonl"
+        self.error_path = run_dir / "gateway-fixture.err"
+        self.lines = queue.Queue()  # validated objects; {"_end": True} at end of output
+        self.process = None
+        self.kept = 0
+        self.uncounted = 0  # lines past MAX_FIXTURE_LINES
+        self.problem = None  # the first line that breaks the output's shape or order
+        self.ready = {}  # slot -> pin, as validated by the reader
+        self.refusal = None  # the start refusal's reason
+        self.stopped = None  # the reason on the `stopped` line
+        self.readers = []
+        self.record = None
+        self.released = False  # stop() ran: the process is no longer the recorder's
+        self.interrupted_by = None  # a signal that arrived during stop(), handled by the caller
+
+    def start(self):
+        recorder = self.host.recorder
+        argv = [str(self.path), "--serve-live", str(self.state_directory), "--stop-on-eof"]
+        self.record = {"name": "gateway fixture", "argv": argv,
+                       "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        recorder.spawning = True
+        try:
+            self.process = self.host.start_gateway_fixture(argv)
+        except OSError as error:
+            recorder.spawning = False
+            self.record.update(status=None, error=str(error))
+            recorder.calls.append(self.record)
+            recorder.save()
+            raise FixtureFailed(f"the fixture did not start ({error})")
+        recorder.active[self.process.pid] = "gateway fixture"
+        recorder.spawning = False
+        self.readers = [threading.Thread(target=self.read_output, daemon=True),
+                        threading.Thread(target=self.read_errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+
+    def fault(self, text):
+        if self.problem is None:
+            self.problem = text
+
+    def validate(self, line):
+        """Checks one line against the output's order. Returns False (and
+        records the problem) for a line that breaks it."""
+        keys = set(line)
+        if self.stopped is not None:
+            self.fault("a fixture output line after its stopped line")
+            return False
+        if keys == {"caseID", "reason", "status"} and line["status"] == "fail" \
+                and line["caseID"] == "desktop-gateway":
+            reason = line["reason"]
+            if self.ready or self.refusal is not None or not isinstance(reason, str) \
+                    or not FIXTURE_REASON_RE.match(reason):
+                self.fault("an unexpected fixture refusal line")
+                return False
+            self.refusal = reason
+            return True
+        if keys == {"event", "pin", "port", "slot"} and line["event"] == "ready":
+            name = line["slot"]
+            slot = FIXTURE_SLOTS.get(name) if isinstance(name, str) else None
+            if slot is None or name in self.ready or self.refusal is not None or type(line["port"]) is not int \
+                    or line["port"] != slot["port"] or not isinstance(line["pin"], str) \
+                    or not PIN_RE.match(line["pin"]):
+                self.fault("an unexpected fixture readiness line")
+                return False
+            self.ready[name] = line["pin"]
+            return True
+        if keys == {"event", "slot"}:
+            if len(self.ready) < len(FIXTURE_SLOTS) or line["event"] not in self.EVENTS \
+                    or line["slot"] not in FIXTURE_SLOTS:
+                self.fault("an unexpected fixture event line")
+                return False
+            return True
+        if keys == {"event", "reason"} and line["event"] == "stopped":
+            if line["reason"] not in self.STOP_REASONS:
+                self.fault("a fixture stopped line with an unknown reason")
+                return False
+            self.stopped = line["reason"]
+            return True
+        self.fault("an unexpected fixture output line")
+        return False
+
+    def read_output(self):
+        with open(self.log_path, "wb") as log:
+            while True:
+                line = self.process.stdout.readline(MAX_FIXTURE_LINE + 1)
+                if not line:
+                    break
+                if len(line) > MAX_FIXTURE_LINE or not line.endswith(b"\n"):
+                    # The rest of an over-long line is read and dropped.
+                    while line and not line.endswith(b"\n"):
+                        line = self.process.stdout.readline(65536)
+                    self.fault("a fixture output line is over 1 KiB")
+                    continue
+                if self.kept >= MAX_FIXTURE_LINES:
+                    self.uncounted += 1
+                    continue
+                self.kept += 1
+                log.write(line)
+                log.flush()
+                try:
+                    value = json.loads(line, object_pairs_hook=strict_object)
+                except ValueError:
+                    value = None
+                if not isinstance(value, dict):
+                    self.fault("a fixture output line is not one JSON object")
+                    continue
+                if self.validate(value):
+                    self.lines.put(value)
+        self.lines.put({"_end": True})
+
+    def read_errors(self):
+        with open(self.error_path, "wb") as log:
+            written = 0
+            while True:
+                chunk = self.process.stderr.read(65536)
+                if not chunk:
+                    break
+                if written < MAX_TOOL_OUTPUT:
+                    log.write(chunk[:MAX_TOOL_OUTPUT - written])
+                    written += len(chunk)
+
+    def next_line(self, deadline):
+        """The next validated line, or None at the deadline. A broker stop
+        that arrives meanwhile ends the wait (host.watch raises it)."""
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            remaining = deadline - self.host.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                return self.lines.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+
+    def wait_ready(self):
+        """Both slots' readiness lines (validated by the reader): {slot: pin}."""
+        deadline = self.host.monotonic() + FIXTURE_READY_DEADLINE
+        while len(self.ready) < len(FIXTURE_SLOTS):
+            line = self.next_line(deadline)
+            if self.problem:
+                raise FixtureFailed(self.problem)
+            if line is None:
+                raise FixtureFailed(f"the fixture was not ready within {FIXTURE_READY_DEADLINE} s")
+            if self.refusal is not None:
+                raise FixtureFailed(f"the fixture refused to start ({self.refusal})")
+            if line.get("_end"):
+                raise FixtureFailed("the fixture ended before it was ready")
+        return dict(self.ready)
+
+    def stop(self):
+        """Closes standard input (the fixture stops on end of input), then
+        SIGTERM, then SIGKILL to its group, each with a bounded wait. The
+        process is then no longer the recorder's, reaped or not, so no later
+        cleanup waits on it without a bound. Returns (reaped, problem):
+        problem is None when it exited 0 after a `stopped` line for end of
+        input and its output kept its shape. A first signal that arrives
+        meanwhile does not cut the steps short: it is kept in
+        `interrupted_by` for the caller."""
+        process = self.process
+        recorder = self.host.recorder
+        forced = None
+        # A signal must not cut the steps short (it would skip SIGTERM and
+        # SIGKILL): it is held until they are done, then left to the caller.
+        deferring, recorder.deferring = recorder.deferring, True
+        try:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            for signal_number in (None, signal.SIGTERM, signal.SIGKILL):
+                if signal_number is not None:
+                    forced = signal.Signals(signal_number).name
+                    try:
+                        os.killpg(process.pid, signal_number)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                try:
+                    process.wait(timeout=FIXTURE_STOP_WAIT)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            recorder.active.pop(process.pid, None)
+            self.released = True
+            recorder.deferring = deferring
+            if not deferring and recorder.pending is not None:
+                self.interrupted_by, recorder.pending = recorder.pending, None
+        reaped = process.returncode is not None
+        if reaped:
+            for reader in self.readers:
+                reader.join(timeout=5)
+        self.record.update(status=process.returncode, forced=forced, stopped=self.stopped,
+                           linesKept=self.kept, linesDropped=self.uncounted, outputProblem=self.problem)
+        recorder.calls.append(self.record)
+        recorder.save()
+        if not reaped:
+            return False, "the fixture did not exit after SIGKILL"
+        problems = []
+        if forced:
+            problems.append(f"it needed {forced} to stop")
+        if process.returncode != 0:
+            problems.append(f"exit {process.returncode}")
+        if self.stopped != "end-of-input":
+            problems.append(f"stopped line {self.stopped or 'missing'}")
+        if self.problem:
+            problems.append(self.problem)
+        if self.uncounted:
+            problems.append(f"{self.uncounted} output lines over the evidence cap")
+        return True, "; ".join(problems) or None
+
+
 # MARK: The session
 
 
@@ -1269,7 +1680,7 @@ class Runner:
             console(f"   ({name} ignored: the session is ending)")
             return
         self.ending.set()
-        if self.host.recorder.spawning:
+        if self.host.recorder.spawning or self.host.recorder.deferring:
             self.host.recorder.pending = name
             return
         raise Interrupted(name)
@@ -1680,6 +2091,87 @@ class Runner:
         if reason:
             raise Stop(EXIT_STOP, reason)
 
+    # Fixture phase (PRD #19's gateways), while the broker waits after F.
+    def fixture_phase(self):
+        """Step 6: read the setup state, copy the manifest's fixture binary into
+        the private run directory and verify the copy, start the copy, and
+        revalidate both profiles against the slots and the pins it reported.
+        A failure is one FAIL item and nothing is connected. The fixture is
+        stopped on every path, with bounded waits. After an app-side failure
+        the phase is skipped (the broker still steps through its wait)."""
+        if self.app_failure is not None:
+            self.item("fixture phase", "skipped", "after an app-side failure")
+            return
+        console("== Fixture phase")
+        try:
+            self.run_fixture_phase()
+        finally:
+            try:
+                remove_private_copy(self.run_dir / "fixture-bin")
+            except OSError as error:
+                self.notes.append(f"the fixture's private copy could not be removed: {error}")
+
+    def run_fixture_phase(self):
+        fixture = None
+        try:
+            directory = getattr(self.args, "fixture_state", None) or self.host.home / FIXTURE_STATE_DIRECTORY
+            ids = read_fixture_state(directory, self.host.uid())
+            expected = json.loads(self.manifest)["files"]["ZeoVPNPrivilegedGatewayFixture"]["sha256"]
+            path = private_copy(self.artifacts.fixture, self.run_dir / "fixture-bin", expected)
+            fixture = GatewayFixture(self.host, path, directory, self.run_dir)
+            fixture.start()
+            pins = fixture.wait_ready()
+            self.revalidate_profiles(ids, pins)
+            self.item("fixture profiles", "pass", ", ".join(f"{slot} {ids[slot]}" for slot in sorted(ids))
+                      + " match their slots and the fixture's pins")
+        except FixtureFailed as error:
+            self.item("fixture phase", "fail", str(error))
+        except BaseException as error:
+            # An interrupt or a broker stop: stop the fixture (bounded) before
+            # the ending; one that cannot be reaped makes it exit 9.
+            if fixture is not None and fixture.process is not None and not fixture.released:
+                reaped, _ = fixture.stop()
+                if not reaped:
+                    raise Stop(EXIT_STOP, f"the fixture gateways could not be stopped (after: {error})") from error
+            raise
+        if fixture is not None and fixture.process is not None:
+            reaped, problem = fixture.stop()
+            after = f" (after: interrupted by {fixture.interrupted_by})" if fixture.interrupted_by else ""
+            if not reaped:
+                raise Stop(EXIT_STOP, "the fixture gateways could not be stopped" + after)
+            self.item("fixture stop", "fail" if problem else "pass", problem or "stopped on end of input")
+            if fixture.interrupted_by:
+                # Held during the stop; acted on once the fixture is reaped.
+                raise Interrupted(fixture.interrupted_by)
+
+    def revalidate_profiles(self, ids, pins):
+        """`zeovpn profile show --json` for each recorded ID must match the
+        slot exactly; any difference or a missing profile is FixtureFailed,
+        naming them, before any connect."""
+        problems = []
+        for name in sorted(FIXTURE_SLOTS):
+            slot, recorded = FIXTURE_SLOTS[name], ids[name]
+            call = self.host.zeovpn(f"profile show {name}", ["profile", "show", "--json", recorded], timeout=30)
+            if call.status == 65:
+                problems.append(f"slot {name}: no profile {recorded}")
+                continue
+            if not call.ok:
+                problems.append(f"slot {name}: profile show exit {call.status}" + (" (output over the bound)"
+                                                                                  if call.oversize else ""))
+                continue
+            try:
+                settings = json.loads(call.stdout, object_pairs_hook=strict_object)
+            except ValueError:
+                settings = None
+            if not isinstance(settings, dict) or not set(settings) <= PROFILE_SETTINGS_KEYS:
+                problems.append(f"slot {name}: profile show answered an unexpected shape")
+                continue
+            differing = profile_differences(settings, slot, recorded, pins[name])
+            if differing:
+                problems.append(f"slot {name}: {', '.join(differing)} differ")
+        if problems:
+            raise FixtureFailed("fixture profiles do not match: " + "; ".join(problems))
+
     def run_session(self):
         original = self.record_original_state()
         self.remove_helper_and_quit(original)
@@ -1702,7 +2194,7 @@ class Runner:
         self.host.watch = self.session.poll
         console("== Broker ready")
         lane_event = None
-        for token in M1_ITINERARY:
+        for token in self.session.itinerary:
             if self.app_failure is not None and token.startswith("lane-"):
                 # No lane runs after an app-side failure. The broker accepts no
                 # skipped step, so such an itinerary ends as a stop instead.
@@ -1733,6 +2225,8 @@ class Runner:
                     raise Stop(EXIT_STOP, f"the helper state changed between its grading and F: "
                                           f"{self.graded_observation} -> {self.helper_at_f}", keep="helper-state-changed")
                 self.notes.append(f"at F: {self.helper_at_f}")
+            elif token == "wait-fixture-checks":
+                self.fixture_phase()
             elif token == "snapshot-app":
                 final = self.helper_state("at the final snapshot")
                 if final != self.helper_at_f:
@@ -1818,6 +2312,10 @@ def parse_arguments(argv, environ):
     parser.add_argument("--phases", default=environ.get("ZEOVPN_SESSION_PHASES", "root,helper"))
     parser.add_argument("--real-gateways", action="store_true")
     args = parser.parse_args(argv)
+    # The same override Scripts/setup-live-fixtures honours.
+    args.fixture_state = environ.get("ZEOVPN_FIXTURE_STATE_DIR") or None
+    if args.fixture_state is not None and not args.fixture_state.startswith("/"):
+        parser.error("ZEOVPN_FIXTURE_STATE_DIR must be an absolute path")
     if not args.sha or not SHA_RE.match(args.sha):
         parser.error("--sha (or ZEOVPN_LIVE_SHA) must be a full 40-hex commit SHA")
     for name in ("app_run", "run"):
