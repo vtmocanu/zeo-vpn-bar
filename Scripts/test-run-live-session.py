@@ -154,6 +154,8 @@ PIN_A = "pin-sha256:" + "A" * 43 + "="
 PIN_B = "pin-sha256:" + "B" * 43 + "="
 ID_A = "11111111-2222-4333-8444-555555555555"
 ID_B = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+ID_R = "77777777-8888-4999-aaaa-bbbbbbbbbbbb"  # a person's own real-gateway profiles
+ID_S = "88888888-9999-4aaa-bbbb-cccccccccccc"
 
 
 def stub_fixture(scenario):
@@ -313,7 +315,9 @@ class FakeApp:
         profile = self.profiles[profile_id]
         profile.update(state=state, failureCause=cause, cleanup=cleanup)
         slot = self.slots[profile_id]
-        if state == "connected" and "no route" not in self.faults:
+        if slot not in ("A", "B"):
+            pass
+        elif state == "connected" and "no route" not in self.faults:
             self.connected.add(slot)
         elif state != "connected" and not (slot == "A" and "route left" in self.faults):
             self.connected.discard(slot)
@@ -325,7 +329,7 @@ class FakeApp:
     def status_profiles(self):
         def connection(profile_id):
             slot = self.slots[profile_id]
-            if self.profiles[profile_id]["state"] != "connected":
+            if self.profiles[profile_id]["state"] != "connected" or slot not in self.UTUNS:
                 return {}
             interface = "utun12" if "app names another utun" in self.faults else self.UTUNS[slot]
             return {"connection": {"interface": interface, "reconnecting": False, "settings": [],
@@ -396,6 +400,8 @@ class FakeApp:
         token = f"{self.count:08x}-0000-4000-8000-000000000000"
         process.line({"attempt": token, "event": "accepted"})
         self.current[profile_id] = token
+        if slot == "R":
+            return self.start_real(profile_id, token, process)
         if "lost after accept" in self.faults and slot == "B":
             # The stream ends before the app reports the attempt; it is left
             # connecting.
@@ -435,6 +441,55 @@ class FakeApp:
         if "no notice" not in self.faults:
             process.note(f"zeovpn: {self.profiles[profile_id]['name']} needs input in the app: open Zeo VPN Bar.\n")
         self.waiting[profile_id] = process
+        return process
+
+    def add_real(self, profile_id=ID_R):
+        self.profiles[profile_id] = {"name": "Private Gateway", "state": "disconnected", "cleanup": None,
+                                     "failureCause": None}
+        self.slots[profile_id] = "R"
+
+    def start_real(self, profile_id, token, process):
+        """A real gateway: the person approves a push (connected), never does
+        (it waits), it is refused, or the stream is lost after accept."""
+        self.real_ran = True
+        if "real refused" in self.faults:
+            self.current.pop(profile_id)
+            if "real foreign" in self.faults:
+                # Another client's attempt holds the profile.
+                self.current[profile_id] = "ffffffff-0000-4000-8000-000000000000"
+                self.set(profile_id, "connected")
+            process.line({"attempt": token, "event": "result", "result": self.result("refused", profile_id, token)})
+            process.exit(5)
+            return process
+        if "real wrong result" in self.faults:
+            # A reached result for its token naming another profile, while
+            # another client's attempt holds this one.
+            process.line({"attempt": token, "event": "result",
+                          "result": {"outcome": "reached", "state": self.event(ID_A, token, state="connected")}})
+            process.exit(0)
+            self.current[profile_id] = "ffffffff-0000-4000-8000-000000000000"
+            self.set(profile_id, "connected")
+            return process
+        if "real odd outcome" in self.faults or "real list outcome" in self.faults:
+            self.current.pop(profile_id)
+            odd = ["reached"] if "real list outcome" in self.faults else "Private Gateway says no"
+            process.line({"attempt": token, "event": "result",
+                          "result": {"outcome": odd, "state": self.event(profile_id)}})
+            process.exit(2)
+            return process
+        if "real lost" in self.faults:
+            self.set(profile_id, "connecting")
+            process.exit(70)
+            return process
+        self.set(profile_id, "connecting")
+        process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+        if "real waits" in self.faults:
+            self.waiting[profile_id] = process
+            return process
+        self.set(profile_id, "connected")
+        process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+        process.line({"attempt": token, "event": "result", "result": self.result("reached", profile_id, token)})
+        process.exit(0)
         return process
 
     def interfaces(self):
@@ -512,8 +567,10 @@ class FakeHost(runner.Host):
         self.unreapable = None
         self.app = FakeApp(self)
         self.leases = 0
+        self.private_names = set()
         # profile show answers by slot: (status, settings dict or raw bytes)
-        self.profile_answers = {"A": (0, profile_settings(ID_A, "A")), "B": (0, profile_settings(ID_B, "B"))}
+        self.profile_answers = {"A": (0, profile_settings(ID_A, "A")), "B": (0, profile_settings(ID_B, "B")),
+                                "1": (0, {"id": ID_R}), "2": (0, {"id": ID_S})}
 
     def uid(self):
         return os.getuid()
@@ -575,8 +632,12 @@ class FakeHost(runner.Host):
             shutil.copytree(argv[1], argv[2], symlinks=True, dirs_exist_ok=True)
         return runner.Call(name, 0, b"", b"", False, None)
 
+    private_calls = False
+
     def zeovpn(self, name, args, timeout=60, app=None):
         self.zeovpn_calls[name] = (list(args), timeout)
+        if self.private_calls:
+            self.private_names.add(name)
         if name in self.real:
             return self.run(name, None, timeout)
         if name == "helper install" and self.tools.get("approval"):
@@ -632,7 +693,8 @@ class FakeHost(runner.Host):
             if fresh:
                 app["helperFresh"] = True
                 if self.helper == "ready":
-                    app["helperLeases"] = self.leases + (1 if "lease left" in self.app.faults and self.app.count else 0)
+                    app["helperLeases"] = self.leases + (1 if "lease left" in self.app.faults and self.app.count else 0) \
+                        + (1 if "real lease" in self.app.faults and getattr(self.app, "real_ran", False) else 0)
             status = {"app": app,
                       "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": None}]
                       + self.app.status_profiles()}
@@ -802,8 +864,10 @@ class ArgumentTests(unittest.TestCase):
         args = self.parse(environ={"ZEOVPN_LIVE_SHA": SHA, "ZEOVPN_LIVE_RUN": "app1", "ZEOVPN_SESSION_RUN": "r1"})
         self.assertEqual((args.sha, args.app_run, args.run), (SHA, "app1", "r1"))
 
-    def test_accepts_all_phases_and_refuses_real_gateways_until_s3(self):
+    def test_accepts_all_phases_and_real_gateways_only_with_them(self):
         self.assertEqual(self.parse("--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all").phases, "all")
+        self.assertTrue(self.parse("--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all",
+                                   "--real-gateways").real_gateways)
         self.refused("--sha", SHA, "--app-run", "a", "--run", "r", "--real-gateways")
 
     def test_the_fixture_state_override_comes_from_the_environment_and_must_be_absolute(self):
@@ -844,6 +908,74 @@ class QuiescenceFileTests(unittest.TestCase):
             runner.read_private_quiescence(self.home)
         self.assertEqual(raised.exception.code, runner.EXIT_STOP)
         self.assertIn(fragment, raised.exception.reason)
+
+    def test_status_answers_are_saved_without_other_profiles_details(self):
+        answer = json.dumps({"app": {"store": "ok"}, "profiles": [
+            {"id": "1", "name": "Private Gateway", "backend": "openConnect", "state": "connected",
+             "stateText": "Connected to vpn.private.test", "cleanup": {"reason": "private"},
+             "connection": {"interface": "utun4", "settings": [{"values": ["203.0.113.99"]}]}},
+            {"id": ID_A, "name": "Fixture Gateway A", "backend": "openConnect", "state": "disconnected",
+             "stateText": "Disconnected", "cleanup": None}]}).encode()
+        saved = runner.scrub_status(answer, frozenset({ID_A}))
+        for secret in (b"Private Gateway", b"vpn.private.test", b"203.0.113.99", b"utun4", b"private\""):
+            self.assertNotIn(secret, saved)
+        value = json.loads(saved)
+        self.assertEqual(value["profiles"][0], {"id": "1", "name": "(withheld)", "backend": "openConnect",
+                                                "state": "connected", "cleanup": "(withheld)"})
+        self.assertEqual(value["profiles"][1]["name"], "Fixture Gateway A")
+        self.assertEqual(runner.scrub_status(b"Private Gateway {"), b"(status answer withheld: it did not parse)\n")
+        # A real profile may carry a fixture's name: only verified IDs are kept.
+        same_name = json.dumps({"app": {}, "profiles": [
+            {"id": "2", "name": "Fixture Gateway A", "state": "connected", "stateText": "via vpn.private.test",
+             "connection": {"interface": "utun9"}}]}).encode()
+        for keep in (frozenset(), frozenset({ID_A})):
+            saved = runner.scrub_status(same_name, keep)
+            self.assertNotIn(b"vpn.private.test", saved)
+            self.assertNotIn(b"utun9", saved)
+        # Before the fixture IDs are verified, every profile is withheld.
+        self.assertNotIn(b"Fixture Gateway A", runner.scrub_status(answer))
+
+    def test_the_host_scrubs_status_answers_only(self):
+        seen = {}
+
+        class Capturing(runner.Host):
+            def __init__(self):
+                pass
+
+            def zeovpn_tool(self, app=None):
+                return "zeovpn"
+
+            def run(self, name, argv, timeout, **kwargs):
+                seen[name] = kwargs
+        host = Capturing()
+        host.zeovpn("status", ["status", "--json"])
+        host.zeovpn("connect", ["connect", "--json", ID_A])
+        self.assertIsNone(seen["connect"]["scrub"])
+        answer = json.dumps({"app": {}, "profiles": [{"id": ID_A, "name": "Fixture Gateway A"}]}).encode()
+        self.assertNotIn(b"Fixture Gateway A", seen["status"]["scrub"](answer))
+        host.verified_fixture_ids = (ID_A,)
+        host.zeovpn("status", ["status", "--json"])
+        self.assertIn(b"Fixture Gateway A", seen["status"]["scrub"](answer))
+
+    def test_json_null_is_refused_not_absent(self):
+        self.write(b"null")
+        self.refused('needs exactly the keys "filters" and "agents"')
+
+    def test_a_private_recorder_call_keeps_no_arguments_or_output(self):
+        recorder = runner.Recorder(self.home / "run-dir") if (self.home / "run-dir").mkdir() is None else None
+        call = recorder.run("private echo", ["/bin/echo", "sentinel-secret"], 10, private=True)
+        self.assertEqual((call.status, call.stdout), (0, b"sentinel-secret\n"))
+        for path in (self.home / "run-dir").rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"sentinel-secret", path.read_bytes(), path)
+        self.assertEqual(recorder.calls[0]["argv"], ["/bin/echo", "(private)"])
+        scrubbed = recorder.run("scrubbed echo", ["/bin/echo", "raw-answer"], 10, scrub=lambda data: b"scrubbed\n")
+        self.assertEqual(scrubbed.stdout, b"raw-answer\n")  # the caller gets it whole
+        saved = b"".join(f.read_bytes() for f in (self.home / "run-dir/calls").iterdir())
+        self.assertNotIn(b"raw-answer", saved)
+        self.assertIn(b"scrubbed", saved)
+        recorder.run("public echo", ["/bin/echo", "visible"], 10)
+        self.assertIn(b"visible", b"".join(f.read_bytes() for f in (self.home / "run-dir/calls").iterdir()))
 
     def test_absent_is_none(self):
         self.assertIsNone(runner.read_private_quiescence(self.home))
@@ -2885,6 +3017,10 @@ class CheckTests(FixtureCase):
         self.assertEqual(fixture.host.recorder.active, {})
         self.assertEqual(fixture.runner.owned, {})
         self.assertEqual(json.loads((fixture.run_dir / "summary.json").read_text())["secretHits"], [])
+        # The follow's lines can name any profile: only its exit is kept.
+        follow = [c for c in json.loads((fixture.run_dir / "calls.json").read_text()) if c["name"] == "logs --follow"]
+        self.assertEqual((follow[0]["argv"][1:], follow[0]["status"]), (["(private)"], 0))
+        self.assertFalse(list((fixture.run_dir / "calls").glob("*logs_--follow*")))
 
     def test_a_lease_before_the_fixture_runs_no_fixture(self):
         fixture, code, items = self.run_checks(setup=lambda f: setattr(f.host, "leases", 1))
@@ -3184,6 +3320,216 @@ class CheckTests(FixtureCase):
             fixture.runner.expect_states = raising
         fixture, code, items = self.run_checks(setup=interrupt)
         self.assert_stopped(fixture, code, "the helper's leases are not verified zero (answering, helper ready, leases 1)")
+
+
+class RealGatewayFileTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.path = self.home / runner.PRIVATE_REAL_GATEWAYS
+        self.path.parent.mkdir(parents=True)
+
+    def write(self, value, mode=0o600):
+        self.path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
+        os.chmod(self.path, mode)
+
+    def refused(self, fragment):
+        with self.assertRaises(runner.Stop) as raised:
+            runner.read_private_real_gateways(self.home)
+        self.assertEqual(raised.exception.code, runner.EXIT_STOP)
+        self.assertIn(fragment, raised.exception.reason)
+
+    def test_absent_is_refused(self):
+        self.refused("--real-gateways needs")
+
+    def test_a_valid_list_is_returned(self):
+        self.write({"profiles": [ID_R, ID_A]})
+        self.assertEqual(runner.read_private_real_gateways(self.home), [ID_R, ID_A])
+
+    def test_invalid_lists_are_refused(self):
+        for value in ({"profiles": []}, {"profiles": [ID_R, ID_R]}, {"profiles": [ID_R, ID_R.upper()]},
+                      {"profiles": ["not-an-id"]}, None,
+                      {"profiles": [ID_R], "extra": 1}, {"profiles": [ID_R] * 9}, [ID_R],
+                      {"profiles": ["%08d-0000-4000-8000-000000000000" % n for n in range(9)]}):
+            self.write(value)
+            self.refused('needs exactly the key "profiles"')
+
+    def test_the_private_file_rules_apply(self):
+        self.write({"profiles": [ID_R]}, 0o644)
+        self.refused("must have mode 0600")
+        self.write(json.dumps({"profiles": [ID_R], "pad": "x" * 4096}).encode())
+        self.refused("is over 4096 bytes")
+        self.path.unlink()
+        target = self.home / "elsewhere.json"
+        target.write_text(json.dumps({"profiles": [ID_R]}))
+        os.chmod(target, 0o600)
+        self.path.symlink_to(target)
+        self.refused("is a symlink")
+
+
+class RealGatewayTests(CheckTests):
+    """`--real-gateways` after the checks. The inherited check tests are not
+    run again here."""
+    CHECKS = CheckTests.CHECKS
+
+    def run_real(self, *faults, setup=None, write=True):
+        fixture = self.fixture(phases="all")
+        fixture.runner.args.real_gateways = True
+        fixture.host.app.add_real()
+        fixture.host.app.faults.update(faults)
+        if write:
+            path = fixture.host.home / runner.PRIVATE_REAL_GATEWAYS
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"profiles": [ID_R]}))
+            path.chmod(0o600)
+        if setup is not None:
+            setup(fixture)
+        code = fixture.execute()
+        return fixture, code, fixture.items()
+
+    def test_an_approved_push_is_recorded_and_ended_by_its_token(self):
+        fixture, code, items = self.run_real()
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(items["real gateway 1"], ("info", "connect exit 0, reached; disconnect exit 0"))
+        self.assertEqual(items["real gateway 1: leases"][0], "pass")
+        self.assertIn("approve the push on your phone", fixture.output)
+        names = list(items)
+        self.assertLess(names.index("fixture stop"), names.index("real gateway 1"))
+        self.assertLess(names.index("real gateway 1"), names.index("restoration and cleanup"))
+        self.assertIn(["disconnect", "--json", "--attempt"],
+                      [a[:3] for n, (a, _) in fixture.host.zeovpn_calls.items() if n == "disconnect --attempt real 1"])
+        # The shareable summary names the gateway by index only; no file in
+        # the evidence holds its name or state text, and every call of the
+        # step was private. The minimal record has its ID, exits and verdict.
+        self.assertNotIn(ID_R, (fixture.run_dir / "summary-share.txt").read_text())
+        for path in fixture.run_dir.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"Private Gateway", path.read_bytes(), path)
+        step = [name for name in fixture.host.zeovpn_calls if "real" in name]
+        self.assertTrue(step)
+        self.assertLessEqual(set(step), fixture.host.private_names)
+        self.assertNotIn("status before the teardown", fixture.host.private_names)  # the checks stay recorded
+        self.assertFalse(fixture.host.private_calls)  # and so does everything after the step
+        tool = [c for c in json.loads((fixture.run_dir / "calls.json").read_text())
+                if c["name"] == "connect --json-lines real 1"][0]
+        self.assertEqual(tool["argv"][1:], ["(private)"])
+        self.assertEqual(json.loads((fixture.run_dir / "real-gateways.json").read_text()),
+                         [{"index": 1, "profile": ID_R, "connectExit": 0, "disconnectExit": 0, "owned": True,
+                           "detail": "connect exit 0, reached; disconnect exit 0"}])
+
+    def test_a_push_never_approved_is_cancelled_and_does_not_change_the_exit(self):
+        self.addCleanup(setattr, runner, "REAL_CONNECT", runner.REAL_CONNECT)
+        runner.REAL_CONNECT = 0.5
+        fixture, code, items = self.run_real("real waits")
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(items["real gateway 1"],
+                         ("info", "connect exit 2 (no result within 0.5 s); disconnect exit 2"))
+
+    def test_a_refused_connect_is_only_recorded(self):
+        fixture, code, items = self.run_real("real refused")
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(items["real gateway 1"], ("info", "connect exit 5, refused"))
+        self.assertNotIn("disconnect --attempt real 1", fixture.host.calls)
+
+    def test_a_refused_connect_is_never_cancelled_even_if_another_attempt_holds_the_profile(self):
+        fixture, code, items = self.run_real("real refused", "real foreign")
+        self.assert_stopped(fixture, code, "real gateway 1 is 'connected' with no attempt of this run")
+        self.assertNotIn("disconnect --attempt real 1", fixture.host.calls)
+
+    def test_a_reached_result_for_another_profile_does_not_claim_ownership(self):
+        fixture, code, items = self.run_real("real wrong result")
+        self.assert_stopped(fixture, code, "real gateway 1 is 'connected' with no attempt of this run")
+        self.assertNotIn("disconnect --attempt real 1", fixture.host.calls)
+
+    def test_the_fixture_ids_are_verified_for_the_scrubber(self):
+        fixture, code, items = self.run_real()
+        self.assertEqual(set(fixture.host.verified_fixture_ids), {ID_A, ID_B})
+
+    def test_an_unknown_state_is_named_unknown(self):
+        def odd(fixture):
+            real = fixture.runner.run_real_gateway
+
+            def first(index, profile_id, record):
+                fixture.host.app.profiles[ID_R]["state"] = "Private Gateway state"
+                return real(index, profile_id, record)
+            fixture.runner.run_real_gateway = first
+        fixture, code, items = self.run_real(setup=odd)
+        self.assertEqual(items["real gateway 1"], ("info", "not run: the profile is 'unknown'"))
+        for path in fixture.run_dir.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"Private Gateway state", path.read_bytes(), path)
+
+    def test_an_outcome_that_is_not_a_string_is_other(self):
+        fixture, code, items = self.run_real("real list outcome")
+        self.assertEqual(items["real gateway 1"], ("info", "connect exit 2, other"))
+
+    def test_an_unknown_outcome_is_recorded_as_other(self):
+        fixture, code, items = self.run_real("real odd outcome")
+        self.assertEqual(items["real gateway 1"], ("info", "connect exit 2, other"))
+        for path in fixture.run_dir.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"says no", path.read_bytes(), path)
+
+    def test_profile_show_for_another_profile_is_not_run(self):
+        fixture, code, items = self.run_real(setup=lambda f: f.host.profile_answers.update({"1": (0, {"id": ID_S})}))
+        self.assertEqual(items["real gateway 1"], ("info", "not run: profile show answered another profile"))
+        self.assertNotIn("background connect --json-lines real 1", fixture.host.calls)
+
+    def test_a_stream_lost_before_the_attempt_is_reported_is_exit_9_with_no_cancel(self):
+        fixture, code, items = self.run_real("real lost")
+        self.assert_stopped(fixture, code, "real gateway 1 is 'connecting' with no attempt of this run")
+        self.assertNotIn("disconnect --attempt real 1", fixture.host.calls)
+
+    def test_a_lease_left_after_the_real_gateways_is_exit_9(self):
+        fixture, code, items = self.run_real("real lease")
+        self.assert_stopped(fixture, code, "the helper's leases are not verified zero")
+
+    def test_a_second_gateway_is_untouched_when_the_first_cannot_be_settled(self):
+        def two(fixture):
+            path = fixture.host.home / runner.PRIVATE_REAL_GATEWAYS
+            path.write_text(json.dumps({"profiles": [ID_R, ID_S]}))
+            fixture.host.app.add_real(ID_S)
+        fixture, code, items = self.run_real("real lease", setup=two)
+        self.assert_stopped(fixture, code, "the helper's leases are not verified zero")
+        self.assertIn("real gateway 1", items)
+        self.assertNotIn("real gateway 2", items)
+        self.assertFalse([n for n in fixture.host.calls if n.endswith("real 2")])
+
+    def test_a_fixture_profile_in_the_file_is_refused_before_any_connect(self):
+        def listed(fixture):
+            path = fixture.host.home / runner.PRIVATE_REAL_GATEWAYS
+            path.write_text(json.dumps({"profiles": [ID_R, ID_A.upper()]}))
+        fixture, code, items = self.run_real(setup=listed)
+        self.assert_stopped(fixture, code, "the real-gateway file lists a fixture profile")
+        self.assertNotIn("background connect --json-lines real 1", fixture.host.calls)
+
+    def test_skipped_after_a_failed_check(self):
+        fixture, code, items = self.run_real("no notice")
+        self.assertEqual(items["real gateways"], ("skipped", "the fixture cleanup was not verified"))
+        self.assertNotIn("background connect --json-lines real 1", fixture.host.calls)
+
+    def test_a_profile_not_idle_is_not_connected(self):
+        def busy(fixture):
+            real = fixture.runner.real_gateway
+
+            def connected_first(index, profile_id):
+                fixture.host.app.set(ID_R, "connected")
+                return real(index, profile_id)
+            fixture.runner.real_gateway = connected_first
+        fixture, code, items = self.run_real(setup=busy)
+        self.assertEqual(items["real gateway 1"], ("info", "not run: the profile is 'connected'"))
+        self.assertNotIn("background connect --json-lines real 1", fixture.host.calls)
+
+    def test_a_missing_private_file_stops_before_the_password(self):
+        fixture, code, items = self.run_real(write=False)
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("--real-gateways needs", fixture.output)
+        self.assertNotIn("sudo will ask for your password", fixture.output)
+
+
+for _name in [n for n in vars(CheckTests) if n.startswith("test_")]:
+    setattr(RealGatewayTests, _name, None)
 
 
 # The suite is part of task test, so a hung test must fail it, with every

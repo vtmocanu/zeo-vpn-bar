@@ -189,7 +189,7 @@ tasks:
       - Scripts/run-live-session
 
   test:live-session-runner:
-    desc: Self-test the live session runner with a stub broker, stub fixture and fake host (hermetic, about 90 seconds; part of test)
+    desc: Self-test the live session runner with a stub broker, stub fixture and fake host (hermetic, about 100 seconds; part of test)
     cmds:
       - /usr/bin/python3 -I Scripts/test-run-live-session.py
 

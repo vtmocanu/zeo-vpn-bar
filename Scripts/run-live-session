@@ -47,6 +47,10 @@ ZEOVPN_IN_APP = "Contents/Helpers/zeovpn"
 RUNNER_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 HELPER_LABEL = "io.github.vtmocanu.zeo-vpn-bar.helper"
 PRIVATE_QUIESCENCE = Path(".config/zeo-vpn-bar/session-quiescence.json")
+PRIVATE_REAL_GATEWAYS = Path(".config/zeo-vpn-bar/session-real-gateways.json")
+MAX_REAL_GATEWAYS = 8
+MAX_REAL_GATEWAY_FILE = 4096
+REAL_CONNECT = 180  # seconds for the person to approve a push or answer the app
 RUNS_DIRECTORY = Path("Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/live-sessions")
 
 MAX_PRIVATE_FILE = 16 * 1024
@@ -121,6 +125,8 @@ PIN_RE = re.compile(r"^pin-sha256:[A-Za-z0-9+/]{43}=$")
 FIXTURE_REASON_RE = re.compile(r"^[a-z-]{1,63}$")
 # The unattended checks: each fixture slot's network, as `netstat -rn` shows
 # its destination, and the bounds on the zeovpn calls they make.
+# The outcomes `connect --json-lines` documents; anything else is "other".
+OUTCOME_TOKENS = {"reached", "failed", "cleanupPending", "endedDisconnected", "refused", "deleted"}
 FIXTURE_CLIENT_HOST = ".10"  # the address the fixture assigns in each slot's network
 FIXTURE_NETWORKS = {"A": "192.0.2", "B": "198.51.100"}
 ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -166,6 +172,38 @@ def atomic_write(path, data, mode=0o600):
     os.replace(temporary, path)
 
 
+def scrub_status(data, keep=frozenset()):
+    """A `status --json` answer as saved in the evidence: a profile whose ID
+    is not in `keep` (the fixture profiles, once verified) keeps only its ID
+    and machine tokens; its name, state text, cleanup text and connection
+    are withheld. Names are not used: the app allows duplicates. An answer
+    that does not parse is withheld whole."""
+    try:
+        status = json.loads(data, object_pairs_hook=strict_object)
+        profiles = status["profiles"]
+        if not isinstance(profiles, list):
+            raise TypeError
+    except (ValueError, TypeError, KeyError):
+        return b"(status answer withheld: it did not parse)\n"
+    kept = []
+    for profile in profiles:
+        if isinstance(profile, dict) and isinstance(profile.get("id"), str) and profile["id"] in keep:
+            kept.append(profile)
+        elif isinstance(profile, dict):
+            kept.append({key: profile[key] for key in ("id", "backend", "state", "failureCause")
+                         if key in profile} | {"name": "(withheld)", "cleanup": None if profile.get("cleanup") is None
+                                               else "(withheld)"})
+        else:
+            kept.append("(withheld)")
+    status["profiles"] = kept
+    return json.dumps(status, indent=2, sort_keys=True).encode() + b"\n"
+
+
+def private_argv(argv):
+    """A private call's argv as recorded: the program only."""
+    return [str(argv[0]), "(private)"] if argv else ["(private)"]
+
+
 class Recorder:
     """Runs every external command with a watchdog in its own process group,
     bounded capture, and a record of argv, status, duration and output."""
@@ -199,14 +237,19 @@ class Recorder:
                 pass
             self.active.pop(pid, None)
 
-    def run(self, name, argv, timeout, max_bytes=MAX_TOOL_OUTPUT, env=None, show=False, watch=None):
+    def run(self, name, argv, timeout, max_bytes=MAX_TOOL_OUTPUT, env=None, show=False, watch=None, private=False,
+            scrub=None):
         """`watch` runs every 0.2 s while the child runs; whatever it raises
         (a broker stop) ends the call, like a signal does: the child's group
-        is killed and reaped before the exception goes on."""
+        is killed and reaped before the exception goes on. A `private` call
+        (the real-gateway step) keeps its arguments and output in memory
+        only: its record has the name, status and duration. `scrub` turns
+        the output into what is saved (the caller still gets it whole)."""
         index = len(self.calls) + 1
         stem = self.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', name)}"
         started = time.monotonic()
-        record = {"name": name, "argv": list(argv), "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        record = {"name": name, "argv": private_argv(argv) if private else list(argv),
+                  "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         if watch is not None:
             watch()
         self.spawning = True
@@ -287,8 +330,9 @@ class Recorder:
         process.stderr.close()
         out, err = bytes(captured["out"]), bytes(captured["err"])
         oversize = len(out) > max_bytes or len(err) > max_bytes
-        stem.with_suffix(".out").write_bytes(out[:max_bytes])
-        stem.with_suffix(".err").write_bytes(err[:max_bytes])
+        if not private:
+            stem.with_suffix(".out").write_bytes(scrub(out[:max_bytes]) if scrub else out[:max_bytes])
+            stem.with_suffix(".err").write_bytes(err[:max_bytes])
         record.update(status=process.returncode, timedOut=timed_out, oversize=oversize,
                       duration=round(time.monotonic() - started, 3))
         self.calls.append(record)
@@ -376,8 +420,19 @@ class Host:
     def zeovpn_tool(self, app=None):
         return (app or self.applications / APP_NAME) / ZEOVPN_IN_APP
 
+    # Set while the real-gateway step runs: its calls are recorded without
+    # arguments or output.
+    private_calls = False
+    # The fixture profiles' IDs once revalidated: only their status entries
+    # are saved whole.
+    verified_fixture_ids = ()
+
     def zeovpn(self, name, args, timeout=60, app=None):
-        return self.run(name, [str(self.zeovpn_tool(app))] + args, timeout + 30)
+        # A status answer lists every profile the person has: it is saved
+        # with only the fixture profiles' names and details.
+        keep = frozenset(self.verified_fixture_ids)
+        return self.run(name, [str(self.zeovpn_tool(app))] + args, timeout + 30, private=self.private_calls,
+                        scrub=(lambda data: scrub_status(data, keep)) if args[:1] == ["status"] else None)
 
     def start_background(self, argv):
         """A tool that runs while the runner acts: its own process group,
@@ -435,10 +490,38 @@ class Host:
 def read_private_quiescence(home):
     """The optional private file, as manifest data. None when absent."""
     path = home / PRIVATE_QUIESCENCE
+    value = read_private_json(path, MAX_PRIVATE_FILE, (0o600, 0o644))
+    return None if value is ABSENT else validate_quiescence(value, str(path))
+
+
+def read_private_real_gateways(home):
+    """`--real-gateways`: the person's own profile IDs, from a private file
+    outside the repository ({"profiles": [ID, ...]}, 1 to 8 UUIDs, distinct
+    ignoring case; mode 0600, at most 4 KiB). Absent or invalid is exit 9,
+    before the password."""
+    path = home / PRIVATE_REAL_GATEWAYS
+    value = read_private_json(path, MAX_REAL_GATEWAY_FILE, (0o600,))
+    if value is ABSENT:
+        raise Stop(EXIT_STOP, f"--real-gateways needs {path}")
+    profiles = value.get("profiles") if isinstance(value, dict) and set(value) == {"profiles"} else None
+    if not isinstance(profiles, list) or not 1 <= len(profiles) <= MAX_REAL_GATEWAYS \
+            or not all(isinstance(entry, str) and PROFILE_ID_RE.match(entry) for entry in profiles) \
+            or len({entry.lower() for entry in profiles}) != len(profiles):
+        raise Stop(EXIT_STOP, f'{path}: needs exactly the key "profiles": 1 to {MAX_REAL_GATEWAYS} distinct '
+                              "profile IDs")
+    return profiles
+
+
+ABSENT = object()  # read_private_json: no such file (JSON null is a value)
+
+
+def read_private_json(path, limit, modes):
+    """A private JSON file of the user's (no symlink, a regular file the user
+    owns, one of `modes`, at most `limit` bytes); ABSENT when there is none."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return None
+        return ABSENT
     except OSError as error:
         if error.errno == errno.ELOOP:
             raise Stop(EXIT_STOP, f"{path} is a symlink")
@@ -449,20 +532,19 @@ def read_private_quiescence(home):
             raise Stop(EXIT_STOP, f"{path} is not a regular file")
         if info.st_uid != os.getuid():
             raise Stop(EXIT_STOP, f"{path} is not owned by you")
-        if stat.S_IMODE(info.st_mode) not in (0o600, 0o644):
-            raise Stop(EXIT_STOP, f"{path} must have mode 0600 or 0644")
-        if info.st_size > MAX_PRIVATE_FILE:
-            raise Stop(EXIT_STOP, f"{path} is over {MAX_PRIVATE_FILE} bytes")
-        data = os.read(fd, MAX_PRIVATE_FILE + 1)
+        if stat.S_IMODE(info.st_mode) not in modes:
+            raise Stop(EXIT_STOP, f"{path} must have mode " + " or ".join(f"{mode:04o}" for mode in modes))
+        if info.st_size > limit:
+            raise Stop(EXIT_STOP, f"{path} is over {limit} bytes")
+        data = os.read(fd, limit + 1)
     finally:
         os.close(fd)
-    if len(data) > MAX_PRIVATE_FILE:
-        raise Stop(EXIT_STOP, f"{path} is over {MAX_PRIVATE_FILE} bytes")
+    if len(data) > limit:
+        raise Stop(EXIT_STOP, f"{path} is over {limit} bytes")
     try:
-        value = json.loads(data, object_pairs_hook=strict_object)
+        return json.loads(data, object_pairs_hook=strict_object)
     except ValueError as error:
         raise Stop(EXIT_STOP, f"{path}: invalid JSON ({error})")
-    return validate_quiescence(value, str(path))
 
 
 def validate_quiescence(value, label):
@@ -1607,10 +1689,12 @@ class BackgroundTool:
         self.released = False
         self.interrupted_by = None
         self.record = None
+        self.private = getattr(host, "private_calls", False)
 
     def start(self):
         recorder = self.host.recorder
-        self.record = {"name": self.name, "argv": list(self.argv), "background": True,
+        self.record = {"name": self.name, "argv": private_argv(self.argv) if self.private else list(self.argv),
+                       "background": True,
                        "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
         recorder.spawning = True
         try:
@@ -1720,8 +1804,9 @@ class BackgroundTool:
                 reader.join(timeout=5)
         index = len(recorder.calls) + 1
         stem = recorder.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', self.name)}"
-        stem.with_suffix(".out").write_bytes(bytes(self.out))
-        stem.with_suffix(".err").write_bytes(bytes(self.err))
+        if not self.private:
+            stem.with_suffix(".out").write_bytes(bytes(self.out))
+            stem.with_suffix(".err").write_bytes(bytes(self.err))
         self.record.update(status=process.returncode, forced=forced, outputProblem=self.problem)
         recorder.calls.append(self.record)
         recorder.save()
@@ -1754,6 +1839,23 @@ def fixture_network(host, name):
                 # Destination, Gateway, Flags, Netif[, Expire]
                 routed.setdefault(slot, set()).add((fields[0], fields[3] if len(fields) >= 4 else "?"))
     return utuns, {slot: frozenset(pairs) for slot, pairs in routed.items()}
+
+
+# The machine tokens `status --json` documents for a profile's state (and
+# failure cause); a message names any other value only as "unknown".
+STATE_TOKENS = {"disconnected", "connecting", "waitingForChallenge", "waitingForCredentials", "waitingForKeychain",
+                "finalizingCredentials", "connected", "connectedWithPersistenceWarning", "disconnecting",
+                "cleanupPending", "failed", "authenticationRejected", "helperDenied", "timedOutConnecting",
+                "timedOutDisconnecting", "userCancelled"}
+
+
+def state_label(shown):
+    """A status entry's state for a message: a documented token, "missing"
+    or "unknown" (never a raw string the app sent)."""
+    if shown is None:
+        return "missing"
+    state = shown.get("state")
+    return state if isinstance(state, str) and state in STATE_TOKENS else "unknown"
 
 
 def profile_idle(shown):
@@ -1973,6 +2075,8 @@ class Runner:
             raise Stop(EXIT_STOP, "the live app's signature does not verify")
         self.app_executable_sha = digest_file(self.artifacts.app / APP_EXECUTABLE)[1]
         quiescence = read_private_quiescence(host.home)
+        if getattr(self.args, "real_gateways", False):
+            self.real_gateways = read_private_real_gateways(host.home)
         self.manifest = build_manifest(self.args.sha, self.args.phases, self.artifacts, quiescence)
         atomic_write(self.run_dir / "manifest.json", self.manifest)
         digest = hashlib.sha256(self.manifest).hexdigest()
@@ -2340,6 +2444,136 @@ class Runner:
                 remove_private_copy(self.run_dir / "fixture-bin")
             except OSError as error:
                 self.notes.append(f"the fixture's private copy could not be removed: {error}")
+        self.real_gateway_step()
+
+    # The optional real-gateway step (`--real-gateways`), after the fixture.
+    def real_gateway_step(self):
+        """Only on explicit opt-in, and only after the fixture teardown, the
+        leases check and the fixture stop all passed. Each listed profile is
+        connected with a bounded wait for the person (a phone push or an
+        answer in the app), then ended by its own attempt token. Its items
+        record exit statuses only, by index (no names or hosts), and never
+        change the exit status; the final snapshot against F still covers
+        what it leaves. The ownership, stop and lease rules of the checks
+        apply: an attempt the runner does not own, a profile it cannot
+        settle, or leases not verified zero is exit 9."""
+        if not getattr(self.args, "real_gateways", False):
+            return
+        grades = {name: grade for name, grade, _ in self.items}
+        if any(grades.get(name) != "pass" for name in ("fixture teardown", "check leases", "fixture stop")):
+            self.item("real gateways", "skipped", "the fixture cleanup was not verified")
+            return
+        fixture_ids = {value.lower() for key, value in self.check_ids.items() if key in FIXTURE_SLOTS}
+        if any(profile_id.lower() in fixture_ids for profile_id in self.real_gateways):
+            raise Stop(EXIT_STOP, "the real-gateway file lists a fixture profile")
+        console("== Real gateways (opt-in; exit statuses only, not graded)")
+        self.background = []
+        self.real_records = []
+        self.host.private_calls = True
+        try:
+            for index, profile_id in enumerate(self.real_gateways, 1):
+                self.item(f"real gateway {index}", "info", self.real_gateway(index, profile_id))
+                self.settle_real(index)
+        except BaseException as error:
+            try:
+                self.stop_background()
+            finally:
+                self.end_owned_on_stop(error)
+            raise
+        finally:
+            self.host.private_calls = False
+            # The minimal record: each gateway's ID, exits and ownership.
+            atomic_write(self.run_dir / "real-gateways.json",
+                         json.dumps(self.real_records, indent=2, sort_keys=True).encode())
+
+    def settle_real(self, index):
+        """Before the next gateway: every tool stopped (bounded), the profile
+        idle, and a fresh read with no helper lease; otherwise exit 9."""
+        self.stop_background()
+        try:
+            if f"real {index}" in self.check_ids:  # absent when it was not run
+                self.expect_idle(f"real {index}", f"status after real gateway {index}")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"real gateway {index} could not be settled: {error}", keep="real-teardown")
+        self.check_leases(f"real gateway {index}: leases")
+
+    def real_gateway(self, index, profile_id):
+        record = {"index": index, "profile": profile_id, "connectExit": None, "disconnectExit": None,
+                  "owned": False}
+        self.real_records.append(record)
+        detail = self.run_real_gateway(index, profile_id, record)
+        record["detail"] = detail
+        return detail
+
+    def run_real_gateway(self, index, profile_id, record):
+        key = f"real {index}"
+        show = self.host.zeovpn(f"profile show real {index}", ["profile", "show", "--json", profile_id], timeout=30)
+        if not show.ok:
+            return f"not run: profile show exit {show.status}"
+        shown_settings = parse_line(show.stdout)
+        if not shown_settings or shown_settings.get("id") != profile_id:
+            return "not run: profile show answered another profile"
+        try:
+            shown = self.profiles_now(f"status before real gateway {index}").get(profile_id)
+        except CheckFailed as error:
+            return f"not run: {error}"
+        if not profile_idle(shown):
+            return f"not run: the profile is {state_label(shown)!r}"
+        self.check_ids[key] = profile_id
+        console(f"   real gateway {index}: connecting; approve the push on your phone or answer the app if asked "
+                f"(up to {REAL_CONNECT} s)")
+        tool = self.background_tool(f"connect --json-lines real {index}", ["connect", "--json-lines", profile_id])
+        deadline = self.host.monotonic() + REAL_CONNECT
+        token, outcome, line = None, None, None
+        while True:
+            line = tool.next_line(deadline)
+            value = parse_line(line) if line not in (None, "timeout") else None
+            if value is None:
+                break
+            event = value.get("event")
+            if token is None:
+                if event != "accepted" or not ATTEMPT_RE.match(str(value.get("attempt") or "")):
+                    break
+                token = value["attempt"]
+                continue
+            if value.get("attempt") != token:
+                continue
+            if event == "state" and isinstance(value.get("state"), dict) and value["state"].get("id") == profile_id:
+                self.owned[key] = token
+            elif event == "result":
+                result = value.get("result") if isinstance(value.get("result"), dict) else {}
+                state = result.get("state") if isinstance(result.get("state"), dict) else {}
+                raw = result.get("outcome")
+                outcome = raw if isinstance(raw, str) and raw in OUTCOME_TOKENS else "other"
+                if outcome == "reached" and state.get("id") == profile_id and state.get("state") == "connected":
+                    self.owned[key] = token
+                break
+        parts = []
+        try:
+            shown = self.profiles_now(f"status after real gateway {index} connected").get(profile_id)
+            if not profile_idle(shown):
+                if key not in self.owned:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"real gateway {index} is {state_label(shown)!r} "
+                                          "with no attempt of this run", keep="real-ownership")
+                call = self.host.zeovpn(f"disconnect --attempt real {index}",
+                                        ["disconnect", "--json", "--attempt", self.owned[key], profile_id],
+                                        timeout=CHECK_CONNECT)
+                if call.status == 7:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"the current attempt on real gateway {index} is not this run's",
+                               keep="real-ownership")
+                parts.append(f"disconnect exit {call.status}")
+                record["disconnectExit"] = call.status
+            code = tool.wait_exit(CHECK_TOOL_EXIT)
+            record.update(connectExit=code, owned=key in self.owned)
+            parts.insert(0, (f"connect exit {code}" if code is not None else "connect did not end")
+                         + (f", {outcome}" if outcome else "")
+                         + (f" (no result within {REAL_CONNECT} s)" if line == "timeout" else ""))
+            self.expect_idle(key, f"status after real gateway {index}")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"real gateway {index} could not be settled: {error}", keep="real-teardown")
+        return "; ".join(parts)
 
     def run_fixture_phase(self):
         fixture = None
@@ -2359,6 +2593,7 @@ class Runner:
             fixture.start()
             pins = fixture.wait_ready()
             self.revalidate_profiles(ids, pins)
+            self.host.verified_fixture_ids = tuple(ids.values())
             self.item("fixture profiles", "pass", ", ".join(f"{slot} {ids[slot]}" for slot in sorted(ids))
                       + " match their slots and the fixture's pins")
             self.run_checks(ids, pins)
@@ -2396,7 +2631,7 @@ class Runner:
         self.background = []
         self.owned = {}  # slot -> token of an attempt this run started and has not seen end
         self.app_uncertain = None  # once set, nothing more is sent to the app
-        self.check_ids, self.check_pins = ids, pins
+        self.check_ids, self.check_pins = dict(ids), pins
         before = fixture_network(self.host, "network before the checks")
         if before is None or before[1]:
             self.item("unattended checks", "fail", "the network before the checks is unreadable" if before is None
@@ -2482,8 +2717,9 @@ class Runner:
         if held:
             raise Interrupted(held)
 
-    def background_tool(self, name, args):
+    def background_tool(self, name, args, private=False):
         tool = BackgroundTool(self.host, name, [str(self.host.zeovpn_tool())] + args)
+        tool.private = tool.private or private
         self.background.append(tool)
         return tool.start()
 
@@ -2504,7 +2740,7 @@ class Runner:
         shown = self.profiles_now(f"status before connecting {slot}").get(profile_id)
         if not profile_idle(shown):
             raise CheckFailed(f"before connecting {slot}: the profile is not idle "
-                              f"({(shown or {}).get('state', 'missing')})")
+                              f"({state_label(shown)})")
 
     def start_tracked(self, slot, until):
         """`connect --json-lines` in the background. Its token is owned from
@@ -2609,7 +2845,7 @@ class Runner:
         """The profile is idle with nothing owed; its attempt is no longer owned."""
         shown = self.profiles_now(name).get(self.check_ids[slot])
         if not profile_idle(shown):
-            raise CheckFailed(f"{name}: {slot} is {(shown or {}).get('state', 'missing')!r}"
+            raise CheckFailed(f"{name}: {slot} is {state_label(shown)!r}"
                               + (", cleanup owed" if shown and shown.get("cleanup") is not None else ""))
         self.owned.pop(slot, None)
 
@@ -2716,7 +2952,8 @@ class Runner:
 
     def check_quit(self, ids):
         tool, token = self.start_tracked("B", "challenge")
-        follow = self.background_tool("logs --follow", ["logs", "--follow"])
+        # Its lines can name any profile: only its exit status is kept.
+        follow = self.background_tool("logs --follow", ["logs", "--follow"], private=True)
         if follow.wait_exit(1) is not None:
             raise CheckFailed("logs --follow ended before the quit")
         call = self.host.zeovpn("quit --expect-attempt", ["quit", "--json", "--expect-attempt", token], timeout=60)
@@ -2781,7 +3018,7 @@ class Runner:
                 if slot not in self.owned:
                     self.app_uncertain = "an attempt that was not this run's"
                     raise Stop(EXIT_STOP, f"teardown: fixture profile {slot} is "
-                                          f"{(shown or {}).get('state', 'missing')!r} with no attempt of this run",
+                                          f"{state_label(shown)!r} with no attempt of this run",
                                keep="fixture-ownership")
                 problems.append(f"{slot} was still active")
                 self.end_owned(slot, cancelled=shown.get("state") not in ("connected",
@@ -2794,7 +3031,7 @@ class Runner:
         self.item("fixture teardown", "fail" if problems else "pass",
                   "; ".join(problems) or "both profiles idle, no fixture route or new utun")
 
-    def check_leases(self):
+    def check_leases(self, name="check leases"):
         """A lease count that is not a verified zero, or a profile not
         settled, is a safety stop: the helper may still hold network state."""
         kind, status = app_probe(self.host, "status (leases)", fresh=True)
@@ -2806,7 +3043,7 @@ class Runner:
             raise Stop(EXIT_STOP, f"the helper's leases are not verified zero: helper {helper_token(status)}, "
                                   f"leases {leases!r}, profiles settled: {profiles_settled(status)}",
                        keep="fixture-leases")
-        self.item("check leases", "pass", "no helper lease, no attempt, no cleanup owed")
+        self.item(name, "pass", "no helper lease, no attempt, no cleanup owed")
 
     def revalidate_profiles(self, ids, pins):
         """`zeovpn profile show --json` for each recorded ID must match the
@@ -2988,8 +3225,8 @@ def parse_arguments(argv, environ):
             parser.error(f"--{name.replace('_', '-')} must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
     if args.phases not in ("root,helper", "all"):
         parser.error("--phases must be root,helper or all")
-    if args.real_gateways:
-        parser.error("--real-gateways is not available yet")
+    if args.real_gateways and args.phases != "all":
+        parser.error("--real-gateways needs --phases all")
     return args
 
 
