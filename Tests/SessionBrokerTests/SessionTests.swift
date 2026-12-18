@@ -419,7 +419,8 @@ while :; do sleep 0.05; done
         #expect(await offPool { reached.wait(.seconds(20)) } == true)
         harness.closeInput()
         let outcome = await offPool { harness.outcome() }
-        harness.parent.faults.removal = nil
+        // The fault stays set: the step thread that read it is not joined,
+        // so resetting it here would race that read (the harness is per test).
         #expect(isSafetyStop(outcome), "\(String(describing: outcome))")
         let lane = try #require(harness.output.events("step-finished").first { $0["step"] as? String == "lane-root-cases" })
         #expect((lane["safety"] as? String)?.hasPrefix("unused lane copy not removed after a cancel") == true, "\(lane)")
