@@ -32,7 +32,7 @@ the current Development app does not provide the helper needed to reach them.
 
 ## Command line
 
-The app bundle ships a `zeovpn` tool at `ZeoVPNBar.app/Contents/Helpers/zeovpn`. It reads the running app's state from a terminal, connects and disconnects profiles, creates profiles, installs and removes the helper, and quits the app; it adds no capability the menu and window do not already have, and it never talks to the privileged helper itself: helper commands ask the app, which runs its own helper actions. To put it on your `PATH`, link it, for example `ln -s /Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn ~/bin/zeovpn`.
+The app bundle ships a `zeovpn` tool at `ZeoVPNBar.app/Contents/Helpers/zeovpn`. It reads the running app's state from a terminal, connects and disconnects profiles, creates profiles, installs and removes the helper, and quits the app; it adds no capability the menu and window do not already have, and it never talks to the privileged helper itself: helper commands ask the app, which runs its own helper actions. To put it on your `PATH`, link it, for example `ln -s /Applications/ZeoVPNBar.app/Contents/Helpers/zeovpn ~/bin/zeovpn`. The contributors' [unattended live session](verification.md#unattended-live-sessions) drives the app through these commands.
 
 ```bash
 zeovpn status            # every profile, its state and, while connected, its interface and received settings

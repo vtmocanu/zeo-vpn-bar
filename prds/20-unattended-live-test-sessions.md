@@ -400,8 +400,8 @@ Slices, in order, each its own reviewed commit on this branch and one pull reque
 - S0: the control contract above (done, ec1aab2).
 - S1: the fixture phase: the setup state read, the fixture started from a verified private copy of the manifest's binary, both profiles revalidated, the fixture stopped; stub tests. `--phases all` stays refused (done, e399b52).
 - S2: the unattended checks in the runner, their grades and the fixture teardown verification; `--phases all` is accepted from here (done, f50f86d).
-- S3: the optional real-gateway step, run only on explicit opt-in after verified fixture cleanup.
-- S4: `docs/verification.md` for sessions (how to run one, what it needs from the person, the evidence layout).
+- S3: the optional real-gateway step, run only on explicit opt-in after verified fixture cleanup (done, 9afa512).
+- S4: `docs/verification.md` for sessions (how to run one, what it needs from the person, the evidence layout) (done, this commit).
 - S5: the live acceptance, batched with the open live checks.
 
 Acceptance:
