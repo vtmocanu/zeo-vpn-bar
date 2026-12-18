@@ -67,6 +67,23 @@ public enum ControlContract {
     /// control socket.
     public static let directoryName = "io.github.vtmocanu.zeo-vpn-bar"
 
+    /// Whether `text` is an attempt token as the app sends it: a UUID in its
+    /// canonical lowercase form (8-4-4-4-12 hexadecimal digits). Tokens are
+    /// opaque; this only bounds what a request may carry.
+    public static func isAttemptToken(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard bytes.count == 36 else { return false }
+        for (index, byte) in bytes.enumerated() {
+            if [8, 13, 18, 23].contains(index) {
+                guard byte == UInt8(ascii: "-") else { return false }
+            } else {
+                guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                    || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte) else { return false }
+            }
+        }
+        return true
+    }
+
     /// The control socket's file name.
     public static let socketName = "control.sock"
 

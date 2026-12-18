@@ -22,10 +22,12 @@ All notable changes to Zeo VPN Bar are documented here. The format follows [Keep
 - `zeovpn profile show [--json] PROFILE` prints one profile's settings that are not secret (name, protocol, GlobalProtect entry, group, username, endpoints, server pins); it never prints a secret or says whether a password is saved. See [Usage](docs/usage.md#command-line).
 - Two local fixture gateways for unattended app-level checks, with published dummy credentials, and a one-time `Scripts/setup-live-fixtures` that creates or adopts their profiles and asks you to type the dummy password in the app once. See [Verification](docs/verification.md#local-fixture-gateways).
 - `zeovpn quit [--timeout SECONDS] [--json]` quits the running app exactly as its menu's Quit does and waits until the process has exited: exit 0 once it is gone, 75 if it did not quit in time. Waiting commands and log follows end as with the menu's Quit. See [Usage](docs/usage.md#command-line).
+- Attempt tokens for scripts: `zeovpn connect --json-lines` prints the token of the attempt it asked for, each state and the result, one JSON object per line; `zeovpn disconnect --attempt TOKEN` acts only on that attempt and `zeovpn quit --expect-attempt TOKEN` quits only while that attempt is the only one and waits for a sign-in answer, otherwise exit 7 with nothing changed (5 when another quit or a helper removal is under way). `zeovpn status --refresh --json` gives the helper's lease count when its read found the helper ready. See [Usage](docs/usage.md#command-line).
 - `zeovpn status --refresh` has the app read the helper again before it answers, instead of reporting its last reading; it only reads and never registers, installs or removes the helper. A read the app cannot finish in time exits 75, never reports the earlier reading. See [Usage](docs/usage.md#command-line).
 
 ### Changed
 
+- Once the app accepts a quit (the menu's Quit or `zeovpn quit`), it starts no new connection from the menu or the tool until it exits; the menu says the app is quitting.
 - The cleanup manifest schema moved to v2 to add a lease-intent ledger. An older build reads a v2 manifest as corrupt.
 - Display names and credential-slot labels reject U+2028 and U+2029. A schema-v1 store that already holds such a name now loads in recovery; if its backup holds the same name, diagnostic export is the only recovery path.
 

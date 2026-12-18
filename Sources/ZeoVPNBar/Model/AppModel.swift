@@ -171,6 +171,9 @@ final class AppModel {
     @ObservationIgnored var terminateApp: @MainActor () -> Void = {}
     /// A `zeovpn quit` has been answered; later ones join it.
     @ObservationIgnored var controlQuitRequested = false
+    /// Test seam: awaited once a guarded quit's check found that the app may
+    /// quit, before it looks again for a pending quit.
+    @ObservationIgnored var guardedQuitChecked: (@MainActor () async -> Void)?
 
     /// The one way to change the removal phase: a status read that started
     /// under the old phase is then discarded instead of published.

@@ -146,6 +146,7 @@ Verified at `aea2bb4` unless marked otherwise.
   - It has no fields beyond the strict envelope (PRD #14 and #17 rules). The app answers first, then terminates through the same `NSApplication.terminate` path as the menu, so existing quit behaviour (waiting commands end with 75, follows end) is unchanged.
   - The CLI learns the app's process ID from the connection (`LOCAL_PEERPID`), watches it before sending, and waits until that process has exited; the kernel closes the app's listening socket at exit, so the endpoint is gone then too (the socket file's removal is not checked). `--timeout` defaults to 30 s (range 1 to 300); exit 0 when the app is gone, 75 when it did not quit in time, plus the existing 69, 71, 76 and 77. `--json` prints one result object.
   - Bounds: one quit in flight; a second request joins it.
+  - Changed by PRD #20 M2: from the moment the app accepts a quit (the menu's Quit goes through the same acceptance), it admits no new attempt, from the menu or the tool, until it exits; PRD #20 also adds `quit --expect-attempt` (see its control contract).
   - Edge case: the app quits once it has accepted a request, even if its answer never reached the tool (the server abandoned or could not write it).
     - If the connection closes cleanly with no answer, the tool goes on waiting for the watched process to exit within the same timeout: exit 0 when it exits (the quit is confirmed by the exit), else 75 with outcome `unconfirmed`.
     - If no answer arrives before the timeout, the tool reports 75 although the app may go on to quit.

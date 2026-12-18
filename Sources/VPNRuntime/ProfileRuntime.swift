@@ -21,38 +21,82 @@ struct RuntimeDependencies: Sendable {
     var beforeRemovalScanQuery: (@Sendable (ProfileID) async -> Void)?
 }
 
-/// Proof of which removal closed the gate; only that removal can reopen it.
+/// Proof of which hold closed the admission gate (a helper removal's or a
+/// guarded quit's scan); only that hold can reopen it.
 public struct HelperRemovalToken: Equatable, Sendable {
     fileprivate let id = UUID()
 }
 
-/// App-wide gate that refuses new attempts while the helper is being removed.
-/// Every profile runtime reads it at its connect guard, in the same actor job
-/// that makes the attempt current, so a runtime queried after `close()` either
+/// App-wide admission gate for new attempts. It refuses them while one owner
+/// holds it (a helper removal, or a guarded quit's scan) and, once the app is
+/// quitting, for good: `quitting` is sticky and no `open` clears it. Every
+/// profile runtime reads it at its connect guard, in the same actor job that
+/// makes the attempt current, so a runtime queried after `close` either
 /// refused the connect or already reports the attempt.
 final class HelperRemovalGate: @unchecked Sendable {
+    enum Holder: Equatable {
+        case removal
+        case quitScan
+    }
+
     private let lock = NSLock()
     private var owner: HelperRemovalToken?
+    private var holder: Holder?
+    private var quitting = false
 
-    var isClosed: Bool { lock.withLock { owner != nil } }
+    var isClosed: Bool { lock.withLock { owner != nil || quitting } }
 
-    /// Closes the gate for a new removal, which becomes its only owner, or
-    /// returns nil when another removal already owns it.
-    func close() -> HelperRemovalToken? {
+    /// Why a new attempt is refused now; nil when admission is open.
+    var refusal: RuntimeError? {
         lock.withLock {
-            guard owner == nil else { return nil }
+            if quitting || holder == .quitScan { return .appQuitting }
+            return owner == nil ? nil : .helperRemovalInProgress
+        }
+    }
+
+    /// Closes the gate for `holder`, which becomes its only owner, or returns
+    /// nil when another owner holds it or the app is quitting.
+    func close(for holder: Holder = .removal) -> HelperRemovalToken? {
+        lock.withLock {
+            guard owner == nil, !quitting else { return nil }
             let token = HelperRemovalToken()
             owner = token
+            self.holder = holder
             return token
         }
     }
 
-    /// Reopens the gate only if `token` still owns it, so an earlier removal's
-    /// end cannot reopen it inside a later removal.
+    /// Releases the hold only if `token` still owns it, so an earlier hold's
+    /// end cannot reopen the gate inside a later one. Admission stays refused
+    /// once the app is quitting.
     func open(_ token: HelperRemovalToken) {
         lock.withLock {
-            if owner == token { owner = nil }
+            if owner == token {
+                owner = nil
+                holder = nil
+            }
         }
+    }
+
+    /// Marks the app as quitting: admission is refused from now on.
+    func markQuitting() {
+        lock.withLock { quitting = true }
+    }
+
+    /// Marks the app as quitting only if `token` still owns the gate and no
+    /// other quit marked it first, in one step, so no other hold can come
+    /// between the check and the mark.
+    func markQuitting(holding token: HelperRemovalToken) -> Bool {
+        lock.withLock {
+            guard owner == token, !quitting else { return false }
+            quitting = true
+            return true
+        }
+    }
+
+    /// Whether `token` owns the gate now.
+    func isHeld(by token: HelperRemovalToken) -> Bool {
+        lock.withLock { owner == token }
     }
 }
 
@@ -191,7 +235,7 @@ actor ProfileRuntime {
         attemptID: AttemptID = AttemptID()
     ) async throws -> AttemptID {
         guard !deleting else { throw RuntimeError.profileDeletionInProgress }
-        guard !dependencies.removalGate.isClosed else { throw RuntimeError.helperRemovalInProgress }
+        if let refusal = dependencies.removalGate.refusal { throw refusal }
         guard current == nil, !tearingDown else { throw RuntimeError.attemptInProgress }
         switch state {
         case .disconnected, .failed:
@@ -916,6 +960,19 @@ actor ProfileRuntime {
             }
         }
         return summary
+    }
+
+    /// A guarded quit's commit: in this one actor job, the state must still
+    /// be `expected` waiting for an engine challenge with no deletion, and
+    /// then the gate is marked quitting, so the attempt cannot move on
+    /// between the check and the mark. `stillWanted` is asked in the same
+    /// job, right before the mark: a caller that stopped waiting gets no quit.
+    func commitQuit(
+        expected: AttemptID, holding token: HelperRemovalToken, stillWanted: @Sendable () -> Bool
+    ) -> GuardedQuitCommit {
+        guard !deleting, case .waitingForAuthentication(expected, .engineChallenge) = state else { return .staleAttempt }
+        guard stillWanted() else { return .withdrawn }
+        return dependencies.removalGate.markQuitting(holding: token) ? .accepted : .busy
     }
 
     /// Sets the deletion gate and ends any active attempt, awaiting its full
