@@ -401,11 +401,11 @@ Slices, in order, each its own reviewed commit on this branch and one pull reque
 - S1: the fixture phase: the setup state read, the fixture started from a verified private copy of the manifest's binary, both profiles revalidated, the fixture stopped; stub tests. `--phases all` stays refused (done, e399b52).
 - S2: the unattended checks in the runner, their grades and the fixture teardown verification; `--phases all` is accepted from here (done, f50f86d).
 - S3: the optional real-gateway step, run only on explicit opt-in after verified fixture cleanup (done, 9afa512).
-- S4: `docs/verification.md` for sessions (how to run one, what it needs from the person, the evidence layout) (done, this commit).
-- S5: the live acceptance, batched with the open live checks.
+- S4: `docs/verification.md` for sessions (how to run one, what it needs from the person, the evidence layout) (done, 63d88f8).
+- S5: the live acceptance, batched with the open live checks: moved to the acceptance issue #33, which does not block the merge.
 
 Acceptance:
-- Acceptance examples 1 and 2 pass live and are recorded. Example 3 is covered by the stub tests, and recorded live only if a root lane exits 69 on its own.
+- Acceptance examples 1 and 2 pass live and are recorded in #33. Example 3 is covered by the stub tests, and recorded live only if a root lane exits 69 on its own.
 - `task gate` passes.
 
 ## Decision Log
