@@ -285,22 +285,30 @@ enum RecordedOutput {
     @Test func aHungToolTimesOutAndIsKilled() async throws {
         let stubs = try StubDirectory()
         let script = try stubs.script("tool", "trap '' INT TERM\nwhile :; do /bin/sleep 0.05; done")
-        let start = ContinuousClock.now
-        await #expect(throws: ToolFailure.timedOut(script)) {
-            try await offPool { Result { try ToolCommand.run(script, [], timeout: .milliseconds(500)) } }.get()
+        // Timed on the running thread: the wait to resume the test task on a
+        // busy pool is not part of the bound.
+        let (result, elapsed) = await offPool { () -> (Result<ToolOutput, Error>, Duration) in
+            let start = ContinuousClock.now
+            let result = Result { try ToolCommand.run(script, [], timeout: .milliseconds(500)) }
+            return (result, ContinuousClock.now - start)
         }
-        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(throws: ToolFailure.timedOut(script)) { try result.get() }
+        #expect(elapsed < .seconds(10), "\(elapsed)")
     }
 
     @Test func endOfOutputIsNotProofOfExit() async throws {
         let stubs = try StubDirectory()
         // Closes its output at once, then keeps running and ignores SIGTERM.
         let script = try stubs.script("tool", "exec >&-\ntrap '' INT TERM\nwhile :; do /bin/sleep 0.05; done")
-        let start = ContinuousClock.now
-        await #expect(throws: ToolFailure.timedOut(script)) {
-            try await offPool { Result { try ToolCommand.run(script, [], timeout: .milliseconds(500)) } }.get()
+        // Timed on the running thread: the wait to resume the test task on a
+        // busy pool is not part of the bound.
+        let (result, elapsed) = await offPool { () -> (Result<ToolOutput, Error>, Duration) in
+            let start = ContinuousClock.now
+            let result = Result { try ToolCommand.run(script, [], timeout: .milliseconds(500)) }
+            return (result, ContinuousClock.now - start)
         }
-        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(throws: ToolFailure.timedOut(script)) { try result.get() }
+        #expect(elapsed < .seconds(10), "\(elapsed)")
     }
 
     @Test func aStrayLeftInTheGroupIsKilledAndReported() async throws {
