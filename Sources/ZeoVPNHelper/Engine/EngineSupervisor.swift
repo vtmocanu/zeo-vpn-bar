@@ -1001,6 +1001,11 @@ final class EngineSupervisor: @unchecked Sendable {
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = []) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
+        // M3 D2b: publication is disabled, so pushed DNS on a successful
+        // connect apply is held. Derived from the apply outcome and the
+        // metadata alone, so takeovers and rebuilds keep it.
+        let held = report != nil && failure == nil && !metadata.dnsServers.isEmpty
+            && !RouteSliceDNSPlan.domains(metadata).0.isEmpty
         var all: [EngineNetworkReport.Skipped] = []
         if let report {
             all = report.plan.skipped.map { .init(prefix: $0.prefix, reason: wireReason($0.reason)) }
@@ -1030,7 +1035,8 @@ final class EngineSupervisor: @unchecked Sendable {
             reusedHostRouteCount: report?.plan.reusedHostRoutes.count ?? 0, retainedProtectionCount: retained,
             skipped: shown, skippedOverflow: all.count - shown.count,
             dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains,
-            failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil))
+            failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil),
+            dns: held ? .publicationHeld : nil)
     }
 
     static func wireReason(_ reason: RouteSlicePlan.SkipReason) -> EngineNetworkReport.SkipReason {

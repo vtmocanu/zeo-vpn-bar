@@ -12,6 +12,7 @@ struct RouteReportDisplay: Equatable, Sendable {
     let applied: String
     let skipped: [String]
     let dnsNotApplied: String?
+    let dnsState: String?
     let failure: String?
 
     /// `profileNames` maps profile IDs to the store's display names; an owner
@@ -28,11 +29,22 @@ struct RouteReportDisplay: Equatable, Sendable {
         dnsNotApplied = servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
                 + " (this build applies routes only)"
+        dnsState = report.dns.map(Self.dnsState)
         // Neutral: the failure may follow a successful apply (a reconnect).
         failure = report.failure.map { "Route plan failed: " + Self.failure($0) }
     }
 
     static let maximumProfileNameCharacters = 64
+
+    static func dnsState(_ state: EngineNetworkReport.DNSState) -> String {
+        switch state {
+        case .publicationHeld: "DNS held: pushed DNS is not published in this build"
+        case .configured: "DNS configured"
+        case .failed: "DNS failed"
+        case .failedCleanupPending: "DNS failed · cleanup pending"
+        case .cleanupPending: "DNS cleanup pending"
+        }
+    }
 
     static func reason(_ skipped: EngineNetworkReport.Skipped, profileNames: [ProfileID: String]) -> String {
         guard skipped.reason == .ownedByOtherProfile, let owner = skipped.owner, let name = profileNames[owner] else {

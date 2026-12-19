@@ -74,6 +74,7 @@ struct RouteReportView: View {
                 ForEach(Array(report.skipped.enumerated()), id: \.offset) { _, line in Text(verbatim: line) }
             }
             if let dns = report.dnsNotApplied { Text(verbatim: dns).font(.caption) }
+            if let state = report.dnsState { Text(verbatim: state).font(.caption) }
         }
     }
 }

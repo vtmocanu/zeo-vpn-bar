@@ -44,6 +44,19 @@ struct RouteReportDisplayTests {
         #expect(quiet.skipped.isEmpty && quiet.dnsNotApplied == nil && quiet.failure == nil)
     }
 
+    @Test("every DNS state has distinct text; held reads as held, and no state means no line")
+    func dnsStates() throws {
+        let texts = EngineNetworkReport.DNSState.allCases.map(RouteReportDisplay.dnsState)
+        #expect(texts.allSatisfy { !$0.isEmpty } && Set(texts).count == texts.count)
+        let held = try EngineNetworkReport(installedRouteCount: 2, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                           skipped: [], skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1,
+                                           failure: nil, dns: .publicationHeld)
+        let display = RouteReportDisplay(held, ended: false)
+        #expect(display.dnsState == "DNS held: pushed DNS is not published in this build")
+        #expect(display.dnsNotApplied == "DNS not applied: 1 server, 1 domain (this build applies routes only)")
+        #expect(RouteReportDisplay(try report(), ended: false).dnsState == nil)
+    }
+
     @Test("an owner skip names the owner from the app's profile store, sanitized and capped; an unknown owner reads as another profile")
     func ownerNames() throws {
         let owner = ProfileID(), unknown = ProfileID()

@@ -17,10 +17,10 @@ private let gatewayNet = RouteRequest(prefix: prefix("203.0.113.0/24"), gateway:
 private let otherNet = RouteRequest(prefix: prefix("198.51.100.0/25"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
 
 private func routedMetadata(includes: [String] = ["203.0.113.0/24", "198.51.100.0/25"], dns: [String] = ["198.51.100.53"],
-                            overflow: EngineNetworkOverflow = []) throws -> EngineNetworkMetadata {
+                            overflow: EngineNetworkOverflow = [], split: [String] = [], defaultDomain: String? = nil) throws -> EngineNetworkMetadata {
     try EngineNetworkMetadata(
         ipv4: IPv4Assignment(address: address("198.51.100.200"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
-        dnsServers: dns.map(address), defaultDomain: nil, splitDNSDomains: [],
+        dnsServers: dns.map(address), defaultDomain: defaultDomain.map { DNSDomain(rawValue: $0)! }, splitDNSDomains: split.map { DNSDomain(rawValue: $0)! },
         ipv4SplitInclude: includes.map(prefix), ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
         gatewayAddress: fixtureGateway, overflow: overflow)
 }
@@ -324,6 +324,33 @@ struct RouteSliceApplyTests {
         // Nothing to report before metadata, or while applying is unfinished.
         #expect(EngineSupervisor.networkReport(report, failure: nil, metadata: nil, retained: 0) == nil)
         #expect(EngineSupervisor.networkReport(nil, failure: nil, metadata: try routedMetadata(), retained: 0) == nil)
+    }
+
+    @Test("DNS publication is held exactly after a successful connect apply with a pushed server and an accepted domain")
+    func publicationHeld() throws {
+        let plan = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [gatewayNet], protections: [], reusedHostRoutes: [],
+                                       skipped: [], dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let report = RouteSliceApplier.Report(plan: plan, installed: [gatewayNet], foreignRoutes: [])
+        let pushed = try routedMetadata(split: ["corp.test"])
+        let held = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: pushed, retained: 0))
+        #expect(held.dns == .publicationHeld && held.dnsServersNotApplied == 1 && held.dnsDomainsNotApplied == 1)
+        // A default domain alone counts; a later failed takeover keeps it.
+        #expect(EngineSupervisor.networkReport(report, failure: nil, metadata: try routedMetadata(defaultDomain: "corp.test"), retained: 0)?.dns
+            == .publicationHeld)
+        let takeover = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: pushed, retained: 0, takeoverFailed: true))
+        #expect(takeover.dns == .publicationHeld && takeover.failure == .takeoverFailed)
+        // A failed apply, with or without counts, is never held.
+        #expect(EngineSupervisor.networkReport(report, failure: .deadline, metadata: pushed, retained: 0)?.dns == nil)
+        #expect(EngineSupervisor.networkReport(nil, failure: .deadline, metadata: pushed, retained: 0)?.dns == nil)
+        // Pending: no report at all.
+        #expect(EngineSupervisor.networkReport(nil, failure: nil, metadata: pushed, retained: 0) == nil)
+        // Missing DNS metadata: no server, no domain, or only refused domains.
+        let special = try routedMetadata(split: ["local"])
+        #expect(RouteSliceDNSPlan.domains(special).0.isEmpty)
+        for metadata in [try routedMetadata(dns: [], split: ["corp.test"]), try routedMetadata(), special] {
+            let report = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0))
+            #expect(report.dns == nil)
+        }
     }
 
     @Test("a reconnect that changes route policy ends the engine; a DNS-only change keeps it up")

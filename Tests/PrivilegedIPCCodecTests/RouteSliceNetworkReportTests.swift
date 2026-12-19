@@ -80,13 +80,39 @@ struct RouteSliceNetworkReportTests {
                       .init(prefix: prefix("198.51.100.128/25"), reason: .takeoverFailed)],
             skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0, failure: .takeoverFailed)
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes == #"{"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"#
+        #expect(bytes == #"{"dns":null,"dnsDomainsNotApplied":0,"dnsServersNotApplied":0,"failure":"takeoverFailed","installedRouteCount":1,"#
             + #""protectionRouteCount":0,"retainedProtectionCount":0,"reusedHostRouteCount":0,"#
             + #""skipped":[{"owner":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","prefix":"198.51.100.0/24","reason":"ownedByOtherProfile"},"#
             + #"{"prefix":"203.0.113.0/24","reason":"foreignRoute"},{"prefix":"198.51.100.128/25","reason":"takeoverFailed"}],"#
             + #""skippedOverflow":0}"#)
         #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(network)) == network)
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
+    }
+
+    @Test("dns is null or exactly {state} with a known token; every state round-trips with its golden bytes")
+    func dnsMember() throws {
+        let base = try report(skipped: 0)
+        for state in [nil] + EngineNetworkReport.DNSState.allCases.map(Optional.some) {
+            let network = try EngineNetworkReport(installedRouteCount: 3, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1,
+                                                  skipped: [], skippedOverflow: 0, dnsServersNotApplied: 3, dnsDomainsNotApplied: 2,
+                                                  failure: nil, dns: state)
+            let payload = EngineNetworkReportCodec.payload(network)
+            #expect(EngineNetworkReportCodec.decode(payload) == network)
+            let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
+            #expect(bytes.hasPrefix(state.map { #"{"dns":{"state":"\#($0.rawValue)"},"# } ?? #"{"dns":null,"#))
+        }
+        #expect(base.dns == nil)
+        guard case .object(var members) = EngineNetworkReportCodec.payload(base) else { Issue.record("not an object"); return }
+        let refused: [JSONValue?] = [
+            .object(["state": .string("dnsProtected")]), .object(["state": .string("newLookupsProtected")]),
+            .object(["state": .string("publicationHeld"), "extra": .null]), .object([:]), .object(["state": .null]),
+            .string("publicationHeld"), .array([]),
+            nil, // the 0x7F02 key set: no dns member at all
+        ]
+        for value in refused {
+            members["dns"] = value
+            #expect(EngineNetworkReportCodec.decode(.object(members)) == nil, "\(String(describing: value))")
+        }
     }
 
     @Test("owner strictness: an owner skip needs exactly a canonical owner; no other reason may carry one")
@@ -140,7 +166,7 @@ struct RouteSliceNetworkReportTests {
         let network = try EngineNetworkReport(
             installedRouteCount: 1_024, protectionRouteCount: 1_024, reusedHostRouteCount: 1_024, retainedProtectionCount: 1_024,
             skipped: owned, skippedOverflow: Int(EngineNetworkReport.maximumSkippedOverflow), dnsServersNotApplied: 1_024,
-            dnsDomainsNotApplied: 1_024, failure: .takeoverFailed)
+            dnsDomainsNotApplied: 1_024, failure: .takeoverFailed, dns: .failedCleanupPending)
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics, network: network)
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion

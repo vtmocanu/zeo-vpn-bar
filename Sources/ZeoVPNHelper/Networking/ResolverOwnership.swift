@@ -1,10 +1,8 @@
 import Foundation
 
-/// Route slice S9b prerequisite (offline): the ownership and recovery
-/// contract for one helper resolver key. Nothing here is wired to the
-/// supervisor, the journal file or a real store; the publisher, journal v4
-/// and protocol `0x7F02` stay held until the replacement and confinement
-/// contracts are settled.
+/// Route slice: the ownership and recovery contract for one helper
+/// resolver key. Startup recovery uses it on journal v6 records with the
+/// system store (M3 D2a); publication stays held in every route-slice build.
 ///
 /// The contract:
 /// - A record (key, value digest, phase) is committed before every store

@@ -49,6 +49,21 @@ public struct EngineNetworkReport: Equatable, Sendable {
         case takeoverFailed
     }
 
+    /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F03).
+    /// D2b produces only `publicationHeld`; the others are the resolver
+    /// lifecycle's labels, reserved for its later steps. Neither DNS
+    /// protection label exists on the wire.
+    public enum DNSState: String, CaseIterable, Sendable {
+        /// The connect route apply succeeded, the gateway pushed a server and
+        /// at least one accepted domain, and publication is disabled. No
+        /// claim that any server is eligible.
+        case publicationHeld
+        case configured
+        case failed
+        case failedCleanupPending
+        case cleanupPending
+    }
+
     public static let maximumSkipped = 32
     public static let maximumCount = 1_024
     /// Exact, never clamped. Every skipped prefix is an include or a fragment
@@ -71,10 +86,12 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public let dnsDomainsNotApplied: UInt16
     /// Why applying failed; nil when it succeeded or has not finished.
     public let failure: Failure?
+    /// Nil when the attempt has no scoped DNS state to report.
+    public let dns: DNSState?
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
-                failure: Failure?) throws {
+                failure: Failure?, dns: DNSState? = nil) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -87,5 +104,6 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.skipped = skipped; self.skippedOverflow = UInt32(skippedOverflow)
         self.dnsServersNotApplied = UInt16(dnsServersNotApplied); self.dnsDomainsNotApplied = UInt16(dnsDomainsNotApplied)
         self.failure = failure
+        self.dns = dns
     }
 }

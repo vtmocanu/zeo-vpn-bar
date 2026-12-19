@@ -6,12 +6,13 @@ import VPNCore
 /// every count bounded; unknown tokens refused.
 public enum EngineNetworkReportCodec {
     static let keys: Set<String> = [
-        "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "protectionRouteCount",
+        "dns", "dnsDomainsNotApplied", "dnsServersNotApplied", "failure", "installedRouteCount", "protectionRouteCount",
         "retainedProtectionCount", "reusedHostRouteCount", "skipped", "skippedOverflow",
     ]
 
     public static func payload(_ report: EngineNetworkReport) -> JSONValue {
         .object([
+            "dns": report.dns.map { .object(["state": .string($0.rawValue)]) } ?? .null,
             "dnsDomainsNotApplied": CodecScalars.numberToken(report.dnsDomainsNotApplied),
             "dnsServersNotApplied": CodecScalars.numberToken(report.dnsServersNotApplied),
             "failure": report.failure.map { .string($0.rawValue) } ?? .null,
@@ -31,8 +32,16 @@ public enum EngineNetworkReportCodec {
               let overflow = overflow(value), let servers = count(value, "dnsServersNotApplied"),
               let domains = count(value, "dnsDomainsNotApplied"),
               case .array(let rawSkipped)? = value.member("skipped"), rawSkipped.count <= EngineNetworkReport.maximumSkipped,
-              let failureValue = value.member("failure")
+              let failureValue = value.member("failure"), let dnsValue = value.member("dns")
         else { return nil }
+        let dns: EngineNetworkReport.DNSState?
+        switch dnsValue {
+        case .null: dns = nil
+        default:
+            guard dnsValue.objectKeys == ["state"], let token = dnsValue.member("state").flatMap(CodecScalars.string(from:)),
+                  let state = EngineNetworkReport.DNSState(rawValue: token) else { return nil }
+            dns = state
+        }
         let failure: EngineNetworkReport.Failure?
         switch failureValue {
         case .null: failure = nil
@@ -47,7 +56,7 @@ public enum EngineNetworkReportCodec {
         }
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
-                                        dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure)
+                                        dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical
