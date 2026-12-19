@@ -141,7 +141,7 @@ let package = Package(
         .target(
             name: "ZeoVPNHelperCore",
             dependencies: [
-                "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust",
+                "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust", "StrictJSON",
                 "ZeoVPNHelperLaunch",
             ],
             path: "Sources/ZeoVPNHelper",
