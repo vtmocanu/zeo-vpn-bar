@@ -28,7 +28,18 @@ struct FixtureDNSActivation: Equatable, Sendable {
         let unusedPartners: Set<IPAddressLiteral>
     }
 
+    /// The broker process that wrote the record and holds its lock. The
+    /// record counts only while this exact process lives (M3 D2c-1).
+    struct Owner: Equatable, Sendable {
+        /// Binds the record to one approved run; evidence only, never probed.
+        let runID: UUID
+        let pid: Int32
+        let startSeconds: Int64
+        let startMicroseconds: Int32
+    }
+
     let expiresAt: Int64
+    let owner: Owner
     let entries: [Entry]
 
     enum Refusal: Error, Equatable, Sendable {
@@ -43,12 +54,12 @@ struct FixtureDNSActivation: Equatable, Sendable {
     /// Parses and bounds-checks a record against the current time.
     static func parse(_ data: Data, now: Int64) throws(Refusal) -> FixtureDNSActivation {
         guard data.count <= maximumBytes else { throw .tooLarge }
-        guard let document = try? JSONScanner.parse(data, maxDepth: 5), case .object(let root) = document,
-              Set(root.keys) == ["version", "expiresAt", "entries"]
-        else { throw .malformed }
-        guard case .number(let versionToken)? = root["version"], integerValue(from: versionToken) == 1 else {
+        guard let document = try? JSONScanner.parse(data, maxDepth: 5), case .object(let root) = document else { throw .malformed }
+        // Version first, so an older record reads as unsupported, not malformed.
+        guard case .number(let versionToken)? = root["version"], integerValue(from: versionToken) == 2 else {
             throw .unsupportedVersion
         }
+        guard Set(root.keys) == ["version", "expiresAt", "owner", "entries"], let owner = owner(root["owner"]) else { throw .malformed }
         guard case .number(let expiryToken)? = root["expiresAt"], let expiry = integerValue(from: expiryToken).map(Int64.init),
               case .array(let rawEntries)? = root["entries"]
         else { throw .malformed }
@@ -63,7 +74,7 @@ struct FixtureDNSActivation: Equatable, Sendable {
               allServers.count == entries.reduce(0, { $0 + $1.servers.count }),
               entries.allSatisfy({ $0.unusedPartners.isDisjoint(with: allServers) })
         else { throw .invalidEntry }
-        return FixtureDNSActivation(expiresAt: expiry, entries: entries)
+        return FixtureDNSActivation(expiresAt: expiry, owner: owner, entries: entries)
     }
 
     /// The entry authorizing exactly this attempt's publication, if any.
@@ -108,6 +119,17 @@ struct FixtureDNSActivation: Equatable, Sendable {
         guard Set(partners) == expected, expected.isDisjoint(with: servers) else { throw .invalidEntry }
         return Entry(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains,
                      unusedPartners: Set(partners))
+    }
+
+    private static func owner(_ value: JSONValue?) -> Owner? {
+        guard case .object(let fields)? = value, Set(fields.keys) == ["runID", "pid", "startSeconds", "startMicroseconds"],
+              case .string(let runText)? = fields["runID"], let runID = UUID(uuidString: runText), runID.uuidString.lowercased() == runText,
+              case .number(let pidToken)? = fields["pid"], let pid = integerValue(from: pidToken), (1...Int(Int32.max)).contains(pid),
+              case .number(let secondsToken)? = fields["startSeconds"], let seconds = integerValue(from: secondsToken), seconds >= 1,
+              case .number(let microsToken)? = fields["startMicroseconds"], let micros = integerValue(from: microsToken),
+              (0...999_999).contains(micros)
+        else { return nil }
+        return Owner(runID: runID, pid: Int32(pid), startSeconds: Int64(seconds), startMicroseconds: Int32(micros))
     }
 
     private static func strings(_ value: JSONValue?) -> [String]? {

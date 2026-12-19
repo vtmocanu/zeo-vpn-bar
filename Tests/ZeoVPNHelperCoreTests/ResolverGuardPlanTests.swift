@@ -117,9 +117,17 @@ private let profile = "6f9619ff-8b86-4011-b42d-00c04fc964ff"
 private let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
 private let now: Int64 = 1_800_000_000
 
-private func record(version: Int = 1, expiresAt: Int64 = now + 600, entries: [String]? = nil) -> Data {
+private let runID = "0000feed-0000-4000-8000-0000000000d2"
+
+private func ownerJSON(runID: String = runID, pid: String = "4242", seconds: String = "1700000000", micros: String = "7",
+                       extra: String = "") -> String {
+    "{\"runID\":\"\(runID)\",\"pid\":\(pid),\"startSeconds\":\(seconds),\"startMicroseconds\":\(micros)\(extra)}"
+}
+
+private func record(version: Int = 2, expiresAt: Int64 = now + 600, entries: [String]? = nil, owner: String? = ownerJSON()) -> Data {
     let body = entries ?? [entry()]
-    return Data("{\"version\":\(version),\"expiresAt\":\(expiresAt),\"entries\":[\(body.joined(separator: ","))]}".utf8)
+    let ownerMember = owner.map { "\"owner\":\($0)," } ?? ""
+    return Data("{\"version\":\(version),\"expiresAt\":\(expiresAt),\(ownerMember)\"entries\":[\(body.joined(separator: ","))]}".utf8)
 }
 
 private func entry(profileID: String = profile, host: String = "gateway-a.test", port: Int = 8443, serverPin: String = pin,
@@ -196,14 +204,33 @@ struct FixtureDNSActivationTests {
     func recordRefusals() {
         #expect(refusal(Data(repeating: 0x20, count: FixtureDNSActivation.maximumBytes + 1)) == .tooLarge)
         #expect(refusal(Data("[]".utf8)) == .malformed)
-        #expect(refusal(Data("{\"version\":1,\"version\":1,\"expiresAt\":1,\"entries\":[]}".utf8)) == .malformed)
-        #expect(refusal(Data("{\"version\":1,\"expiresAt\":\(now + 600),\"entries\":[\(entry())],\"extra\":1}".utf8)) == .malformed)
-        #expect(refusal(Data("{\"version\":1,\"entries\":[\(entry())]}".utf8)) == .malformed)
-        #expect(refusal(record(version: 2)) == .unsupportedVersion)
+        #expect(refusal(Data("{\"version\":2,\"version\":2,\"expiresAt\":1,\"owner\":\(ownerJSON()),\"entries\":[]}".utf8)) == .malformed)
+        #expect(refusal(Data("{\"version\":2,\"expiresAt\":\(now + 600),\"owner\":\(ownerJSON()),\"entries\":[\(entry())],\"extra\":1}".utf8)) == .malformed)
+        #expect(refusal(Data("{\"version\":2,\"owner\":\(ownerJSON()),\"entries\":[\(entry())]}".utf8)) == .malformed)
+        // v1 (no owner) and any later version are unsupported.
+        #expect(refusal(record(version: 1, owner: nil)) == .unsupportedVersion)
+        #expect(refusal(record(version: 1)) == .unsupportedVersion)
+        #expect(refusal(record(version: 3)) == .unsupportedVersion)
         #expect(refusal(record(expiresAt: now)) == .expired)
         #expect(refusal(record(), at: now + 600) == .expired)
         #expect(refusal(record(expiresAt: now + FixtureDNSActivation.maximumLifetimeSeconds + 1)) == .expiryTooFar)
         #expect(refusal(record(expiresAt: now + FixtureDNSActivation.maximumLifetimeSeconds)) == nil)
+    }
+
+    @Test("the owner is required, exact and bounded")
+    func ownerFields() throws {
+        let owner = try parsed().owner
+        #expect(owner == .init(runID: UUID(uuidString: runID)!, pid: 4242, startSeconds: 1_700_000_000, startMicroseconds: 7))
+        #expect(try parsed(record(owner: ownerJSON(pid: "2147483647", seconds: "1", micros: "999999"))).owner.startMicroseconds == 999_999)
+        #expect(try parsed(record(owner: ownerJSON(micros: "0"))).owner.startMicroseconds == 0)
+        let refused = [
+            record(owner: nil), record(owner: "{}"), record(owner: "null"), record(owner: ownerJSON(extra: ",\"note\":1")),
+            record(owner: ownerJSON(runID: "0000FEED-0000-4000-8000-0000000000D2")), record(owner: ownerJSON(runID: "run")),
+            record(owner: ownerJSON(pid: "0")), record(owner: ownerJSON(pid: "-1")), record(owner: ownerJSON(pid: "2147483648")),
+            record(owner: ownerJSON(seconds: "0")), record(owner: ownerJSON(micros: "1000000")), record(owner: ownerJSON(micros: "-1")),
+            record(owner: ownerJSON(pid: "\"4242\"")),
+        ]
+        for data in refused { #expect(refusal(data) == .malformed, "\(String(decoding: data, as: UTF8.self))") }
     }
 
     @Test("entry refusals", arguments: [

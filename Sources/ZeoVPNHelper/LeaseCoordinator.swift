@@ -561,6 +561,19 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         return tombstones.removeFirst()
     }
 
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2c-1: the fixture DNS activation as it stands now. Read fresh on
+    /// every call; a degraded or unverified store is refused even when the
+    /// file itself is valid.
+    func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead {
+        let file: FixtureActivationFile
+        lock.lock()
+        if isOperational, let store { file = store.readFixtureActivation() } else { file = .refused(.degraded) }
+        lock.unlock()
+        return FixtureActivationRead.evaluate(file, now: now, probe: probe)
+    }
+    #endif
+
     // MARK: Helpers
 
     private var isOperational: Bool {

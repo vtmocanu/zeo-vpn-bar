@@ -12,18 +12,20 @@ struct LeaseFileStatus: Equatable {
     let fileType: mode_t
     let permissions: mode_t
     let ownerUID: uid_t
+    let linkCount: nlink_t
 
     var isDirectory: Bool { fileType == S_IFDIR }
     var isRegularFile: Bool { fileType == S_IFREG }
 
-    init(fileType: mode_t, permissions: mode_t, ownerUID: uid_t) {
+    init(fileType: mode_t, permissions: mode_t, ownerUID: uid_t, linkCount: nlink_t = 1) {
         self.fileType = fileType
         self.permissions = permissions
         self.ownerUID = ownerUID
+        self.linkCount = linkCount
     }
 
     init(_ raw: stat) {
-        self.init(fileType: raw.st_mode & S_IFMT, permissions: raw.st_mode & 0o7777, ownerUID: raw.st_uid)
+        self.init(fileType: raw.st_mode & S_IFMT, permissions: raw.st_mode & 0o7777, ownerUID: raw.st_uid, linkCount: raw.st_nlink)
     }
 }
 

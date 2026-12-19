@@ -41,6 +41,7 @@ struct RepositorySourceScanTests {
     static let routeRule = "routing table access"
     static let storeWriteRule = "dynamic store write"
     static let rejectRouteRule = "reject route request"
+    static let fixtureActivationRule = "fixture DNS activation path"
 
     static let rules: [Rule] = [
         Rule(
@@ -80,6 +81,7 @@ struct RepositorySourceScanTests {
         // is the one routing writer, by the route rule), and only the guard
         // table sets it.
         Rule(name: rejectRouteRule, patterns: [#"\.(?<tok>reject)\s*=(?!=)"#, #"->(?<tok>reject)\b"#]),
+        Rule(name: fixtureActivationRule, patterns: [#"(?<tok>fixture-dns)"#, #"(?<tok>activation\.json)"#]),
         // Setup keys are never touched, read or written.
         Rule(name: "network setup key", patterns: [#""Setup:"#]),
         // Any mention: a looked-up symbol or class defeats every name rule above.
@@ -132,6 +134,11 @@ struct RepositorySourceScanTests {
         rejectRouteRule: [
             "Sources/ZeoVPNHelperLaunch/route.c": ["reject"],
             "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift": ["reject"],
+        ],
+        // PRD #4 M3 D2c-1: the fixture DNS activation lives beside the lease
+        // journal; only the lease store names it (the broker joins in D2c-3).
+        fixtureActivationRule: [
+            "Sources/ZeoVPNHelper/LeaseStore.swift": ["fixture-dns", "activation.json"],
         ],
         // PRD #8: the command-line tool must write to a terminal. Exactly its
         // entry point may name the standard streams; it handles no secret,
@@ -272,6 +279,17 @@ struct RepositorySourceScanTests {
         #expect(Self.violations(["Sources/ZeoVPNHelperLaunch/interface.c": "if (spec->reject) {}\n"])
             == ["Sources/ZeoVPNHelperLaunch/interface.c: \(Self.rejectRouteRule)"])
         #expect(Self.violations([elsewhere: "if spec.reject == 1 {}\n"]).isEmpty)
+    }
+
+    @Test("the fixture DNS activation path is named only by the lease store")
+    func fixtureActivationMatchesItsAllowlist() throws {
+        let rule = try #require(Self.rules.first { $0.name == Self.fixtureActivationRule })
+        let path = "Sources/ZeoVPNHelper/LeaseStore.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        #expect(Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) }) == ["fixture-dns", "activation.json"])
+        let elsewhere = "Sources/ZeoVPNHelper/LeaseCoordinator.swift"
+        #expect(Self.violations([elsewhere: "let name = \"fixture-dns\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
+        #expect(Self.violations([elsewhere: "let name = \"activation.json\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")
