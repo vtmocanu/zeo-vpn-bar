@@ -40,6 +40,9 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Leases whose journaled engine from before this helper started is
     /// not cleared yet. Unheld generations are removed once it is empty.
     private var previousHelperEngines: Set<LeaseID> = []
+    #if ZEOVPN_ROUTE_SLICE
+    private var unrecordedReport: UnrecordedResolverReport?
+    #endif
     /// Journaled attempts proven quiesced in this helper (reaped, UID swept,
     /// interface absent): the evidence recovery phase 1 requires, recorded by
     /// whichever path established it. Checked by the recovery barrier.
@@ -348,8 +351,48 @@ final class EngineSupervisor: @unchecked Sendable {
     /// directory record is still swept. Nothing is quarantined, since a
     /// degraded journal is never rewritten.
     func sweepReservedRangeWhileDegraded() {
+        #if ZEOVPN_ROUTE_SLICE
+        // No trusted records, so no key can be called unrecorded.
+        lock.withLock { unrecordedReport = .unavailable }
+        #endif
         sweepReservedRange(excluding: [], ledger: nil)
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2a: helper resolver keys that no committed record names, checked
+    /// once after startup recovery and interrupted removals. Reported, never
+    /// deleted; nil until the check ran.
+    enum UnrecordedResolverReport: Equatable, Sendable {
+        case keys([ResolverKey])
+        /// The journal, a record or the store could not be read.
+        case unavailable
+    }
+
+    var unrecordedResolverKeys: UnrecordedResolverReport? { lock.withLock { unrecordedReport } }
+
+    /// Every engine's committed records count, held ones included; a record
+    /// that cannot be interpreted makes the whole check unavailable.
+    func checkUnrecordedResolverKeys() {
+        let report = ledger.map { Self.unrecordedKeys(ledger: $0, session: environment.resolverStore) } ?? .unavailable
+        lock.withLock { unrecordedReport = report }
+    }
+
+    private static func unrecordedKeys(ledger: any EngineLeaseLedger,
+                                       session makeSession: () -> any ResolverStoreSession) -> UnrecordedResolverReport {
+        var records: [ResolverLifecycleRecord] = []
+        for engine in ledger.journaledEngines() {
+            switch ledger.dnsRecords(leaseID: engine.leaseID, attemptID: engine.attemptID) {
+            case .absent: continue
+            case .records(let record): records.append(record)
+            case .attemptMismatch, .unmappable: return .unavailable
+            }
+        }
+        let session = makeSession()
+        defer { session.close() }
+        guard let keys = try? ResolverLifecycle.unrecorded(session: session, records: records) else { return .unavailable }
+        return .keys(keys)
+    }
+    #endif
 
     private func sweepReservedRange(excluding held: Set<UInt32>, ledger: (any EngineLeaseLedger)?) {
         for uid in LeaseJournalSnapshot.engineIdentities where !held.contains(uid) {

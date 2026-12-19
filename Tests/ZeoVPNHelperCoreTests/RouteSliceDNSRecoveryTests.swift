@@ -26,7 +26,8 @@ private func protectionRoute() -> LeaseJournalSnapshot.ProtectionRoute {
 
 /// A v6 journal: one lease whose engine the previous helper left with a
 /// resolver record, a guard record and, optionally, a protection route.
-private func journal(resolverPhase: String? = "published", guardPhase: String? = "applied", protection: Bool = true) -> String {
+private func journal(resolverPhase: String? = "published", guardPhase: String? = "applied", protection: Bool = true,
+                     guardPrefix: String = guardPrefix) -> String {
     var members: [String] = ["\"protectionRoutes\":[\(protection ? protectionText() : "")]"]
     if let resolverPhase {
         members.append("\"resolvers\":[{\"digest\":\"\(String(repeating: "0f", count: 32))\",\"phase\":\"\(resolverPhase)\",\"token\":\"\(token)\"}]")
@@ -48,7 +49,8 @@ private struct Rig {
 
     /// Starts a helper on `text`. `available` false keeps the production
     /// defaults: no store session and no guard table.
-    func start(_ text: String, available: Bool = true) throws -> (LeaseStoreSandbox, LeaseCoordinator) {
+    func start(_ text: String, available: Bool = true,
+               session: (@Sendable () -> any ResolverStoreSession)? = nil) throws -> (LeaseStoreSandbox, LeaseCoordinator) {
         let sandbox = try LeaseStoreSandbox()
         try sandbox.prepareRoot()
         try sandbox.makePrivateDirectory(sandbox.leasesPath + "/" + syntheticLeaseID(1).rawValue)
@@ -56,7 +58,7 @@ private struct Rig {
         var environment = harness.environment()
         if available {
             let store = store
-            environment.resolverStore = { store.session() }
+            environment.resolverStore = session ?? { store.session() }
             environment.guardTable = guards
         }
         let coordinator = LeaseCoordinator(root: sandbox.root, expectedOwnerUID: getuid(), random: sandbox.random,
@@ -196,3 +198,81 @@ struct ResolverJournalMappingTests {
         #expect(fixture.coordinator.dnsRecords(leaseID: lease.leaseID, attemptID: attempt(2)) == .attemptMismatch)
     }
 }
+
+#if ZEOVPN_ROUTE_SLICE
+private let foreignKey = ResolverKey(token: String(repeating: "b2", count: 16))!
+
+/// M3 D2a: the one-time unrecorded helper-key report after startup recovery.
+@Suite("Route slice: unrecorded resolver keys at helper start")
+struct RouteSliceUnrecordedKeyTests {
+    @Test("a key no record names is reported and kept; a held record's key is excluded and kept")
+    func heldKeyExcluded() throws {
+        let rig = Rig()
+        rig.store.foreignUpdate(key, to: .unreadable)
+        rig.store.foreignUpdate(foreignKey, to: .unreadable)
+        rig.guards.add(GuardTableDouble.row(guardRoute))
+        let (sandbox, coordinator) = try rig.start(journal())
+        #expect(coordinator.engineSupervisor.unrecordedResolverKeys == .keys([foreignKey]))
+        #expect(rig.store.keys == [key, foreignKey])
+        #expect(try journalSnapshot(sandbox).leases.first?.engine != nil)
+    }
+
+    @Test("after every record cleared, the check succeeds: empty, or naming what is left, deleting nothing")
+    func afterClearing() throws {
+        for foreign in [false, true] {
+            let rig = Rig()
+            if foreign { rig.store.foreignUpdate(foreignKey, to: .unreadable) }
+            rig.guards.add(GuardTableDouble.row(guardRoute))
+            try rig.harness.routes.add(try #require(protectionRoute().request))
+            let (sandbox, coordinator) = try rig.start(journal())
+            #expect(try journalSnapshot(sandbox).leases.first?.engine == nil)
+            #expect(coordinator.engineSupervisor.unrecordedResolverKeys == .keys(foreign ? [foreignKey] : []))
+            #expect(rig.store.keys == (foreign ? [foreignKey] : []))
+        }
+    }
+
+    @Test("a degraded journal makes no claims: unavailable, and nothing is deleted")
+    func degradedJournal() throws {
+        let rig = Rig()
+        rig.store.foreignUpdate(foreignKey, to: .unreadable)
+        let (_, coordinator) = try rig.start("{")
+        #expect(coordinator.engineSupervisor.unrecordedResolverKeys == .unavailable)
+        #expect(rig.store.keys == [foreignKey])
+    }
+
+    @Test("a record that cannot be interpreted (refused by the decoder, so the journal degrades) makes the check unavailable")
+    func uninterpretableRecord() throws {
+        let rig = Rig()
+        rig.store.foreignUpdate(foreignKey, to: .unreadable)
+        let (_, coordinator) = try rig.start(journal(guardPrefix: "192.0.2.52/32"))
+        #expect(coordinator.engineSupervisor.unrecordedResolverKeys == .unavailable)
+        #expect(rig.store.keys == [foreignKey])
+    }
+
+    @Test("a store that cannot list keys, or none at all, is unavailable; the journal itself is trusted")
+    func storeUnavailable() throws {
+        let failing = Rig()
+        let store = failing.store
+        failing.guards.add(GuardTableDouble.row(guardRoute))
+        let (failedSandbox, refused) = try failing.start(journal(), session: {
+            let session = store.session()
+            session.failNext = .unavailable
+            return session
+        })
+        #expect(try journalSnapshot(failedSandbox).leases.first?.engine != nil)
+        #expect(refused.engineSupervisor.unrecordedResolverKeys == .unavailable)
+        let (defaultSandbox, defaults) = try Rig().start(journal(), available: false)
+        #expect(try journalSnapshot(defaultSandbox).leases.first?.engine != nil)
+        #expect(defaults.engineSupervisor.unrecordedResolverKeys == .unavailable)
+    }
+
+    @Test("production wires the system store session and guard table in route-slice builds")
+    func productionWiring() {
+        let environment = EngineEnvironment.production(runnerSource: "/nonexistent")
+        #expect(environment.guardTable is SystemResolverGuardTable)
+        let session = environment.resolverStore()
+        defer { session.close() }
+        #expect(session is SystemResolverStoreSession)
+    }
+}
+#endif

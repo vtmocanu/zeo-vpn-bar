@@ -197,6 +197,9 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         for leaseID in leases.filter({ $0.phase == .removing }).map(\.leaseID) {
             _ = remove(leaseID: leaseID, in: store)
         }
+        #if ZEOVPN_ROUTE_SLICE
+        engineSupervisor.checkUnrecordedResolverKeys()
+        #endif
     }
 
     private func degrade(_ store: LeaseStore) {

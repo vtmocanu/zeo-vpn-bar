@@ -46,6 +46,16 @@ extension EngineEnvironment {
         environment.routes = POSIXRouteTable()
         environment.interfacePresence = POSIXInterfacePresenceObserver()
         environment.networkSnapshot = SystemNetworkSnapshotReader()
+        #if ZEOVPN_ROUTE_SLICE
+        // M3 D2a: real cleanup seams. Nothing publishes or installs a guard
+        // yet, so they act only on recorded state: a resolver key is pruned
+        // on proven absence, an applied guard removed on an exact match.
+        environment.resolverStore = { () -> any ResolverStoreSession in
+            if let session = SystemResolverStoreSession() { return session }
+            return UnavailableResolverStoreSession()
+        }
+        environment.guardTable = SystemResolverGuardTable()
+        #endif
         return environment
     }
 }
