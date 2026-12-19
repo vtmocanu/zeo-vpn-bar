@@ -314,14 +314,16 @@ public final class BrokerSession: @unchecked Sendable {
     /// `framer`, which must already be past the manifest: a manifest arriving
     /// here is an invalid command.
     public func run(commandFD: Int32, framer: BrokerInputFramer) -> SessionOutcome {
+        // The first command, too, must arrive within the idle deadline. It is
+        // set before ready is announced, so the deadline never starts later
+        // than the moment a client can act on ready.
+        idleDeadline = configuration.clock.now() + configuration.deadlines.idle
         output.send([
             "event": "ready", "staging": staging.path, "manifestDigest": staging.manifestDigest,
             "itinerary": cursor.itinerary.steps.map(\.token),
         ])
         startReader(commandFD, framer)
         let lifetime = configuration.deadlines.lifetime
-        // The first command, too, must arrive within the idle deadline.
-        idleDeadline = configuration.clock.now() + configuration.deadlines.idle
         while true {
             let event = nextEvent(timeout: configuration.pollInterval)
             let now = configuration.clock.now()
