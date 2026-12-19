@@ -196,7 +196,7 @@ final class NetworkOwnership: @unchecked Sendable {
 
     init(repointsEnabled: Bool = false) { self.repointsEnabled = repointsEnabled }
 
-    private let condition = NSCondition()
+    private let condition = MonotonicCondition()
     private var busy = false
     private var waiters = 0
     private var table = Table()
@@ -219,9 +219,9 @@ final class NetworkOwnership: @unchecked Sendable {
                     condition.unlock()
                     return nil
                 }
-                // Short slices, so an injected clock is re-read promptly.
-                let seconds = min(Double(remaining.components.seconds) + Double(remaining.components.attoseconds) / 1e18, 0.05)
-                _ = condition.wait(until: Date(timeIntervalSinceNow: seconds))
+                // Relative, monotonic slices: a wall-clock change never
+                // stretches the wait, and an injected clock is re-read promptly.
+                condition.wait(for: min(remaining, .milliseconds(50)))
             } else {
                 condition.wait()
             }

@@ -128,14 +128,6 @@ struct DNSDriverControlTests {
     }
 }
 
-final class Locked<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Value
-    init(_ value: Value) { stored = value }
-    var value: Value { lock.withLock { stored } }
-    func set(_ value: Value) { lock.withLock { stored = value } }
-}
-
 /// A driver over doubles and a rendering script, run on a real thread.
 @Suite("DNS driver")
 struct DNSDriverTests {

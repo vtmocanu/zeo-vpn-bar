@@ -81,6 +81,67 @@ struct NetworkSectionTests {
     }
 }
 
+@Suite("Network section: monotonic waits")
+struct NetworkSectionMonotonicWaitTests {
+    @Test("a relative timed wait ends near its timeout, and a broadcast wakes it early")
+    func relativeWait() {
+        let condition = MonotonicCondition()
+        var began = ContinuousClock.now
+        condition.withLock { condition.wait(for: .milliseconds(100)) }
+        var waited = began.duration(to: .now)
+        // Spurious wakeups may end it early; never late beyond scheduling slack.
+        #expect(waited < .seconds(2))
+
+        // Every field is read and written only under the condition's lock.
+        final class Shared: @unchecked Sendable { var ready = false, wake = false, woke = false }
+        let shared = Shared()
+        Thread {
+            condition.withLock {
+                // Announced under the lock: the lock is released only inside wait.
+                shared.ready = true
+                let limit = ContinuousClock.now.advanced(by: .seconds(30))
+                while !shared.wake, ContinuousClock.now < limit {
+                    condition.wait(for: ContinuousClock.now.duration(to: limit))
+                }
+                shared.woke = shared.wake
+            }
+        }.start()
+        while !condition.withLock({ shared.ready }) { usleep(1_000) }
+        began = .now
+        condition.withLock {
+            shared.wake = true
+            condition.broadcast()
+        }
+        while !condition.withLock({ shared.woke }), began.duration(to: .now) < .seconds(5) { usleep(1_000) }
+        waited = began.duration(to: .now)
+        #expect(condition.withLock { shared.woke } && waited < .seconds(1))
+        condition.withLock { condition.wait(for: .zero) }
+    }
+
+    @Test("a waiter without a deadline wakes when the holder releases the section")
+    func untimedWaiterWakes() async throws {
+        let network = NetworkOwnership()
+        let gate = Gate()
+        await holdSection(network, until: gate)
+        let ran = Locked(false)
+        Thread { if network.withSection({ _ in true }) == true { ran.set(true) } }.start()
+        #expect(await eventually { network.waitingCount == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!ran.value)
+        gate.release()
+        #expect(await eventually { ran.value })
+    }
+
+    @Test("the section never waits on a wall-clock deadline")
+    func noWallClockWaits() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for file in ["Sources/ZeoVPNHelper/Networking/NetworkOwnership.swift"] {
+            let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            #expect(!text.contains("NSCondition") && !text.contains("Date("), "\(file)")
+        }
+    }
+}
+
 @Suite("Protection cleanup: a key subset")
 struct ProtectionCleanupSubsetTests {
     private func record(_ destination: String) -> Route {
