@@ -245,3 +245,27 @@ private func normalized(_ text: String, family: Int32) -> String? {
     guard storage.withUnsafeBytes({ inet_ntop(family, $0.baseAddress, &output, socklen_t(output.count)) }) != nil else { return nil }
     return String(decoding: output.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
+
+extension ResolverDump {
+    /// The ordinary section's resolvers, as the "DNS configured"
+    /// checkpoint's rendering evidence. Scoped-query resolvers never count.
+    /// Nil when a printed address has no canonical literal.
+    var renderedResolvers: [DNSConfiguredCheckpoint.RenderedResolver]? {
+        var rendered: [DNSConfiguredCheckpoint.RenderedResolver] = []
+        for resolver in resolvers where resolver.section == .ordinary {
+            let servers = resolver.nameservers.map { server -> DNSConfiguredCheckpoint.RenderedResolver.PrintedServer in
+                switch server {
+                case .ipv4(let text), .ipv6(let text): .address(text)
+                case .zonedIPv6: .zoned
+                }
+            }
+            do {
+                if let block = try DNSConfiguredCheckpoint.RenderedResolver.printed(
+                    domain: resolver.domain, servers: servers, port: resolver.port, interfaceIndex: resolver.interface?.index) {
+                    rendered.append(block)
+                }
+            } catch { return nil }
+        }
+        return rendered
+    }
+}

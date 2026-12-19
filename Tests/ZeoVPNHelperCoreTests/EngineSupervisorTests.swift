@@ -20,7 +20,8 @@ struct EngineFixture {
     let connection = EngineConnectionToken()
 
     init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil, networkApplyTimeout: Duration = .seconds(10),
-         repointsEnabled: Bool? = false, publicationProbe: (@Sendable () -> Void)? = nil) throws {
+         repointsEnabled: Bool? = false, publicationProbe: (@Sendable () -> Void)? = nil,
+         configure: ((inout EngineEnvironment) -> Void)? = nil) throws {
         sandbox = try LeaseStoreSandbox()
         harness = EngineHarness()
         var now: (@Sendable () -> ContinuousClock.Instant)?
@@ -32,6 +33,7 @@ struct EngineFixture {
         // Nil keeps the production default.
         if let repointsEnabled { environment.networkRepointsEnabled = repointsEnabled }
         environment.routePublicationProbe = publicationProbe
+        configure?(&environment)
         coordinator = LeaseCoordinator(
             root: sandbox.root,
             expectedOwnerUID: getuid(),

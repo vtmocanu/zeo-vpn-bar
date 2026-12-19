@@ -43,6 +43,11 @@ final class ResolverStoreDouble: @unchecked Sendable {
         /// The next add takes effect and then reports this error, once: the
         /// caller cannot tell from the error whether the add happened.
         var failAfterAdd: ResolverStoreError?
+        private var addCount = 0
+        /// Adds attempted through this session.
+        var adds: Int { store.lock.withLock { addCount } }
+        /// Runs after each add, outside the store lock.
+        var onAdd: (@Sendable () -> Void)?
 
         init(store: ResolverStoreDouble, generation: Int) {
             self.store = store
@@ -59,6 +64,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
 
         func addTemporary(_ key: ResolverKey, _ entry: ResolverEntry) throws(ResolverStoreError) {
             let result: ResolverStoreError? = store.lock.withLock {
+                addCount += 1
                 if let refusal = refusal() { return refusal }
                 if store.values[key] != nil { return .exists }
                 store.values[key] = .entry(entry)
@@ -66,6 +72,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
                 if let failure = failAfterAdd { failAfterAdd = nil; return failure }
                 return nil
             }
+            onAdd?()
             if let result { throw result }
         }
 

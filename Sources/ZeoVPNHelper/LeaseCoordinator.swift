@@ -839,6 +839,15 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return ResolverJournalMapping.read(engine.network)
     }
 
+    #if ZEOVPN_ROUTE_SLICE
+    func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix] {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.filter { $0.leaseID != leaseID }
+            .flatMap { $0.engine?.network?.guards ?? [] }.compactMap { IPPrefix(rawValue: $0.prefix) }
+    }
+    #endif
+
     func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] {
         lock.lock()
         defer { lock.unlock() }

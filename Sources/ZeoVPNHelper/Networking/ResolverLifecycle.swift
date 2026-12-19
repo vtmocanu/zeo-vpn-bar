@@ -74,6 +74,9 @@ final class ResolverLifecycle {
         /// The fixture activation that authorized publication was withdrawn,
         /// replaced, expired, or its owner is gone (M3 D2c-2).
         case activationRevoked
+        /// Preparation stopped before a guard write or the add: a stop, the
+        /// apply deadline or lost authorization (M3 D2c-2).
+        case interrupted
     }
 
     /// Where a store-session loss happened, which bounds what may follow.
@@ -178,6 +181,9 @@ final class ResolverLifecycle {
     /// Authorization was revoked: every later withdrawal or cleanup reports
     /// it, and nothing may publish again.
     private var revoked = false
+    /// Polls whose evidence was accepted for grading (M3 D2c-2), so a
+    /// driver's refusal of late or unauthorized evidence is observable.
+    private(set) var acceptedPolls = 0
 
     init(attempt: AttemptID, tunnelIndex: UInt32, session: ResolverStoreSession, guardTable: ResolverGuardTable,
          commit: @escaping Commit, now: @escaping () -> ContinuousClock.Instant,
@@ -207,7 +213,11 @@ final class ResolverLifecycle {
 
     /// Installs and verifies every guard. A guard key that holds anything
     /// before the install fails closed with nothing written.
-    func prepare(plan: RouteSliceDNSPlan.Plan, interfaceName: TunnelInterfaceName?, guards: [GuardRoute]) -> Step {
+    /// `proceed` is asked after each guard's intent commit, immediately
+    /// before its write; false drops that unused intent, rolls back what
+    /// this preparation wrote and ends in `.interrupted`.
+    func prepare(plan: RouteSliceDNSPlan.Plan, interfaceName: TunnelInterfaceName?, guards: [GuardRoute],
+                 proceed: () -> Bool = { true }) -> Step {
         guard state == .idle, record == nil, plan.publishes, !guards.isEmpty, guards.count <= Self.maximumGuards,
               (1...UInt32(UInt16.max)).contains(tunnelIndex), Self.covers(guards, servers: plan.servers),
               let entry = try? ResolverEntry(servers: plan.servers, matchDomains: plan.matchDomains, interfaceName: interfaceName)
@@ -223,6 +233,11 @@ final class ResolverLifecycle {
 
         for route in guards {
             guard save(route, .intent) else { return rollBack(.commitFailed, held: nil) }
+            guard proceed() else {
+                // Nothing was written at this key, so the intent is ours to drop.
+                guard save(route, nil) else { return rollBack(.interrupted, held: .commitFailed) }
+                return rollBack(.interrupted, held: nil)
+            }
             do {
                 try guardTable.install(route)
             } catch .exists {
@@ -315,17 +330,23 @@ final class ResolverLifecycle {
 
     /// Publishes the entry under a fresh key once every guard is verified. A
     /// collision is reported, never retried.
-    func publish() -> Step {
+    /// `proceed` is asked after the resolver intent commit, immediately
+    /// before the add; false skips the add and ends in `.interrupted`.
+    func publish(proceed: () -> Bool = { true }) -> Step {
         guard state == .guardsReady, let entry = self.entry else { return .invalidInput }
         var addedAt: ContinuousClock.Instant?
-        var refused = false
+        var refused = false, interrupted = false
         // A fresh complete dump after the intent commit, immediately before
         // the add: every guard must still read back exactly.
         let outcome = ResolverOwnership.publish(makeKey(), entry, session: session, commit: commitResolver,
             beforeAdd: {
                 let rows = try? guardTable.readRoutes()
                 refused = !guards.allSatisfy { GuardRouteMatcher.observe($0, in: rows) == .matching }
-                return !refused
+                guard !refused else { return false }
+                // Last, after the dump: nothing that can block runs between
+                // this check and the add.
+                guard proceed() else { interrupted = true; return false }
+                return true
             },
             onAdded: { addedAt = now() })
         switch outcome {
@@ -334,10 +355,10 @@ final class ResolverLifecycle {
             publication = handle
             return finish(.published(addedAt: addedAt))
         case .held(nil, .addRefused):
-            return rollBack(.guardChanged, held: nil)
-        case .held(_?, let hold) where refused:
+            return rollBack(interrupted ? .interrupted : .guardChanged, held: nil)
+        case .held(_?, let hold) where refused || interrupted:
             // No add happened, but the unused intent could not be cleared.
-            return rollBack(.guardChanged, held: .resolver(hold))
+            return rollBack(interrupted ? .interrupted : .guardChanged, held: .resolver(hold))
         case .pruned, .held(nil, _):
             // Nothing of ours is recorded at the key: the guards go.
             return rollBack(.publishFailed, held: nil)
@@ -357,6 +378,7 @@ final class ResolverLifecycle {
         else { return .invalidInput }
         if let lastPollStart, start < lastPollStart + Self.minimumSpacing { return .invalidInput }
         defer { lastPollStart = start }
+        acceptedPolls += 1
 
         let configured = DNSConfiguredCheckpoint.evaluate(evidence) == .configured
         guard configured else { run = nil; return .advanced(state) }
@@ -467,6 +489,24 @@ final class ResolverLifecycle {
         }
         if let hold = releaseGuards() { return finish(.teardownPending(hold)) }
         return finish(.tornDown)
+    }
+
+    // MARK: Evidence and session (M3 D2c-2)
+
+    /// The live publication and a fresh read of its key: nil when nothing
+    /// is published through this session.
+    func readPublication() -> (publication: DNSConfiguredCheckpoint.Publication,
+                               value: Result<ResolverStoreValue, ResolverStoreError>)? {
+        guard let key else { return nil }
+        let value: Result<ResolverStoreValue, ResolverStoreError>
+        do { value = .success(try session.read(key)) } catch { value = .failure(error) }
+        return (.init(attempt: attempt, key: key), value)
+    }
+
+    /// Closes the current session once its owner is done with it: a
+    /// temporary value it still holds goes with it.
+    func closeSession() {
+        session.close()
     }
 
     // MARK: Store restart

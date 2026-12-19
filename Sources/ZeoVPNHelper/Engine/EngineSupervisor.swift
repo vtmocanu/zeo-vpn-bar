@@ -42,6 +42,9 @@ final class EngineSupervisor: @unchecked Sendable {
     private var previousHelperEngines: Set<LeaseID> = []
     #if ZEOVPN_ROUTE_SLICE
     private var unrecordedReport: UnrecordedResolverReport?
+    /// M3 D2c-2: each attempt's DNS driver, from DNS start until its
+    /// lifecycle is confirmed clear.
+    private var dnsDrivers: [LeaseID: (attempt: AttemptID, driver: DNSDriver)] = [:]
     #endif
     /// Journaled attempts proven quiesced in this helper (reaped, UID swept,
     /// interface absent): the evidence recovery phase 1 requires, recorded by
@@ -85,6 +88,9 @@ final class EngineSupervisor: @unchecked Sendable {
         case .valid(acceptingStarts: true):
             break
         }
+        // Read before the handoff consumes the request.
+        let dnsSubject = (try? VPNEndpoint(host: request.connectURL.host, port: Int(request.connectURL.port)))
+            .map { SupervisedEngine.DNSSubject(endpoint: $0, pin: request.serverPin) }
         let engine = SupervisedEngine(
             leaseID: leaseID,
             profileID: profileID,
@@ -92,7 +98,8 @@ final class EngineSupervisor: @unchecked Sendable {
             connection: connection,
             gatewayAddress: request.gatewayAddress,
             handoff: EngineStartHandoff(request),
-            routeSlice: routeSlice
+            routeSlice: routeSlice,
+            dnsSubject: dnsSubject
         )
         #if ZEOVPN_ROUTE_SLICE
         // Read before the lock (a ledger call); an engine journaled after
@@ -153,7 +160,9 @@ final class EngineSupervisor: @unchecked Sendable {
                 let facts = engine.networkFacts
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
-                                                      takeoverFailedPrefixes: facts.takeoverFailedPrefixes),
+                                                      takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
+                                                      dnsLabel: dnsDriver(leaseID: leaseID, attemptID: attemptID)?.label
+                                                          ?? (engine.dnsFailedAtStart ? .dnsFailed : nil)),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -877,15 +886,32 @@ final class EngineSupervisor: @unchecked Sendable {
                 let report = try applier.apply(repointed: &repointed, protected: &protected)
                 engine.recordNetworkOwners(owners(in: report.plan))
                 environment.routePublicationProbe?()
+                // M3 D2c-2: scoped DNS is added (or deliberately skipped)
+                // before the attempt is published up, in this same section.
+                let dnsStart = startDNS(engine, metadata: metadata, interface: interface, tunnelIndex: tunnelIndex, report: report,
+                                        helperHosts: helperHosts, helperTunnels: tunnels, deadline: deadline, ledger: ledger)
+                if case .hardFailure = dnsStart {
+                    // Rolled back, nothing recorded: the attempt ends, its
+                    // routes tracked for teardown like any refused publication.
+                    table.trackUnpublished(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex,
+                                           gateway: metadata.gatewayAddress, report: report)
+                    engine.recordUnpublishedReport(report)
+                    return .success(false)
+                }
+                let dnsDriver: DNSDriver? = if case .started(let driver) = dnsStart { driver } else { nil }
                 // Takeover-eligible (connected) only once published; a refused
                 // publication keeps what it verified tracked for teardown.
                 guard engine.markRoutedUp(metadata: metadata, report: report, deadline: deadline, now: now) else {
+                    // Never started: teardown claims the driver's lifecycle.
+                    dnsDriver?.control.requestStop()
+                    _ = dnsDriver?.control.finish()
                     table.trackUnpublished(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex,
                                            gateway: metadata.gatewayAddress, report: report)
                     engine.recordNetworkFailure(engine.shouldAbandon ? .stopped : .deadline, report: report)
                     return .success(false)
                 }
                 table.commitConnect(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, report: report)
+                if let dnsDriver { launch(dnsDriver, for: engine, ledger: ledger) }
                 return .success(true)
             } catch {
                 // Verified re-points and protections stand whatever failed
@@ -998,7 +1024,8 @@ final class EngineSupervisor: @unchecked Sendable {
     /// installed is never listed as skipped.
     static func networkReport(_ report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?,
                               metadata: EngineNetworkMetadata?, retained: Int, owners: [LeaseID: ProfileID] = [:],
-                              takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = []) -> EngineNetworkReport? {
+                              takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
+                              dnsLabel: ResolverLifecycle.Label? = nil) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
         // M3 D2b: publication is disabled, so pushed DNS on a successful
@@ -1036,7 +1063,19 @@ final class EngineSupervisor: @unchecked Sendable {
             skipped: shown, skippedOverflow: all.count - shown.count,
             dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains,
             failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil),
-            dns: held ? .publicationHeld : nil)
+            dns: dnsLabel.map(dnsState) ?? (held ? .publicationHeld : nil))
+    }
+
+    /// M3 D2c-2: a DNS driver's lifecycle label on the wire. Nothing is
+    /// shown while a publication is still proving readiness.
+    static func dnsState(_ label: ResolverLifecycle.Label) -> EngineNetworkReport.DNSState? {
+        switch label {
+        case .none: nil
+        case .dnsConfigured: .configured
+        case .dnsFailed: .failed
+        case .dnsFailedCleanupPending: .failedCleanupPending
+        case .cleanupPending: .cleanupPending
+        }
     }
 
     static func wireReason(_ reason: RouteSlicePlan.SkipReason) -> EngineNetworkReport.SkipReason {
@@ -1146,6 +1185,12 @@ final class EngineSupervisor: @unchecked Sendable {
         }
         engine.handoff.drop()
         let resources = engine.takeResources()
+        // Parked from the start: whichever path clears the record (this
+        // teardown, a fenced DNS driver's finish, a later recovery) releases
+        // it, exactly once.
+        if let stagedRunner = resources.stagedRunner {
+            lock.withLock { parkedGenerations[engine.leaseID] = stagedRunner }
+        }
         resources.channel?.close()
         if engine.hasUnreapedChild {
             var exit = waitForExit(engine, timeout: environment.reapTimeout)
@@ -1168,21 +1213,23 @@ final class EngineSupervisor: @unchecked Sendable {
             _ = ledger.removeEngineIdentityFile(leaseID: engine.leaseID)
         }
         var cleared = true
+        #if ZEOVPN_ROUTE_SLICE
+        // DNS before routes: a driver still able to act keeps every record.
+        let dnsClear = stopDNS(leaseID: engine.leaseID, attemptID: engine.attemptID, ledger: ledger)
+        #else
+        let dnsClear = true
+        #endif
         if let reservation = engine.currentReservation {
             // The helper's own descriptors are closed above, so the interface
             // can disappear before its absence is checked.
-            cleared = releaseNetwork(leaseID: engine.leaseID, attemptID: engine.attemptID, unit: reservation.interfaceUnit,
+            cleared = dnsClear && releaseNetwork(leaseID: engine.leaseID, attemptID: engine.attemptID, unit: reservation.interfaceUnit,
                                      reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger)
                 && ledger.clearEngine(leaseID: engine.leaseID, attemptID: engine.attemptID, quarantining: swept ? nil : reservation.uid)
         }
         if cleared { releaseRouteSliceEngine(leaseID: engine.leaseID, attemptID: engine.attemptID) }
-        if let stagedRunner = resources.stagedRunner {
-            if cleared {
-                environment.staging.releaseStagedRunner(at: stagedRunner)
-            } else {
-                // Still journaled: held until the record is cleared.
-                lock.withLock { parkedGenerations[engine.leaseID] = stagedRunner }
-            }
+        // Still journaled: the generation stays parked until the record is cleared.
+        if cleared, let parked = lock.withLock({ parkedGenerations.removeValue(forKey: engine.leaseID) }) {
+            environment.staging.releaseStagedRunner(at: parked)
         }
         engine.markExited()
     }
@@ -1233,6 +1280,21 @@ final class EngineSupervisor: @unchecked Sendable {
     /// pruned once proven absent; guards are released only after it). True
     /// only when the matching attempt is confirmed to hold none afterwards.
     private func releaseDNS(leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
+        // A live driver's lifecycle (and its original session) owns this
+        // attempt's DNS: only a claim on it may clean, never a fresh session.
+        if let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID) {
+            if driver.control.cleanupVerified {
+                forgetDNSDriver(leaseID: leaseID, attemptID: attemptID)
+            } else {
+                return claimDNSCleanup(driver, leaseID: leaseID, attemptID: attemptID, ledger: ledger)
+            }
+        }
+        return recoverDNSRecords(leaseID: leaseID, attemptID: attemptID, ledger: ledger)
+    }
+
+    /// Journal-only DNS recovery through a fresh session: clears only on
+    /// proven absence of the resolver and every guard.
+    private func recoverDNSRecords(leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
         switch ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) {
         case .absent: return true
         case .attemptMismatch, .unmappable: return false
@@ -1240,13 +1302,195 @@ final class EngineSupervisor: @unchecked Sendable {
             struct CommitRefused: Error {}
             let session = environment.resolverStore()
             defer { session.close() }
-            let outcome = ResolverLifecycle.recover(record, session: session, guardTable: environment.guardTable) { next in
-                let members = ResolverJournalMapping.journal(next)
-                guard ledger.updateDNSRecords(leaseID: leaseID, attemptID: attemptID, resolvers: members.resolvers, guards: members.guards)
-                else { throw CommitRefused() }
+            // Guard deletions serialize with route ownership.
+            let now = environment.now, guardTable = environment.guardTable
+            let outcome = network.withSection(until: now().advanced(by: environment.networkApplyTimeout), now: now) { _ in
+                ResolverLifecycle.recover(record, session: session, guardTable: guardTable) { next in
+                    let members = ResolverJournalMapping.journal(next)
+                    guard ledger.updateDNSRecords(leaseID: leaseID, attemptID: attemptID, resolvers: members.resolvers, guards: members.guards)
+                    else { throw CommitRefused() }
+                }
             }
             guard outcome == .cleared else { return false }
             return ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) == .absent
+        }
+    }
+    #endif
+
+    #if ZEOVPN_ROUTE_SLICE
+    // MARK: Scoped DNS (M3 D2c-2)
+
+    private func dnsDriver(leaseID: LeaseID, attemptID: AttemptID) -> DNSDriver? {
+        lock.withLock { dnsDrivers[leaseID].flatMap { $0.attempt == attemptID ? $0.driver : nil } }
+    }
+
+    /// Inside the connect apply's network section, after its routes: binds
+    /// the fixture authorization, plans the guards, installs them and adds
+    /// the resolver, re-reading the authorization before the add. Nil when
+    /// DNS is deliberately skipped (no match, a held plan, any unreadable
+    /// input): the report then shows publication held. Otherwise the driver
+    /// is registered, owning whatever the lifecycle recorded, and is
+    /// launched only once the attempt is published up.
+    private func startDNS(_ engine: SupervisedEngine, metadata: EngineNetworkMetadata, interface: any TunnelInterface,
+                          tunnelIndex: UInt32, report: RouteSliceApplier.Report, helperHosts: [IPAddressLiteral],
+                          helperTunnels: Set<UInt32>, deadline: ContinuousClock.Instant, ledger: any EngineLeaseLedger) -> DNSStart {
+        let leaseID = engine.leaseID, attemptID = engine.attemptID
+        let wall = environment.wallSeconds, probe = environment.fixtureOwnerProbe
+        guard let subject = engine.dnsSubject, !metadata.dnsServers.isEmpty, !RouteSliceDNSPlan.domains(metadata).0.isEmpty,
+              // No activation, no further system read in this section.
+              case .active = ledger.fixtureActivation(now: wall(), probe: probe),
+              let v4 = try? environment.routes.routes(of: .ipv4), let v6 = try? environment.routes.routes(of: .ipv6),
+              let lans = environment.networkSnapshot.localNetworks(), let resolvers = environment.networkSnapshot.systemResolvers(),
+              let localAddresses = environment.addresses.assignedAddresses(excluding: nil),
+              let loopback = environment.interfacePresence.index(of: "lo0")
+        else { return .skipped }
+        let ownProtected = report.plan.protections.compactMap { IPAddressLiteral(rawValue: $0.destination) } + report.plan.reusedHostRoutes
+        guard let plan = try? RouteSliceDNSPlan.make(.init(
+                  metadata: metadata, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
+                  helperTunnelHosts: helperHosts, systemResolvers: resolvers, localNetworks: lans, kernelRoutes: v4 + v6,
+                  helperTunnelInterfaces: helperTunnels,
+                  remainingRouteCapacity: max(0, RouteSlicePlan.maximumTunnelRoutes - report.installed.count))),
+              // Server host routes are not installed in this slice: every
+              // server must already be covered by this attempt's routes.
+              plan.publishes, plan.serverRoutes.isEmpty
+        else { return .skipped }
+        let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
+                                                            servers: plan.servers, domains: plan.matchDomains)
+        guard let authorization = DNSAuthorization.bind(ledger.fixtureActivation(now: wall(), probe: probe),
+                                                        subject: authorizationSubject, now: wall())
+        else { return .skipped }
+        let others = lock.withLock { dnsDrivers.filter { $0.key != leaseID }.map(\.value.driver) }
+        let facts = ResolverGuardPlan.Facts(
+            declaredUnused: authorization.entry.unusedPartners, localNetworks: lans, localAddresses: Array(localAddresses),
+            gateway: metadata.gatewayAddress, systemResolvers: resolvers,
+            protectedAddresses: ledger.allProtectionRoutes().compactMap { IPAddressLiteral(rawValue: $0.destination) },
+            helperTunnelHosts: helperHosts, otherLeaseServers: others.flatMap(\.authorization.subject.servers),
+            otherLeaseGuards: others.flatMap { $0.plannedGuards.map(\.prefix) } + ledger.dnsGuardPrefixes(excludingLease: leaseID),
+            kernelRoutes: v4)
+        guard case .ready(let guards) = ResolverGuardPlan.make(servers: plan.servers, loopbackIndex: loopback, facts: facts) else {
+            return .skipped
+        }
+        struct CommitRefused: Error {}
+        let lifecycle = ResolverLifecycle(
+            attempt: attemptID, tunnelIndex: tunnelIndex, session: environment.resolverStore(), guardTable: environment.guardTable,
+            commit: { next in
+                let members = ResolverJournalMapping.journal(next)
+                guard ledger.updateDNSRecords(leaseID: leaseID, attemptID: attemptID, resolvers: members.resolvers, guards: members.guards)
+                else { throw CommitRefused() }
+            },
+            now: environment.now)
+        // Before every guard write and right before the add: no stop, the
+        // apply deadline not reached, the same authorization still held.
+        let now = environment.now
+        // Asked after each intent commit (which can block), immediately
+        // before the write it guards.
+        // The fresh activation read and owner probe first (they can block),
+        // then the exact journal attempt, the stop and the deadline.
+        let proceed = { authorization.holds(ledger.fixtureActivation(now: wall(), probe: probe), now: wall())
+            && ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) != .attemptMismatch
+            && !engine.shouldAbandon && now() < deadline }
+        if case .advanced(.guardsReady) = lifecycle.prepare(plan: plan, interfaceName: interface.name, guards: guards, proceed: proceed) {
+            _ = lifecycle.publish(proceed: proceed)
+        }
+        switch lifecycle.state {
+        case .published, .dnsFailedCleanupPending:
+            break
+        case .dnsFailed(.interrupted) where lifecycle.record == nil:
+            lifecycle.closeSession()
+            return .skipped
+        case .dnsFailed where lifecycle.record == nil:
+            lifecycle.closeSession()
+            return .hardFailure
+        default:
+            // Not prepared (refused input) and nothing recorded.
+            guard lifecycle.record != nil else {
+                lifecycle.closeSession()
+                return .skipped
+            }
+        }
+        let network = self.network, timeout = environment.networkApplyTimeout
+        let driver = DNSDriver(
+            lifecycle: lifecycle, authorization: authorization, tunnelIndex: tunnelIndex, plannedGuards: guards,
+            reader: environment.renderingReader(),
+            dependencies: .init(
+                now: now, wallNow: wall, readActivation: { ledger.fixtureActivation(now: wall(), probe: probe) },
+                routes: environment.routes, guardTable: environment.guardTable,
+                inSection: { work in network.withSection(until: now().advanced(by: timeout), now: now) { _ in work() } != nil }))
+        lock.withLock { dnsDrivers[leaseID] = (attemptID, driver) }
+        return .started(driver)
+    }
+
+    /// What DNS start did inside the apply section.
+    enum DNSStart {
+        /// Deliberately not published: the report shows publication held.
+        case skipped
+        /// Published, or recorded with an uncertain outcome: the driver owns it.
+        case started(DNSDriver)
+        /// A guard write or the add failed and was rolled back with nothing
+        /// recorded: the attempt ends `networkApplyFailed`.
+        case hardFailure
+    }
+
+    /// One supervisor-side cleanup claim on a driver whose loop can no
+    /// longer act, one claimant at a time. The first cleanup runs through
+    /// the driver's original session and closes it; a retry drains the
+    /// reader and recovers from the journal with a fresh session (the closed
+    /// session's temporary value is gone, so absence is provable). True when
+    /// verified; the driver is then forgotten. Otherwise it stays registered.
+    private func claimDNSCleanup(_ driver: DNSDriver, leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
+        guard driver.control.claim() else { return false }
+        let verified = driver.hasCleanedUp
+            ? driver.drainReader() && recoverDNSRecords(leaseID: leaseID, attemptID: attemptID, ledger: ledger)
+            : driver.cleanUp()
+        driver.control.endClaim(verified: verified)
+        if verified { forgetDNSDriver(leaseID: leaseID, attemptID: attemptID) }
+        return verified
+    }
+
+    /// Starts a published attempt's driver on its own thread. A driver that
+    /// claims its own cleanup (teardown fenced it) finishes the attempt's
+    /// release when that cleanup confirmed nothing remains.
+    private func launch(_ driver: DNSDriver, for engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        let leaseID = engine.leaseID, attemptID = engine.attemptID
+        environment.scheduler.run { [self] in
+            driver.run { [self] clear in
+                guard clear else { return }
+                forgetDNSDriver(leaseID: leaseID, attemptID: attemptID)
+                finishAfterFencedDNS(engine, ledger: ledger)
+            }
+        }
+    }
+
+    private func forgetDNSDriver(leaseID: LeaseID, attemptID: AttemptID) {
+        lock.withLock { if dnsDrivers[leaseID]?.attempt == attemptID { dnsDrivers[leaseID] = nil } }
+    }
+
+    /// Teardown's DNS step: stops the driver and, if it exits within the
+    /// reap bound, cleans up through the lifecycle and its original
+    /// session. True when no DNS record remains; false keeps the attempt
+    /// cleanup pending (a fenced driver cleans up itself and then finishes).
+    private func stopDNS(leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
+        guard let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID) else { return true }
+        driver.control.requestStop()
+        let now = environment.now
+        guard driver.control.awaitExit(until: now().advanced(by: environment.reapTimeout), now: now) == .teardown else { return false }
+        return claimDNSCleanup(driver, leaseID: leaseID, attemptID: attemptID, ledger: ledger)
+    }
+
+    /// After a fenced driver's own cleanup confirmed nothing remains: the
+    /// release teardown skipped, for the same attempt, if it is still the
+    /// journaled one.
+    private func finishAfterFencedDNS(_ engine: SupervisedEngine, ledger: any EngineLeaseLedger) {
+        let leaseID = engine.leaseID, attemptID = engine.attemptID
+        guard let reservation = engine.currentReservation, ledger.journaledAttempt(leaseID: leaseID) == attemptID else { return }
+        let swept = sweep(uid: reservation.uid, gid: reservation.gid)
+        guard releaseNetwork(leaseID: leaseID, attemptID: attemptID, unit: reservation.interfaceUnit,
+                             reaped: !engine.hasUnreapedChild, swept: swept, ledger: ledger),
+              ledger.clearEngine(leaseID: leaseID, attemptID: attemptID, quarantining: swept ? nil : reservation.uid)
+        else { return }
+        releaseRouteSliceEngine(leaseID: leaseID, attemptID: attemptID)
+        if let parked = lock.withLock({ parkedGenerations.removeValue(forKey: leaseID) }) {
+            environment.staging.releaseStagedRunner(at: parked)
         }
     }
     #endif

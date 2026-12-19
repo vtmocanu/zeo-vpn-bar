@@ -200,6 +200,50 @@ struct ResolverLifecycleTests {
 
     // MARK: Guards
 
+    @Test("a stop before a guard write rolls back what this preparation wrote, records nothing, ends interrupted",
+          arguments: [0, 1])
+    func interruptedPreparation(allowed: Int) throws {
+        let h = harness()
+        var asked = 0
+        let step = h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB],
+                                       proceed: { asked += 1; return asked <= allowed })
+        #expect(step == .advanced(.dnsFailed(.interrupted)))
+        #expect(h.table.rows.isEmpty && h.table.installs == allowed && h.lifecycle.record == nil && h.journal.record == nil)
+        #expect(try h.store.session().helperKeys().isEmpty)
+    }
+
+    @Test("a stop that lands during the resolver intent commit skips the add: rolled back, nothing recorded")
+    func interruptedAdd() throws {
+        let h = try prepared()
+        var stopped = false
+        h.journal.onCommit = { next in if next?.resolver != nil { stopped = true } }
+        #expect(h.lifecycle.publish(proceed: { !stopped }) == .advanced(.dnsFailed(.interrupted)))
+        #expect(stopped && h.session.adds == 0)
+        #expect(h.table.rows.isEmpty && h.lifecycle.record == nil && h.journal.record == nil)
+    }
+
+    @Test("a stop that lands during the final guard dump before the add: zero adds")
+    func interruptedDuringFinalDump() throws {
+        let h = try prepared()
+        final class Flag: @unchecked Sendable { var value = false }
+        let stopped = Flag()
+        h.table.onDump = { stopped.value = true }
+        #expect(h.lifecycle.publish(proceed: { !stopped.value }) == .advanced(.dnsFailed(.interrupted)))
+        #expect(stopped.value && h.session.adds == 0)
+        #expect(h.table.rows.isEmpty && h.lifecycle.record == nil && h.journal.record == nil)
+    }
+
+    @Test("a stop that lands during a guard intent commit skips that write")
+    func interruptedDuringCommit() throws {
+        let h = harness()
+        var stopped = false
+        // The second guard's intent commit is where the stop lands.
+        h.journal.onCommit = { next in if (next?.guards.count ?? 0) == 2 { stopped = true } }
+        let step = h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB], proceed: { !stopped })
+        #expect(step == .advanced(.dnsFailed(.interrupted)))
+        #expect(h.table.installs == 1 && h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
     @Test("an exact or different pre-existing row at a guard key fails closed: nothing installed or published, the row untouched")
     func foreignGuard() throws {
         for row in [GuardTableDouble.row(guardB), GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))] {

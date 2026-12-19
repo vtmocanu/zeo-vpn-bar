@@ -72,6 +72,12 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// M3 D1d: the engine's DNS cleanup records (journal v6) for recovery.
     /// `.absent` only for the matching attempt with no such record.
     func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2c-2: the fixture DNS activation, read beside the journal.
+    func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead
+    /// Every guard prefix journaled under any lease but `leaseID`.
+    func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix]
+    #endif
     /// Replaces the engine's resolver and guard records in one journal
     /// write, keeping its protection routes; nil clears a member. `false`
     /// when the lease or attempt does not match, the records are invalid, or

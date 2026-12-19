@@ -229,6 +229,14 @@ struct EngineEnvironment: Sendable {
     /// A test seam: runs inside the network section after a connect apply
     /// succeeded and right before its publication. Nil in production.
     var routePublicationProbe: (@Sendable () -> Void)? = nil
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D2c-2: wall-clock seconds for fixture activation expiry, the
+    /// activation owner's liveness probe, and one rendering reader per DNS
+    /// driver.
+    var wallSeconds: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970) }
+    var fixtureOwnerProbe: any FixtureOwnerProbe = ProcessOwnerProbe.production
+    var renderingReader: @Sendable () -> ResolverRenderingReader = { ResolverRenderingReader.production() }
+    #endif
 }
 
 /// A thread per engine; delayed work on a global queue.

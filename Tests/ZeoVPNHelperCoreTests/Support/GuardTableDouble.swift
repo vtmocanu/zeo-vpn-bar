@@ -19,6 +19,12 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
     private var dumpCount = 0
     /// The next install of this route fails with the error, without adding.
     var failInstall: [GuardRoute: GuardTableError] = [:]
+    /// Every install fails with this, without writing (any route).
+    var failEveryInstall: GuardTableError?
+    /// Runs before every dump, outside the lock.
+    var onDump: (@Sendable () -> Void)?
+    /// Runs before every install or remove, outside the lock.
+    var onWrite: (@Sendable () -> Void)?
     /// The next install of this route adds a row with these flags instead.
     var installFlags: [GuardRoute: UInt32] = [:]
     /// The next remove of this route fails with the error, without removing.
@@ -42,7 +48,8 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
     func take(_ prefix: IPPrefix) { lock.withLock { storage.removeAll { $0.prefix == prefix } } }
 
     func readRoutes() throws -> [KernelRoute] {
-        try lock.withLock {
+        onDump?()
+        return try lock.withLock {
             dumpCount += 1
             if failDumps > 0 { failDumps -= 1; throw GuardTableError.unavailable }
             if failDumpNumbers.contains(dumpCount) { throw GuardTableError.unavailable }
@@ -51,10 +58,11 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
     }
 
     func install(_ route: GuardRoute) throws(GuardTableError) {
+        onWrite?()
         let failure: GuardTableError? = lock.withLock {
             counts.installs += 1
             if let row = raceBeforeInstall.removeValue(forKey: route) { storage.append(row) }
-            if let error = failInstall.removeValue(forKey: route) { return error }
+            if let error = failInstall.removeValue(forKey: route) ?? failEveryInstall { return error }
             if storage.contains(where: { $0.prefix == route.prefix }) { return .exists }
             storage.append(Self.row(route, flags: installFlags.removeValue(forKey: route) ?? Self.guardFlags))
             return nil
@@ -63,6 +71,7 @@ final class GuardTableDouble: ResolverGuardTable, @unchecked Sendable {
     }
 
     func remove(_ route: GuardRoute) throws(GuardTableError) {
+        onWrite?()
         let failure: GuardTableError? = lock.withLock {
             counts.removes += 1
             if let error = failRemove.removeValue(forKey: route) { return error }

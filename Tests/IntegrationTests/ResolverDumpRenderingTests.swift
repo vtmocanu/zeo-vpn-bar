@@ -1,30 +1,7 @@
 import Foundation
-@testable import ZeoVPNHelperCore
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
-
-/// The ordinary section's resolvers, as the checkpoint's rendering evidence,
-/// mapped as the measurement lane maps them. Scoped-query resolvers never
-/// count. Nil when an address has no canonical literal.
-private func renderedResolvers(_ dump: ResolverDump) -> [DNSConfiguredCheckpoint.RenderedResolver]? {
-    var rendered: [DNSConfiguredCheckpoint.RenderedResolver] = []
-    for resolver in dump.resolvers where resolver.section == .ordinary {
-        let servers = resolver.nameservers.map { server -> DNSConfiguredCheckpoint.RenderedResolver.PrintedServer in
-            switch server {
-            case .ipv4(let text), .ipv6(let text): .address(text)
-            case .zonedIPv6: .zoned
-            }
-        }
-        do {
-            if let block = try DNSConfiguredCheckpoint.RenderedResolver.printed(domain: resolver.domain, servers: servers, port: resolver.port,
-                                                                                 interfaceIndex: resolver.interface?.index) {
-                rendered.append(block)
-            }
-        } catch { return nil }
-    }
-    return rendered
-}
 
 /// The strict `scutil --dns` reader and its grading through the offline
 /// "DNS configured" checkpoint. Fixtures are synthetic, with documentation
@@ -83,7 +60,7 @@ struct ResolverDumpRenderingTests {
         return Checkpoint.evaluate(.init(
             publication: publication, expected: entry, tunnelInterfaceIndex: tunnel, requiredGuards: [guardA],
             readback: (publication, .entry(entry)),
-            rendering: rendering.flatMap(renderedResolvers).map { (publication, $0) },
+            rendering: rendering.flatMap(\.renderedResolvers).map { (publication, $0) },
             serverRoutes: (publication, routes), guards: (publication, [guardA: .matching])))
     }
 

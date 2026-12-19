@@ -49,6 +49,14 @@ final class SupervisedEngine: @unchecked Sendable {
     private var diagnostics: [EngineDiagnosticLine] = []
     /// Fixed at creation from the starting session's negotiated mode.
     let routeSlice: Bool
+    /// The start request's endpoint and the one pin the runner accepts:
+    /// what a fixture DNS activation must match (M3 D2c-2). Kept apart from
+    /// the handoff, which is wiped once the runner starts.
+    struct DNSSubject: Equatable, Sendable {
+        let endpoint: VPNEndpoint
+        let pin: ServerPin
+    }
+    let dnsSubject: DNSSubject?
     private var networkReportValue: RouteSliceApplier.Report?
     /// What the route plan installed in this attempt, refreshed by every
     /// takeover. Kept once applying succeeded, even if publication or a
@@ -125,6 +133,16 @@ final class SupervisedEngine: @unchecked Sendable {
 
     /// The latest metadata the server pushed (at up or reconnect), recorded
     /// before it is checked, so a failure still reports its DNS facts.
+    /// M3 D2c-2: the apply's report for an attempt that ends before up
+    /// without a route failure (a proven-clean DNS add failure).
+    func recordUnpublishedReport(_ report: RouteSliceApplier.Report) {
+        lock.withLock { networkReportValue = report; dnsFailedAtStartValue = true }
+    }
+
+    /// The attempt ended because its DNS add failed and was rolled back.
+    var dnsFailedAtStart: Bool { lock.withLock { dnsFailedAtStartValue } }
+    private var dnsFailedAtStartValue = false
+
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }
     }
@@ -145,9 +163,11 @@ final class SupervisedEngine: @unchecked Sendable {
         connection: EngineConnectionToken,
         gatewayAddress: IPAddressLiteral,
         handoff: EngineStartHandoff,
-        routeSlice: Bool = false
+        routeSlice: Bool = false,
+        dnsSubject: DNSSubject? = nil
     ) {
         self.routeSlice = routeSlice
+        self.dnsSubject = dnsSubject
         self.leaseID = leaseID
         self.profileID = profileID
         self.attemptID = attemptID
