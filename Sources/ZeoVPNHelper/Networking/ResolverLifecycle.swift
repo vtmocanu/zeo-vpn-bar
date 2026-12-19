@@ -71,6 +71,9 @@ final class ResolverLifecycle {
         /// The store's session was lost and the attempt or its routes could
         /// not be revalidated, or the entry was dropped during DNS cleanup.
         case storeLost
+        /// The fixture activation that authorized publication was withdrawn,
+        /// replaced, expired, or its owner is gone (M3 D2c-2).
+        case activationRevoked
     }
 
     /// Where a store-session loss happened, which bounds what may follow.
@@ -172,6 +175,9 @@ final class ResolverLifecycle {
     private var publication: ResolverPublication?
     private var lastPollStart: ContinuousClock.Instant?
     private var run: (anchorEnd: ContinuousClock.Instant, lastStart: ContinuousClock.Instant)?
+    /// Authorization was revoked: every later withdrawal or cleanup reports
+    /// it, and nothing may publish again.
+    private var revoked = false
 
     init(attempt: AttemptID, tunnelIndex: UInt32, session: ResolverStoreSession, guardTable: ResolverGuardTable,
          commit: @escaping Commit, now: @escaping () -> ContinuousClock.Instant,
@@ -393,12 +399,41 @@ final class ResolverLifecycle {
         case .pruned:
             self.publication = nil
             if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
-            return finish(.dnsFailed(.notReady))
+            return finish(.dnsFailed(revoked ? .activationRevoked : .notReady))
         case .held(_, let hold):
             if done + 1 == Self.cleanupChecks.count { return finish(.dnsFailedCleanupPending(.resolver(hold))) }
             return finish(.withdrawing(startedAt: startedAt, checksDone: done + 1))
         case .published:
             preconditionFailure("removal never publishes")
+        }
+    }
+
+    /// Authorization was lost (M3 D2c-2): published or configured starts the
+    /// bounded withdrawal; prepared guards roll back; a store loss during
+    /// publication latches cleanup only; ready-to-re-add releases its guards.
+    /// Withdrawal and DNS cleanup already under way only record the reason.
+    func revoke(now instant: ContinuousClock.Instant) -> Step {
+        switch state {
+        case .published, .configured:
+            revoked = true
+            run = nil
+            state = .withdrawing(startedAt: instant, checksDone: 0)
+            return cleanupCheck()
+        case .guardsReady:
+            revoked = true
+            return rollBack(.activationRevoked, held: nil)
+        case .republishReady:
+            revoked = true
+            if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
+            return finish(.dnsFailed(.activationRevoked))
+        case .storeLost(.publication):
+            revoked = true
+            return finish(.storeLost(.dnsCleanup))
+        case .withdrawing, .storeLost(.withdrawal), .storeLost(.dnsCleanup):
+            revoked = true
+            return .advanced(state)
+        case .idle, .dnsFailed, .dnsFailedCleanupPending, .tornDown, .teardownPending, .storeLost(.teardown):
+            return .invalidInput
         }
     }
 
@@ -482,7 +517,7 @@ final class ResolverLifecycle {
             return finish(.tornDown)
         case .withdrawal, .dnsCleanup:
             if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
-            return finish(.dnsFailed(origin == .withdrawal ? .notReady : .storeLost))
+            return finish(.dnsFailed(revoked ? .activationRevoked : origin == .withdrawal ? .notReady : .storeLost))
         case .publication:
             guard revalidation.attemptCurrent, revalidation.routesIntact else { return finish(.dnsFailed(.storeLost)) }
             let rows = try? guardTable.readRoutes()

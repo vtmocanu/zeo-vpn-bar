@@ -113,6 +113,21 @@ struct RepositorySourceScanTests {
                 "posix_spawn_file_actions_addclose",
                 "posix_spawn_file_actions_destroy",
             ],
+            // M3 D2c-2: the fixed `/usr/sbin/scutil --dns`, for rendering evidence.
+            "Sources/ZeoVPNHelper/Networking/ResolverRenderingReader.swift": [
+                "posix_spawn",
+                "posix_spawnattr_t",
+                "posix_spawnattr_init",
+                "posix_spawnattr_setflags",
+                "posix_spawnattr_setsigmask",
+                "posix_spawnattr_setsigdefault",
+                "posix_spawnattr_destroy",
+                "posix_spawn_file_actions_t",
+                "posix_spawn_file_actions_init",
+                "posix_spawn_file_actions_adddup2",
+                "posix_spawn_file_actions_addopen",
+                "posix_spawn_file_actions_destroy",
+            ],
         ],
         adHocRule: [
             "Sources/RunnerTrust/RunnerVerifier.swift": ["ZEOVPN_ADHOC_RUNNER"],
@@ -290,6 +305,16 @@ struct RepositorySourceScanTests {
         let elsewhere = "Sources/ZeoVPNHelper/LeaseCoordinator.swift"
         #expect(Self.violations([elsewhere: "let name = \"fixture-dns\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
         #expect(Self.violations([elsewhere: "let name = \"activation.json\"\n"]) == ["\(elsewhere): \(Self.fixtureActivationRule)"])
+    }
+
+    @Test("the resolver rendering reader exists and matches exactly its launch allowlist")
+    func renderingReaderMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelper/Networking/ResolverRenderingReader.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.launchRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.launchRule]?[path])
+        #expect(text.contains("ResolverRenderingReader(executable: \"/usr/sbin/scutil\")"))
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")

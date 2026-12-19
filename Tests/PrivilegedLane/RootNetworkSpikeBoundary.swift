@@ -141,7 +141,7 @@ func rootNetworkSpikeBoundary(_ c: RootNetworkSpikeCaseContext, rule: NetworkSpi
             guard remaining > 0, let bytes = try? RootNetworkSpikeRead.bytes("/usr/sbin/scutil", ["--dns"], timeout: .microseconds(remaining))
             else { return done(.failed) }
             var rendering: [DNSConfiguredCheckpoint.RenderedResolver]?
-            if case .success(let dump) = NetworkSpikeResolverDump.parse(bytes) {
+            if case .success(let dump) = ResolverDump.parse(bytes) {
                 var blocks: [DNSConfiguredCheckpoint.RenderedResolver]? = []
                 for resolver in dump.resolvers where resolver.section == .ordinary {
                     let servers = resolver.nameservers.map { server -> DNSConfiguredCheckpoint.RenderedResolver.PrintedServer in

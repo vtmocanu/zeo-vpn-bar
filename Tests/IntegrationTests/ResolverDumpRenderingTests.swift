@@ -1,5 +1,5 @@
 import Foundation
-import PrivilegedLaneProtocol
+@testable import ZeoVPNHelperCore
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -7,7 +7,7 @@ import VPNCore
 /// The ordinary section's resolvers, as the checkpoint's rendering evidence,
 /// mapped as the measurement lane maps them. Scoped-query resolvers never
 /// count. Nil when an address has no canonical literal.
-private func renderedResolvers(_ dump: NetworkSpikeResolverDump) -> [DNSConfiguredCheckpoint.RenderedResolver]? {
+private func renderedResolvers(_ dump: ResolverDump) -> [DNSConfiguredCheckpoint.RenderedResolver]? {
     var rendered: [DNSConfiguredCheckpoint.RenderedResolver] = []
     for resolver in dump.resolvers where resolver.section == .ordinary {
         let servers = resolver.nameservers.map { server -> DNSConfiguredCheckpoint.RenderedResolver.PrintedServer in
@@ -31,7 +31,7 @@ private func renderedResolvers(_ dump: NetworkSpikeResolverDump) -> [DNSConfigur
 /// addresses and names.
 struct ResolverDumpRenderingTests {
     private typealias Checkpoint = DNSConfiguredCheckpoint
-    private typealias Dump = NetworkSpikeResolverDump
+    private typealias Dump = ResolverDump
     private let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000017")!
     private let key = ResolverKey(token: String(repeating: "c3", count: 16))!
     private let guardA = GuardRoute(prefix: IPPrefix(rawValue: "198.51.100.52/31")!, loopbackIndex: 1)!

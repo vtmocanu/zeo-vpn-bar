@@ -2,12 +2,12 @@ import Darwin
 import Foundation
 
 /// A strict reading of one complete `scutil --dns` dump, for rendering
-/// evidence. Unlike `NetworkSpikeResolverSnapshot`, any line it cannot
+/// evidence. Unlike the lane's tolerant resolver snapshot, any line it cannot
 /// account for makes the whole dump unreadable: an unknown section or key, a
 /// malformed or repeated field, an index gap, a scope flag that contradicts
 /// its section, or a dump that does not end where a complete one would.
 /// Reports carry only the bounded reason, never the dump's text.
-public struct NetworkSpikeResolverDump: Equatable, Sendable {
+public struct ResolverDump: Equatable, Sendable {
     public static let maximumBytes = 1_048_576
 
     public enum Section: Equatable, Sendable {
@@ -75,7 +75,7 @@ public struct NetworkSpikeResolverDump: Equatable, Sendable {
     ]
     private static let diagnosticKeys: Set<String> = ["reach", "order", "timeout", "options"]
 
-    public static func parse(_ bytes: [UInt8]) -> Result<NetworkSpikeResolverDump, Unreadable> {
+    public static func parse(_ bytes: [UInt8]) -> Result<ResolverDump, Unreadable> {
         guard !bytes.isEmpty else { return .failure(.empty) }
         guard bytes.count <= maximumBytes else { return .failure(.oversized) }
         // A NUL would end the C string the address parser sees, hiding what follows it.
@@ -140,7 +140,7 @@ public struct NetworkSpikeResolverDump: Equatable, Sendable {
 
         private mutating func header(_ line: String) throws(Unreadable) {
             try close()
-            if let section = NetworkSpikeResolverDump.headers[line] {
+            if let section = ResolverDump.headers[line] {
                 try requireResolvers()
                 guard !sections.contains(section) else { throw .repeated }
                 sections.append(section); return
@@ -184,7 +184,7 @@ public struct NetworkSpikeResolverDump: Equatable, Sendable {
                     let tokens = value.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
                     guard !tokens.contains(where: \.isEmpty), Set(tokens).count == tokens.count else { throw .malformed }
                     current.flags = Set(tokens)
-                case _ where NetworkSpikeResolverDump.diagnosticKeys.contains(key):
+                case _ where ResolverDump.diagnosticKeys.contains(key):
                     guard current.diagnostics.insert(key).inserted else { throw .repeated }
                 default:
                     throw .unknownKey

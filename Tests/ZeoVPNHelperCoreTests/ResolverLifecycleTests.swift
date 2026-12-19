@@ -759,3 +759,75 @@ extension ResolverLifecycleTests {
         #expect(h.table.rows.isEmpty && h.journal.record == nil)
     }
 }
+
+// MARK: - Revocation (M3 D2c-2)
+
+extension ResolverLifecycleTests {
+    @Test("revoking a configured or published entry withdraws it and reports the revocation", arguments: [true, false])
+    func revokeWithdraws(configured: Bool) throws {
+        let h = try configured ? self.configured() : published()
+        #expect(h.lifecycle.revoke(now: h.clock.at(3_000)) == .advanced(.dnsFailed(.activationRevoked)))
+        #expect(h.store.keys.isEmpty && h.table.rows.isEmpty && h.journal.record == nil)
+        #expect(h.lifecycle.revoke(now: h.clock.at(3_100)) == .invalidInput)
+    }
+
+    @Test("a revoked withdrawal that cannot confirm removal stays bounded and keeps the guards")
+    func revokeUnconfirmed() throws {
+        let h = try configured()
+        h.session.ignoreRemove = true
+        #expect(h.lifecycle.revoke(now: h.clock.at(3_000)) == .advanced(.withdrawing(startedAt: h.clock.at(3_000), checksDone: 1)))
+        #expect(h.lifecycle.cleanupCheck(now: h.clock.at(5_500)) == .advanced(.withdrawing(startedAt: h.clock.at(3_000), checksDone: 2)))
+        guard case .advanced(.dnsFailedCleanupPending) = h.lifecycle.cleanupCheck(now: h.clock.at(8_000)) else {
+            Issue.record("expected cleanup pending"); return
+        }
+        #expect(h.table.rows.count == 2 && h.session.removes == 1)
+    }
+
+    @Test("revoking prepared guards rolls them back; nothing was published")
+    func revokePrepared() throws {
+        let h = try prepared()
+        #expect(h.lifecycle.revoke(now: h.clock.base) == .advanced(.dnsFailed(.activationRevoked)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil && h.session.adds == 0)
+    }
+
+    @Test("revocation during a store loss latches cleanup only: a valid restart never reaches ready-to-re-add")
+    func revokeDuringStoreLoss() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        #expect(h.lifecycle.revoke(now: h.clock.at(1_000)) == .advanced(.storeLost(.dnsCleanup)))
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.dnsFailed(.activationRevoked)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("revoking ready-to-re-add releases the guards")
+    func revokeReady() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        _ = h.lifecycle.storeRestarted(session: restart(h), revalidation: valid)
+        #expect(h.lifecycle.revoke(now: h.clock.at(1_000)) == .advanced(.dnsFailed(.activationRevoked)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("revocation during a withdrawal or DNS cleanup only records the reason")
+    func revokeDuringCleanup() throws {
+        let h = try published()
+        h.session.ignoreRemove = true
+        _ = h.lifecycle.deadlineReached(now: h.clock.at(10_000))
+        #expect(h.lifecycle.revoke(now: h.clock.at(10_100)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)))
+        _ = h.lifecycle.storeLost()
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.dnsFailed(.activationRevoked)))
+    }
+
+    @Test("revocation is refused where nothing is published or teardown owns the cleanup")
+    func revokeRefused() throws {
+        #expect(harness().lifecycle.revoke(now: ContinuousClock.now) == .invalidInput)
+        let torn = try configured()
+        _ = torn.lifecycle.teardown()
+        #expect(torn.lifecycle.revoke(now: torn.clock.base) == .invalidInput)
+        let latched = try configured()
+        _ = latched.lifecycle.storeLost()
+        _ = latched.lifecycle.teardown()
+        #expect(latched.lifecycle.revoke(now: latched.clock.base) == .invalidInput)
+        #expect(latched.lifecycle.state == .storeLost(.teardown))
+    }
+}
