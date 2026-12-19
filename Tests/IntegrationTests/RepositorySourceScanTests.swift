@@ -73,7 +73,7 @@ struct RepositorySourceScanTests {
         Rule(name: adHocRule, patterns: [#"\bZEOVPN_ADHOC_RUNNER\b"#]),
         // Route changes and dumps go only through the helper's routing client.
         Rule(name: routeRule, patterns: [#"\b(RTM_ADD|RTM_DELETE|RTM_CHANGE|PF_ROUTE|AF_ROUTE|NET_RT_DUMP|NET_RT_FLAGS)\b"#]),
-        // No production writer exists yet; the resolver store adds its own entry.
+        // Only the resolver store session writes the dynamic store (allowlist).
         Rule(name: storeWriteRule, patterns: [#"\bSCDynamicStore(SetValue|AddValue|AddTemporaryValue|RemoveValue|SetMultiple)\b"#]),
         // Setup keys are never touched, read or written.
         Rule(name: "network setup key", patterns: [#""Setup:"#]),
@@ -112,6 +112,14 @@ struct RepositorySourceScanTests {
         ],
         routeRule: [
             "Sources/ZeoVPNHelperLaunch/route.c": ["RTM_ADD", "RTM_DELETE", "RTM_CHANGE", "PF_ROUTE", "NET_RT_DUMP"],
+        ],
+        // PRD #4 M3 D1: the one production store session. It adds a scoped
+        // resolver as a temporary value and removes only its own key; it never
+        // sets, so it cannot replace a value another session wrote.
+        storeWriteRule: [
+            "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift": [
+                "SCDynamicStoreAddTemporaryValue", "SCDynamicStoreRemoveValue",
+            ],
         ],
         // PRD #8: the command-line tool must write to a terminal. Exactly its
         // entry point may name the standard streams; it handles no secret,
@@ -222,6 +230,20 @@ struct RepositorySourceScanTests {
         #expect(Self.violations([path: "print(value)\n"]) == ["\(path): \(Self.stdioRule)"])
         #expect(Self.violations(["Sources/ZeoVPNCLI/Render.swift": "FileHandle.standardOutput.write(d)\n"])
             == ["Sources/ZeoVPNCLI/Render.swift: \(Self.stdioRule)"])
+    }
+
+    /// PRD #4 M3 D1: the resolver store session exists and names exactly its
+    /// two allowlisted writes; a set, or a write anywhere else, is a violation.
+    @Test("the resolver store session matches exactly its store-write allowlist")
+    func resolverStoreSessionMatchesItsAllowlist() throws {
+        let path = "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift"
+        let text = try #require(try Self.productionFiles()[path])
+        let rule = try #require(Self.rules.first { $0.name == Self.storeWriteRule })
+        let found = Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) })
+        #expect(found == Self.allowlist[Self.storeWriteRule]?[path])
+        #expect(Self.violations([path: "SCDynamicStoreSetValue(store, key, value)\n"]) == ["\(path): \(Self.storeWriteRule)"])
+        #expect(Self.violations(["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift": "SCDynamicStoreRemoveValue(s, k)\n"])
+            == ["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift: \(Self.storeWriteRule)"])
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")
