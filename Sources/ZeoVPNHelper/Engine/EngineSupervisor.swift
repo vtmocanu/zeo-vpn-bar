@@ -280,6 +280,13 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Recovery phase 2 for one released journaled engine: its protection
     /// routes through the network section, then the record.
     private func finishJournaled(leaseID: LeaseID, record: LeaseJournalSnapshot.Engine, swept: Bool, ledger: any EngineLeaseLedger) {
+        #if ZEOVPN_ROUTE_SLICE
+        // DNS first: the resolver, then its guards. Any doubt keeps the
+        // lease cleanup pending with its protections and record untouched.
+        guard releaseDNS(leaseID: leaseID, attemptID: record.attemptID, ledger: ledger) else {
+            return
+        }
+        #endif
         guard releaseProtections(leaseID: leaseID, attemptID: record.attemptID, ledger: ledger) else {
             return
         }
@@ -1170,6 +1177,30 @@ final class EngineSupervisor: @unchecked Sendable {
         let attempt = NetworkOwnership.Attempt(leaseID: leaseID, attemptID: attemptID)
         _ = lock.withLock { proven ? quiesced.insert(attempt).inserted : quiesced.remove(attempt) != nil }
     }
+
+    #if ZEOVPN_ROUTE_SLICE
+    /// M3 D1d: recovers one journaled engine's resolver and guard records
+    /// (`ResolverLifecycle.recover`: the resolver is never deleted, only
+    /// pruned once proven absent; guards are released only after it). True
+    /// only when the matching attempt is confirmed to hold none afterwards.
+    private func releaseDNS(leaseID: LeaseID, attemptID: AttemptID, ledger: any EngineLeaseLedger) -> Bool {
+        switch ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) {
+        case .absent: return true
+        case .attemptMismatch, .unmappable: return false
+        case .records(let record):
+            struct CommitRefused: Error {}
+            let session = environment.resolverStore()
+            defer { session.close() }
+            let outcome = ResolverLifecycle.recover(record, session: session, guardTable: environment.guardTable) { next in
+                let members = ResolverJournalMapping.journal(next)
+                guard ledger.updateDNSRecords(leaseID: leaseID, attemptID: attemptID, resolvers: members.resolvers, guards: members.guards)
+                else { throw CommitRefused() }
+            }
+            guard outcome == .cleared else { return false }
+            return ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) == .absent
+        }
+    }
+    #endif
 
     /// Drops the engine's ownership and releases its protection routes in
     /// one network-section transaction; anything kept marks cleanup pending,

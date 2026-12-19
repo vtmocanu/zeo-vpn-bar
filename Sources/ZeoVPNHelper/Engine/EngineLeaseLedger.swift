@@ -69,6 +69,15 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     /// the write did not commit (the previous state is kept).
     func transferProtectionRoute(key: String, from source: LeaseID, attempt sourceAttempt: AttemptID,
                                  to target: LeaseID, attempt targetAttempt: AttemptID) -> Bool
+    /// M3 D1d: the engine's DNS cleanup records (journal v6) for recovery.
+    /// `.absent` only for the matching attempt with no such record.
+    func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead
+    /// Replaces the engine's resolver and guard records in one journal
+    /// write, keeping its protection routes; nil clears a member. `false`
+    /// when the lease or attempt does not match, the records are invalid, or
+    /// the write did not commit (the previous state is kept).
+    func updateDNSRecords(leaseID: LeaseID, attemptID: AttemptID, resolvers: [LeaseJournalSnapshot.Resolver]?,
+                          guards: [LeaseJournalSnapshot.Guard]?) -> Bool
     /// Clears the engine record. A UID whose sweep found survivors is
     /// quarantined in the same write. Refused while the record still holds
     /// network state.

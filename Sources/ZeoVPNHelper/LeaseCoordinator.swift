@@ -814,6 +814,15 @@ extension LeaseCoordinator: EngineLeaseLedger {
         return engine.network?.protectionRoutes ?? []
     }
 
+    func dnsRecords(leaseID: LeaseID, attemptID: AttemptID) -> DNSRecordsRead {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine = leases.first(where: { $0.leaseID == leaseID })?.engine, engine.attemptID == attemptID else {
+            return .attemptMismatch
+        }
+        return ResolverJournalMapping.read(engine.network)
+    }
+
     func allProtectionRoutes() -> [LeaseJournalSnapshot.ProtectionRoute] {
         lock.lock()
         defer { lock.unlock() }

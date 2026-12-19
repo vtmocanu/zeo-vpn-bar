@@ -211,6 +211,10 @@ struct EngineEnvironment: Sendable {
     /// Protection-route cleanup; only route-slice builds journal routes.
     var routes: any RouteTable = UnavailableRouteTable()
     var interfacePresence: any InterfacePresenceObserver = UnknownInterfacePresenceObserver()
+    /// M3 D1d: startup DNS cleanup. Both default to unavailable, so a
+    /// recorded resolver or guard is held, never assumed absent.
+    var resolverStore: @Sendable () -> any ResolverStoreSession = { UnavailableResolverStoreSession() }
+    var guardTable: any ResolverGuardTable = UnavailableGuardTable()
     /// Local networks and system resolvers for the route plan.
     var networkSnapshot: any NetworkSnapshotReader = UnknownNetworkSnapshotReader()
     /// The progress deadline for applying one engine's route plan, checked
