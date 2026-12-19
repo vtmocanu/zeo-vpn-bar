@@ -68,6 +68,31 @@ final class ResolverLifecycle {
         /// A verified guard was missing, changed or unreadable right before
         /// the add; nothing was published.
         case guardChanged
+        /// The store's session was lost and the attempt or its routes could
+        /// not be revalidated, or the entry was dropped during DNS cleanup.
+        case storeLost
+    }
+
+    /// Where a store-session loss happened, which bounds what may follow.
+    enum Origin: Equatable, Sendable {
+        /// Published or configured: only this origin may lead to
+        /// `republishReady`. A loss from `republishReady` is `dnsCleanup`.
+        case publication
+        /// The bounded withdrawal after a missed deadline: cleanup only.
+        case withdrawal
+        /// DNS cleanup on a live tunnel: cleanup only, ending in `dnsFailed`.
+        case dnsCleanup
+        /// Teardown, or teardown asked while the store was lost: cleanup only,
+        /// ending in `tornDown` or `teardownPending`.
+        case teardown
+    }
+
+    /// Facts only the caller can establish after a store restart.
+    struct Revalidation: Equatable, Sendable {
+        /// This lifecycle's attempt is still the engine's live attempt.
+        let attemptCurrent: Bool
+        /// The attempt's tunnel and protection routes revalidated intact.
+        let routesIntact: Bool
     }
 
     /// Why something is kept instead of removed.
@@ -96,6 +121,13 @@ final class ResolverLifecycle {
         case tornDown
         /// Teardown could not confirm every removal; not a DNS failure.
         case teardownPending(Hold)
+        /// The store's session was lost; the record is kept as committed and
+        /// nothing can be removed until a replacement session is given.
+        case storeLost(Origin)
+        /// After a store restart: the prior key proven absent and pruned, the
+        /// attempt, routes and guards revalidated. Re-adding stays held: no
+        /// step publishes from here (M3 D1f).
+        case republishReady
     }
 
     enum Label: Equatable, Sendable {
@@ -126,7 +158,7 @@ final class ResolverLifecycle {
 
     let attempt: AttemptID
     let tunnelIndex: UInt32
-    private let session: ResolverStoreSession
+    private var session: ResolverStoreSession
     private let guardTable: ResolverGuardTable
     private let commit: Commit
     private let now: () -> ContinuousClock.Instant
@@ -152,9 +184,9 @@ final class ResolverLifecycle {
         switch state {
         case .idle, .guardsReady, .published, .withdrawing, .tornDown: .none
         case .configured: .dnsConfigured
-        case .dnsFailed: .dnsFailed
-        case .dnsFailedCleanupPending: .dnsFailedCleanupPending
-        case .teardownPending: .cleanupPending
+        case .dnsFailed, .republishReady, .storeLost(.publication), .storeLost(.withdrawal): .dnsFailed
+        case .dnsFailedCleanupPending, .storeLost(.dnsCleanup): .dnsFailedCleanupPending
+        case .teardownPending, .storeLost(.teardown): .cleanupPending
         }
     }
 
@@ -373,9 +405,14 @@ final class ResolverLifecycle {
     // MARK: Teardown
 
     /// Removes the entry first, then the guards once it is proven gone.
+    /// While the store is lost it only latches teardown: a later replacement
+    /// session finishes it.
     func teardown() -> Step {
         switch state {
-        case .guardsReady, .published, .configured, .withdrawing, .dnsFailedCleanupPending, .teardownPending: break
+        case .storeLost:
+            return finish(.storeLost(.teardown))
+        case .guardsReady, .published, .configured, .withdrawing, .dnsFailedCleanupPending, .teardownPending, .republishReady: break
+        case .dnsFailed where record != nil: break
         case .idle, .dnsFailed, .tornDown:
             return record == nil ? finish(.tornDown) : .invalidInput
         }
@@ -395,6 +432,65 @@ final class ResolverLifecycle {
         }
         if let hold = releaseGuards() { return finish(.teardownPending(hold)) }
         return finish(.tornDown)
+    }
+
+    // MARK: Store restart
+
+    /// The store's session was lost (the caller saw `.sessionInvalid`). The
+    /// live handle goes with it; the record stays exactly as committed.
+    func storeLost() -> Step {
+        let origin: Origin
+        switch state {
+        case .published, .configured: origin = .publication
+        // A second loss after a restart never reopens publication.
+        case .republishReady: origin = .dnsCleanup
+        case .withdrawing: origin = .withdrawal
+        case .dnsFailedCleanupPending: origin = .dnsCleanup
+        case .dnsFailed where record != nil: origin = .dnsCleanup
+        case .teardownPending: origin = .teardown
+        case .idle, .guardsReady, .dnsFailed, .tornDown, .storeLost: return .invalidInput
+        }
+        publication = nil
+        run = nil
+        lastPollStart = nil
+        return finish(.storeLost(origin))
+    }
+
+    /// A replacement session after a store loss. The prior key is only read,
+    /// never deleted: pruned on proven absence, held otherwise. Guards stay
+    /// until that absence is committed. Cleanup origins only clean up; only a
+    /// publication origin, with the attempt, routes and every guard
+    /// revalidated, reaches `republishReady`.
+    func storeRestarted(session replacement: ResolverStoreSession, revalidation: Revalidation) -> Step {
+        guard case .storeLost(let origin) = state else { return .invalidInput }
+        session = replacement
+        if let resolver = record?.resolver {
+            switch ResolverOwnership.recover(resolver, session: session, commit: commitResolver) {
+            case .pruned: break
+            case .held(_, .storeUnavailable):
+                // Nothing is known yet: a later replacement session retries.
+                return .advanced(state)
+            case .held(_, let hold):
+                return finish(origin == .teardown ? .teardownPending(.resolver(hold)) : .dnsFailedCleanupPending(.resolver(hold)))
+            case .published:
+                preconditionFailure("recovery never publishes")
+            }
+        }
+        switch origin {
+        case .teardown:
+            if let hold = releaseGuards() { return finish(.teardownPending(hold)) }
+            return finish(.tornDown)
+        case .withdrawal, .dnsCleanup:
+            if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
+            return finish(.dnsFailed(origin == .withdrawal ? .notReady : .storeLost))
+        case .publication:
+            guard revalidation.attemptCurrent, revalidation.routesIntact else { return finish(.dnsFailed(.storeLost)) }
+            let rows = try? guardTable.readRoutes()
+            guard guards.allSatisfy({ GuardRouteMatcher.observe($0, in: rows) == .matching }) else {
+                return finish(.dnsFailed(.guardChanged))
+            }
+            return finish(.republishReady)
+        }
     }
 
     // MARK: Recovery

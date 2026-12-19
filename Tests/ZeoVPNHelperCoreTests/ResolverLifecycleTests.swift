@@ -580,3 +580,182 @@ struct ResolverLifecycleTests {
         #expect(resolver.table.rows.count == 2 && resolver.journal.record?.resolver?.phase == .intent)
     }
 }
+
+// MARK: - Store restart (M3 D1f)
+
+extension ResolverLifecycleTests {
+    private var valid: Lifecycle.Revalidation { .init(attemptCurrent: true, routesIntact: true) }
+
+    private func configured() throws -> Harness {
+        let h = try published()
+        try poll(h, 0)
+        #expect(try poll(h, 120) == .advanced(.configured(readyAt: h.clock.at(130))))
+        return h
+    }
+
+    /// Restarts configd and returns a counted session on the new generation.
+    private func restart(_ h: Harness) -> CountingSession {
+        h.store.restartConfigd()
+        return CountingSession(h.store.session())
+    }
+
+    private var resolverRecord: ResolverRecord {
+        get throws { ResolverRecord(key: fixedKey, digest: try entry().digest, phase: .published) }
+    }
+
+    @Test("a lost store keeps the record as committed and drops the live handle; only its origin decides what follows")
+    func storeLostKeepsRecord() throws {
+        let h = try configured()
+        let before = h.journal.record
+        #expect(h.lifecycle.storeLost() == .advanced(.storeLost(.publication)))
+        #expect(h.lifecycle.label == .dnsFailed && h.lifecycle.key == nil && h.journal.record == before)
+        #expect(h.lifecycle.storeLost() == .invalidInput)
+        for refused in [harness(), try prepared()] { #expect(refused.lifecycle.storeLost() == .invalidInput) }
+        #expect(try prepared().lifecycle.storeRestarted(session: h.session, revalidation: valid) == .invalidInput)
+    }
+
+    @Test("after a restart the prior key read absent is pruned and, with everything revalidated, re-adding is ready but not done")
+    func restartToRepublishReady() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        let fresh = restart(h)
+        #expect(h.lifecycle.storeRestarted(session: fresh, revalidation: valid) == .advanced(.republishReady))
+        #expect(h.journal.record == record([(guardA, .applied), (guardB, .applied)]))
+        #expect(fresh.adds == 0 && fresh.removes == 0 && h.table.rows.count == 2)
+        #expect(h.lifecycle.label == .dnsFailed && !h.lifecycle.blocksRepublication)
+    }
+
+    @Test("a prior key still present after the restart is read only and held: never deleted, the record kept", arguments: [true, false])
+    func presentKeyHeld(equal: Bool) throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        let fresh = restart(h)
+        h.store.foreignUpdate(fixedKey, to: equal ? .entry(try entry()) : .unreadable)
+        let hold: ResolverOwnership.Hold = equal ? .presentEqual : .unreadable
+        #expect(h.lifecycle.storeRestarted(session: fresh, revalidation: valid) == .advanced(.dnsFailedCleanupPending(.resolver(hold))))
+        #expect(try fresh.removes == 0 && h.journal.record?.resolver == resolverRecord && h.table.rows.count == 2)
+    }
+
+    @Test("an unavailable replacement session leaves the store lost; a later one finishes")
+    func unavailableRetries() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        let first = restart(h)
+        first.failReads = 1
+        #expect(h.lifecycle.storeRestarted(session: first, revalidation: valid) == .advanced(.storeLost(.publication)))
+        #expect(try h.journal.record?.resolver == resolverRecord)
+        #expect(h.lifecycle.storeRestarted(session: CountingSession(h.store.session()), revalidation: valid) == .advanced(.republishReady))
+    }
+
+    @Test("a prune that does not commit holds with the record unchanged")
+    func pruneCommitFails() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        h.journal.failAt = h.journal.history.count
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid)
+            == .advanced(.dnsFailedCleanupPending(.resolver(.commitFailed))))
+        #expect(try h.journal.record?.resolver == resolverRecord && h.table.rows.count == 2)
+    }
+
+    @Test("an attempt or routes that fail revalidation end in DNS failed with the guards kept; teardown then releases them",
+          arguments: [(false, true), (true, false)])
+    func revalidationFails(attemptCurrent: Bool, routesIntact: Bool) throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: .init(attemptCurrent: attemptCurrent, routesIntact: routesIntact))
+            == .advanced(.dnsFailed(.storeLost)))
+        #expect(h.table.rows.count == 2 && h.journal.record?.guards.count == 2)
+        #expect(h.lifecycle.teardown() == .advanced(.tornDown))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("a guard that no longer reads back, or an unreadable dump, ends in DNS failed with the guards kept", arguments: [true, false])
+    func guardChanged(removed: Bool) throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        let fresh = restart(h)
+        if removed { h.table.take(guardA.prefix) } else { h.table.failDumps = 1 }
+        #expect(h.lifecycle.storeRestarted(session: fresh, revalidation: valid) == .advanced(.dnsFailed(.guardChanged)))
+        #expect(h.journal.record?.guards.count == 2 && h.journal.record?.resolver == nil)
+    }
+
+    @Test("a loss during the withdrawal only cleans up: DNS failed once the key is proven absent, never ready to re-add")
+    func withdrawalCleansUp() throws {
+        let h = try published()
+        h.session.ignoreRemove = true
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)))
+        #expect(h.lifecycle.storeLost() == .advanced(.storeLost(.withdrawal)))
+        #expect(h.lifecycle.label == .dnsFailed)
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.dnsFailed(.notReady)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("a loss during the withdrawal with the key present holds it")
+    func withdrawalPresentHolds() throws {
+        let h = try published()
+        h.session.ignoreRemove = true
+        _ = h.lifecycle.deadlineReached(now: h.clock.at(10_000))
+        _ = h.lifecycle.storeLost()
+        let fresh = restart(h)
+        h.store.foreignUpdate(fixedKey, to: .unreadable)
+        #expect(h.lifecycle.storeRestarted(session: fresh, revalidation: valid) == .advanced(.dnsFailedCleanupPending(.resolver(.unreadable))))
+        #expect(h.table.rows.count == 2)
+    }
+
+    @Test("teardown asked while the store is lost latches cleanup only; the replacement session finishes it", arguments: [false, true])
+    func teardownLatched(present: Bool) throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        #expect(h.lifecycle.teardown() == .advanced(.storeLost(.teardown)))
+        #expect(h.lifecycle.label == .cleanupPending && h.session.removes == 0 && h.table.rows.count == 2)
+        let fresh = restart(h)
+        if present { h.store.foreignUpdate(fixedKey, to: .unreadable) }
+        let expected: Lifecycle.State = present ? .teardownPending(.resolver(.unreadable)) : .tornDown
+        #expect(h.lifecycle.storeRestarted(session: fresh, revalidation: valid) == .advanced(expected))
+        #expect(h.table.rows.count == (present ? 2 : 0) && fresh.removes == 0)
+    }
+
+    @Test("a loss after teardown left something pending stays teardown and ends torn down")
+    func teardownPendingOrigin() throws {
+        let h = try configured()
+        h.session.ignoreRemove = true
+        guard case .advanced(.teardownPending) = h.lifecycle.teardown() else { Issue.record("expected teardown pending"); return }
+        #expect(h.lifecycle.storeLost() == .advanced(.storeLost(.teardown)))
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.tornDown))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("a loss during DNS cleanup on a live tunnel ends in DNS failed, not torn down")
+    func dnsCleanupOrigin() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        let fresh = restart(h)
+        h.store.foreignUpdate(fixedKey, to: .unreadable)
+        _ = h.lifecycle.storeRestarted(session: fresh, revalidation: valid)
+        #expect(h.lifecycle.storeLost() == .advanced(.storeLost(.dnsCleanup)))
+        #expect(h.lifecycle.label == .dnsFailedCleanupPending)
+        let second = restart(h)
+        #expect(h.lifecycle.storeRestarted(session: second, revalidation: valid) == .advanced(.dnsFailed(.storeLost)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("a second loss from ready-to-re-add only cleans up, even with everything revalidated")
+    func secondLoss() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.republishReady))
+        #expect(h.lifecycle.storeLost() == .advanced(.storeLost(.dnsCleanup)))
+        #expect(h.lifecycle.label == .dnsFailedCleanupPending)
+        #expect(h.lifecycle.storeRestarted(session: restart(h), revalidation: valid) == .advanced(.dnsFailed(.storeLost)))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+
+    @Test("teardown from ready-to-re-add releases the guards")
+    func teardownFromReady() throws {
+        let h = try configured()
+        _ = h.lifecycle.storeLost()
+        _ = h.lifecycle.storeRestarted(session: restart(h), revalidation: valid)
+        #expect(h.lifecycle.teardown() == .advanced(.tornDown))
+        #expect(h.table.rows.isEmpty && h.journal.record == nil)
+    }
+}
