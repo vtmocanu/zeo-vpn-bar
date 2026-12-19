@@ -528,3 +528,119 @@ struct RouteSliceChangingJournalTests {
         #expect(try LeaseJournalCodec.decode(data, format: .routeSlice) == snapshot)
     }
 }
+
+// M3 D1: schema v6 carries one engine's scoped resolver and its loopback
+// reject guards. A route-slice build writes v6 while any engine, live or
+// exited, still holds such a record, and only then; every other reader
+// refuses v6 by its version.
+
+private let guardMember = "{\"loopbackIndex\":1,\"phase\":\"applied\",\"prefix\":\"192.0.2.52/31\"}"
+
+private func dnsEngine(_ slot: Int, routes: [LeaseJournalSnapshot.ProtectionRoute] = [],
+                       resolvers: [LeaseJournalSnapshot.Resolver]? = [.init(token: String(repeating: "a1", count: 16),
+                                                                               digest: String(repeating: "0f", count: 32),
+                                                                               phase: .published)],
+                       guards: [LeaseJournalSnapshot.Guard]? = [.init(prefix: "192.0.2.52/31", loopbackIndex: 1, phase: .applied)])
+    -> LeaseJournalSnapshot.Engine {
+    .init(attemptID: attempt, interfaceUnit: 256 + slot, engineUID: 34_000 + UInt32(slot), engineGID: 34_000 + UInt32(slot),
+          network: .init(protectionRoutes: routes, resolvers: resolvers, guards: guards))
+}
+
+@Suite("Route slice: journal schema v6 (scoped resolver and guards)")
+struct RouteSliceJournalVersionSixTests {
+    @Test("resolver or guard records write v6, round-trip exactly, and keep re-point records")
+    func writesVersionSix() throws {
+        for engine in [dnsEngine(0), dnsEngine(0, resolvers: nil), dnsEngine(0, guards: nil),
+                       dnsEngine(0, routes: [changingRecord()]), dnsEngine(0, resolvers: [], guards: [])] {
+            let snapshot = engineSnapshot([engine])
+            let data = try LeaseJournalCodec.encode(snapshot, format: .routeSlice)
+            #expect(try writtenVersion(data) == 6)
+            #expect(try LeaseJournalCodec.decode(data, format: .routeSlice) == snapshot)
+        }
+    }
+
+    @Test("v5 again only once every resolver and guard record is gone; v2 once no engine remains")
+    func downgradesOnlyWhenCleared() throws {
+        var snapshot = engineSnapshot([dnsEngine(0), engine(1, routes: [protection("198.51.100.9/32")])])
+        #expect(try writtenVersion(LeaseJournalCodec.encode(snapshot, format: .routeSlice)) == 6)
+        // An exited engine with no protection route still holds its DNS cleanup.
+        #expect(snapshot.leases[0].engine?.holdsNetworkState == true)
+        snapshot.leases[0].engine?.network?.resolvers = nil
+        #expect(try writtenVersion(LeaseJournalCodec.encode(snapshot, format: .routeSlice)) == 6)
+        #expect(snapshot.leases[0].engine?.holdsNetworkState == true)
+        snapshot.leases[0].engine?.network?.guards = nil
+        #expect(snapshot.leases[0].engine?.holdsNetworkState == false)
+        #expect(try writtenVersion(LeaseJournalCodec.encode(snapshot, format: .routeSlice)) == 5)
+        snapshot.leases[0].engine = nil
+        snapshot.leases[1].engine = nil
+        #expect(try writtenVersion(LeaseJournalCodec.encode(snapshot, format: .routeSlice)) == 2)
+    }
+
+    @Test("every other format refuses a v6 journal by its version, before interpreting it",
+          arguments: [LeaseJournalFormat.preM2RouteSlice, .normal, .v4Prototype])
+    func otherReadersRefuseVersionSix(format: LeaseJournalFormat) throws {
+        let data = try LeaseJournalCodec.encode(engineSnapshot([dnsEngine(0)]), format: .routeSlice)
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try LeaseJournalCodec.decode(data, format: format) }
+    }
+
+    @Test("other formats refuse to write guard records, and resolvers outside v4 and v6",
+          arguments: [LeaseJournalFormat.preM2RouteSlice, .normal, .v4Prototype])
+    func otherWritersRefuse(format: LeaseJournalFormat) {
+        #expect(throws: LeaseJournalError.invalidContents) {
+            try LeaseJournalCodec.encode(engineSnapshot([dnsEngine(0, resolvers: nil)]), format: format)
+        }
+    }
+
+    @Test("guards appear only in v6, and a v6 file must carry a resolver or guard member", arguments: [3, 5])
+    func guardsOnlyInVersionSix(version: Int) {
+        for value in ["null", "[]", "[\(guardMember)]"] {
+            let data = Data(journal(version: version, network: "{\"protectionRoutes\":[],\"guards\":\(value)}").utf8)
+            #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(data, format: .routeSlice) }
+        }
+        let bare = Data(journal(version: 6, network: "{\"protectionRoutes\":[]}").utf8)
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(bare, format: .routeSlice) }
+        let none = Data(journal(version: 6, network: nil).utf8)
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.decode(none, format: .routeSlice) }
+    }
+
+    @Test("a guard is a canonical IPv4 /31 on a valid loopback index, at most three per engine, unique across the journal")
+    func guardValidation() throws {
+        let invalid: [[LeaseJournalSnapshot.Guard]] = [
+            [.init(prefix: "192.0.2.52/32", loopbackIndex: 1, phase: .applied)],
+            [.init(prefix: "192.0.2.53/31", loopbackIndex: 1, phase: .applied)],
+            [.init(prefix: "2001:db8::/127", loopbackIndex: 1, phase: .applied)],
+            [.init(prefix: "192.0.2.52/31", loopbackIndex: 0, phase: .applied)],
+            [.init(prefix: "192.0.2.52/31", loopbackIndex: 70_000, phase: .applied)],
+            ["192.0.2.52/31", "192.0.2.54/31", "192.0.2.56/31", "192.0.2.58/31"].map { .init(prefix: $0, loopbackIndex: 1, phase: .intent) },
+            [.init(prefix: "192.0.2.52/31", loopbackIndex: 1, phase: .applied), .init(prefix: "192.0.2.52/31", loopbackIndex: 1, phase: .intent)],
+        ]
+        for guards in invalid {
+            #expect(throws: LeaseJournalError.invalidContents) {
+                try LeaseJournalCodec.encode(engineSnapshot([dnsEngine(0, guards: guards)]), format: .routeSlice)
+            }
+        }
+        let shared = engineSnapshot([dnsEngine(0, resolvers: nil), dnsEngine(1, resolvers: nil)])
+        #expect(throws: LeaseJournalError.invalidContents) { try LeaseJournalCodec.encode(shared, format: .routeSlice) }
+        for phase in [GuardRecord.Phase.intent, .applied, .removing] {
+            let one = engineSnapshot([dnsEngine(0, guards: [.init(prefix: "198.51.100.52/31", loopbackIndex: 1, phase: phase)])])
+            #expect(try LeaseJournalCodec.decode(LeaseJournalCodec.encode(one, format: .routeSlice), format: .routeSlice) == one)
+        }
+    }
+
+    @Test("v6 holds one resolver per engine; the v4 prototype keeps two")
+    func oneResolverInVersionSix() throws {
+        let two: [LeaseJournalSnapshot.Resolver] = ["a1", "b2"].map {
+            .init(token: String(repeating: $0, count: 16), digest: String(repeating: "0f", count: 32), phase: .published)
+        }
+        #expect(throws: LeaseJournalError.invalidContents) {
+            try LeaseJournalCodec.encode(engineSnapshot([dnsEngine(0, resolvers: two)]), format: .routeSlice)
+        }
+    }
+
+    @Test("unknown guard keys are refused")
+    func unknownGuardKeys() {
+        let member = "{\"extra\":1,\"loopbackIndex\":1,\"phase\":\"applied\",\"prefix\":\"192.0.2.52/31\"}"
+        let data = Data(journal(version: 6, network: "{\"guards\":[\(member)],\"protectionRoutes\":[]}").utf8)
+        #expect(throws: (any Error).self) { try LeaseJournalCodec.decode(data, format: .routeSlice) }
+    }
+}

@@ -46,11 +46,12 @@ struct LeaseJournalV4PrototypeTests {
     @Test("formats: normal reads {1,2} at 2, route slice {1,2,3,5} at 5, the pre-M2 route slice {1,2,3} at 3; only the prototype allows resolvers")
     func formats() {
         #expect(LeaseJournalFormat.normal.readable == [1, 2] && LeaseJournalFormat.normal.current == 2)
-        #expect(LeaseJournalFormat.routeSlice.readable == [1, 2, 3, 5] && LeaseJournalFormat.routeSlice.current == 5)
+        #expect(LeaseJournalFormat.routeSlice.readable == [1, 2, 3, 5, 6] && LeaseJournalFormat.routeSlice.current == 5
+                && LeaseJournalFormat.routeSlice.dnsVersion == 6)
         #expect(LeaseJournalFormat.preM2RouteSlice.readable == [1, 2, 3] && LeaseJournalFormat.preM2RouteSlice.current == 3)
         #expect(LeaseJournalFormat.v4Prototype.readable == [1, 2, 3, 4] && LeaseJournalFormat.v4Prototype.current == 4)
         #expect(LeaseJournalFormat.v4Prototype.allowsResolvers && !LeaseJournalFormat.normal.allowsResolvers
-                && !LeaseJournalFormat.routeSlice.allowsResolvers && !LeaseJournalFormat.preM2RouteSlice.allowsResolvers)
+                && LeaseJournalFormat.routeSlice.allowsResolvers && !LeaseJournalFormat.preM2RouteSlice.allowsResolvers)
         #expect(LeaseJournalFormat.production != .v4Prototype && LeaseJournalFormat.production != .preM2RouteSlice)
         #expect(LeaseJournalSnapshot.currentSchemaVersion == LeaseJournalFormat.production.current)
     }
@@ -103,10 +104,11 @@ struct LeaseJournalV4PrototypeTests {
         }
     }
 
-    @Test("production formats refuse to encode resolver records, even an empty list held in memory")
+    /// The route slice writes them only as v6 (see the v6 suite).
+    @Test("formats without v4 or v6 refuse to encode resolver records, even an empty list held in memory")
     func productionRefusesResolvers() {
         for resolvers in [[record], []] {
-            for format in [LeaseJournalFormat.normal, .routeSlice] {
+            for format in [LeaseJournalFormat.normal, .preM2RouteSlice] {
                 #expect(throws: LeaseJournalError.invalidContents) {
                     try LeaseJournalCodec.encode(snapshot([engine(resolvers: resolvers)]), format: format)
                 }

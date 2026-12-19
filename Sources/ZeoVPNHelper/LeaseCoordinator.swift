@@ -737,11 +737,48 @@ extension LeaseCoordinator: EngineLeaseLedger {
         // Production encoding does not validate, so the proposed journal is
         // validated here exactly as the decoder will (per-engine bounds and
         // keys, journal-wide key uniqueness) and never written otherwise.
-        let network: LeaseJournalSnapshot.Network? = routes.isEmpty ? nil : .init(protectionRoutes: routes)
+        // Only the protection list is replaced: resolver and guard records
+        // (schema v6) stay, so a route update never drops owed DNS cleanup.
+        var network = previous.network ?? .init(protectionRoutes: [])
+        network.protectionRoutes = routes
+        let replacement: LeaseJournalSnapshot.Network? = routes.isEmpty && !network.carriesDNS ? nil : network
         var proposed = snapshot()
-        proposed.leases[index].engine?.network = network
+        proposed.leases[index].engine?.network = replacement
         guard (try? LeaseJournalCodec.validate(proposed)) != nil else { return false }
-        leases[index].engine?.network = network
+        leases[index].engine?.network = replacement
+        guard persist(store) else {
+            leases[index].engine = previous
+            return false
+        }
+        return true
+    }
+
+    /// M3 D1: replaces one engine's resolver and guard records (schema v6),
+    /// keeping its protection routes. Nil clears a member; a caller clears one
+    /// only on a verified outcome (the resolver proven absent or removed by its
+    /// live session, the guard proven absent after its delete). Validated
+    /// exactly as the decoder will validate a v6 file, then persisted; builds
+    /// that cannot write v6 refuse and nothing changes.
+    func updateDNSRecords(leaseID: LeaseID, attemptID: AttemptID, resolvers: [LeaseJournalSnapshot.Resolver]?,
+                          guards: [LeaseJournalSnapshot.Guard]?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let store = operationalStore(),
+              let index = leases.firstIndex(where: { $0.leaseID == leaseID }),
+              let previous = leases[index].engine,
+              previous.attemptID == attemptID
+        else {
+            return false
+        }
+        var network = previous.network ?? .init(protectionRoutes: [])
+        network.resolvers = resolvers
+        network.guards = guards
+        let replacement: LeaseJournalSnapshot.Network? = network.protectionRoutes.isEmpty && !network.carriesDNS ? nil : network
+        var proposed = snapshot()
+        proposed.leases[index].engine?.network = replacement
+        if replacement?.carriesDNS == true { proposed.schemaVersion = 6 }
+        guard (try? LeaseJournalCodec.validate(proposed)) != nil else { return false }
+        leases[index].engine?.network = replacement
         guard persist(store) else {
             leases[index].engine = previous
             return false

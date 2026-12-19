@@ -308,3 +308,69 @@ struct RouteSliceTeardownTests {
     }
     #endif
 }
+
+#if ZEOVPN_ROUTE_SLICE
+/// The first lease's engine network as persisted.
+private func storedNetwork(_ sandbox: LeaseStoreSandbox) throws -> LeaseJournalSnapshot.Network? {
+    try LeaseJournalCodec.decode(Data(contentsOf: URL(fileURLWithPath: sandbox.journalPath))).leases.first?.engine?.network
+}
+
+/// M3 D1: DNS cleanup records survive protection-route updates. Replacing
+/// the protection list, even with an empty one, keeps the resolver and guard
+/// records, the journal stays v6 on disk, and the engine cannot be cleared
+/// until those records are cleared.
+@Suite("Route slice: DNS records survive protection-route updates")
+struct RouteSliceDNSRecordTests {
+    @Test("a route update keeps resolver and guard records; v6 stays until they are cleared, and only then may the engine clear")
+    func routeUpdatesKeepDNSRecords() throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        let attemptID = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000001")!
+        let intent = EngineIntent(leaseID: lease.leaseID, attemptID: attemptID, interfaceUnit: 256, uid: 34_000, gid: 34_000)
+        #expect(fixture.coordinator.reserveEngine(intent) == .reserved)
+        let resolver = LeaseJournalSnapshot.Resolver(token: String(repeating: "a1", count: 16), digest: String(repeating: "0f", count: 32),
+                                                     phase: .published)
+        let guardRecord = LeaseJournalSnapshot.Guard(prefix: "192.0.2.52/31", loopbackIndex: 1, phase: .applied)
+        let protection = LeaseJournalSnapshot.ProtectionRoute(destination: "203.0.113.9/32", gatewayKind: .address, gateway: "192.0.2.1",
+                                                              gatewayIndex: nil, gatewayScope: 0, interfaceIndex: 4, scoped: true,
+                                                              phase: .applied)
+        #expect(fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: attemptID, resolvers: [resolver], guards: [guardRecord]))
+        #expect(try writtenVersion(fixture.sandbox) == 6)
+        for routes in [[protection], []] {
+            #expect(fixture.coordinator.updateProtectionRoutes(leaseID: lease.leaseID, attemptID: attemptID, routes: routes))
+            #expect(try writtenVersion(fixture.sandbox) == 6)
+            let network = try storedNetwork(fixture.sandbox)
+            #expect(network?.resolvers == [resolver] && network?.guards == [guardRecord] && network?.protectionRoutes == routes)
+            #expect(!fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attemptID, quarantining: nil))
+        }
+        // A stale attempt cannot touch the records.
+        #expect(!fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: AttemptID(rawValue: "0000feed-0000-4000-8000-000000000002")!,
+                                                     resolvers: nil, guards: nil))
+        #expect(fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: attemptID, resolvers: nil, guards: [guardRecord]))
+        #expect(try writtenVersion(fixture.sandbox) == 6)
+        #expect(!fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attemptID, quarantining: nil))
+        #expect(fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: attemptID, resolvers: nil, guards: nil))
+        #expect(try writtenVersion(fixture.sandbox) == 5)
+        #expect(try storedNetwork(fixture.sandbox) == nil)
+        #expect(fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attemptID, quarantining: nil))
+        #expect(try writtenVersion(fixture.sandbox) == 2)
+    }
+
+    @Test("invalid DNS records are refused without changing state")
+    func invalidRecordsRefused() throws {
+        let fixture = try EngineFixture()
+        let lease = try fixture.lease(profileA, 1)
+        let attemptID = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000001")!
+        let intent = EngineIntent(leaseID: lease.leaseID, attemptID: attemptID, interfaceUnit: 256, uid: 34_000, gid: 34_000)
+        #expect(fixture.coordinator.reserveEngine(intent) == .reserved)
+        let bad = LeaseJournalSnapshot.Guard(prefix: "192.0.2.53/31", loopbackIndex: 1, phase: .applied)
+        #expect(!fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: attemptID, resolvers: nil, guards: [bad]))
+        let two = ["a1", "b2"].map {
+            LeaseJournalSnapshot.Resolver(token: String(repeating: $0, count: 16), digest: String(repeating: "0f", count: 32), phase: .intent)
+        }
+        #expect(!fixture.coordinator.updateDNSRecords(leaseID: lease.leaseID, attemptID: attemptID, resolvers: two, guards: nil))
+        #expect(try storedNetwork(fixture.sandbox) == nil)
+        #expect(fixture.coordinator.clearEngine(leaseID: lease.leaseID, attemptID: attemptID, quarantining: nil))
+    }
+}
+#endif

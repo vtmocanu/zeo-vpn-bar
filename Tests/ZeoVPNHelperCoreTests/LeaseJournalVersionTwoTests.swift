@@ -69,7 +69,9 @@ struct LeaseJournalVersionTwoTests {
 
     @Test
     func aFutureVersionIsUnsupported() {
-        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: LeaseJournalSnapshot.currentSchemaVersion + 1, engines: [nil])) }
+        // One past every version this build reads (a route-slice build reads v6).
+        let future = (LeaseJournalSnapshot.readableSchemaVersions.max() ?? 0) + 1
+        #expect(throws: LeaseJournalError.unsupportedSchemaVersion) { try decode(journal(version: future, engines: [nil])) }
     }
 
     @Test
