@@ -21,6 +21,9 @@ public struct ControlRequest: Equatable, Sendable {
         /// Removes the helper exactly as Remove Helper does, then streams
         /// until the removal ends (PRD #17).
         case helperRemove
+        /// Resumes a paused helper exactly as Resume Helper does, then
+        /// answers with its result (PRD #17, issue #31).
+        case helperResume
         /// Quits the app exactly as the menu's Quit does, after answering
         /// (PRD #19). The tool then waits for the process to exit.
         case quit
@@ -28,13 +31,29 @@ public struct ControlRequest: Equatable, Sendable {
         /// add`'s shape (PRD #19). Never a secret, and never whether one is
         /// saved.
         case showProfile
+        /// `connect` that names its attempt (PRD #20): the answer opens with
+        /// ``ControlResponse/trackedBegin(_:attempt:)``, and the owned
+        /// attempt's states and the result carry the same token. A separate
+        /// operation, so an app built before it refuses it as unknown before
+        /// doing anything.
+        case connectTracked
+        /// `disconnect` of one named attempt (PRD #20): acts only while that
+        /// attempt is the profile's current one, else ends `staleAttempt`
+        /// with nothing changed.
+        case disconnectAttempt
+        /// `quit` only while exactly the named attempt is active, waiting
+        /// for a gateway challenge, and nothing else is (PRD #20); else
+        /// ``ControlResponse/quitRefused(_:)`` and the app keeps running.
+        case quitGuarded
 
         /// Whether the operation names exactly one profile.
-        public var requiresProfile: Bool { self == .connect || self == .disconnect }
+        public var requiresProfile: Bool {
+            self == .connect || self == .disconnect || self == .connectTracked || self == .disconnectAttempt
+        }
 
         /// Whether the operation acts on the helper. It takes no field
         /// beyond the envelope.
-        public var isHelper: Bool { self == .helperInstall || self == .helperRemove }
+        public var isHelper: Bool { self == .helperInstall || self == .helperRemove || self == .helperResume }
 
         /// Whether the request is the envelope alone, with no other field.
         public var isEnvelopeOnly: Bool { isHelper || self == .quit }
@@ -47,17 +66,29 @@ public struct ControlRequest: Equatable, Sendable {
     public let follow: Bool
     /// For `createProfile`, and only for it: the profile to create.
     public let profileSpec: ControlProfileSpec?
+    /// For `status`, and only for it: read the helper afresh before
+    /// answering, instead of answering the app's last published reading. It
+    /// only reads: nothing is registered, installed or removed.
+    public let refresh: Bool
+    /// For `disconnectAttempt` and `quitGuarded`, and only for them: the
+    /// attempt token the request names.
+    public let attempt: String?
 
     /// Whether the connection stays open after the first answer: a follow,
     /// a connect or disconnect waiting for a final state, or a helper
     /// operation waiting for its result. These share the follower slots.
     public var isStream: Bool { follow || operation.requiresProfile || operation.isHelper }
 
-    public init(operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil) {
+    public init(
+        operation: Operation, profile: String? = nil, follow: Bool = false, profileSpec: ControlProfileSpec? = nil,
+        refresh: Bool = false, attempt: String? = nil
+    ) {
         self.operation = operation
         self.profile = profile
         self.follow = follow
         self.profileSpec = profileSpec
+        self.refresh = refresh
+        self.attempt = attempt
     }
 }
 
@@ -227,10 +258,14 @@ public struct ControlStateEvent: Codable, Equatable, Sendable {
     public let inputRequest: String?
     /// State updates dropped because the reader fell behind.
     public let droppedFrames: Int
+    /// For `connectTracked` only: the token of the attempt this state
+    /// belongs to, set only on a state of the connect's own attempt. Absent
+    /// everywhere else, so other answers are unchanged on the wire.
+    public let attempt: String?
 
     public init(
         id: String, name: String, state: String, stateText: String,
-        failureCause: String? = nil, inputRequest: String? = nil, droppedFrames: Int = 0
+        failureCause: String? = nil, inputRequest: String? = nil, droppedFrames: Int = 0, attempt: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -239,12 +274,13 @@ public struct ControlStateEvent: Codable, Equatable, Sendable {
         self.failureCause = failureCause
         self.inputRequest = inputRequest
         self.droppedFrames = droppedFrames
+        self.attempt = attempt
     }
 
     func dropping(_ frames: Int) -> ControlStateEvent {
         ControlStateEvent(
             id: id, name: name, state: state, stateText: stateText, failureCause: failureCause,
-            inputRequest: inputRequest, droppedFrames: droppedFrames + frames
+            inputRequest: inputRequest, droppedFrames: droppedFrames + frames, attempt: attempt
         )
     }
 }
@@ -267,6 +303,9 @@ public enum ControlActionOutcome: String, CaseIterable, Codable, Sendable {
     /// The profile left the catalog while the action waited (deleted in the
     /// app); its own deletion cleanup continues there.
     case deleted
+    /// `disconnectAttempt`: the named attempt is not the profile's current
+    /// one (it ended, or another replaced it). Nothing was changed.
+    case staleAttempt
 }
 
 public struct ControlActionResult: Codable, Equatable, Sendable {
@@ -277,12 +316,21 @@ public struct ControlActionResult: Codable, Equatable, Sendable {
     public let message: String?
     /// For `cleanupPending`: what is owed, as `status` reports it.
     public let cleanup: ControlCleanup?
+    /// For `connectTracked` only: the token of the attempt the connect asked
+    /// for. With `reached` the attempt started and connected; with any
+    /// other outcome it names the requested attempt only, which may never
+    /// have started (a refusal).
+    public let attempt: String?
 
-    public init(outcome: ControlActionOutcome, state: ControlStateEvent, message: String? = nil, cleanup: ControlCleanup? = nil) {
+    public init(
+        outcome: ControlActionOutcome, state: ControlStateEvent, message: String? = nil, cleanup: ControlCleanup? = nil,
+        attempt: String? = nil
+    ) {
         self.outcome = outcome
         self.state = state
         self.message = message
         self.cleanup = cleanup
+        self.attempt = attempt
     }
 }
 
@@ -296,20 +344,35 @@ public struct ControlAppStatus: Codable, Equatable, Sendable {
     /// ``ControlHelperState/state``. Optional on the wire, so a status from
     /// an app built before it still decodes.
     public let helper: String?
+    /// True only when the helper fields come from a read started for this
+    /// request (`status --refresh`); absent otherwise, so a plain status is
+    /// unchanged on the wire and an app built before `--refresh`, which
+    /// ignores the request's flag, is told apart by its absence.
+    public let helperFresh: Bool?
+    /// The helper's active lease count from the health reply of this
+    /// request's fresh read. Sent only on a `status --refresh` answer whose
+    /// read ended with the helper ready; absent means unknown, never zero.
+    public let helperLeases: Int?
 
-    public init(store: String, helperText: String, helper: String? = nil) {
+    public init(
+        store: String, helperText: String, helper: String? = nil, helperFresh: Bool? = nil, helperLeases: Int? = nil
+    ) {
         self.store = store
         self.helperText = helperText
         self.helper = helper
+        self.helperFresh = helperFresh
+        self.helperLeases = helperLeases
     }
 }
 
 /// The helper's status as a helper operation reports it.
 public struct ControlHelperState: Codable, Equatable, Sendable {
     /// A stable machine token: `notIncludedInThisBuild`, `notInstalled`,
-    /// `approvalRequired`, `unreachableOrUntrusted`, `incompatible`,
-    /// `unavailable`, `paused`, `ready`, `removing`, `removalIncomplete` or
-    /// `removalNeedsAttention`.
+    /// `approvalRequired`, `unreachableOrUntrusted`, `notResponding`,
+    /// `incompatible`, `unavailable`, `paused`, `ready`, `removing`,
+    /// `removalIncomplete` or `removalNeedsAttention`. `notResponding` is a
+    /// registered helper that has failed as `unreachableOrUntrusted` past the
+    /// app's threshold (issue #29); its text names the manual restart.
     public let state: String
     /// The helper section's summary for the state.
     public let text: String
@@ -330,6 +393,8 @@ public enum ControlHelperOutcome: String, CaseIterable, Codable, Sendable {
     case ready
     /// Remove: the helper was removed.
     case removed
+    /// Resume: the helper left its paused mode, or was not paused.
+    case resumed
     /// Install: macOS needs the person's approval in System Settings.
     case approvalRequired
     /// The app would not do it now; `message` says why, in its own wording.
@@ -543,6 +608,28 @@ public struct ControlLogEvent: Codable, Equatable, Sendable {
     }
 }
 
+/// Why the app refused a `quitGuarded`; it keeps running.
+public struct ControlQuitRefusal: Codable, Equatable, Sendable {
+    public enum Reason: String, CaseIterable, Codable, Sendable {
+        /// Another quit is pending, or a helper removal holds the app's
+        /// connect gate; nothing was checked.
+        case busy
+        /// The named attempt is not the only activity: it is not current,
+        /// not waiting for a gateway challenge, or another profile has an
+        /// attempt or owes cleanup.
+        case staleAttempt
+    }
+
+    public let reason: Reason
+    /// The app's reason, in its own wording.
+    public let message: String
+
+    public init(reason: Reason, message: String) {
+        self.reason = reason
+        self.message = message
+    }
+}
+
 /// A refusal, with the profile IDs a caller can use instead when the name
 /// was ambiguous.
 public struct ControlError: Codable, Equatable, Sendable {
@@ -575,6 +662,11 @@ public enum ControlResponse: Equatable, Sendable {
     /// Opens a connect or disconnect answer with the profile's state when
     /// the action was taken.
     case actionBegin(ControlStateEvent)
+    /// Opens a `connectTracked` answer: the profile's state when the action
+    /// was taken and the token of the attempt the connect asked for. The
+    /// token only names that attempt; an owned state or a `reached` result
+    /// shows that it started.
+    case trackedBegin(ControlStateEvent, attempt: String)
     /// A later state of that profile.
     case stateEvent(ControlStateEvent)
     /// The final state; the stream then ends with ``followEnd``.
@@ -594,6 +686,8 @@ public enum ControlResponse: Equatable, Sendable {
     /// The whole answer to a `quit`: the app goes on to quit as its menu's
     /// Quit does once this frame is sent.
     case quitAccepted
+    /// The whole answer to a refused `quitGuarded`.
+    case quitRefused(ControlQuitRefusal)
     /// The whole answer to a `showProfile`.
     case profileSettings(ControlProfileSettings)
     case error(ControlError)

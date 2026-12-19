@@ -102,7 +102,7 @@ struct RemovalRig {
                 helperRemoval: dependencies.helperRemoval, engineService: dependencies.engineService
             )
         }
-        let model = AppModel(dependencies: dependencies)
+        let model = AppModel(dependencies: dependencies).ignoringUnresponsiveHelper()
         await model.start()
         return RemovalRig(harness: harness, helper: helper, model: model)
     }

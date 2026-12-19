@@ -228,6 +228,7 @@ private final class QuitTransport: ControlTransport, @unchecked Sendable {
     init(error: ControlClientError? = nil) { self.error = error }
 
     func status() throws(ControlClientError) -> ControlStatus { throw .protocolFailure }
+    func freshStatus() throws(ControlClientError) -> ControlStatus { throw .protocolFailure }
     func logs(profile: String?) throws(ControlClientError) -> ControlLogs { throw .protocolFailure }
     func followLogs(
         profile: String?, initial: (ControlLogs) -> Void, event: (ControlLogEvent) -> Void

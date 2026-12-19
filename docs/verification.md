@@ -646,6 +646,154 @@ running (a process it could not reap, or an attempt it could not cancel or
 disconnect; each is named); `75` another setup is running; `64` not run in a
 terminal; `77` run as root.
 
-Measured so far: the stub-based setup tests and an end-to-end run of the
-built setup role against a stub `zeovpn`. A run against the real app has not
-been done yet.
+Measured so far: the stub-based setup tests, an end-to-end run of the built
+setup role against a stub `zeovpn`, and a run against the real app, including
+a rerun after an interrupted first run (issue #22).
+
+## Unattended live sessions
+
+One command checks a reviewed build on this Mac with a single sudo password:
+it runs the root lanes, installs the reviewed app and its helper, runs the
+unattended checks against the local fixture gateways, and verifies that the
+host is back to its baseline. The runner is `Scripts/run-live-session`; its
+root half is a broker that runs only the steps of a manifest you see before
+the password.
+
+### Before a session
+
+- Check out the reviewed commit with a clean worktree. The runner refuses
+  when `HEAD` is not `ZEOVPN_LIVE_SHA` or the worktree has changes.
+- Build the frozen app for that commit with a fresh run name (see
+  `docs/live-helper-verification.md`):
+
+  ```sh
+  export ZEOVPN_LIVE_SHA="$(git rev-parse HEAD)"
+  export ZEOVPN_LIVE_RUN=first
+  task app:build-live
+  ```
+
+- For the checks (`ZEOVPN_SESSION_PHASES=all`), run the
+  [fixture setup](#one-time-setup) once, so both fixture profiles exist with
+  their passwords saved.
+- Turn off every VPN configuration and stop any other VPN, proxy or filter
+  agent. Before the password, the runner refuses a running `openconnect` or
+  `openvpn`, a checkout that is not the reviewed commit, leftover app staging
+  from an earlier run, less than 2 GiB free, a locked screen, or no
+  foreground terminal. After the password, the broker's quiescence check
+  runs before any root lane and fails closed: an active network extension,
+  DNS or app proxy, VPN configuration, unknown content filter, a known agent
+  process, or anything listening on local port 53 stops the session. A
+  firewall filter you trust can be allowlisted in
+  `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600 or 0644):
+  `{"filters": [{"bundle": "<bundle ID>", "team": "<team ID>"}], "agents": []}`.
+  The check repeats before the app baseline and with the final snapshot.
+- The runner keeps the Mac awake while it runs.
+- Run it from a foreground terminal, as yourself, not with sudo.
+
+### Running one
+
+```sh
+export ZEOVPN_SESSION_RUN=s1        # a new name for this session's evidence
+export ZEOVPN_SESSION_PHASES=all    # or root,helper (the default): no fixture checks
+task live:session
+```
+
+The runner prints the manifest (each file it stages for root, with its size
+and SHA-256), then sudo asks for your password once. After that it needs you
+only if macOS asks to allow the helper (Login Items): it waits up to 15
+minutes for that approval. Nothing else needs a click: the runner never
+answers a sign-in prompt, it only watches B reach its challenge and then
+cancels that attempt or quits the app.
+
+It replaces `/Applications/ZeoVPNBar.app` with the reviewed build (the old
+one is kept until the new one is in place) and leaves the reviewed app and
+its helper installed. Restoration is checked against two baselines: the root
+lanes against the host before them, and the app checks against the host with
+the helper installed and ready.
+
+`--phases root,helper` runs preflight, the root lanes, the app and helper
+install, and the final comparison with the baseline. `--phases all` adds the
+fixture phase: it starts the fixture gateways from a verified private copy,
+revalidates both fixture profiles, and runs the checks:
+
+| Check | What passes |
+|---|---|
+| A: connects with no input | Connected with no prompt, with a new utun of its own carrying the fixture's host route; disconnected by its attempt, none left |
+| B: needs input, cancelled | Waits for the one-time code with the needs-input notice; cancelling that attempt ends it as `userCancelled` |
+| Two at once | A connected while B waits; both end clean |
+| Quit while waiting | A guarded quit while B waits: the connect exits 75 and `logs --follow` exits 0; after a relaunch B is disconnected, nothing owed |
+| Leases | A fresh read shows the helper ready with no lease and every profile settled |
+
+Split routing is not measured: the normal build applies no split routes, so
+the checks verify the tunnel's own host route only.
+
+The runner only ever ends attempts it started, and only by their attempt ID.
+If it finds a fixture profile active with an attempt that is not its own, a
+guarded quit it cannot confirm, cleanup still owed, or helper leases it
+cannot verify as zero, it stops with exit 9 and keeps the evidence. After an
+unconfirmed or refused guarded quit, or an attempt that is not its own, it
+sends no further disconnect; it only reads the status to record whether the
+profiles settled.
+
+### Real gateways (optional)
+
+`--real-gateways` (with `--phases all`) adds one manual step after the
+fixture checks, and only when their teardown, the leases check and the
+fixture stop all passed. List your own profiles' IDs in
+`~/.config/zeo-vpn-bar/session-real-gateways.json` (mode 0600, at most
+4 KiB): `{"profiles": ["<profile ID>", ...]}`, one to eight, never a fixture
+profile. Run the runner directly, with the same environment:
+
+```sh
+Scripts/run-live-session --phases all --real-gateways
+```
+
+For each profile it prints "approve the push on your phone or answer the app
+if asked" and waits up to 180 seconds, then ends the attempt and checks that
+the profile is idle with no helper lease before the next one. These items
+are `INFO`: their connect and disconnect exit statuses never change the
+session's exit status. A gateway the runner cannot settle (an attempt that is
+not its own, a profile left active, a lease left) still stops the session
+with exit 9.
+
+### Results
+
+| Exit | Meaning |
+|---|---|
+| `0` | Every item that ran passed (skips by design are listed and do not count) |
+| `1` | An item failed |
+| `3` | Partial: an item was inconclusive, a lane could not run, or the helper approval was not answered |
+| `9` | Stopped: preflight refused, a safety stop in the root lanes, or something the runner could not verify or end; the evidence is kept |
+
+A malformed command line (a missing or invalid `--sha`, `--run` or
+`--app-run`, an unknown `--phases`, `--real-gateways` without `--phases all`)
+exits `2` before anything runs; that is a usage error, not a grade.
+
+### Evidence
+
+Each session writes a private folder (mode 0700),
+`~/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/live-sessions/<run>-<UTC time>/`:
+
+| File | Holds |
+|---|---|
+| `summary.txt` | Every item with its grade and detail, the stop reason, the recovery details of a safety stop, notes and the exit status |
+| `summary.json` | The items, the stop reason, the exit status and any secret-like hits, for scripts |
+| `summary-share.txt` | The same summary with secret-like patterns redacted: the one to share |
+| `manifest.json`, `manifest.sha256` | What the broker was allowed to run, and its digest as shown before the password |
+| `original-state.json` | The app and helper state before the session |
+| `app-replacement.json` | Each step of replacing the installed app, so an interrupted replacement can be recovered |
+| `calls.json`, `calls/` | Every external command with its exit status, duration and bounded output |
+| `broker-events.jsonl`, `broker-stderr.log` | The broker's step events and its error output |
+| `gateway-fixture.jsonl`, `gateway-fixture.err` | The fixture gateways' ready, event and stop lines, and their error output |
+| `real-gateways.json` | With `--real-gateways` only: each gateway's ID, exit statuses and ownership verdict |
+
+Other profiles stay out of it: saved `status` answers keep whole only the
+fixture profiles, by their revalidated IDs (any other profile keeps its ID
+and state token; before the IDs are verified, none is kept whole), `logs
+--follow` keeps only its exit status, and the real-gateway step records its
+commands without arguments or output. The evidence is scanned for
+secret-like patterns before the summary is written, and any hit is listed in
+`summary.txt`.
+
+Measured so far: the runner's stub tests (`task test:live-session-runner`).
+PRD #20's live acceptance of `--phases all` has not been run yet.

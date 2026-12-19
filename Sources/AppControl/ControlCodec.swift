@@ -23,6 +23,8 @@ public enum ControlCodec {
         let operation: String
         let profile: String?
         let follow: Bool?
+        let refresh: Bool?
+        var attempt: String? = nil
     }
 
     /// The create request has its own shape; the other operations keep theirs.
@@ -43,7 +45,9 @@ public enum ControlCodec {
             version: ControlContract.version,
             operation: request.operation.rawValue,
             profile: request.profile,
-            follow: request.follow ? true : nil
+            follow: request.follow ? true : nil,
+            refresh: request.refresh ? true : nil,
+            attempt: request.attempt
         ))
     }
 
@@ -75,6 +79,11 @@ public enum ControlCodec {
             }
             return ControlRequest(operation: .showProfile, profile: profile)
         }
+        if operation == .connectTracked || operation == .disconnectAttempt || operation == .quitGuarded {
+            return try decodeTracked(operation, data)
+        }
+        // Only the tracked operations name an attempt.
+        guard body.attempt == nil else { throw ControlDecodeError.malformed }
         if operation.isEnvelopeOnly {
             // Strict: the envelope and nothing else.
             guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2),
@@ -83,6 +92,13 @@ public enum ControlCodec {
                 throw ControlDecodeError.malformed
             }
             return ControlRequest(operation: operation)
+        }
+        // `refresh` is `true` on a status with nothing else, or absent.
+        if let refresh = body.refresh {
+            guard refresh, operation == .status, body.profile == nil, body.follow == nil else {
+                throw ControlDecodeError.malformed
+            }
+            return ControlRequest(operation: .status, refresh: true)
         }
         // A connect or disconnect names one profile and is never a log
         // follow; anything else is malformed.
@@ -93,6 +109,39 @@ public enum ControlCodec {
             }
         }
         return ControlRequest(operation: operation, profile: body.profile, follow: body.follow ?? false)
+    }
+
+    /// `connectTracked`, `disconnectAttempt` and `quitGuarded`, decoded
+    /// strictly: exactly their keys, a valid selector where one is taken,
+    /// and a canonical attempt token where one is.
+    static func decodeTracked(_ operation: ControlRequest.Operation, _ data: Data) throws -> ControlRequest {
+        guard case .object(let envelope)? = try? JSONScanner.parse(data, maxDepth: 2) else {
+            throw ControlDecodeError.malformed
+        }
+        let keys: Set<String>
+        switch operation {
+        case .connectTracked: keys = ["version", "operation", "profile"]
+        case .disconnectAttempt: keys = ["version", "operation", "profile", "attempt"]
+        default: keys = ["version", "operation", "attempt"]
+        }
+        guard Set(envelope.keys) == keys else { throw ControlDecodeError.malformed }
+        var profile: String?
+        if keys.contains("profile") {
+            guard case .string(let selector)? = envelope["profile"], !selector.isEmpty,
+                  selector.utf8.count <= ControlContract.maximumSelectorBytes
+            else {
+                throw ControlDecodeError.malformed
+            }
+            profile = selector
+        }
+        var attempt: String?
+        if keys.contains("attempt") {
+            guard case .string(let token)? = envelope["attempt"], ControlContract.isAttemptToken(token) else {
+                throw ControlDecodeError.malformed
+            }
+            attempt = token
+        }
+        return ControlRequest(operation: operation, profile: profile, attempt: attempt)
     }
 
     /// A create request, decoded strictly: duplicate keys, unknown keys at any
@@ -163,6 +212,7 @@ public enum ControlCodec {
     private enum Kind: String, Codable {
         case statusBegin, profileStatus, logsBegin, profileLog, end, logEvent, actionBegin, stateEvent, actionResult
         case followEnd, profileCreated, helperBegin, helperEvent, helperResult, quitAccepted, profileSettings, error
+        case trackedBegin, quitRefused
     }
 
     private struct ResponseBody: Codable {
@@ -180,6 +230,8 @@ public enum ControlCodec {
         var helper: ControlHelperState?
         var helperResult: ControlHelperResult?
         var error: ControlError?
+        var attempt: String?
+        var quitRefusal: ControlQuitRefusal?
 
         init(_ kind: Kind) {
             version = ControlContract.version
@@ -212,6 +264,10 @@ public enum ControlCodec {
         case .actionBegin(let state):
             body = ResponseBody(.actionBegin)
             body.state = state
+        case .trackedBegin(let state, let attempt):
+            body = ResponseBody(.trackedBegin)
+            body.state = state
+            body.attempt = attempt
         case .stateEvent(let state):
             body = ResponseBody(.stateEvent)
             body.state = state
@@ -234,6 +290,9 @@ public enum ControlCodec {
             body = ResponseBody(.followEnd)
         case .quitAccepted:
             body = ResponseBody(.quitAccepted)
+        case .quitRefused(let refusal):
+            body = ResponseBody(.quitRefused)
+            body.quitRefusal = refusal
         case .profileSettings(let settings):
             body = ResponseBody(.profileSettings)
             body.settings = settings
@@ -277,6 +336,11 @@ public enum ControlCodec {
         case .actionBegin:
             guard let state = body.state else { throw ControlDecodeError.malformed }
             return .actionBegin(state)
+        case .trackedBegin:
+            guard let state = body.state, let attempt = body.attempt, ControlContract.isAttemptToken(attempt) else {
+                throw ControlDecodeError.malformed
+            }
+            return .trackedBegin(state, attempt: attempt)
         case .stateEvent:
             guard let state = body.state else { throw ControlDecodeError.malformed }
             return .stateEvent(state)
@@ -299,6 +363,9 @@ public enum ControlCodec {
             return .followEnd
         case .quitAccepted:
             return .quitAccepted
+        case .quitRefused:
+            guard let refusal = body.quitRefusal else { throw ControlDecodeError.malformed }
+            return .quitRefused(refusal)
         case .profileSettings:
             guard let settings = body.settings else { throw ControlDecodeError.malformed }
             return .profileSettings(settings)

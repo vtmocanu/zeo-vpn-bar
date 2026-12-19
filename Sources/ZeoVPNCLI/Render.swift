@@ -137,6 +137,7 @@ public enum CLIRender {
         case .reached, .failed, .cleanupPending, .endedDisconnected: out += progress(result.state)
         case .refused: out += CLIText.clean(result.state.name) + ": not started\n"
         case .deleted: out += CLIText.clean(result.state.name) + ": deleted\n"
+        case .staleAttempt: out += CLIText.clean(result.state.name) + ": that attempt is not current; nothing changed\n"
         }
         if let message = result.message { out += "  " + CLIText.clean(message) + "\n" }
         if let cleanup = result.cleanup {
@@ -215,10 +216,46 @@ public struct CLIQuitResult: Encodable, Equatable, Sendable {
         /// The app closed the connection without confirming the quit and
         /// was still running when the time ran out.
         case unconfirmed
+        /// quit --expect-attempt: the app refused and keeps running.
+        case refused
     }
 
     public let outcome: Outcome
     public let message: String?
+    /// For `refused`: `busy` or `staleAttempt`.
+    public let reason: String?
+
+    public init(outcome: Outcome, message: String?, reason: String? = nil) {
+        self.outcome = outcome
+        self.message = message
+        self.reason = reason
+    }
+}
+
+/// One line of `connect --json-lines`.
+public struct CLITrackedLine: Encodable, Equatable, Sendable {
+    public enum Event: String, Encodable, Sendable {
+        /// The token of the attempt the connect asked for. It only names
+        /// that attempt; a state carrying it, or a `reached` result, shows
+        /// that it started.
+        case accepted
+        case state
+        case result
+    }
+
+    public let event: Event
+    /// On `state`, set only when the state belongs to the connect's own
+    /// attempt; on `result`, the token the connect asked for.
+    public let attempt: String?
+    public let state: ControlStateEvent?
+    public let result: ControlActionResult?
+
+    public init(event: Event, attempt: String?, state: ControlStateEvent? = nil, result: ControlActionResult? = nil) {
+        self.event = event
+        self.attempt = attempt
+        self.state = state
+        self.result = result
+    }
 }
 
 extension CLIRender {
@@ -228,6 +265,8 @@ extension CLIRender {
         case .timedOut: return "Zeo VPN Bar: still running when the time ran out\n"
             + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
         case .unconfirmed: return "Zeo VPN Bar: quit not confirmed\n"
+            + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
+        case .refused: return "Zeo VPN Bar: quit refused; still running\n"
             + (result.message.map { "  " + CLIText.clean($0) + "\n" } ?? "")
         }
     }
@@ -245,6 +284,7 @@ extension CLIRender {
         switch result.outcome {
         case .ready: out = "Helper: ready\n"
         case .removed: out = "Helper: removed\n"
+        case .resumed: out = "Helper: resumed\n"
         case .approvalRequired: out = "Helper: approval required in System Settings\n"
         case .refused: out = "Helper: not changed\n"
         case .failed: out = "Helper: failed\n"

@@ -258,7 +258,7 @@ struct AccRig {
             clock: ContinuousClock(),
             timeouts: .default
         )
-        return AccRig(paths: paths, backend: backend, helper: helper, engine: engine, status: status, dependencies: dependencies, model: AppModel(dependencies: dependencies))
+        return AccRig(paths: paths, backend: backend, helper: helper, engine: engine, status: status, dependencies: dependencies, model: AppModel(dependencies: dependencies).ignoringUnresponsiveHelper())
     }
 
     func state(_ id: ProfileID) -> ProfileRuntimeState? {

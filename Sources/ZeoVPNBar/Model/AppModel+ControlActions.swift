@@ -15,6 +15,9 @@ final class ControlActionWatch {
     let name: String
     let queue: ControlFollowQueue
     let owned: AttemptID
+    /// A `connectTracked`: the owned attempt's states and the result carry
+    /// its token.
+    let tracked: Bool
     /// Whether a state of the owned attempt has been seen since the last
     /// foreign one, so the next attempt-less state is the owned attempt's
     /// final one (the runtime runs one attempt at a time).
@@ -27,12 +30,15 @@ final class ControlActionWatch {
     var holding = false
     private(set) var done = false
 
-    init(kind: Kind, profileID: ProfileID, name: String, queue: ControlFollowQueue, owned: AttemptID) {
+    init(
+        kind: Kind, profileID: ProfileID, name: String, queue: ControlFollowQueue, owned: AttemptID, tracked: Bool = false
+    ) {
         self.kind = kind
         self.profileID = profileID
         self.name = name
         self.queue = queue
         self.owned = owned
+        self.tracked = tracked
         // A disconnect names an attempt it has already seen in the mirror.
         sawOwned = kind == .disconnect
     }
@@ -55,7 +61,9 @@ final class ControlActionWatch {
             }
             // A disconnect never asks for input: it may still see the owned
             // attempt's prompt before its teardown starts.
-            let event = AppModel.controlStateEvent(state, id: profileID, name: name, input: kind == .connect)
+            let event = AppModel.controlStateEvent(
+                state, id: profileID, name: name, input: kind == .connect, attempt: tracked ? owned : nil
+            )
             queue.push(frame: .stateEvent(event))
             return
         }
@@ -77,8 +85,12 @@ final class ControlActionWatch {
         done = true
         var cleanup: ControlCleanup?
         if case .cleanupPending(let summary) = state { cleanup = AppModel.controlCleanup(summary) }
-        let event = AppModel.controlStateEvent(state, id: profileID, name: name, input: false)
-        queue.finish(with: .actionResult(ControlActionResult(outcome: outcome, state: event, message: message, cleanup: cleanup)))
+        // Only a final state of the owned attempt carries its token.
+        let ownState = tracked && state.attemptID == owned
+        let event = AppModel.controlStateEvent(state, id: profileID, name: name, input: false, attempt: ownState ? owned : nil)
+        queue.finish(with: .actionResult(ControlActionResult(
+            outcome: outcome, state: event, message: message, cleanup: cleanup, attempt: tracked ? owned.rawValue : nil
+        )))
     }
 
     /// The deletion left the profile in place: deliver a held final, or
@@ -101,27 +113,37 @@ extension AppModel {
         let current = runtimeStates[profile.id] ?? .disconnected
         // Descriptive only: it never asks for input, since it may describe
         // an attempt this action does not own.
-        let begin = ControlResponse.actionBegin(Self.controlStateEvent(current, id: profile.id, name: name, input: false))
+        let beginEvent = Self.controlStateEvent(current, id: profile.id, name: name, input: false)
         let queue = ControlFollowQueue()
+        // A tracked connect names the attempt it asks for before anything
+        // runs; the token alone does not show that the attempt started.
+        let tracked = request.operation == .connectTracked
+        let requested = AttemptID()
+        let begin: ControlResponse = tracked
+            ? .trackedBegin(beginEvent, attempt: requested.rawValue) : .actionBegin(beginEvent)
 
         // Answered at once from the current state; nothing is registered.
         func immediate(_ outcome: ControlActionOutcome, message: String? = nil) -> ControlAnswer {
             var cleanup: ControlCleanup?
             if case .cleanupPending(let summary) = current { cleanup = Self.controlCleanup(summary) }
-            let event = Self.controlStateEvent(current, id: profile.id, name: name, input: false)
-            queue.finish(with: .actionResult(ControlActionResult(outcome: outcome, state: event, message: message, cleanup: cleanup)))
+            queue.finish(with: .actionResult(ControlActionResult(
+                outcome: outcome, state: beginEvent, message: message, cleanup: cleanup,
+                attempt: tracked ? requested.rawValue : nil
+            )))
             return ControlAnswer(frames: [begin], follow: queue)
         }
 
         let watch: ControlActionWatch
         switch request.operation {
-        case .connect:
+        case .connect, .connectTracked:
             let control = connectControl(for: profile)
             guard control == .connect else {
                 return immediate(.refused, message: Self.controlRefusal(control))
             }
-            let attempt = AttemptID()
-            watch = ControlActionWatch(kind: .connect, profileID: profile.id, name: name, queue: queue, owned: attempt)
+            let attempt = requested
+            watch = ControlActionWatch(
+                kind: .connect, profileID: profile.id, name: name, queue: queue, owned: attempt, tracked: tracked
+            )
             register(watch)
             Task {
                 // A deletion that already ended this action must not be
@@ -159,7 +181,30 @@ extension AppModel {
                 watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
                 register(watch)
             }
-        case .status, .logs, .createProfile, .helperInstall, .helperRemove, .quit, .showProfile:
+        case .disconnectAttempt:
+            // The mirror is only a pre-check: the runtime's serialized
+            // disconnect decides whether the named attempt is still current.
+            // The mirror follows the runtime's events in order, so once it
+            // shows another attempt or none, the named one has ended.
+            guard let token = request.attempt, let attempt = AttemptID(rawValue: token), current.attemptID == attempt else {
+                return immediate(.staleAttempt, message: Self.staleAttemptMessage)
+            }
+            watch = ControlActionWatch(kind: .disconnect, profileID: profile.id, name: name, queue: queue, owned: attempt)
+            register(watch)
+            if case .disconnecting = current { break }
+            Task {
+                guard !watch.done else { return }
+                do {
+                    try await coordinator.disconnect(profileID: profile.id, expectedAttempt: attempt)
+                } catch RuntimeError.staleAttempt {
+                    watch.finish(.staleAttempt, current, message: Self.staleAttemptMessage)
+                } catch {
+                    watch.finish(.refused, current, message: "The disconnect could not start. Check status and try again.")
+                }
+                unregisterFinished(watch)
+            }
+        case .status, .logs, .createProfile, .helperInstall, .helperRemove, .helperResume, .quit, .showProfile,
+             .quitGuarded:
             return .refusal(ControlError(.malformedRequest))
         }
         let key = ObjectIdentifier(watch)
@@ -234,9 +279,14 @@ extension AppModel {
 
     // MARK: Mapping
 
+    static let staleAttemptMessage = "That attempt is no longer the profile's current one; nothing was changed."
+
     /// `input` false omits the input request: only progress of an accepted
-    /// connect's own attempt may ask the user for input.
-    static func controlStateEvent(_ state: ProfileRuntimeState, id: ProfileID, name: String, input: Bool) -> ControlStateEvent {
+    /// connect's own attempt may ask the user for input. `attempt` is set
+    /// only on a tracked connect's own attempt's states.
+    static func controlStateEvent(
+        _ state: ProfileRuntimeState, id: ProfileID, name: String, input: Bool, attempt: AttemptID? = nil
+    ) -> ControlStateEvent {
         var cause: String?
         if case .failed(let failure) = state { cause = controlToken(failure) }
         var request: String?
@@ -250,7 +300,7 @@ extension AppModel {
         }
         return ControlStateEvent(
             id: id.rawValue, name: name, state: controlToken(state), stateText: RuntimeText.state(state),
-            failureCause: cause, inputRequest: request
+            failureCause: cause, inputRequest: request, attempt: attempt?.rawValue
         )
     }
 

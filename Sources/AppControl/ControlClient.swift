@@ -26,6 +26,8 @@ public enum ControlClientError: Error, Equatable, Sendable {
     /// and its process had not exited when the time ran out. It may still
     /// quit.
     case quitUnconfirmed
+    /// quitGuarded: the app refused the quit and keeps running.
+    case quitRefused(ControlQuitRefusal)
     /// A system call failed with this errno.
     case posix(Int32)
 }
@@ -34,6 +36,10 @@ public enum ControlClientError: Error, Equatable, Sendable {
 /// command.
 public protocol ControlTransport: Sendable {
     func status() throws(ControlClientError) -> ControlStatus
+    /// `status --refresh`: the app reads the helper afresh, then answers.
+    /// An app that answered without that read (one built before the flag)
+    /// is a version mismatch.
+    func freshStatus() throws(ControlClientError) -> ControlStatus
     func logs(profile: String?) throws(ControlClientError) -> ControlLogs
     /// Prints the retained lines through `initial`, then each event through
     /// `event` until the app ends the stream or the connection fails.
@@ -72,6 +78,53 @@ public protocol ControlTransport: Sendable {
     /// `deadline` bounds the whole exchange; past it the call throws
     /// ``ControlClientError/timedOut``. Ctrl-C only stops the waiting.
     func quit(deadline: ControlDeadline) throws(ControlClientError)
+    /// `connect` that names its attempt: `accepted` gets the token of the
+    /// attempt the connect asked for, before any state. The token only names
+    /// that attempt; a state carrying it, or a `reached` result, shows that
+    /// it started. An app built before the operation is a version mismatch.
+    func trackedConnect(
+        profile: String,
+        accepted: (String) -> Void,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult
+    /// Disconnects only the named attempt; a result of `staleAttempt` means
+    /// it was not the profile's current attempt and nothing changed.
+    func disconnectAttempt(
+        profile: String,
+        attempt: String,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult
+    /// `quit` only while exactly the named attempt is active and waiting for
+    /// a gateway challenge, and nothing else is; a refusal throws
+    /// ``ControlClientError/quitRefused(_:)``. Only the app's explicit
+    /// acceptance counts: a connection closed without an answer throws
+    /// ``ControlClientError/quitUnconfirmed`` at once, even if the app then
+    /// exits. Otherwise as ``quit(deadline:)``.
+    func guardedQuit(attempt: String, deadline: ControlDeadline) throws(ControlClientError)
+}
+
+/// Transports that predate the tracked operations answer as an app that does
+/// not know them.
+extension ControlTransport {
+    public func trackedConnect(
+        profile: String,
+        accepted: (String) -> Void,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        throw .versionMismatch
+    }
+
+    public func disconnectAttempt(
+        profile: String,
+        attempt: String,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        throw .versionMismatch
+    }
+
+    public func guardedQuit(attempt: String, deadline: ControlDeadline) throws(ControlClientError) {
+        throw .versionMismatch
+    }
 }
 
 /// Waits for a process to exit.
@@ -157,10 +210,28 @@ public struct ControlSocketClient: ControlTransport {
     }
 
     public func status() throws(ControlClientError) -> ControlStatus {
+        try status(ControlRequest(operation: .status), seconds: answerTimeoutSeconds)
+    }
+
+    public func freshStatus() throws(ControlClientError) -> ControlStatus {
+        // The app answers `timedOut` once its read passes
+        // ``ControlContract/freshStatusAnswerSeconds``; this deadline is later,
+        // so that answer, not a client timeout, ends the call.
+        let answer = try status(ControlRequest(operation: .status, refresh: true), seconds: Self.freshStatusSeconds(answerTimeoutSeconds))
+        guard answer.app.helperFresh == true else { throw .versionMismatch }
+        return answer
+    }
+
+    /// The tool's deadline for `status --refresh`.
+    public static func freshStatusSeconds(_ answerTimeoutSeconds: Int) -> Int {
+        max(answerTimeoutSeconds, ControlContract.freshStatusAnswerSeconds + 10)
+    }
+
+    private func status(_ request: ControlRequest, seconds: Int) throws(ControlClientError) -> ControlStatus {
         let connection = try open()
         defer { close(connection) }
-        let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
-        try send(ControlRequest(operation: .status), to: connection, deadline: deadline)
+        let deadline = ControlDeadline.after(seconds: seconds)
+        try send(request, to: connection, deadline: deadline)
         guard case .statusBegin(let app, let count) = try receive(from: connection, deadline: deadline) else {
             throw .protocolFailure
         }
@@ -213,21 +284,66 @@ public struct ControlSocketClient: ControlTransport {
         profile: String,
         progress: (ControlStateEvent) -> Void
     ) throws(ControlClientError) -> ControlActionResult {
-        guard operation.requiresProfile else { throw .protocolFailure }
+        guard operation == .connect || operation == .disconnect else { throw .protocolFailure }
+        return try runAction(ControlRequest(operation: operation, profile: profile), tracked: false, accepted: { _ in }, progress: progress)
+    }
+
+    public func trackedConnect(
+        profile: String,
+        accepted: (String) -> Void,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        try runAction(ControlRequest(operation: .connectTracked, profile: profile), tracked: true, accepted: accepted, progress: progress)
+    }
+
+    public func disconnectAttempt(
+        profile: String,
+        attempt: String,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
+        guard ControlContract.isAttemptToken(attempt) else { throw .protocolFailure }
+        return try runAction(
+            ControlRequest(operation: .disconnectAttempt, profile: profile, attempt: attempt),
+            tracked: false, accepted: { _ in }, progress: progress
+        )
+    }
+
+    /// `tracked` is set for `connectTracked`: the answer must open with the
+    /// requested attempt's token, given to `accepted`, and every token after
+    /// it must be the same.
+    private func runAction(
+        _ request: ControlRequest,
+        tracked: Bool,
+        accepted: (String) -> Void,
+        progress: (ControlStateEvent) -> Void
+    ) throws(ControlClientError) -> ControlActionResult {
         let connection = try open()
         defer { close(connection) }
         let deadline = ControlDeadline.after(seconds: answerTimeoutSeconds)
-        try send(ControlRequest(operation: operation, profile: profile), to: connection, deadline: deadline)
-        guard case .actionBegin(let begin) = try receive(from: connection, deadline: deadline) else {
+        try send(request, to: connection, deadline: deadline)
+        var token: String?
+        switch try receive(from: connection, deadline: deadline) {
+        case .actionBegin(let begin) where !tracked && begin.attempt == nil:
+            progress(begin)
+        case .trackedBegin(let begin, let attempt) where tracked && begin.attempt == nil:
+            token = attempt
+            accepted(attempt)
+            progress(begin)
+        default:
             throw .protocolFailure
         }
-        progress(begin)
         // The wait for a final state may be long (a password the user types
         // in the app); each frame must complete once it starts.
         while true {
             switch try receiveFollowFrame(from: connection) {
-            case .stateEvent(let state): progress(state)
-            case .actionResult(let result): return result
+            case .stateEvent(let state):
+                guard state.attempt == nil || state.attempt == token else { throw .protocolFailure }
+                progress(state)
+            case .actionResult(let result):
+                guard result.attempt == token, result.state.attempt == nil || result.state.attempt == token else {
+                    throw .protocolFailure
+                }
+                return result
             case .followEnd: throw .appStoppedFirst
             default: throw .protocolFailure
             }
@@ -284,6 +400,15 @@ public struct ControlSocketClient: ControlTransport {
     }
 
     public func quit(deadline: ControlDeadline) throws(ControlClientError) {
+        try quit(ControlRequest(operation: .quit), deadline: deadline)
+    }
+
+    public func guardedQuit(attempt: String, deadline: ControlDeadline) throws(ControlClientError) {
+        guard ControlContract.isAttemptToken(attempt) else { throw .protocolFailure }
+        try quit(ControlRequest(operation: .quitGuarded, attempt: attempt), deadline: deadline)
+    }
+
+    private func quit(_ request: ControlRequest, deadline: ControlDeadline) throws(ControlClientError) {
         let connection = try open()
         var connected = true
         defer { if connected { close(connection) } }
@@ -294,13 +419,27 @@ public struct ControlSocketClient: ControlTransport {
         guard pid > 0 else { throw .protocolFailure }
         let exit = try exitWatcher.watch(pid)
         let first = ControlDeadline.earliest(deadline, .after(seconds: answerTimeoutSeconds))
-        try send(ControlRequest(operation: .quit), to: connection, deadline: first)
-        let answer = try receiveOrEnd(from: connection, deadline: first)
+        try send(request, to: connection, deadline: first)
+        let answer: ControlResponse?
+        do throws(ControlClientError) {
+            answer = try receiveOrEnd(from: connection, deadline: first)
+        } catch .timedOut where request.operation == .quitGuarded {
+            // No acceptance in time (the app's timedOut answer or none at
+            // all): the app may still have committed the quit.
+            throw .quitUnconfirmed
+        }
         close(connection)
         connected = false
         switch answer {
         case .quitAccepted?:
             try exit.wait(until: deadline)
+        case .quitRefused(let refusal)? where request.operation == .quitGuarded:
+            throw .quitRefused(refusal)
+        case nil where request.operation == .quitGuarded:
+            // Without its acceptance the guarded quit is not confirmed even
+            // if the app then exits: another quit (the menu's, or a plain
+            // one) may have won, so the attempt check never applied.
+            throw .quitUnconfirmed
         case nil:
             // A clean close with no answer: the app may be exiting (the
             // kernel closes its sockets at exit) or may have dropped the

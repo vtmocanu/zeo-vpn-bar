@@ -5,8 +5,10 @@ import VPNRuntime
 extension AppModel {
     /// Reads the helper status. Called on start, on app activation, after a
     /// registration request, from Check again, and when a connection attempt
-    /// settles (connected, failed, disconnected or cleanup pending); never on
-    /// a timer. A removal phase is laid over what the helper reports.
+    /// settles (connected, failed, disconnected or cleanup pending); on a
+    /// timer only while an install waits, and once per unresponsive episode
+    /// to confirm `notResponding` (issue #29). A removal phase is laid over
+    /// what the helper reports.
     ///
     /// Reads are serialized. A call joins a read already running under the
     /// same phase generation; a call after a phase change waits for that read,
@@ -52,6 +54,17 @@ extension AppModel {
         // that may no longer exist in that form.
         guard helperPhaseGeneration == generation else { return }
         let resolved = HelperStatus.resolve(registration: observation.registration, probe: observation.probe)
+        let (status, episode) = HelperUnresponsiveness.apply(
+            resolved,
+            registration: observation.registration,
+            removing: helperRemovalPhase != nil,
+            episode: helperUnresponsive,
+            generation: generation,
+            now: helperNow(),
+            threshold: helperUnresponsiveThreshold,
+            spacing: helperUnresponsiveSpacing
+        )
+        setUnresponsiveEpisode(episode)
         // Manual recovery ends when the helper is ready or explicitly not
         // registered. A transient notFound or unreachable read preserves the
         // phase for the next paused read.
@@ -59,7 +72,7 @@ extension AppModel {
            Self.endsManualRecovery(resolved, registration: observation.registration) {
             setHelperRemovalPhase(nil)
         }
-        helperStatus = HelperStatus.overlay(resolved, phase: helperRemovalPhase)
+        helperStatus = HelperStatus.overlay(status, phase: helperRemovalPhase)
         helperPublishedGeneration = generation
         helperPublishedRegistration = observation.registration
         // A recorded approval or healthy service supersedes a register error,
@@ -90,7 +103,7 @@ extension AppModel {
         case .removeAnyway:
             _ = await removeHelper(ledgerPolicy: .proceedWithOutstanding)
         case .resumeHelper:
-            await resumeHelper()
+            _ = await resumeHelper()
         }
     }
 
@@ -106,12 +119,12 @@ extension AppModel {
         // whole registration, through its fresh read, so a caller arriving
         // at any point before that read is published joins it instead of
         // registering again.
-        helperPhaseGeneration &+= 1
+        advanceHelperPhase()
         let source = dependencies.helperStatusSource
         let registration = Task { @MainActor [weak self] in
             let result = await source.register()
             guard let self else { return result }
-            helperPhaseGeneration &+= 1
+            advanceHelperPhase()
             helperMessage = result == .failed ? .helperRegistrationFailed : nil
             await readFreshHelperStatus()
             helperRegistration = nil
@@ -153,6 +166,39 @@ extension AppModel {
     private static func endsManualRecovery(_ resolved: HelperStatus, registration: HelperRegistrationObservation?) -> Bool {
         if case .ready = resolved { return true }
         return registration == .notRegistered
+    }
+
+    /// Records the episode a published read left. A new episode replaces
+    /// the old one's delayed read with its own; an ended one cancels it; the
+    /// same episode with more counted reads keeps its delayed read. That
+    /// read, at the threshold, is the idle path's second counted read.
+    private func setUnresponsiveEpisode(_ episode: HelperUnresponsiveEpisode?) {
+        if let episode, let current = helperUnresponsive, episode.isSameEpisode(as: current) {
+            helperUnresponsive = episode
+            return
+        }
+        guard episode != helperUnresponsive else { return }
+        helperUnresponsiveCheck?.cancel()
+        helperUnresponsiveCheck = nil
+        helperUnresponsive = episode
+        guard let episode else { return }
+        let delay = (episode.since + helperUnresponsiveThreshold) - helperNow() + helperUnresponsiveMargin
+        let sleep = helperSleep
+        helperUnresponsiveCheck = Task { [weak self] in
+            try? await sleep(delay)
+            guard !Task.isCancelled else { return }
+            await self?.checkUnresponsiveHelper(episode)
+        }
+    }
+
+    /// The delayed read for `episode`: a fresh read, unless that episode has
+    /// ended or been replaced since, its generation is no longer current
+    /// (a phase change not yet followed by a published read), or the status
+    /// no longer shows it.
+    func checkUnresponsiveHelper(_ episode: HelperUnresponsiveEpisode) async {
+        guard helperUnresponsive?.isSameEpisode(as: episode) == true, episode.generation == helperPhaseGeneration,
+              helperStatus == .unreachableOrUntrusted else { return }
+        await refreshHelperStatus()
     }
 
     // MARK: Removal
@@ -292,26 +338,37 @@ extension AppModel {
         return result
     }
 
-    private func resumeHelper() async {
+    /// Resume Helper, for the window and `zeovpn helper resume`: asks the
+    /// helper to leave its paused mode, sets the window's message as before,
+    /// and reads the status afresh. The result is in the window's words.
+    @discardableResult
+    func resumeHelper() async -> HelperResumeResult {
         guard helperRemovalPhase != .removing else {
             helperMessage = .helperRemovalBusy
-            return
+            return .busy(UIMessage.helperRemovalBusy.text)
         }
+        let result: HelperResumeResult
         switch await dependencies.helperRemoval.resume() {
         case .resumed:
             setHelperRemovalPhase(nil)
             helperMessage = nil
+            result = .resumed
         case .busy:
             helperMessage = .helperRemovalBusy
+            result = .busy(UIMessage.helperRemovalBusy.text)
         case .needsManualRecovery:
             setHelperRemovalPhase(.needsAttention(.manualRecovery))
             helperMessage = nil
+            result = .failed(HelperStatus.removalNeedsAttention(.manualRecovery).summary)
         case .helperRefused(let code):
             helperMessage = .helperResumeRefused(code)
+            result = .failed(UIMessage.helperResumeRefused(code).text)
         case .helperUnreachable(let failure):
             helperMessage = .helperUnreachable(failure)
+            result = .failed(UIMessage.helperUnreachable(failure).text)
         }
         await refreshHelperStatus()
+        return result
     }
 }
 
@@ -322,6 +379,17 @@ extension HelperRemovalProblem {
         case .permanentCleanupFailure: self = .permanentCleanupFailure
         }
     }
+}
+
+/// How one Resume Helper ended. Messages are the window's own wording.
+enum HelperResumeResult: Equatable, Sendable {
+    /// The helper answered active or already active.
+    case resumed
+    /// A removal or another resume is in progress.
+    case busy(String)
+    /// The helper refused (its records need manual recovery, or another
+    /// refusal), or could not be reached.
+    case failed(String)
 }
 
 /// How one removal ended, owned by the call that ran it. Messages are the

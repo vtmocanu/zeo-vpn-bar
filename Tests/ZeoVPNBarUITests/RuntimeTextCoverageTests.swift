@@ -19,7 +19,7 @@ struct RuntimeTextCoverageTests {
             .engineCrashed, .engineExited, .helperStopped, .invalidMetadata, .ipChangedOnReconnect,
             .sessionRejected, .invalidAuthResult]
         let errors: [RuntimeError] = [.backendNotInstalled(.openConnect), .backendNotInstalled(.openVPN),
-            .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress,
+            .profileNotFound, .profileDeletionInProgress, .attemptInProgress, .helperRemovalInProgress, .appQuitting,
             .staleAttempt, .invalidPhase, .profileIncomplete, .stalePrompt, .unexpectedSlot,
             .persistenceForbidden, .cleanupUnavailable(.manifestRecovery), .cleanupUnavailable(.profileStoreUnavailable),
             .profileStore(.profileNotFound), .credentialStore(status: -25_308)]

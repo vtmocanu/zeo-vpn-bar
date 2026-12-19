@@ -10,6 +10,15 @@ public enum ControlContract {
     /// version is refused with ``ControlErrorCode/unsupportedVersion``.
     public static let version = 1
 
+    /// How long the app waits for its own fresh helper read before it
+    /// answers `status --refresh` with `timedOut` (never its earlier
+    /// reading). The read is the app's ordinary one: a registration lookup
+    /// and, when registered, an XPC negotiate and health exchange that carry
+    /// no deadline of their own, and a helper launchd starts on demand
+    /// answers later than a running one. So this is well above the plain
+    /// request deadline, and the tool waits longer still.
+    public static let freshStatusAnswerSeconds = 20
+
     /// The largest request frame body, in bytes, refused before it is
     /// parsed. Most requests are a few dozen bytes; a profile creation is the
     /// largest. This cap and the create field ceilings below are independent
@@ -57,6 +66,23 @@ public enum ControlContract {
     /// The directory under the per-user Darwin directory that holds the
     /// control socket.
     public static let directoryName = "io.github.vtmocanu.zeo-vpn-bar"
+
+    /// Whether `text` is an attempt token as the app sends it: a UUID in its
+    /// canonical lowercase form (8-4-4-4-12 hexadecimal digits). Tokens are
+    /// opaque; this only bounds what a request may carry.
+    public static func isAttemptToken(_ text: String) -> Bool {
+        let bytes = Array(text.utf8)
+        guard bytes.count == 36 else { return false }
+        for (index, byte) in bytes.enumerated() {
+            if [8, 13, 18, 23].contains(index) {
+                guard byte == UInt8(ascii: "-") else { return false }
+            } else {
+                guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                    || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(byte) else { return false }
+            }
+        }
+        return true
+    }
 
     /// The control socket's file name.
     public static let socketName = "control.sock"

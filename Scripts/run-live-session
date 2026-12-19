@@ -1,0 +1,3252 @@
+#!/usr/bin/python3 -I
+"""Unattended live test session runner (PRD #20).
+
+Runs as the desktop user. It builds the session broker and lanes from the
+reviewed clean tree, takes the live app frozen by `task app:build-live` for the
+same SHA, shows the manifest digest, starts the broker with one sudo password,
+steps it through its itinerary, installs the reviewed app and the helper
+through `zeovpn` while the broker waits; with `--phases all` it then starts
+PRD #19's fixture gateways and runs the unattended checks against their
+profiles while the broker waits again. It writes one private evidence folder
+and one summary.
+
+Inputs come from arguments or, for `task live:session` (which splices no
+variable into a command), from ZEOVPN_LIVE_SHA, ZEOVPN_LIVE_RUN (the frozen app
+build's run name), ZEOVPN_SESSION_RUN and ZEOVPN_SESSION_PHASES.
+
+Exit statuses: 0 PASS, 1 verified FAIL, 3 verified PARTIAL, 9 stopped by
+preflight, safety stop, or restoration not verified.
+"""
+
+import argparse
+import datetime
+import errno
+import hashlib
+import ipaddress
+import json
+import os
+import queue
+import re
+import select
+import signal
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+EXIT_PASS, EXIT_FAIL, EXIT_PARTIAL, EXIT_STOP = 0, 1, 3, 9
+
+REPO = Path(__file__).resolve().parent.parent
+APP_NAME = "ZeoVPNBar.app"
+APP_EXECUTABLE = "Contents/MacOS/ZeoVPNBar"
+ZEOVPN_IN_APP = "Contents/Helpers/zeovpn"
+RUNNER_IDENTIFIER = "io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
+HELPER_LABEL = "io.github.vtmocanu.zeo-vpn-bar.helper"
+PRIVATE_QUIESCENCE = Path(".config/zeo-vpn-bar/session-quiescence.json")
+PRIVATE_REAL_GATEWAYS = Path(".config/zeo-vpn-bar/session-real-gateways.json")
+MAX_REAL_GATEWAYS = 8
+MAX_REAL_GATEWAY_FILE = 4096
+REAL_CONNECT = 180  # seconds for the person to approve a push or answer the app
+RUNS_DIRECTORY = Path("Library/Application Support/io.github.vtmocanu.zeo-vpn-bar/live-sessions")
+
+MAX_PRIVATE_FILE = 16 * 1024
+MAX_MANIFEST = 65_536
+MAX_EVENT_LINE = 1 << 20
+MAX_LANE_OUTPUT = 64 << 20
+MAX_TOOL_OUTPUT = 1 << 20
+MAX_FILTERS, MAX_AGENTS = 16, 64
+STARTUP_DEADLINE = 5 * 60  # password, staging, re-exec, ready
+# After a failed start: how long the launched sudo gets to exit on end of
+# input (the broker unstages then), and after SIGTERM, then after SIGKILL.
+LAUNCH_EXIT_WAIT, LAUNCH_TERM_WAIT, LAUNCH_KILL_WAIT = 60, 10, 10
+END_MARGIN = 60
+
+# The broker's own step deadlines (Session.swift), plus END_MARGIN: the runner
+# only needs an upper bound to stop waiting; the broker enforces the real ones.
+STEP_DEADLINES = {
+    "quiescence": 120, "baseline": 120, "snapshot": 120, "lane": 2 * 3600,
+    "verify": 300, "wait": 300, "cleanup": 300,
+}
+
+M1_ITINERARY = [
+    "quiescence-root", "baseline-root", "lane-root-cases", "verify-root-cases", "snapshot-root",
+    "wait-install", "quiescence-app", "baseline-app", "quiescence-final", "snapshot-app", "cleanup",
+]
+
+
+def itinerary(phases):
+    """The broker's step order for the manifest's phases (Itinerary.swift):
+    `all` adds the fixture-checks wait point right after baseline F."""
+    steps = list(M1_ITINERARY)
+    if phases == "all":
+        steps.insert(steps.index("baseline-app") + 1, "wait-fixture-checks")
+    return steps
+
+# Per-invocation lane exit tables (PRD "Lane exit statuses differ per
+# invocation"). None marks the safety stop; anything unlisted is FAIL.
+EXIT_TABLES = {
+    "root-cases": {0: "pass", 70: "fail", 130: "partial", 77: "fail", 69: None},
+}
+
+SECRET_PATTERNS = [
+    re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(rb"(?i)\b(pass(word|wd)?|secret|token)\s*[=:]\s*\S+"),
+    re.compile(rb"(?i)\bbearer\s+[a-z0-9._~+/-]{16,}"),
+]
+
+BUNDLE_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
+TEAM_RE = re.compile(r"^[A-Z0-9]{10}$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+EVIDENCE_CODE_RE = re.compile(r"^[a-z0-9-]{1,64}$")  # the broker's token alphabet
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+# PRD #19's fixture gateways: the setup's state directory and file, the slots
+# and the profiles `Scripts/setup-live-fixtures` created for them.
+FIXTURE_STATE_DIRECTORY = Path("Library/Application Support/ZeoVPNBar Fixture Gateways")
+FIXTURE_STATE_FILE = "setup-state.json"
+MAX_FIXTURE_STATE = 4096
+MAX_FIXTURE_LINE = 1024  # one readiness or event line
+MAX_FIXTURE_LINES = 4096  # kept in the evidence; later lines are counted only
+FIXTURE_READY_DEADLINE = 15
+FIXTURE_STOP_WAIT = 10  # after end of input, then after SIGTERM, then after SIGKILL
+# The IPv4 loopback address, as the fixture derives it (INADDR_LOOPBACK).
+FIXTURE_HOST = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+FIXTURE_USER = "fixture-user"
+FIXTURE_SLOTS = {
+    "A": {"key": "profileA", "name": "Fixture Gateway A", "port": 18443},
+    "B": {"key": "profileB", "name": "Fixture Gateway B", "port": 18444},
+}
+PROFILE_ID_RE = re.compile(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+PIN_RE = re.compile(r"^pin-sha256:[A-Za-z0-9+/]{43}=$")
+FIXTURE_REASON_RE = re.compile(r"^[a-z-]{1,63}$")
+# The unattended checks: each fixture slot's network, as `netstat -rn` shows
+# its destination, and the bounds on the zeovpn calls they make.
+# The outcomes `connect --json-lines` documents; anything else is "other".
+OUTCOME_TOKENS = {"reached", "failed", "cleanupPending", "endedDisconnected", "refused", "deleted"}
+FIXTURE_CLIENT_HOST = ".10"  # the address the fixture assigns in each slot's network
+FIXTURE_NETWORKS = {"A": "192.0.2", "B": "198.51.100"}
+ATTEMPT_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+TOOL_LINE_MAX = 64 * 1024
+TOOL_STOP_WAIT = 10  # after SIGTERM, then after SIGKILL
+CHECK_CONNECT = 90  # a connect or disconnect against a fixture slot
+CHECK_INPUT_WAIT = 60  # until the tracked connect waits for the challenge
+CHECK_TOOL_EXIT = 30  # a background tool's exit after the action that ends it
+CHECK_NOTICE_WAIT = 5  # the needs-input notice after the waiting state
+NETWORK_SETTLE = 15  # polls (1 s apart) for routes and utuns to match
+APP_RELAUNCH = 60
+PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
+
+
+class Stop(Exception):
+    """Ends the run with an exit status and a reason. `keep` names why the
+    broker must keep its evidence (`abort keep-evidence <keep>`); every exit-9
+    stop asks for that when the broker is still running."""
+
+    def __init__(self, code, reason, keep=None):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+        self.keep = keep
+
+
+def console(message):
+    sys.stdout.write(message + "\n")
+    sys.stdout.flush()
+
+
+# MARK: Run directory and recorder
+
+
+def atomic_write(path, data, mode=0o600):
+    temporary = path.with_name("." + path.name + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+
+
+def scrub_status(data, keep=frozenset()):
+    """A `status --json` answer as saved in the evidence: a profile whose ID
+    is not in `keep` (the fixture profiles, once verified) keeps only its ID
+    and machine tokens; its name, state text, cleanup text and connection
+    are withheld. Names are not used: the app allows duplicates. An answer
+    that does not parse is withheld whole."""
+    try:
+        status = json.loads(data, object_pairs_hook=strict_object)
+        profiles = status["profiles"]
+        if not isinstance(profiles, list):
+            raise TypeError
+    except (ValueError, TypeError, KeyError):
+        return b"(status answer withheld: it did not parse)\n"
+    kept = []
+    for profile in profiles:
+        if isinstance(profile, dict) and isinstance(profile.get("id"), str) and profile["id"] in keep:
+            kept.append(profile)
+        elif isinstance(profile, dict):
+            kept.append({key: profile[key] for key in ("id", "backend", "state", "failureCause")
+                         if key in profile} | {"name": "(withheld)", "cleanup": None if profile.get("cleanup") is None
+                                               else "(withheld)"})
+        else:
+            kept.append("(withheld)")
+    status["profiles"] = kept
+    return json.dumps(status, indent=2, sort_keys=True).encode() + b"\n"
+
+
+def private_argv(argv):
+    """A private call's argv as recorded: the program only."""
+    return [str(argv[0]), "(private)"] if argv else ["(private)"]
+
+
+class Recorder:
+    """Runs every external command with a watchdog in its own process group,
+    bounded capture, and a record of argv, status, duration and output."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        (directory / "calls").mkdir(mode=0o700)
+        self.calls = []
+        self.active = {}  # pid -> name, while a call runs
+        # Set from just before a child is started until it is in `active`: a
+        # signal then is only recorded in `pending` and raised once the child
+        # can be reaped (blocking signals instead would hand the child a
+        # blocked mask).
+        self.spawning = False
+        # Set while a bounded stop must finish its steps (the fixture's): a
+        # signal then is only recorded in `pending`, like while spawning.
+        self.deferring = False
+        self.pending = None
+        self.interrupted = []  # names of calls ended by an exception (a signal or a broker stop)
+
+    def save(self):
+        atomic_write(self.directory / "calls.json", json.dumps(self.calls, indent=2, sort_keys=True).encode())
+
+    def reap_all(self):
+        """Kills and reaps every child still running (each in its own group)."""
+        for pid in list(self.active):
+            kill_group(pid)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            self.active.pop(pid, None)
+
+    def run(self, name, argv, timeout, max_bytes=MAX_TOOL_OUTPUT, env=None, show=False, watch=None, private=False,
+            scrub=None):
+        """`watch` runs every 0.2 s while the child runs; whatever it raises
+        (a broker stop) ends the call, like a signal does: the child's group
+        is killed and reaped before the exception goes on. A `private` call
+        (the real-gateway step) keeps its arguments and output in memory
+        only: its record has the name, status and duration. `scrub` turns
+        the output into what is saved (the caller still gets it whole)."""
+        index = len(self.calls) + 1
+        stem = self.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', name)}"
+        started = time.monotonic()
+        record = {"name": name, "argv": private_argv(argv) if private else list(argv),
+                  "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        if watch is not None:
+            watch()
+        self.spawning = True
+        try:
+            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True, env=env, close_fds=True)
+            self.active[process.pid] = name
+        except OSError as error:
+            self.spawning = False
+            record.update(status=None, error=str(error), duration=0.0)
+            self.calls.append(record)
+            self.save()
+            if self.pending is not None:
+                pending, self.pending = self.pending, None
+                raise Interrupted(pending)
+            return Call(name, None, b"", b"", False, str(error))
+        captured = {"out": bytearray(), "err": bytearray()}
+
+        def drain(stream, key):
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                room = max_bytes + 1 - len(captured[key])
+                if room > 0:
+                    captured[key] += chunk[:room]
+                if show and key == "out":
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.flush()
+
+        readers = [threading.Thread(target=drain, args=(process.stdout, "out"), daemon=True),
+                   threading.Thread(target=drain, args=(process.stderr, "err"), daemon=True)]
+        for reader in readers:
+            reader.start()
+        timed_out = False
+        deadline = time.monotonic() + timeout
+        try:
+            # Registered and its readers started: a deferred signal goes now.
+            self.spawning = False
+            if self.pending is not None:
+                pending, self.pending = self.pending, None
+                raise Interrupted(pending)
+            while True:
+                try:
+                    process.wait(timeout=0.2)
+                    # A stop that arrived while the child ran ends the call
+                    # even if the child finished first.
+                    if watch is not None:
+                        watch()
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    kill_group(process.pid)
+                    process.wait()
+                    break
+                if watch is not None:
+                    watch()
+        except BaseException:
+            self.spawning = False
+            kill_group(process.pid)
+            process.wait()
+            self.active.pop(process.pid, None)
+            for reader in readers:
+                reader.join(timeout=5)
+            process.stdout.close()
+            process.stderr.close()
+            self.interrupted.append(name)
+            record.update(status=process.returncode, interrupted=True, duration=round(time.monotonic() - started, 3))
+            self.calls.append(record)
+            self.save()
+            raise
+        self.active.pop(process.pid, None)
+        for reader in readers:
+            reader.join(timeout=5)
+        process.stdout.close()
+        process.stderr.close()
+        out, err = bytes(captured["out"]), bytes(captured["err"])
+        oversize = len(out) > max_bytes or len(err) > max_bytes
+        if not private:
+            stem.with_suffix(".out").write_bytes(scrub(out[:max_bytes]) if scrub else out[:max_bytes])
+            stem.with_suffix(".err").write_bytes(err[:max_bytes])
+        record.update(status=process.returncode, timedOut=timed_out, oversize=oversize,
+                      duration=round(time.monotonic() - started, 3))
+        self.calls.append(record)
+        self.save()
+        return Call(name, None if timed_out else process.returncode, out[:max_bytes], err[:max_bytes], oversize,
+                    "timed out" if timed_out else None)
+
+
+def kill_group(pid):
+    """SIGKILL to the group a child leads (it was started with start_new_session)."""
+    try:
+        os.killpg(pid, 9)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+class Call:
+    def __init__(self, name, status, stdout, stderr, oversize, error):
+        self.name, self.status, self.stdout, self.stderr = name, status, stdout, stderr
+        self.oversize, self.error = oversize, error
+
+    @property
+    def ok(self):
+        return self.status == 0 and not self.oversize
+
+    def json(self):
+        if self.oversize:
+            raise Stop(EXIT_STOP, f"{self.name}: output over {MAX_TOOL_OUTPUT} bytes")
+        try:
+            return json.loads(self.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            raise Stop(EXIT_STOP, f"{self.name}: not one JSON document ({error})")
+
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+# MARK: Host (every external effect; tests replace it)
+
+
+class Host:
+    """The real machine. Tests subclass it to stub tools and paths."""
+
+    def __init__(self, recorder, home=None, applications=Path("/Applications")):
+        self.recorder = recorder
+        self.home = Path(home or os.path.expanduser("~"))
+        self.applications = applications
+        self.watch = None  # set while a broker session runs: its stop ends any call
+
+    # Tools
+    def run(self, name, argv, timeout, **kwargs):
+        kwargs.setdefault("watch", self.watch)
+        return self.recorder.run(name, argv, timeout, **kwargs)
+
+    def signal_process(self, pid, number):
+        try:
+            os.kill(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def sudo_check(self):
+        """`sudo -n true` in this terminal: 1 when sudo refuses without a
+        password, 0 when a ticket is still valid; None when it did not run."""
+        try:
+            return subprocess.run(["/usr/bin/sudo", "-n", "true"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def sudo_reset(self):
+        """`sudo -k` in this terminal's own context (inherited descriptors,
+        same session), so it clears the ticket sudo keeps for this terminal.
+        Returns its exit status, or None when it did not finish in 30 s."""
+        try:
+            return subprocess.run(["/usr/bin/sudo", "-k"], timeout=30).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def zeovpn_tool(self, app=None):
+        return (app or self.applications / APP_NAME) / ZEOVPN_IN_APP
+
+    # Set while the real-gateway step runs: its calls are recorded without
+    # arguments or output.
+    private_calls = False
+    # The fixture profiles' IDs once revalidated: only their status entries
+    # are saved whole.
+    verified_fixture_ids = ()
+
+    def zeovpn(self, name, args, timeout=60, app=None):
+        # A status answer lists every profile the person has: it is saved
+        # with only the fixture profiles' names and details.
+        keep = frozenset(self.verified_fixture_ids)
+        return self.run(name, [str(self.zeovpn_tool(app))] + args, timeout + 30, private=self.private_calls,
+                        scrub=(lambda data: scrub_status(data, keep)) if args[:1] == ["status"] else None)
+
+    def start_background(self, argv):
+        """A tool that runs while the runner acts: its own process group,
+        no input, both outputs piped."""
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, close_fds=True)
+
+    def signal_group(self, pid, number):
+        try:
+            os.killpg(pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def euid(self):
+        return os.geteuid()
+
+    def uid(self):
+        return os.getuid()
+
+    def open_tty(self):
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+        os.close(fd)
+
+    def launch_broker(self, broker_path):
+        return subprocess.Popen(["/usr/bin/sudo", "--", str(broker_path)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0)
+
+    def start_gateway_fixture(self, argv):
+        """The fixture gateways as the desktop user, in their own process
+        group; a pipe on standard input, so closing it stops them."""
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True, close_fds=True)
+
+    def start_caffeinate(self):
+        return subprocess.Popen(["/usr/bin/caffeinate", "-d", "-i", "-w", str(os.getpid())],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def free_bytes(self, path):
+        usage = shutil.disk_usage(path)
+        return usage.free
+
+    def monotonic(self):
+        return time.monotonic()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
+
+    def rename(self, source, destination):
+        os.rename(source, destination)
+
+
+# MARK: Private quiescence data
+
+
+def read_private_quiescence(home):
+    """The optional private file, as manifest data. None when absent."""
+    path = home / PRIVATE_QUIESCENCE
+    value = read_private_json(path, MAX_PRIVATE_FILE, (0o600, 0o644))
+    return None if value is ABSENT else validate_quiescence(value, str(path))
+
+
+def read_private_real_gateways(home):
+    """`--real-gateways`: the person's own profile IDs, from a private file
+    outside the repository ({"profiles": [ID, ...]}, 1 to 8 UUIDs, distinct
+    ignoring case; mode 0600, at most 4 KiB). Absent or invalid is exit 9,
+    before the password."""
+    path = home / PRIVATE_REAL_GATEWAYS
+    value = read_private_json(path, MAX_REAL_GATEWAY_FILE, (0o600,))
+    if value is ABSENT:
+        raise Stop(EXIT_STOP, f"--real-gateways needs {path}")
+    profiles = value.get("profiles") if isinstance(value, dict) and set(value) == {"profiles"} else None
+    if not isinstance(profiles, list) or not 1 <= len(profiles) <= MAX_REAL_GATEWAYS \
+            or not all(isinstance(entry, str) and PROFILE_ID_RE.match(entry) for entry in profiles) \
+            or len({entry.lower() for entry in profiles}) != len(profiles):
+        raise Stop(EXIT_STOP, f'{path}: needs exactly the key "profiles": 1 to {MAX_REAL_GATEWAYS} distinct '
+                              "profile IDs")
+    return profiles
+
+
+ABSENT = object()  # read_private_json: no such file (JSON null is a value)
+
+
+def read_private_json(path, limit, modes):
+    """A private JSON file of the user's (no symlink, a regular file the user
+    owns, one of `modes`, at most `limit` bytes); ABSENT when there is none."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ABSENT
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise Stop(EXIT_STOP, f"{path} is a symlink")
+        raise Stop(EXIT_STOP, f"cannot open {path}: {error.strerror}")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Stop(EXIT_STOP, f"{path} is not a regular file")
+        if info.st_uid != os.getuid():
+            raise Stop(EXIT_STOP, f"{path} is not owned by you")
+        if stat.S_IMODE(info.st_mode) not in modes:
+            raise Stop(EXIT_STOP, f"{path} must have mode " + " or ".join(f"{mode:04o}" for mode in modes))
+        if info.st_size > limit:
+            raise Stop(EXIT_STOP, f"{path} is over {limit} bytes")
+        data = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise Stop(EXIT_STOP, f"{path} is over {limit} bytes")
+    try:
+        return json.loads(data, object_pairs_hook=strict_object)
+    except ValueError as error:
+        raise Stop(EXIT_STOP, f"{path}: invalid JSON ({error})")
+
+
+def validate_quiescence(value, label):
+    """The broker's own rules (Manifest.swift), checked first for a clear message."""
+    def bad(reason):
+        raise Stop(EXIT_STOP, f"{label}: {reason}")
+
+    if not isinstance(value, dict) or set(value) != {"filters", "agents"}:
+        bad('needs exactly the keys "filters" and "agents"')
+    filters, agents = value["filters"], value["agents"]
+    if not isinstance(filters, list) or not isinstance(agents, list):
+        bad("filters and agents must be lists")
+    if len(filters) > MAX_FILTERS:
+        bad(f"at most {MAX_FILTERS} filters")
+    if len(agents) > MAX_AGENTS:
+        bad(f"at most {MAX_AGENTS} agents")
+    seen = set()
+    for entry in filters:
+        if not isinstance(entry, dict) or set(entry) != {"bundle", "team"} \
+                or not all(isinstance(entry[key], str) for key in ("bundle", "team")):
+            bad('each filter needs exactly string "bundle" and "team"')
+        if len(entry["bundle"].encode()) > 255 or not BUNDLE_RE.match(entry["bundle"]):
+            bad(f"invalid filter bundle ID {entry['bundle']!r}")
+        if not TEAM_RE.match(entry["team"]):
+            bad(f"invalid team ID {entry['team']!r}")
+        key = (entry["bundle"], entry["team"])
+        if key in seen:
+            bad("duplicate filter")
+        seen.add(key)
+    names = set()
+    for agent in agents:
+        encoded = agent.encode() if isinstance(agent, str) else b""
+        if not encoded or len(encoded) > 255 or b"/" in encoded or any(b < 0x20 or b == 0x7F for b in encoded) \
+                or agent in (".", ".."):
+            bad(f"invalid agent name {agent!r}")
+        if agent in names:
+            bad("duplicate agent")
+        names.add(agent)
+    return {"filters": [{"bundle": f["bundle"], "team": f["team"]} for f in filters], "agents": list(agents)}
+
+
+# MARK: Artifacts and manifest
+
+
+CONSOLE_LOCKED_LINE = re.compile(rb'^ {6}"IOConsoleLocked" = (Yes|No)$', re.MULTILINE)
+
+
+def console_locked(text):
+    """IOConsoleLocked from `ioreg -n Root -d1` (text mode: the archive mode
+    `-a` failed on one reviewer's Mac). True or False only when the output is
+    the Root entry and holds exactly one such property line; None otherwise."""
+    if not text.startswith(b"+-o Root  <class IORegistryEntry,"):
+        return None
+    found = CONSOLE_LOCKED_LINE.findall(text)
+    if len(found) != 1:
+        return None
+    return found[0] == b"Yes"
+
+
+def digest_file(path):
+    """Size and SHA-256 of a regular file, opened without following a symlink."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise Stop(EXIT_STOP, f"{path} is not a regular file")
+        digest = hashlib.sha256()
+        size = 0
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+        return size, digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
+class Artifacts:
+    def __init__(self, sha, app_run, lane_bin, repo=REPO):
+        self.repo = repo
+        lane_bin = Path(lane_bin)
+        self.broker = lane_bin / "ZeoVPNSessionBroker"
+        self.lane = lane_bin / "ZeoVPNPrivilegedLane"
+        self.fixture = lane_bin / "ZeoVPNPrivilegedGatewayFixture"
+        self.app_output = repo / ".build/live-app" / sha / app_run
+        self.app = self.app_output / "DerivedData/Build/Products/Integration" / APP_NAME
+        self.runner = self.app / "Contents/Helpers" / RUNNER_IDENTIFIER
+
+    def files(self):
+        return {
+            "ZeoVPNSessionBroker": self.broker, "ZeoVPNPrivilegedLane": self.lane,
+            "ZeoVPNPrivilegedGatewayFixture": self.fixture, RUNNER_IDENTIFIER: self.runner,
+        }
+
+
+def build_manifest(sha, phases, artifacts, quiescence):
+    files = {}
+    for name, path in artifacts.files().items():
+        size, digest = digest_file(path)
+        files[name] = {"path": str(path), "size": size, "sha256": digest}
+    manifest = {"version": 1, "sha": sha, "phases": phases, "lanes": ["root-cases"], "files": files}
+    if quiescence is not None:
+        manifest["quiescence"] = quiescence
+    data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    if len(data) > MAX_MANIFEST:
+        raise Stop(EXIT_STOP, f"manifest is over {MAX_MANIFEST} bytes")
+    return data
+
+
+def describe_manifest(sha, data):
+    manifest = json.loads(data)
+    lines = ["", "== Session manifest (shown before the password)",
+             f"   reviewed SHA     {sha}",
+             f"   manifest SHA-256 {hashlib.sha256(data).hexdigest()}",
+             f"   phases           {manifest['phases']}",
+             f"   lanes            {', '.join(manifest['lanes'])}"]
+    for name in sorted(manifest["files"]):
+        entry = manifest["files"][name]
+        lines.append(f"   {name}: {entry['size']} bytes, sha256 {entry['sha256']}")
+        lines.append(f"      {entry['path']}")
+    quiescence = manifest.get("quiescence")
+    if quiescence is None:
+        lines.append("   quiescence data  none (any active content filter blocks)")
+    else:
+        for entry in quiescence["filters"]:
+            lines.append(f"   allowed filter   {entry['bundle']} (team {entry['team']})")
+        lines.append(f"   agent names      {len(quiescence['agents'])}: {', '.join(quiescence['agents']) or '-'}")
+    lines += ["", "sudo will ask for your password: that starts the session above.", ""]
+    return "\n".join(lines)
+
+
+# MARK: Broker session
+
+
+class Protocol(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    """SIGINT or SIGTERM during the run: becomes an abort, never a kill."""
+
+
+class BrokerSession:
+    """The broker's pipes: a writer for the manifest and commands, a reader
+    for JSON events (bounded) and one for its standard error."""
+
+    def __init__(self, host, broker_path, run_dir, manifest):
+        self.host = host
+        self.manifest = manifest
+        self.manifest_digest = hashlib.sha256(manifest).hexdigest()
+        try:
+            phases = json.loads(manifest).get("phases")
+        except (ValueError, AttributeError):
+            phases = None
+        self.itinerary = itinerary(phases)
+        self.events = queue.Queue()
+        self.ended = None  # the terminal session-ended event
+        self.safety = None
+        self.lane_bytes = 0
+        self.dropped = 0
+        self.overflowed = False
+        self.broker_path = broker_path
+        # Every field exists from here, so each cleanup step works on a
+        # session whose start failed at any point.
+        self.process = None
+        self.input_fd = None
+        self.input_lock = threading.Lock()
+        self.input_open = False
+        self.stopping = threading.Event()
+        self.manifest_written = False
+        self.writer = None
+        self.readers_started = False
+        self.stuck = False
+        self.events_file = open(run_dir / "broker-events.jsonl", "ab", buffering=0)
+        self.stderr_file = open(run_dir / "broker-stderr.log", "ab", buffering=0)
+
+    def start(self):
+        """Launches `sudo -- broker`. Called after the session is assigned, so a
+        failed start can always reach the process; a signal while it is being
+        launched is deferred until the process and its readers exist."""
+        recorder = self.host.recorder
+        recorder.spawning = True
+        try:
+            # Registered first: any failure in the setup below leaves a
+            # process the failed-start cleanup can still shut down.
+            self.process = self.host.launch_broker(self.broker_path)
+            # Writes go through a non-blocking descriptor polled with a stop
+            # flag, so closing input never waits on a writer stuck on a full pipe.
+            self.input_fd = self.process.stdin.fileno()
+            os.set_blocking(self.input_fd, False)
+            self.input_open = True
+            self.writer = threading.Thread(target=self._write_manifest, daemon=True)
+            self.writer.start()
+            threading.Thread(target=self._read_events, daemon=True).start()
+            threading.Thread(target=self._read_stderr, daemon=True).start()
+            self.readers_started = True
+        finally:
+            recorder.spawning = False
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+
+    def shutdown_launch(self):
+        """After a failed start: end of input, then a bounded wait for the
+        launched sudo to exit, then SIGTERM, then SIGKILL, each bounded. sudo
+        relays SIGTERM to the broker (which ignores only terminal signals).
+        Only the sudo process is signalled, never its group: it must stay in
+        the terminal's foreground group to read the password, which is the
+        runner's own group. True once it has exited."""
+        if self.process is None:
+            return True
+        try:
+            self.close_input()
+        except Exception:
+            pass  # the waits and signals below still run
+        for signal_number, wait in ((None, LAUNCH_EXIT_WAIT), (signal.SIGTERM, LAUNCH_TERM_WAIT),
+                                    (signal.SIGKILL, LAUNCH_KILL_WAIT)):
+            if signal_number is not None:
+                self.host.signal_process(self.process.pid, signal_number)
+            try:
+                self.process.wait(timeout=wait)
+                return True
+            except subprocess.TimeoutExpired:
+                continue
+        self.stuck = True  # nothing more will be waited for; the run exits 9
+        return False
+
+    def _write_all(self, data, deadline=None):
+        """True when every byte was written; False when input is stopping,
+        the pipe failed or `deadline` (monotonic) passed."""
+        view = memoryview(data)
+        while view:
+            if self.stopping.is_set() or (deadline is not None and self.host.monotonic() > deadline):
+                return False
+            try:
+                _, writable, _ = select.select([], [self.input_fd], [], 0.2)
+                if not writable:
+                    continue
+                written = os.write(self.input_fd, view)
+            except BlockingIOError:
+                continue
+            except OSError:
+                return False
+            view = view[written:]
+        return True
+
+    def _write_manifest(self):
+        self.manifest_written = self._write_all(b"manifest %d\n" % len(self.manifest) + self.manifest)
+
+    def send(self, line):
+        """Commands go only after the manifest; each has 30 s."""
+        self.writer.join(timeout=30)
+        if self.writer.is_alive() or not self.manifest_written:
+            return False
+        with self.input_lock:
+            if not self.input_open:
+                return False
+            return self._write_all(line.encode() + b"\n", self.host.monotonic() + 30)
+
+    def close_input(self):
+        """Stops the writer and closes the broker's stdin; works on a session
+        whose setup stopped anywhere after the launch."""
+        if self.process is None:
+            return
+        self.stopping.set()
+        if self.writer is not None:
+            self.writer.join(timeout=5)
+        with self.input_lock:
+            self.input_open = False
+            stdin = self.process.stdin
+            if stdin is not None:
+                try:
+                    stdin.close()  # the file object owns the descriptor
+                except OSError:
+                    pass
+
+    def _read_stderr(self):
+        try:
+            for chunk in iter(lambda: self.process.stderr.read(65536), b""):
+                self.stderr_file.write(chunk)
+        finally:
+            self.stderr_file.close()
+            self.process.stderr.close()
+
+    def _read_events(self):
+        try:
+            self._relay_events()
+        finally:
+            self.events_file.close()
+            self.process.stdout.close()
+
+    def _relay_events(self):
+        stream = self.process.stdout
+        while True:
+            line = stream.readline(MAX_EVENT_LINE + 1)
+            if not line:
+                self.events.put(("closed", None))
+                return
+            self.events_file.write(line)
+            if len(line) > MAX_EVENT_LINE or not line.endswith(b"\n"):
+                self.events.put(("protocol", f"event line over {MAX_EVENT_LINE} bytes"))
+                return
+            try:
+                event = json.loads(line, object_pairs_hook=strict_object)
+            except ValueError:
+                self.events.put(("protocol", "a broker line is not JSON"))
+                continue
+            if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+                self.events.put(("protocol", "a broker line is not an event"))
+                continue
+            self._observe(event)
+            self.events.put(("event", event))
+
+    def _observe(self, event):
+        kind = event["event"]
+        if kind == "lane-output":
+            self.lane_bytes += len(str(event.get("text", "")).encode())
+            if self.lane_bytes > MAX_LANE_OUTPUT and not self.overflowed:
+                self.overflowed = True
+                self.send("abort")
+        elif kind == "lane-overflow":
+            self.overflowed = True
+        elif kind == "output-dropped":
+            self.dropped = max(self.dropped, int(event.get("count", 0)))
+        elif kind == "session-ended":
+            self.ended = event
+            if event.get("outcome") == "safety-stop":
+                self.safety = event
+        elif kind == "step-finished" and event.get("safety"):
+            self.safety = self.safety or event
+
+    def next_event(self, deadline):
+        """The next event before `deadline` (monotonic), or None."""
+        while True:
+            left = deadline - self.host.monotonic()
+            if left <= 0:
+                return None
+            try:
+                kind, value = self.events.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if kind == "event":
+                return value
+            if kind == "closed":
+                return {"event": "_closed"}
+            raise Protocol(value)
+
+    def wait_ready(self):
+        deadline = self.host.monotonic() + STARTUP_DEADLINE
+        while True:
+            event = self.next_event(deadline)
+            if event is None:
+                self.close_input()
+                raise Stop(EXIT_STOP, f"the broker was not ready within {STARTUP_DEADLINE} s; input closed")
+            kind = event["event"]
+            if kind == "_closed":
+                raise Stop(EXIT_STOP, "the broker ended before it was ready")
+            if kind in ("refused", "session-ended"):
+                raise Stop(EXIT_STOP if kind == "session-ended" else EXIT_FAIL,
+                           f"the broker {kind}: {event.get('reason')}")
+            if kind == "ready":
+                if event.get("manifestDigest") != self.manifest_digest:
+                    raise Protocol("ready names a different manifest digest")
+                if event.get("itinerary") != self.itinerary:
+                    raise Protocol("ready names an unexpected itinerary")
+                return event
+            raise Protocol(f"unexpected event before ready: {kind}")
+
+    def step(self, token):
+        """Sends `next <token>` and returns its step-finished event."""
+        if not self.send("next " + token):
+            raise Protocol("the broker's input is closed")
+        limit = STEP_DEADLINES[token.split("-")[0]] + END_MARGIN
+        deadline = self.host.monotonic() + limit
+        while True:
+            event = self.next_event(deadline)
+            if event is None:
+                raise Protocol(f"no step-finished for {token} within {limit} s")
+            kind = event["event"]
+            if kind == "_closed":
+                raise Protocol("the broker ended mid-step")
+            if kind == "session-ended":
+                raise Protocol(f"the session ended during {token}")
+            if kind == "step-started":
+                if event.get("step") != token:
+                    raise Protocol(f"step-started for {event.get('step')} while {token} is outstanding")
+                continue
+            if kind == "step-finished":
+                if event.get("step") != token:
+                    raise Protocol(f"step-finished for {event.get('step')} while {token} is outstanding")
+                return event
+            if kind in ("lane-output", "lane-overflow", "output-dropped", "restoration-check"):
+                continue
+            raise Protocol(f"unexpected event during {token}: {kind}")
+
+    def poll(self):
+        """Drains pending events without waiting (during the install)."""
+        while True:
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "protocol":
+                raise Protocol(value)
+            if kind == "closed":
+                raise Protocol("the broker ended during the install")
+            if value["event"] == "session-ended":
+                raise Protocol(f"the session ended during the install: {value.get('reason')}")
+
+    def finish(self, abort, keep=None):
+        """Ends the session: optional abort (keeping the evidence when `keep`
+        names why), then EOF. Returns the terminal session-ended event, or
+        None when none arrived in time."""
+        if self.process is None or self.stuck or not self.readers_started:
+            # No reader means no event can arrive: nothing to wait for.
+            self.close()
+            return None
+        if keep is not None and not EVIDENCE_CODE_RE.match(keep):
+            keep = "runner-safety-stop"
+        if abort:
+            self.send(f"abort keep-evidence {keep}" if keep else "abort")
+        # End of input after the abort, too: the broker treats it as one.
+        self.close_input()
+        deadline = self.host.monotonic() + STEP_DEADLINES["cleanup"] + END_MARGIN
+        while self.ended is None:
+            try:
+                event = self.next_event(min(deadline, self.host.monotonic() + 1))
+            except Protocol:
+                continue
+            if event is None:
+                if self.host.monotonic() >= deadline:
+                    break
+                continue
+            if event["event"] == "_closed":
+                break
+        self.close()
+        return self.ended
+
+    def close(self):
+        """Input closed and the process reaped when it exits within 30 s. It
+        is never signalled: sudo would forward a signal to root."""
+        if self.process is not None:
+            self.close_input()
+            if not self.stuck:
+                try:
+                    self.process.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    pass
+        if not self.readers_started:
+            # The reader threads own these once started; otherwise close them here.
+            for stream in (self.events_file, self.stderr_file) + (
+                    (self.process.stdout, self.process.stderr) if self.process is not None else ()):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+
+# MARK: The app and helper
+
+
+class AppReplacement:
+    """Recoverable replacement of /Applications/ZeoVPNBar.app: a staging
+    directory beside it, verified, then two renames. Every state and every
+    directory identity (device and inode) goes to app-replacement.json first;
+    nothing is renamed or deleted unless its identity matches the record, so
+    an entry the runner did not create is preserved and reported."""
+
+    def __init__(self, host, run_dir, run_name):
+        self.host = host
+        self.target = host.applications / APP_NAME
+        self.incoming = host.applications / f".ZeoVPNBar.app.incoming-{run_name}"
+        self.previous = host.applications / f".ZeoVPNBar.app.previous-{run_name}"
+        self.state_path = run_dir / "app-replacement.json"
+        self.state = {"phase": "none"}
+
+    def record(self, **fields):
+        self.state.update(fields)
+        atomic_write(self.state_path, json.dumps(self.state, indent=2, sort_keys=True).encode())
+
+    @staticmethod
+    def identity(path):
+        """[device, inode] of the entry itself (never followed), or None."""
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            return None
+        return [info.st_dev, info.st_ino]
+
+    def leftovers(self):
+        return sorted(p.name for p in self.host.applications.glob(".ZeoVPNBar.app.*"))
+
+    @property
+    def incomplete(self):
+        return self.state.get("phase") == "rollback-incomplete"
+
+    def expect(self, path, recorded, what):
+        if self.identity(path) != recorded:
+            raise OSError(f"{path} is not the {what} recorded in {self.state_path.name}")
+
+    def install(self, source, source_executable_sha, checkpoint=lambda: None):
+        """`checkpoint` runs before each change and raises to stop (the
+        broker's events are read there)."""
+        if self.incoming.exists() or self.previous.exists() or self.incoming.is_symlink() or self.previous.is_symlink():
+            raise Stop(EXIT_FAIL, f"leftover staging in {self.host.applications}: {self.leftovers()}")
+        original = self.identity(self.target)
+        self.record(phase="staging", original=original, source=str(source))
+        checkpoint()
+        os.mkdir(self.incoming, 0o755)
+        self.record(incoming=self.identity(self.incoming))
+        ditto = self.host.run("ditto app", ["/usr/bin/ditto", str(source), str(self.incoming)], 300)
+        if not ditto.ok:
+            self.fail("copying the app failed")
+        sign = self.host.run("codesign staged app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+                                                     str(self.incoming)], 300)
+        if not sign.ok or digest_file(self.incoming / APP_EXECUTABLE)[1] != source_executable_sha:
+            self.fail("the staged app failed verification")
+        self.record(phase="staged")
+        checkpoint()
+        try:
+            if original is not None:
+                self.expect(self.target, original, "original app")
+                self.host.rename(self.target, self.previous)
+                self.expect(self.previous, original, "original app")
+                self.record(phase="original-moved")
+                checkpoint()
+            self.expect(self.incoming, self.state["incoming"], "staged copy")
+            if self.identity(self.target) is not None:
+                raise OSError(f"{self.target} appeared during the install")
+            self.host.rename(self.incoming, self.target)
+            self.expect(self.target, self.state["incoming"], "staged copy")
+            self.record(phase="installed")
+        except OSError as error:
+            self.fail(f"installing the app failed: {error}")
+
+    def fail(self, reason):
+        """Rolls back, then stops: exit 1, or 9 when the rollback is incomplete."""
+        self.rollback(reason)
+        if self.incomplete:
+            raise Stop(EXIT_STOP, f"{reason}; the rollback is incomplete (see {self.state_path})")
+        raise Stop(EXIT_FAIL, reason)
+
+    def rollback(self, reason):
+        """Back to the original. Only entries whose identity matches the record
+        are renamed or removed; anything else is preserved and reported."""
+        original, incoming = self.state.get("original"), self.state.get("incoming")
+        preserved = []
+        try:
+            if incoming is not None and self.identity(self.target) == incoming and self.identity(self.incoming) is None:
+                self.host.rename(self.target, self.incoming)
+            if original is not None and self.identity(self.target) is None and self.identity(self.previous) == original:
+                self.host.rename(self.previous, self.target)
+            if incoming is not None and self.identity(self.incoming) == incoming:
+                shutil.rmtree(self.incoming)
+            for path, allowed in ((self.target, [original]), (self.previous, [None]), (self.incoming, [None])):
+                found = self.identity(path)
+                if found is not None and found not in allowed:
+                    preserved.append(str(path))
+            restored = self.identity(self.target) == original and not preserved
+            self.record(phase="rolled-back" if restored else "rollback-incomplete", reason=reason, preserved=preserved)
+        except OSError as error:
+            self.record(phase="rollback-incomplete", reason=f"{reason}; rollback: {error}", preserved=preserved)
+
+    def discard_previous(self):
+        original = self.state.get("original")
+        found = self.identity(self.previous)
+        if found is not None:
+            if found != original:
+                self.record(phase="installed", preserved=[str(self.previous)])
+                raise Stop(EXIT_STOP, f"{self.previous} is not the original app recorded; preserved")
+            try:
+                shutil.rmtree(self.previous)
+            except OSError as error:
+                raise Stop(EXIT_STOP, f"removing the previous app failed: {error}")
+        self.record(phase="installed", previousRemoved=True)
+
+
+def app_status(host, name):
+    call = host.zeovpn(name, ["status", "--json"], timeout=30)
+    return call.json() if call.ok else None
+
+
+APP_NOT_RUNNING = 69  # zeovpn: the app is not running (no control socket answers)
+HELPER_WAIT_MARGIN = 60
+# Every helper token `zeovpn status --json` documents (docs/usage.md).
+HELPER_STATE_TOKENS = {"notIncludedInThisBuild", "notInstalled", "approvalRequired", "unreachableOrUntrusted",
+                       "notResponding", "incompatible", "unavailable", "paused", "ready", "removing", "removalIncomplete",
+                       "removalNeedsAttention"}
+# The documented `helper install --json` answer per call and exit (docs/usage.md):
+# (outcome, helper states allowed, None for any known state). The first call is
+# `--no-wait`; the wait call has no `--no-wait`, so its exit 4 is a timeout
+# while approval is pending.
+INSTALL_ANSWERS = {
+    ("first", 0): ("ready", {"ready"}),
+    ("first", 4): ("approvalRequired", {"approvalRequired"}),
+    ("first", 2): ("failed", None),
+    # Includes an already registered helper that is not responding: a
+    # documented answer, but notResponding is not settled (a person's
+    # recovery, or the helper itself, can still change it), so it grades as
+    # unconfirmed, never as a refusal.
+    ("first", 5): ("refused", None),
+    ("wait", 0): ("ready", {"ready"}),
+    ("wait", 4): ("timedOut", {"approvalRequired"}),
+    ("wait", 2): ("failed", None),
+    ("wait", 5): ("refused", None),
+}
+# The documented `helper resume --json` answer per exit (docs/usage.md), in
+# the install answer's shape. It runs only after the first install was
+# refused because the removal before the lanes left the helper paused.
+RESUME_ANSWERS = {
+    0: ("resumed", {"ready"}),
+    5: ("refused", None),
+    2: ("failed", None),
+}
+
+
+def install_answer_problem(answer, outcome, states):
+    """None when `answer` is exactly one install result with this outcome and
+    an allowed helper state; else what is wrong."""
+    if not isinstance(answer, dict) or not set(answer) <= {"outcome", "helper", "message"}:
+        return "not an install result object"
+    if answer.get("outcome") != outcome:
+        return f"outcome {answer.get('outcome')!r}, expected {outcome!r}"
+    if "message" in answer and not isinstance(answer["message"], str):
+        return "message is not a string"
+    helper = answer.get("helper")
+    if not isinstance(helper, dict) or not set(helper) <= {"state", "text", "profiles"}:
+        return "no helper state"
+    if helper.get("state") not in HELPER_STATE_TOKENS or not isinstance(helper.get("text"), str):
+        return f"helper state {helper.get('state')!r} is not a known state"
+    profiles = helper.get("profiles")
+    if profiles is not None and not (isinstance(profiles, list) and all(isinstance(p, str) for p in profiles)):
+        return "helper profiles are not a list of IDs"
+    if states is not None and helper["state"] not in states:
+        return f"helper state {helper['state']!r} with outcome {outcome!r}"
+    return None
+
+
+# Helper states after an install exit 2 or 5 that the app does not leave by
+# itself (approvalRequired, unreachableOrUntrusted, notResponding, unavailable
+# and removing can still change, so they do not confirm a refusal or failure).
+SETTLED_HELPER_STATES = {"notInstalled", "incompatible", "paused", "removalIncomplete",
+                         "removalNeedsAttention", "notIncludedInThisBuild"}
+STATE_ATTEMPTS, STATE_INTERVAL = 30, 2  # bounded polls for an app-side end state
+
+
+def app_probe(host, name, fresh=False):
+    """('answering', status) | ('not-running', None) | ('unreadable', reason).
+    Exit 69 is the CLI's "app not running"; a timeout, any other exit or
+    output that is not one status document is unreadable. `fresh` asks
+    `status --refresh`, which has the app read the helper again before it
+    answers (never registering anything); an answer not marked fresh (an app
+    built before the flag) is unreadable, since it may be the app's earlier
+    reading."""
+    # A fresh read: the app answers within 20 s and the tool waits 30 s.
+    call = host.zeovpn(name, ["status", "--refresh", "--json"] if fresh else ["status", "--json"],
+                       timeout=60 if fresh else 30)
+    if call.status == APP_NOT_RUNNING and not call.oversize:
+        return "not-running", None
+    if call.status is None:
+        return "unreadable", f"{name}: {call.error or 'no exit status'}"
+    if call.status != 0:
+        return "unreadable", f"{name}: exit {call.status}"
+    try:
+        status = call.json()
+    except Stop as error:
+        return "unreadable", error.reason
+    if helper_token(status) is None:
+        return "unreadable", f"{name}: no helper state"
+    if fresh and status["app"].get("helperFresh") is not True:
+        return "unreadable", f"{name}: the app answered without a fresh helper read"
+    return "answering", status
+
+
+def launchd_job(host):
+    """True when the helper job is loaded, False when launchctl says it is
+    not (exit 113), None when that could not be read."""
+    call = host.run("helper registration", ["/bin/launchctl", "print", f"system/{HELPER_LABEL}"], 30)
+    return True if call.status == 0 else False if call.status == 113 else None
+
+
+def app_process(host):
+    """True while a ZeoVPNBar process runs, False when none, None unreadable."""
+    call = host.run("app process", ["/usr/bin/pgrep", "-x", "ZeoVPNBar"], 30)
+    return True if call.status == 0 else False if call.status == 1 else None
+
+
+def helper_removed_state(host):
+    """(reached, description) for a helper removal: the app answers with the
+    helper notInstalled and launchd has no helper job."""
+    kind, status = app_probe(host, "status (removal check)")
+    job = launchd_job(host)
+    if kind == "answering" and helper_token(status) == "notInstalled" and job is False:
+        return True, "helper notInstalled, no launchd job"
+    shown = helper_token(status) if kind == "answering" else kind if kind == "not-running" else f"unreadable ({status})"
+    return False, f"app: {shown}; launchd job: {'unreadable' if job is None else 'present' if job else 'absent'}"
+
+
+def app_quit_state(host):
+    """(reached, description) for a quit: the app no longer answers (exit 69)
+    and no ZeoVPNBar process runs."""
+    kind, status = app_probe(host, "status (quit check)")
+    process = app_process(host)
+    if kind == "not-running" and process is False:
+        return True, "app not answering, no process"
+    shown = "answering" if kind == "answering" else kind if kind == "not-running" else f"unreadable ({status})"
+    return False, f"app: {shown}; process: {'unreadable' if process is None else 'running' if process else 'gone'}"
+
+
+def job_text(job):
+    return "unreadable" if job is None else "present" if job else "absent"
+
+
+def process_text(process):
+    return "unreadable" if process is None else "running" if process else "gone"
+
+
+def observation(kind, token, job, process):
+    """The app side as one comparable value. An answering app: its helper
+    token and the launchd job, in confirm_helper's words. An app not
+    running: also whether a process runs, so one that comes back differs."""
+    if kind == "answering":
+        return f"helper {token}, launchd job {job_text(job)}"
+    return f"app not running, process {process_text(process)}, launchd job {job_text(job)}"
+
+
+def await_state(host, check):
+    """Polls `check` up to STATE_ATTEMPTS times. Returns (reached, last description)."""
+    description = ""
+    for attempt in range(STATE_ATTEMPTS):
+        reached, description = check(host)
+        if reached:
+            return True, description
+        if attempt + 1 < STATE_ATTEMPTS:
+            host.sleep(STATE_INTERVAL)
+    return False, description
+
+
+def helper_token(status):
+    app = status.get("app") if isinstance(status, dict) else None
+    return app.get("helper") if isinstance(app, dict) else None
+
+
+def profiles_settled(status):
+    """No profile owes cleanup or has an attempt."""
+    profiles = status.get("profiles") if isinstance(status, dict) else None
+    if not isinstance(profiles, list):
+        return False
+    return all(isinstance(p, dict) and p.get("cleanup") is None and p.get("state") in ("disconnected", "failed")
+               for p in profiles)
+
+
+# MARK: Fixture gateways (PRD #19)
+
+
+class FixtureFailed(Exception):
+    """Ends the fixture phase as FAIL; the session goes on to the final
+    snapshot and cleanup, and no profile is connected."""
+
+
+def read_fixture_state(directory, uid):
+    """PRD #19's setup state: {slot: profile ID}. The directory is opened
+    without following a link and must be the user's, mode 0700; the file is
+    opened relative to it and must be a private regular file (the user's,
+    mode 0600, one link) of at most 4 KiB holding exactly `profileA` and
+    `profileB`, two different profile IDs. Anything else is FixtureFailed."""
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ENOENT:
+            raise FixtureFailed(f"no fixture state directory at {directory}: run Scripts/setup-live-fixtures")
+        raise FixtureFailed(f"the fixture state directory could not be opened ({error.strerror})")
+    try:
+        info = os.fstat(dir_fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+            raise FixtureFailed("the fixture state directory is not yours with mode 0700")
+        try:
+            fd = os.open(FIXTURE_STATE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                raise FixtureFailed("no fixture setup state: run Scripts/setup-live-fixtures")
+            raise FixtureFailed(f"the fixture setup state could not be opened ({error.strerror})")
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600 \
+                    or info.st_nlink != 1 or info.st_size > MAX_FIXTURE_STATE:
+                raise FixtureFailed("the fixture setup state is not a private regular file of at most 4 KiB")
+            data = b""
+            while len(data) <= MAX_FIXTURE_STATE:
+                chunk = os.read(fd, MAX_FIXTURE_STATE + 1 - len(data))
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+    if len(data) > MAX_FIXTURE_STATE:
+        raise FixtureFailed("the fixture setup state is over 4 KiB")
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=strict_object)
+    except (UnicodeDecodeError, ValueError):
+        raise FixtureFailed("the fixture setup state is not one JSON object")
+    keys = {slot["key"] for slot in FIXTURE_SLOTS.values()}
+    if not isinstance(value, dict) or set(value) != keys:
+        raise FixtureFailed("the fixture setup state must hold exactly profileA and profileB: "
+                            "run Scripts/setup-live-fixtures")
+    ids = {}
+    for name, slot in FIXTURE_SLOTS.items():
+        recorded = value[slot["key"]]
+        if not isinstance(recorded, str) or not PROFILE_ID_RE.match(recorded):
+            raise FixtureFailed(f"the fixture setup state's {slot['key']} is not a profile ID")
+        ids[name] = recorded
+    if len({recorded.lower() for recorded in ids.values()}) != len(ids):
+        raise FixtureFailed("the fixture setup state names one profile for both slots")
+    return ids
+
+
+def profile_differences(settings, slot, recorded, pin):
+    """The fields of a `profile show --json` answer that differ from the
+    slot's approved profile, by name (the same fields setup checks)."""
+    out = []
+    if settings.get("id") != recorded:
+        out.append("id")
+    if settings.get("name") != slot["name"]:
+        out.append("name")
+    if settings.get("engineProtocol") != "anyConnect":
+        out.append("protocol")
+    if "gpEntry" in settings:
+        out.append("gp-entry")
+    if "authGroup" in settings:
+        out.append("group")
+    if settings.get("username") != FIXTURE_USER:
+        out.append("username")
+    if settings.get("endpoints") != [{"host": FIXTURE_HOST, "port": str(slot["port"])}]:
+        out.append("endpoint")
+    if settings.get("serverPins") != [pin]:
+        out.append("pin")
+    return out
+
+
+def private_copy(source, directory, expected):
+    """Copies an executable into a new private directory (0700) of the run
+    directory, then verifies the copy (not the source) against the manifest
+    digest. The copy is what runs, so a later change to the build tree
+    cannot change it. A mismatch is FixtureFailed."""
+    directory.mkdir(mode=0o700)
+    target = directory / source.name
+    try:
+        source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise FixtureFailed(f"the fixture executable could not be opened ({error.strerror})")
+    try:
+        if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+            raise FixtureFailed("the fixture executable is not a regular file")
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+        try:
+            while True:
+                chunk = os.read(source_fd, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+        finally:
+            os.close(fd)
+    finally:
+        os.close(source_fd)
+    if digest_file(target)[1] != expected:
+        raise FixtureFailed("the fixture executable differs from the manifest")
+    return target
+
+
+def remove_private_copy(directory):
+    """The copy is a build product, not evidence: it leaves the run directory
+    once the fixture has stopped, so the secret scan never reads it."""
+    if directory.is_dir() and not directory.is_symlink():
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+
+
+class GatewayFixture:
+    """PRD #19's fixture gateways (`--serve-live STATE --stop-on-eof`), run
+    as the desktop user in their own process group while the broker waits.
+    Standard output is fixed JSON lines of at most 1 KiB, validated as they
+    arrive: an optional start refusal, or both slots' readiness lines once
+    each, then only slot events with fixed tokens, then one `stopped` line
+    last. Every line is kept in the evidence folder; the first line that
+    breaks that order is the output problem. Closing standard input stops
+    the fixture."""
+
+    EVENTS = {"login-accepted", "login-refused", "tunnel-open", "tunnel-closed", "attempt-limit"}
+    STOP_REASONS = {"requested", "end-of-input", "lifetime", "attempt-limit", "failed"}
+
+    def __init__(self, host, path, state_directory, run_dir):
+        self.host = host
+        self.path = path
+        self.state_directory = state_directory
+        self.log_path = run_dir / "gateway-fixture.jsonl"
+        self.error_path = run_dir / "gateway-fixture.err"
+        self.lines = queue.Queue()  # validated objects; {"_end": True} at end of output
+        self.process = None
+        self.kept = 0
+        self.uncounted = 0  # lines past MAX_FIXTURE_LINES
+        self.problem = None  # the first line that breaks the output's shape or order
+        self.ready = {}  # slot -> pin, as validated by the reader
+        self.refusal = None  # the start refusal's reason
+        self.stopped = None  # the reason on the `stopped` line
+        self.readers = []
+        self.record = None
+        self.released = False  # stop() ran: the process is no longer the recorder's
+        self.interrupted_by = None  # a signal that arrived during stop(), handled by the caller
+
+    def start(self):
+        recorder = self.host.recorder
+        argv = [str(self.path), "--serve-live", str(self.state_directory), "--stop-on-eof"]
+        self.record = {"name": "gateway fixture", "argv": argv,
+                       "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        recorder.spawning = True
+        try:
+            self.process = self.host.start_gateway_fixture(argv)
+        except OSError as error:
+            recorder.spawning = False
+            self.record.update(status=None, error=str(error))
+            recorder.calls.append(self.record)
+            recorder.save()
+            raise FixtureFailed(f"the fixture did not start ({error})")
+        recorder.active[self.process.pid] = "gateway fixture"
+        recorder.spawning = False
+        self.readers = [threading.Thread(target=self.read_output, daemon=True),
+                        threading.Thread(target=self.read_errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+
+    def fault(self, text):
+        if self.problem is None:
+            self.problem = text
+
+    def validate(self, line):
+        """Checks one line against the output's order. Returns False (and
+        records the problem) for a line that breaks it."""
+        keys = set(line)
+        if self.stopped is not None:
+            self.fault("a fixture output line after its stopped line")
+            return False
+        if keys == {"caseID", "reason", "status"} and line["status"] == "fail" \
+                and line["caseID"] == "desktop-gateway":
+            reason = line["reason"]
+            if self.ready or self.refusal is not None or not isinstance(reason, str) \
+                    or not FIXTURE_REASON_RE.match(reason):
+                self.fault("an unexpected fixture refusal line")
+                return False
+            self.refusal = reason
+            return True
+        if keys == {"event", "pin", "port", "slot"} and line["event"] == "ready":
+            name = line["slot"]
+            slot = FIXTURE_SLOTS.get(name) if isinstance(name, str) else None
+            if slot is None or name in self.ready or self.refusal is not None or type(line["port"]) is not int \
+                    or line["port"] != slot["port"] or not isinstance(line["pin"], str) \
+                    or not PIN_RE.match(line["pin"]):
+                self.fault("an unexpected fixture readiness line")
+                return False
+            self.ready[name] = line["pin"]
+            return True
+        if keys == {"event", "slot"}:
+            if len(self.ready) < len(FIXTURE_SLOTS) or line["event"] not in self.EVENTS \
+                    or line["slot"] not in FIXTURE_SLOTS:
+                self.fault("an unexpected fixture event line")
+                return False
+            return True
+        if keys == {"event", "reason"} and line["event"] == "stopped":
+            if line["reason"] not in self.STOP_REASONS:
+                self.fault("a fixture stopped line with an unknown reason")
+                return False
+            self.stopped = line["reason"]
+            return True
+        self.fault("an unexpected fixture output line")
+        return False
+
+    def read_output(self):
+        with open(self.log_path, "wb") as log:
+            while True:
+                line = self.process.stdout.readline(MAX_FIXTURE_LINE + 1)
+                if not line:
+                    break
+                if len(line) > MAX_FIXTURE_LINE or not line.endswith(b"\n"):
+                    # The rest of an over-long line is read and dropped.
+                    while line and not line.endswith(b"\n"):
+                        line = self.process.stdout.readline(65536)
+                    self.fault("a fixture output line is over 1 KiB")
+                    continue
+                if self.kept >= MAX_FIXTURE_LINES:
+                    self.uncounted += 1
+                    continue
+                self.kept += 1
+                log.write(line)
+                log.flush()
+                try:
+                    value = json.loads(line, object_pairs_hook=strict_object)
+                except ValueError:
+                    value = None
+                if not isinstance(value, dict):
+                    self.fault("a fixture output line is not one JSON object")
+                    continue
+                if self.validate(value):
+                    self.lines.put(value)
+        self.lines.put({"_end": True})
+
+    def read_errors(self):
+        with open(self.error_path, "wb") as log:
+            written = 0
+            while True:
+                chunk = self.process.stderr.read(65536)
+                if not chunk:
+                    break
+                if written < MAX_TOOL_OUTPUT:
+                    log.write(chunk[:MAX_TOOL_OUTPUT - written])
+                    written += len(chunk)
+
+    def next_line(self, deadline):
+        """The next validated line, or None at the deadline. A broker stop
+        that arrives meanwhile ends the wait (host.watch raises it)."""
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            remaining = deadline - self.host.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                return self.lines.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+
+    def wait_ready(self):
+        """Both slots' readiness lines (validated by the reader): {slot: pin}."""
+        deadline = self.host.monotonic() + FIXTURE_READY_DEADLINE
+        while len(self.ready) < len(FIXTURE_SLOTS):
+            line = self.next_line(deadline)
+            if self.problem:
+                raise FixtureFailed(self.problem)
+            if line is None:
+                raise FixtureFailed(f"the fixture was not ready within {FIXTURE_READY_DEADLINE} s")
+            if self.refusal is not None:
+                raise FixtureFailed(f"the fixture refused to start ({self.refusal})")
+            if line.get("_end"):
+                raise FixtureFailed("the fixture ended before it was ready")
+        return dict(self.ready)
+
+    def stop(self):
+        """Closes standard input (the fixture stops on end of input), then
+        SIGTERM, then SIGKILL to its group, each with a bounded wait. The
+        process is then no longer the recorder's, reaped or not, so no later
+        cleanup waits on it without a bound. Returns (reaped, problem):
+        problem is None when it exited 0 after a `stopped` line for end of
+        input and its output kept its shape. A first signal that arrives
+        meanwhile does not cut the steps short: it is kept in
+        `interrupted_by` for the caller."""
+        process = self.process
+        recorder = self.host.recorder
+        forced = None
+        # A signal must not cut the steps short (it would skip SIGTERM and
+        # SIGKILL): it is held until they are done, then left to the caller.
+        deferring, recorder.deferring = recorder.deferring, True
+        try:
+            try:
+                process.stdin.close()
+            except OSError:
+                pass
+            for signal_number in (None, signal.SIGTERM, signal.SIGKILL):
+                if signal_number is not None:
+                    forced = signal.Signals(signal_number).name
+                    try:
+                        os.killpg(process.pid, signal_number)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                try:
+                    process.wait(timeout=FIXTURE_STOP_WAIT)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            recorder.active.pop(process.pid, None)
+            self.released = True
+            recorder.deferring = deferring
+            if not deferring and recorder.pending is not None:
+                self.interrupted_by, recorder.pending = recorder.pending, None
+        reaped = process.returncode is not None
+        if reaped:
+            for reader in self.readers:
+                reader.join(timeout=5)
+        self.record.update(status=process.returncode, forced=forced, stopped=self.stopped,
+                           linesKept=self.kept, linesDropped=self.uncounted, outputProblem=self.problem)
+        recorder.calls.append(self.record)
+        recorder.save()
+        if not reaped:
+            return False, "the fixture did not exit after SIGKILL"
+        problems = []
+        if forced:
+            problems.append(f"it needed {forced} to stop")
+        if process.returncode != 0:
+            problems.append(f"exit {process.returncode}")
+        if self.stopped != "end-of-input":
+            problems.append(f"stopped line {self.stopped or 'missing'}")
+        if self.problem:
+            problems.append(self.problem)
+        if self.uncounted:
+            problems.append(f"{self.uncounted} output lines over the evidence cap")
+        return True, "; ".join(problems) or None
+
+
+# MARK: Unattended checks (PRD #20 M2)
+
+
+class CheckFailed(Exception):
+    """Ends one unattended check as FAIL; the next checks are skipped (they
+    would start from an unknown state) and the teardown runs."""
+
+
+class BackgroundTool:
+    """A zeovpn command that keeps running while the runner acts (a tracked
+    connect, `logs --follow`): its own process group, standard output read
+    as lines (each at most 64 KiB, at most MAX_TOOL_OUTPUT in all), standard
+    error kept up to the same bound, both saved in the calls folder. It is
+    stopped with bounded waits (SIGTERM, then SIGKILL), holding a signal
+    until that is done, and is no longer the recorder's afterwards, reaped
+    or not."""
+
+    def __init__(self, host, name, argv):
+        self.host = host
+        self.name = name
+        self.argv = argv
+        self.lines = queue.Queue()  # bytes lines without the newline; None at end of output
+        self.out = bytearray()
+        self.err = bytearray()
+        self.problem = None  # an over-long line, or output over the bound
+        self.process = None
+        self.readers = []
+        self.released = False
+        self.interrupted_by = None
+        self.record = None
+        self.private = getattr(host, "private_calls", False)
+
+    def start(self):
+        recorder = self.host.recorder
+        self.record = {"name": self.name, "argv": private_argv(self.argv) if self.private else list(self.argv),
+                       "background": True,
+                       "started": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+        recorder.spawning = True
+        try:
+            self.process = self.host.start_background(self.argv)
+        except OSError as error:
+            recorder.spawning = False
+            self.record.update(status=None, error=str(error))
+            recorder.calls.append(self.record)
+            recorder.save()
+            raise CheckFailed(f"{self.name} did not start ({error})")
+        recorder.active[self.process.pid] = self.name
+        recorder.spawning = False
+        self.readers = [threading.Thread(target=self.read_output, daemon=True),
+                        threading.Thread(target=self.read_errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+        if recorder.pending is not None:
+            pending, recorder.pending = recorder.pending, None
+            raise Interrupted(pending)
+        return self
+
+    def read_output(self):
+        while True:
+            line = self.process.stdout.readline(TOOL_LINE_MAX + 1)
+            if not line:
+                break
+            if len(line) > TOOL_LINE_MAX or not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):
+                    line = self.process.stdout.readline(65536)
+                self.problem = self.problem or "an output line over 64 KiB"
+                continue
+            if len(self.out) + len(line) > MAX_TOOL_OUTPUT:
+                self.problem = self.problem or f"output over {MAX_TOOL_OUTPUT} bytes"
+                continue
+            self.out += line
+            self.lines.put(bytes(line[:-1]))
+        self.lines.put(None)
+
+    def read_errors(self):
+        # read1: what has arrived, not a full buffer, so a notice is seen
+        # while the tool still runs.
+        while True:
+            chunk = self.process.stderr.read1(65536)
+            if not chunk:
+                break
+            room = MAX_TOOL_OUTPUT - len(self.err)
+            if room > 0:
+                self.err += chunk[:room]
+
+    def next_line(self, deadline):
+        """The next output line, None at end of output, or the string
+        "timeout" at the deadline. A broker stop meanwhile ends the wait."""
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            remaining = deadline - self.host.monotonic()
+            if remaining <= 0:
+                return "timeout"
+            try:
+                return self.lines.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+
+    def wait_exit(self, seconds):
+        """The exit status within `seconds`, else None (still running)."""
+        deadline = self.host.monotonic() + seconds
+        while True:
+            if self.host.watch is not None:
+                self.host.watch()
+            try:
+                status = self.process.wait(timeout=0.2)
+                for reader in self.readers:
+                    reader.join(timeout=5)
+                return status
+            except subprocess.TimeoutExpired:
+                pass
+            if self.host.monotonic() >= deadline:
+                return None
+
+    def stop(self):
+        """Ends the tool if it still runs and records it. Returns whether it
+        was reaped. A signal that arrives meanwhile is kept in
+        `interrupted_by` for the caller."""
+        process = self.process
+        recorder = self.host.recorder
+        forced = None
+        deferring, recorder.deferring = recorder.deferring, True
+        try:
+            for signal_number in (None, signal.SIGTERM, signal.SIGKILL):
+                if signal_number is not None:
+                    forced = signal.Signals(signal_number).name
+                    self.host.signal_group(process.pid, signal_number)
+                try:
+                    process.wait(timeout=0 if signal_number is None else TOOL_STOP_WAIT)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            recorder.active.pop(process.pid, None)
+            self.released = True
+            recorder.deferring = deferring
+            if not deferring and recorder.pending is not None:
+                self.interrupted_by, recorder.pending = recorder.pending, None
+        reaped = process.returncode is not None
+        if reaped:
+            for reader in self.readers:
+                reader.join(timeout=5)
+        index = len(recorder.calls) + 1
+        stem = recorder.directory / "calls" / f"{index:03d}-{re.sub(r'[^A-Za-z0-9._-]', '_', self.name)}"
+        if not self.private:
+            stem.with_suffix(".out").write_bytes(bytes(self.out))
+            stem.with_suffix(".err").write_bytes(bytes(self.err))
+        self.record.update(status=process.returncode, forced=forced, outputProblem=self.problem)
+        recorder.calls.append(self.record)
+        recorder.save()
+        return reaped
+
+
+def parse_line(line):
+    try:
+        value = json.loads(line, object_pairs_hook=strict_object)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def fixture_network(host, name):
+    """(utuns, routes): the utun interfaces (`ifconfig -l`) and, for each
+    fixture slot with any route inside its network (`netstat -rn -f inet`),
+    the (destination, interface) pairs of those routes; read as the user;
+    None when either cannot be read."""
+    interfaces = host.run(f"{name} interfaces", ["/sbin/ifconfig", "-l"], 30)
+    routes = host.run(f"{name} routes", ["/usr/sbin/netstat", "-rn", "-f", "inet"], 30)
+    if not interfaces.ok or not routes.ok:
+        return None
+    utuns = frozenset(n for n in interfaces.stdout.decode(errors="replace").split() if n.startswith("utun"))
+    routed = {}
+    for line in routes.stdout.decode(errors="replace").splitlines():
+        fields = line.split()
+        for slot, prefix in FIXTURE_NETWORKS.items():
+            if fields and (fields[0] == prefix or fields[0].startswith((prefix + ".", prefix + "/"))):
+                # Destination, Gateway, Flags, Netif[, Expire]
+                routed.setdefault(slot, set()).add((fields[0], fields[3] if len(fields) >= 4 else "?"))
+    return utuns, {slot: frozenset(pairs) for slot, pairs in routed.items()}
+
+
+# The machine tokens `status --json` documents for a profile's state (and
+# failure cause); a message names any other value only as "unknown".
+STATE_TOKENS = {"disconnected", "connecting", "waitingForChallenge", "waitingForCredentials", "waitingForKeychain",
+                "finalizingCredentials", "connected", "connectedWithPersistenceWarning", "disconnecting",
+                "cleanupPending", "failed", "authenticationRejected", "helperDenied", "timedOutConnecting",
+                "timedOutDisconnecting", "userCancelled"}
+
+
+def state_label(shown):
+    """A status entry's state for a message: a documented token, "missing"
+    or "unknown" (never a raw string the app sent)."""
+    if shown is None:
+        return "missing"
+    state = shown.get("state")
+    return state if isinstance(state, str) and state in STATE_TOKENS else "unknown"
+
+
+def profile_idle(shown):
+    """A status entry that is disconnected or failed with no cleanup owed."""
+    return shown is not None and shown.get("state") in ("disconnected", "failed") and shown.get("cleanup") is None
+
+
+def result_problem(result, outcome, state, profile_id, cause=None):
+    """None when `result` is one action result with this outcome, for this
+    profile, ending in `state` (and failure cause); else what differs."""
+    if not isinstance(result, dict):
+        return "not an action result"
+    shown = result.get("state") if isinstance(result.get("state"), dict) else {}
+    if result.get("outcome") != outcome:
+        return f"outcome {result.get('outcome')!r}, expected {outcome!r}"
+    if shown.get("id") != profile_id:
+        return "a result for another profile"
+    if shown.get("state") != state:
+        return f"state {shown.get('state')!r}, expected {state!r}"
+    if cause is not None and shown.get("failureCause") != cause:
+        return f"failure cause {shown.get('failureCause')!r}, expected {cause!r}"
+    return None
+
+
+# MARK: The session
+
+
+class Runner:
+    def __init__(self, args, host, run_dir, repo=REPO):
+        self.repo = repo
+        self.args = args
+        self.host = host
+        self.run_dir = run_dir
+        self.items = []  # (name, grade, detail)
+        # An app-side failure (no answer, approval timeout, install exit) is
+        # graded at the end; the session still captures F and cleans up.
+        self.app_failure = None
+        self.helper_at_f = None
+        # The app side the install outcome was graded on, as observe() gives
+        # it; before F, F and the final snapshot must all equal it.
+        self.graded_observation = None
+        self.notes = []
+        self.session = None
+        self.artifacts = None
+        self.replacement = AppReplacement(host, run_dir, run_dir.name)
+        self.ending = threading.Event()
+        self.ticket = None  # "cleared" or "unknown" once sudo has been reset
+        self.ticket_problem = None
+
+    def execute(self):
+        """The whole run: preflight, artifacts, session; then the ending and
+        the summary. Returns the exit status."""
+        stop = None
+        recovery = None
+        caffeinate = None
+        ending = self.ending
+        previous = {number: signal.signal(number, self.on_signal) for number in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            self.preflight()
+            caffeinate = self.host.start_caffeinate()
+            self.artifacts_ready()
+            self.run_session()
+        except Stop as error:
+            stop = error
+        except Protocol as error:
+            stop = Stop(EXIT_FAIL, f"broker protocol error: {error}")
+        except Interrupted as error:
+            stop = Stop(EXIT_FAIL, f"interrupted by {error}")
+        except Exception as error:
+            # Never skip the ending or the summary for an unforeseen failure.
+            stop = Stop(EXIT_STOP, f"internal error: {error!r}")
+        finally:
+            ending.set()
+            session = self.session
+            self.host.watch = None
+
+            def escalate(reason):
+                # A worse ending keeps the reason that led to it.
+                return Stop(EXIT_STOP, reason + (f" (after: {stop.reason})" if stop else ""),
+                            keep=stop.keep if stop else None)
+
+            def attempt(name, step):
+                # One failing cleanup step never skips the others; it is exit 9.
+                nonlocal stop
+                try:
+                    return step()
+                except Exception as error:
+                    stop = escalate(f"cleanup step '{name}' failed: {error!r}")
+                    return None
+
+            # No child of an interrupted call may outlive it or race the rollback.
+            attempt("reap children", self.host.recorder.reap_all)
+            if self.ticket_problem:
+                stop = escalate(self.ticket_problem)
+            unverified = attempt("verify interrupted app operations", self.verify_interrupted_app_operations)
+            if unverified:
+                stop = escalate(unverified)
+            if session is not None and session.ended is None:
+                # Exit 9 means the runner saw what the broker may not (a changed
+                # helper, an unconfirmed app-side change): it keeps the bundle.
+                keep = (stop.keep or "runner-safety-stop") if stop and stop.code == EXIT_STOP else None
+                ended = attempt("end the broker session", lambda: session.finish(abort=True, keep=keep))
+                if ended is None:
+                    stop = escalate("the broker ended without a final event; restoration is not verified")
+            if session is not None and session.safety is not None:
+                safety = session.safety
+                stop = escalate(f"safety stop: {safety.get('safety') or safety.get('reason')}")
+                recovery = f"bundle {safety.get('bundle')}; notes {safety.get('notes')}"
+            if self.replacement.state.get("phase") in ("staging", "staged", "original-moved"):
+                attempt("roll back the app", lambda: self.replacement.rollback(stop.reason if stop else "interrupted"))
+            if self.replacement.incomplete:
+                stop = escalate(f"the app replacement could not be rolled back; see {self.replacement.state_path}")
+            if session is not None:
+                attempt("close the broker session", session.close)
+            if caffeinate is not None:
+                attempt("stop caffeinate", caffeinate.terminate)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
+        code = overall(self.items, stop)
+        if self.ticket is not None:
+            self.notes.append(f"sudo ticket: {self.ticket}")
+        console("\n" + write_summary(self.run_dir, self.args, self.items, stop, code, recovery, self.notes))
+        return code
+
+    def verify_interrupted_app_operations(self):
+        """An app-side operation can outlive the zeovpn call that asked for it.
+        After interrupting a helper removal or a quit, its end state is polled
+        (bounded); if it is not reached or cannot be read, the returned reason
+        makes the run exit 9 with the state marked unverified. An interrupted
+        helper install or resume has no single end state: its status is
+        recorded."""
+        problems = []
+        for name in self.host.recorder.interrupted:
+            check = helper_removed_state if name == "helper remove" else app_quit_state if name == "quit" else None
+            if check is not None:
+                reached, state = await_state(self.host, check)
+                self.notes.append(f"after interrupting {name}: {state}" + ("" if reached else " (unverified)"))
+                if not reached:
+                    problems.append(f"{name} interrupted and its end state is unverified: {state}")
+            elif name.startswith("helper install") or name == "helper resume":
+                kind, status = app_probe(self.host, "status after interruption")
+                shown = f"helper {helper_token(status)}" if kind == "answering" else kind if kind == "not-running" \
+                    else f"unreadable ({status})"
+                self.notes.append(f"after interrupting {name}: {shown}")
+        return "; ".join(problems) or None
+
+    def on_signal(self, number, frame):
+        """SIGINT and SIGTERM. The broker ignores terminal signals; the runner
+        turns the first one into an abort and only reports later ones. While a
+        child is being started the abort waits until the child is registered,
+        so it is reaped like any other."""
+        name = signal.Signals(number).name
+        if self.ending.is_set():
+            console(f"   ({name} ignored: the session is ending)")
+            return
+        self.ending.set()
+        if self.host.recorder.spawning or self.host.recorder.deferring:
+            self.host.recorder.pending = name
+            return
+        raise Interrupted(name)
+
+    def item(self, name, grade, detail=""):
+        self.items.append((name, grade, detail))
+        console(f"   {grade.upper():8} {name}{(': ' + detail) if detail else ''}")
+
+    # Preflight: nothing on the host changes here.
+    def preflight(self):
+        console("== Preflight")
+        host, args = self.host, self.args
+        if host.euid() == 0:
+            raise Stop(EXIT_STOP, "run as the desktop user, not root")
+        try:
+            host.open_tty()
+        except OSError:
+            raise Stop(EXIT_STOP, "needs a foreground terminal for the one sudo password")
+        head = host.run("git rev-parse", ["/usr/bin/git", "-C", str(self.repo), "rev-parse", "HEAD"], 30)
+        if not head.ok or head.stdout.decode().strip() != args.sha:
+            raise Stop(EXIT_STOP, "HEAD is not the reviewed SHA")
+        clean = host.run("git status", ["/usr/bin/git", "-C", str(self.repo), "status", "--porcelain=v1",
+                                        "--untracked-files=all"], 60)
+        if not clean.ok or clean.stdout.strip():
+            raise Stop(EXIT_STOP, "the worktree is not clean")
+        leftovers = self.replacement.leftovers()
+        if leftovers:
+            raise Stop(EXIT_STOP, f"leftover app staging from an earlier run in {host.applications}: {leftovers}")
+        for name, path in (("run directory", self.run_dir), ("/Library", Path("/Library"))):
+            if host.free_bytes(path) < 2 << 30:
+                raise Stop(EXIT_STOP, f"less than 2 GiB free for the {name}")
+        for engine in ("openconnect", "openvpn"):
+            if host.run(f"pgrep {engine}", ["/usr/bin/pgrep", "-x", engine], 30).status == 0:
+                raise Stop(EXIT_STOP, f"an {engine} process is running: disconnect it first")
+        locked = host.run("console lock", ["/usr/sbin/ioreg", "-n", "Root", "-d1"], 30)
+        if console_locked(locked.stdout if locked.ok else b"") is not False:
+            raise Stop(EXIT_STOP, "the screen must be unlocked (or its state could not be read)")
+
+    # Artifacts: every check finishes before the helper is removed.
+    def artifacts_ready(self):
+        console("== Build and artifacts")
+        host = self.host
+        build = host.run("task privileged:build", ["task", "--dir", str(self.repo), "privileged:build"], 3600)
+        if not build.ok:
+            raise Stop(EXIT_STOP, "building the broker and lanes failed")
+        bin_path = host.run("lane bin path", ["swift", "build", "--package-path", str(self.repo), "--scratch-path",
+                                              str(self.repo / ".build/privileged-lane"), "--show-bin-path"], 300)
+        lane_bin = bin_path.stdout.decode(errors="replace").strip() if bin_path.ok else ""
+        if not lane_bin.startswith(str(self.repo / ".build/privileged-lane") + "/") or "\n" in lane_bin:
+            raise Stop(EXIT_STOP, "the lane build's output path could not be read")
+        self.artifacts = Artifacts(self.args.sha, self.args.app_run, lane_bin, repo=self.repo)
+        env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run)
+        verify = host.run("verify live app", [str(self.repo / "Scripts/build-live-app.sh"), "--verify"], 1800, env=env)
+        if not verify.ok:
+            raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification "
+                                  "(build it with task app:build-live)")
+        sign = host.run("codesign live app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
+                                              str(self.artifacts.app)], 300)
+        if not sign.ok:
+            raise Stop(EXIT_STOP, "the live app's signature does not verify")
+        self.app_executable_sha = digest_file(self.artifacts.app / APP_EXECUTABLE)[1]
+        quiescence = read_private_quiescence(host.home)
+        if getattr(self.args, "real_gateways", False):
+            self.real_gateways = read_private_real_gateways(host.home)
+        self.manifest = build_manifest(self.args.sha, self.args.phases, self.artifacts, quiescence)
+        atomic_write(self.run_dir / "manifest.json", self.manifest)
+        digest = hashlib.sha256(self.manifest).hexdigest()
+        atomic_write(self.run_dir / "manifest.sha256", (digest + "  manifest.json\n").encode())
+
+    def record_original_state(self):
+        kind, status = app_probe(self.host, "status before")
+        if kind == "unreadable":
+            raise Stop(EXIT_STOP, f"the app's state could not be read: {status}")
+        installed = self.host.applications / APP_NAME / APP_EXECUTABLE
+        original = {
+            "appRunning": kind == "answering", "helper": helper_token(status) if kind == "answering" else None,
+            "installedExecutableSha256": digest_file(installed)[1] if installed.exists() else None,
+        }
+        atomic_write(self.run_dir / "original-state.json", json.dumps(original, indent=2, sort_keys=True).encode())
+        return original
+
+    def remove_helper_and_quit(self, original):
+        """The helper removed and the app quit, each confirmed by its end
+        state (polled, bounded), not by the CLI's exit alone."""
+        console("== Helper removal and app quit")
+        host = self.host
+        if original["appRunning"]:
+            remove = host.zeovpn("helper remove", ["helper", "remove", "--json"], timeout=300)
+            if remove.status == 5:
+                raise Stop(EXIT_STOP, "a profile has an attempt: disconnect it and rerun")
+            reached, state = await_state(host, helper_removed_state)
+            if not reached:
+                raise Stop(EXIT_STOP, f"helper removal unverified (exit {remove.status}): {state}")
+            quit_call = host.zeovpn("quit", ["quit", "--json"], timeout=60)
+            reached, state = await_state(host, app_quit_state)
+            if not reached:
+                raise Stop(EXIT_STOP, f"app quit unverified (exit {quit_call.status}): {state}")
+        else:
+            reached, state = app_quit_state(host)
+            job = launchd_job(host)
+            if not reached or job is not False:
+                raise Stop(EXIT_STOP, f"the app looked stopped but its state is unverified: {state}; "
+                                      f"launchd job: {'unreadable' if job is None else 'present' if job else 'absent'}")
+
+    def install_app_and_helper(self):
+        console("== App install and helper install (the broker waits)")
+        host, session = self.host, self.session
+        self.replacement.install(self.artifacts.app, self.app_executable_sha, checkpoint=session.poll)
+        session.poll()
+        host.run("open app", ["/usr/bin/open", str(host.applications / APP_NAME)], 60)
+        status = None
+        deadline = host.monotonic() + 60
+        while host.monotonic() < deadline:
+            session.poll()
+            status = app_status(host, "status after launch")
+            if status is not None:
+                break
+            host.sleep(2)
+        if status is None:
+            # Exited (status 69 and no process) is a definitive failure; an app
+            # alive but silent, or one that cannot be read, may still act.
+            kind, _, job, process, value = self.observe("status (app not answering)")
+            if kind == "not-running" and process is False:
+                # Graded too: an app that comes back later, answering or not,
+                # is a change, never a new baseline.
+                if value is None:
+                    self.item("app install", "fail", "installed, but the app exited without answering")
+                    raise Stop(EXIT_STOP, "the installed app exited, but its launchd job is unreadable",
+                               keep="app-side-unconfirmed")
+                self.graded_observation = value
+                self.item("app install", "fail", "installed, but the app exited without answering")
+                self.app_failure = Stop(EXIT_FAIL, "the installed app exited without answering")
+                return
+            self.item("app install", "fail", "installed, but the app did not answer within 60 s")
+            if kind != "not-running":
+                process = app_process(host)  # observe() reads it only after exit 69
+            state ="running" if process else "unreadable" if process is None else kind
+            raise Stop(EXIT_STOP, f"the installed app did not answer within 60 s and its state is unconfirmed "
+                                  f"(process {state})", keep="app-side-unconfirmed")
+        self.item("app install", "pass", f"executable sha256 {self.app_executable_sha}; the app answered")
+        install = host.zeovpn("helper install", ["helper", "install", "--no-wait", "--json"], timeout=300)
+        session.poll()
+        # Checked before anything else is asked of the app: only a documented,
+        # well-formed answer may lead to the approval wait.
+        response = self.install_response(install, "first", prompted=False)
+        if install.status == 5 and response == "paused":
+            # The removal before the lanes leaves the helper registered and
+            # paused, so install is refused; the app's Resume Helper is the
+            # documented way back (PRD #17, issue #31). No approval is asked.
+            self.resume_paused_helper()
+            return
+        # PRD #17's re-approval measurement: whether macOS asked again, and how it ended.
+        prompted, waited = False, None
+        if install.status == 4:
+            console("\n>>> Approve Zeo VPN Bar in System Settings (waiting up to 15 minutes)\n")
+            prompted, asked = True, host.monotonic()
+            # The CLI's own 900 s bound ends first and answers; the margin is
+            # only for a CLI that does not.
+            install = host.zeovpn("helper install wait", ["helper", "install", "--timeout", "900", "--json"],
+                                  timeout=900 + HELPER_WAIT_MARGIN)
+            waited = round(host.monotonic() - asked)
+            session.poll()
+            response = self.install_response(install, "wait", prompted=True)
+            if install.status == 5 and response == "paused":
+                # The approval came, then the helper restored the paused mode
+                # the removal left (issue #31): resumed as above, keeping the
+                # approval measurement.
+                self.resume_paused_helper(waited=waited)
+                return
+        self.classify_helper_install(install, response, prompted, waited)
+
+    def unconfirmed_install(self, install, prompted, detail):
+        if prompted:
+            self.item("helper approval", "fail", "approval asked: yes, outcome unconfirmed")
+        ended = f"exit {install.status}" if install.status is not None else (install.error or "no exit status")
+        self.item("helper install", "fail", f"unconfirmed ({ended}; {detail})")
+        raise Stop(EXIT_STOP, f"the helper install outcome is unconfirmed ({ended}; {detail})",
+                   keep="app-side-unconfirmed")
+
+    def resume_paused_helper(self, waited=None):
+        """`waited` is the approval wait's length when the paused refusal
+        ended that wait, None when it was the first install's answer."""
+        host = self.host
+        if waited is None:
+            self.item("helper install", "pass", "refused as expected: the removal left the helper paused")
+        else:
+            self.item("helper approval", "pass", f"approval asked: yes, granted after {waited} s")
+            self.item("helper install", "pass",
+                      "refused as expected after the approval: the removal left the helper paused")
+        resume = host.zeovpn("helper resume", ["helper", "resume", "--json"], timeout=300)
+        self.session.poll()
+        expected = RESUME_ANSWERS.get(resume.status)
+        if expected is None or resume.oversize:
+            self.unconfirmed_resume(resume, "not a documented exit for this call")
+        outcome, states = expected
+        try:
+            answer = json.loads(resume.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            self.unconfirmed_resume(resume, f"--json answer unreadable ({error})")
+        problem = install_answer_problem(answer, outcome, states)
+        if problem:
+            self.unconfirmed_resume(resume, f"--json answer: {problem}")
+        token = answer["helper"]["state"]
+        # Graded as an install outcome would be: a fresh read and launchd
+        # must agree with the answer.
+        agreed, state, read = self.confirm_helper("ready" if resume.status == 0 else "settled")
+        if not agreed:
+            self.unconfirmed_resume(resume, state)
+        if read != token:
+            self.unconfirmed_resume(resume, f"{state}, but the answer said {token}")
+        self.graded_observation = state
+        if waited is None:
+            self.item("helper approval", "pass", "approval asked: no")
+        if resume.status == 0:
+            self.item("helper resume", "pass", f"resumed ({state})")
+        else:
+            self.item("helper resume", "fail", f"exit {resume.status} ({state})")
+            self.app_failure = Stop(EXIT_FAIL, f"helper resume failed (exit {resume.status}; {state})")
+
+    def unconfirmed_resume(self, resume, detail):
+        ended = f"exit {resume.status}" if resume.status is not None else (resume.error or "no exit status")
+        self.item("helper resume", "fail", f"unconfirmed ({ended}; {detail})")
+        raise Stop(EXIT_STOP, f"the helper resume outcome is unconfirmed ({ended}; {detail})",
+                   keep="app-side-unconfirmed")
+
+    def install_response(self, install, phase, prompted):
+        """The helper token of an install answer whose exit, `--json` outcome
+        and helper state are the documented combination for this call; any
+        other exit, a missing, malformed or mismatched answer is unconfirmed."""
+        expected = INSTALL_ANSWERS.get((phase, install.status))
+        if expected is None or install.oversize:
+            self.unconfirmed_install(install, prompted, "not a documented exit for this call")
+        outcome, states = expected
+        try:
+            answer = json.loads(install.stdout, object_pairs_hook=strict_object)
+        except ValueError as error:
+            self.unconfirmed_install(install, prompted, f"--json answer unreadable ({error})")
+        problem = install_answer_problem(answer, outcome, states)
+        if problem:
+            self.unconfirmed_install(install, prompted, f"--json answer: {problem}")
+        return answer["helper"]["state"]
+
+    def classify_helper_install(self, install, token, prompted, waited):
+        """Grades only a known outcome: a documented answer (see
+        install_response) whose helper state a status read and launchd then
+        agree with. Otherwise it is unconfirmed: the app may still finish a
+        submitted registration, so it is exit 9."""
+        code = install.status
+        expected = {0: "ready", 4: "pending", 2: "settled", 5: "settled"}[code]
+        agreed, state, read = self.confirm_helper(expected)
+        if not agreed:
+            self.unconfirmed_install(install, prompted, state)
+        if read != token:
+            self.unconfirmed_install(install, prompted, f"{state}, but the answer said {token}")
+        # The state this outcome was graded on; before F and at F it must
+        # still hold, or the grade no longer describes the session.
+        self.graded_observation = state
+        if code == 0:
+            self.item("helper approval", "pass",
+                      f"approval asked: yes, granted after {waited} s" if prompted else "approval asked: no")
+            self.item("helper install", "pass", "installed")
+        elif code == 4:
+            self.item("helper approval", "partial", "approval asked: yes, timed out after 15 minutes")
+            self.app_failure = Stop(EXIT_PARTIAL, f"the helper approval was not given ({state})")
+        else:
+            if prompted:
+                self.item("helper approval", "fail", f"approval asked: yes, then the wait exited {code}")
+            self.item("helper install", "fail", f"exit {code} ({state})")
+            self.app_failure = Stop(EXIT_FAIL, f"helper install failed (exit {code}; {state})")
+
+    def confirm_helper(self, expected):
+        """(agrees, description, token) for the helper state an install exit
+        implies: ready with the launchd job present, approvalRequired, or a
+        settled state the app will not leave by itself. The app reads the
+        helper afresh for it, so an approval given after its last reading is
+        seen here."""
+        kind, status, job, _, state = self.observe(f"status (confirm {expected})")
+        if kind != "answering" or state is None:
+            return False, f"app {kind}, launchd job {job_text(job)}", None
+        token = helper_token(status)
+        if expected == "ready":
+            return token == "ready" and job is True, state, token
+        if expected == "pending":
+            # How launchd shows a job awaiting approval is measured in the
+            # first live run; it is recorded and must not change after F.
+            return token == "approvalRequired", state, token
+        return token in SETTLED_HELPER_STATES and (token != "notInstalled" or job is False), state, token
+
+    def verify_intended_state(self):
+        """Before baseline F: the installed app is the reviewed build, the app
+        side is settled (helper ready) or its failure recorded, and nothing
+        owes cleanup. After an app-side failure the original app's backup is
+        kept for the person."""
+        host = self.host
+        installed = digest_file(host.applications / APP_NAME / APP_EXECUTABLE)[1]
+        if installed != self.app_executable_sha:
+            raise Stop(EXIT_FAIL, "the installed app is not the reviewed build")
+        kind, status, job, process, now = self.observe("status before F")
+        if kind == "unreadable":
+            raise Stop(EXIT_STOP, f"the app state before F is unreadable: {status}")
+        if now is None:
+            raise Stop(EXIT_STOP, f"the app state before F is unreadable: launchd job {job_text(job)}"
+                                  + (f", process {process_text(process)}" if kind == "not-running" else ""))
+        if self.graded_observation is None:
+            raise Stop(EXIT_STOP, "the helper outcome was never graded")
+        # Graded on fresh reads, so any difference now (the app's kind, the
+        # helper token, the launchd job, a process) is a change.
+        if now != self.graded_observation:
+            raise Stop(EXIT_STOP, f"the helper state changed after it was graded: {self.graded_observation} -> "
+                                  f"{now}", keep="helper-state-changed")
+        if status is not None and not profiles_settled(status):
+            raise Stop(EXIT_FAIL, "a profile has an attempt or owes cleanup")
+        if self.app_failure is not None:
+            self.notes.append(f"the original app's backup is kept (see {self.replacement.state_path})")
+            return
+        # The last moment to keep the backup: a broker stop queued during the
+        # status read above must not cost the original app.
+        self.session.poll()
+        self.replacement.discard_previous()
+
+    def observe(self, name):
+        """One fresh read of the app side, used at grading, before F, at F and
+        at the final snapshot: (kind, status, launchd job, process, value).
+        The process is read only for an app not answering (exit 69), so a
+        silent app that comes back is seen. `value` is observation(), None
+        when the app, the launchd job or that process cannot be read."""
+        kind, status = app_probe(self.host, name, fresh=True)
+        if kind == "unreadable":
+            return kind, status, None, None, None
+        job = launchd_job(self.host)
+        process = app_process(self.host) if kind == "not-running" else None
+        if job is None or (kind == "not-running" and process is None):
+            return kind, status, job, process, None
+        return kind, status, job, process, observation(kind, helper_token(status) if kind == "answering" else None,
+                                                       job, process)
+
+    def helper_state(self, when):
+        """The app side at F or the final snapshot as one comparable value;
+        None when any part of it cannot be read."""
+        return self.observe(f"status (helper {when})")[4]
+
+    def grade_lane(self, lane_event, verify_event):
+        status = lane_event.get("status")
+        table = EXIT_TABLES["root-cases"]
+        expected = table.get(status, "fail") if isinstance(status, int) else "fail"
+        verdict = verify_event.get("verdict")
+        if expected is None or verdict not in ("pass", "fail", "partial"):
+            return "fail", f"unexpected grade (status {status}, verdict {verdict})"
+        if verdict != expected:
+            return "fail", f"runner and broker disagree (status {status}: {expected}, broker {verdict})"
+        incomplete = []
+        if lane_event.get("logComplete") is not True:
+            incomplete.append(f"lane log incomplete ({lane_event.get('logError', 'unknown')})")
+        if self.session.dropped:
+            incomplete.append(f"{self.session.dropped} output lines dropped")
+        if self.session.overflowed or lane_event.get("overflowed"):
+            incomplete.append("output cap reached")
+        if verdict == "pass" and incomplete:
+            return "partial", "incomplete evidence: " + "; ".join(incomplete)
+        return verdict, verify_event.get("verdictDetail", "")
+
+    def clear_ticket(self, when):
+        """`sudo -k`, then `sudo -n true`, both in this terminal: the ticket is
+        cleared only when sudo then refuses without a password (exit 1).
+        Returns None when cleared, else the reason; the ticket state is noted."""
+        reset = self.host.sudo_reset()
+        check = self.host.sudo_check()
+        for name, argv, status in ((f"sudo -k ({when})", ["/usr/bin/sudo", "-k"], reset),
+                                   (f"sudo -n true ({when})", ["/usr/bin/sudo", "-n", "true"], check)):
+            self.host.recorder.calls.append({"name": name, "argv": argv, "status": status, "inheritsTerminal": True})
+        self.host.recorder.save()
+        if reset == 0 and check == 1:
+            self.ticket = "cleared"
+            return None
+        self.ticket = "unknown"
+        return (f"the sudo ticket {when} is unknown (sudo -k exit {reset}, sudo -n true exit {check}; "
+                "1 means refused)")
+
+    def clean_up_failed_start(self):
+        """sudo may have authenticated before a refusal, a digest mismatch, a
+        timeout or an interrupt, or may still be waiting for the password. Any
+        later signal is only recorded from here. The launched sudo is shut
+        down first; the ticket is cleared and checked only once it has exited.
+        Each step runs even if an earlier one fails; any failed or skipped step
+        leaves the ticket unknown, which is exit 9."""
+        self.ending.set()
+        self.ticket = "unknown"
+        failures = []
+        exited = False
+        try:
+            exited = self.session.shutdown_launch() if self.session is not None else True
+        except Exception as error:
+            failures.append(f"shutting down the launched sudo failed: {error!r}")
+        problem = None
+        try:
+            problem = self.clear_ticket("after a failed start")
+        except Exception as error:
+            failures.append(f"clearing the sudo ticket failed: {error!r}")
+        if not exited and not failures:
+            failures.append("the launched sudo did not exit after SIGKILL, so it may still authenticate")
+        if failures:
+            self.ticket = "unknown"
+            problem = "; ".join(failures) + "; the sudo ticket is unknown"
+        self.ticket_problem = problem
+
+    def reset_sudo(self, when):
+        """A ticket that may survive stops the run (after ready, the broker is
+        aborted), since any process in this terminal could use it."""
+        reason = self.clear_ticket(when)
+        if reason:
+            raise Stop(EXIT_STOP, reason)
+
+    # Fixture phase (PRD #19's gateways), while the broker waits after F.
+    def fixture_phase(self):
+        """Step 6: read the setup state, copy the manifest's fixture binary into
+        the private run directory and verify the copy, start the copy, and
+        revalidate both profiles against the slots and the pins it reported.
+        A failure is one FAIL item and nothing is connected. The fixture is
+        stopped on every path, with bounded waits. After an app-side failure
+        the phase is skipped (the broker still steps through its wait)."""
+        if self.app_failure is not None:
+            self.item("fixture phase", "skipped", "after an app-side failure")
+            return
+        console("== Fixture phase")
+        try:
+            self.run_fixture_phase()
+        finally:
+            try:
+                remove_private_copy(self.run_dir / "fixture-bin")
+            except OSError as error:
+                self.notes.append(f"the fixture's private copy could not be removed: {error}")
+        self.real_gateway_step()
+
+    # The optional real-gateway step (`--real-gateways`), after the fixture.
+    def real_gateway_step(self):
+        """Only on explicit opt-in, and only after the fixture teardown, the
+        leases check and the fixture stop all passed. Each listed profile is
+        connected with a bounded wait for the person (a phone push or an
+        answer in the app), then ended by its own attempt token. Its items
+        record exit statuses only, by index (no names or hosts), and never
+        change the exit status; the final snapshot against F still covers
+        what it leaves. The ownership, stop and lease rules of the checks
+        apply: an attempt the runner does not own, a profile it cannot
+        settle, or leases not verified zero is exit 9."""
+        if not getattr(self.args, "real_gateways", False):
+            return
+        grades = {name: grade for name, grade, _ in self.items}
+        if any(grades.get(name) != "pass" for name in ("fixture teardown", "check leases", "fixture stop")):
+            self.item("real gateways", "skipped", "the fixture cleanup was not verified")
+            return
+        fixture_ids = {value.lower() for key, value in self.check_ids.items() if key in FIXTURE_SLOTS}
+        if any(profile_id.lower() in fixture_ids for profile_id in self.real_gateways):
+            raise Stop(EXIT_STOP, "the real-gateway file lists a fixture profile")
+        console("== Real gateways (opt-in; exit statuses only, not graded)")
+        self.background = []
+        self.real_records = []
+        self.host.private_calls = True
+        try:
+            for index, profile_id in enumerate(self.real_gateways, 1):
+                self.item(f"real gateway {index}", "info", self.real_gateway(index, profile_id))
+                self.settle_real(index)
+        except BaseException as error:
+            try:
+                self.stop_background()
+            finally:
+                self.end_owned_on_stop(error)
+            raise
+        finally:
+            self.host.private_calls = False
+            # The minimal record: each gateway's ID, exits and ownership.
+            atomic_write(self.run_dir / "real-gateways.json",
+                         json.dumps(self.real_records, indent=2, sort_keys=True).encode())
+
+    def settle_real(self, index):
+        """Before the next gateway: every tool stopped (bounded), the profile
+        idle, and a fresh read with no helper lease; otherwise exit 9."""
+        self.stop_background()
+        try:
+            if f"real {index}" in self.check_ids:  # absent when it was not run
+                self.expect_idle(f"real {index}", f"status after real gateway {index}")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"real gateway {index} could not be settled: {error}", keep="real-teardown")
+        self.check_leases(f"real gateway {index}: leases")
+
+    def real_gateway(self, index, profile_id):
+        record = {"index": index, "profile": profile_id, "connectExit": None, "disconnectExit": None,
+                  "owned": False}
+        self.real_records.append(record)
+        detail = self.run_real_gateway(index, profile_id, record)
+        record["detail"] = detail
+        return detail
+
+    def run_real_gateway(self, index, profile_id, record):
+        key = f"real {index}"
+        show = self.host.zeovpn(f"profile show real {index}", ["profile", "show", "--json", profile_id], timeout=30)
+        if not show.ok:
+            return f"not run: profile show exit {show.status}"
+        shown_settings = parse_line(show.stdout)
+        if not shown_settings or shown_settings.get("id") != profile_id:
+            return "not run: profile show answered another profile"
+        try:
+            shown = self.profiles_now(f"status before real gateway {index}").get(profile_id)
+        except CheckFailed as error:
+            return f"not run: {error}"
+        if not profile_idle(shown):
+            return f"not run: the profile is {state_label(shown)!r}"
+        self.check_ids[key] = profile_id
+        console(f"   real gateway {index}: connecting; approve the push on your phone or answer the app if asked "
+                f"(up to {REAL_CONNECT} s)")
+        tool = self.background_tool(f"connect --json-lines real {index}", ["connect", "--json-lines", profile_id])
+        deadline = self.host.monotonic() + REAL_CONNECT
+        token, outcome, line = None, None, None
+        while True:
+            line = tool.next_line(deadline)
+            value = parse_line(line) if line not in (None, "timeout") else None
+            if value is None:
+                break
+            event = value.get("event")
+            if token is None:
+                if event != "accepted" or not ATTEMPT_RE.match(str(value.get("attempt") or "")):
+                    break
+                token = value["attempt"]
+                continue
+            if value.get("attempt") != token:
+                continue
+            if event == "state" and isinstance(value.get("state"), dict) and value["state"].get("id") == profile_id:
+                self.owned[key] = token
+            elif event == "result":
+                result = value.get("result") if isinstance(value.get("result"), dict) else {}
+                state = result.get("state") if isinstance(result.get("state"), dict) else {}
+                raw = result.get("outcome")
+                outcome = raw if isinstance(raw, str) and raw in OUTCOME_TOKENS else "other"
+                if outcome == "reached" and state.get("id") == profile_id and state.get("state") == "connected":
+                    self.owned[key] = token
+                break
+        parts = []
+        try:
+            shown = self.profiles_now(f"status after real gateway {index} connected").get(profile_id)
+            if not profile_idle(shown):
+                if key not in self.owned:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"real gateway {index} is {state_label(shown)!r} "
+                                          "with no attempt of this run", keep="real-ownership")
+                call = self.host.zeovpn(f"disconnect --attempt real {index}",
+                                        ["disconnect", "--json", "--attempt", self.owned[key], profile_id],
+                                        timeout=CHECK_CONNECT)
+                if call.status == 7:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"the current attempt on real gateway {index} is not this run's",
+                               keep="real-ownership")
+                parts.append(f"disconnect exit {call.status}")
+                record["disconnectExit"] = call.status
+            code = tool.wait_exit(CHECK_TOOL_EXIT)
+            record.update(connectExit=code, owned=key in self.owned)
+            parts.insert(0, (f"connect exit {code}" if code is not None else "connect did not end")
+                         + (f", {outcome}" if outcome else "")
+                         + (f" (no result within {REAL_CONNECT} s)" if line == "timeout" else ""))
+            self.expect_idle(key, f"status after real gateway {index}")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"real gateway {index} could not be settled: {error}", keep="real-teardown")
+        return "; ".join(parts)
+
+    def run_fixture_phase(self):
+        fixture = None
+        try:
+            directory = getattr(self.args, "fixture_state", None) or self.host.home / FIXTURE_STATE_DIRECTORY
+            ids = read_fixture_state(directory, self.host.uid())
+            kind, status = app_probe(self.host, "status before the fixture", fresh=True)
+            leases = status["app"].get("helperLeases") if kind == "answering" else None
+            if kind != "answering" or helper_token(status) != "ready" or leases != 0 or type(leases) is not int:
+                raise FixtureFailed("before the fixture the app must answer a fresh read with the helper ready and "
+                                    f"no lease (it answered {kind}"
+                                    + (f", helper {helper_token(status)}, leases {leases!r}" if kind == "answering"
+                                       else "") + ")")
+            expected = json.loads(self.manifest)["files"]["ZeoVPNPrivilegedGatewayFixture"]["sha256"]
+            path = private_copy(self.artifacts.fixture, self.run_dir / "fixture-bin", expected)
+            fixture = GatewayFixture(self.host, path, directory, self.run_dir)
+            fixture.start()
+            pins = fixture.wait_ready()
+            self.revalidate_profiles(ids, pins)
+            self.host.verified_fixture_ids = tuple(ids.values())
+            self.item("fixture profiles", "pass", ", ".join(f"{slot} {ids[slot]}" for slot in sorted(ids))
+                      + " match their slots and the fixture's pins")
+            self.run_checks(ids, pins)
+        except FixtureFailed as error:
+            self.item("fixture phase", "fail", str(error))
+        except BaseException as error:
+            # An interrupt or a broker stop: stop the fixture (bounded) before
+            # the ending; one that cannot be reaped makes it exit 9.
+            if fixture is not None and fixture.process is not None and not fixture.released:
+                reaped, _ = fixture.stop()
+                if not reaped:
+                    raise Stop(EXIT_STOP, f"the fixture gateways could not be stopped (after: {error})") from error
+            raise
+        if fixture is not None and fixture.process is not None:
+            reaped, problem = fixture.stop()
+            after = f" (after: interrupted by {fixture.interrupted_by})" if fixture.interrupted_by else ""
+            if not reaped:
+                raise Stop(EXIT_STOP, "the fixture gateways could not be stopped" + after)
+            self.item("fixture stop", "fail" if problem else "pass", problem or "stopped on end of input")
+            if fixture.interrupted_by:
+                # Held during the stop; acted on once the fixture is reaped.
+                raise Interrupted(fixture.interrupted_by)
+
+    # Unattended checks (step 7), while the fixture runs.
+    def run_checks(self, ids, pins):
+        """The checks in order, each one item; after a failed one the rest are
+        skipped, since they would start from an unknown state. Every connect
+        is tracked and its attempt kept as owned until its end is verified;
+        only owned attempts are ever disconnected, by their token. Background
+        tools are always stopped (bounded), then the teardown ends what is
+        still owned, and the leases check runs last. A teardown that cannot
+        be verified, an attempt the runner does not own, or a guarded quit
+        whose result is unconfirmed is exit 9."""
+        console("== Unattended checks")
+        self.background = []
+        self.owned = {}  # slot -> token of an attempt this run started and has not seen end
+        self.app_uncertain = None  # once set, nothing more is sent to the app
+        self.check_ids, self.check_pins = dict(ids), pins
+        before = fixture_network(self.host, "network before the checks")
+        if before is None or before[1]:
+            self.item("unattended checks", "fail", "the network before the checks is unreadable" if before is None
+                      else f"a fixture network already has a route ({', '.join(sorted(before[1]))})")
+            return
+        self.base_utuns = before[0]
+        checks = [("check A: connects with no input", self.check_a),
+                  ("check B: needs input, cancelled", self.check_b),
+                  ("check two at once", self.check_two),
+                  ("check quit while waiting", self.check_quit)]
+        try:
+            failed = None
+            for name, check in checks:
+                if failed is not None:
+                    self.item(name, "skipped", f"after '{failed}' failed")
+                    continue
+                try:
+                    self.item(name, "pass", check(ids))
+                except CheckFailed as error:
+                    self.item(name, "fail", str(error))
+                    failed = name
+        except BaseException as error:
+            # An interrupt, a broker stop or a safety stop: stop the tools,
+            # then end what this run owns (bounded) and record whether that
+            # was verified; the run still ends with exit 9.
+            try:
+                self.stop_background()
+            finally:
+                self.end_owned_on_stop(error)
+            raise
+        self.stop_background()
+        self.teardown(ids)
+        self.check_leases()
+
+    def end_owned_on_stop(self, cause):
+        """After a stop in the checks: unless the app's state is uncertain
+        (a refused or unconfirmed guarded quit, an attempt that was not
+        ours), end each owned attempt by its token (bounded). Then both
+        fixture profiles must read idle, owned or not: an empty ledger does
+        not prove the app idle. Verified, the stop goes on; otherwise exit 9
+        with the evidence kept."""
+        ended = []
+        try:
+            if self.app_uncertain is None:
+                for slot in sorted(self.owned):
+                    shown = self.profiles_now(f"status of {slot} on stop").get(self.check_ids[slot])
+                    if not profile_idle(shown):
+                        call = self.host.zeovpn(f"disconnect --attempt {slot} on stop",
+                                                ["disconnect", "--json", "--attempt", self.owned[slot],
+                                                 self.check_ids[slot]], timeout=30)
+                        ended.append(f"{slot} exit {call.status}")
+            for slot in sorted(self.check_ids):
+                self.expect_idle(slot, f"status of {slot} after the stop")
+            kind, status = app_probe(self.host, "status (leases) after the stop", fresh=True)
+            leases = status["app"].get("helperLeases") if kind == "answering" else None
+            if kind != "answering" or helper_token(status) != "ready" or type(leases) is not int or leases != 0:
+                raise CheckFailed(f"the helper's leases are not verified zero ({kind}"
+                                  + (f", helper {helper_token(status)}, leases {leases!r}" if kind == "answering"
+                                     else "") + ")")
+        except Exception as problem:
+            raise Stop(EXIT_STOP, f"checks stopped ({cause}); the fixture profiles were not verified idle"
+                                  + (f" (no app action after {self.app_uncertain})" if self.app_uncertain else "")
+                                  + f": {problem}", keep="fixture-stop") from cause
+        self.notes.append(f"checks stopped ({cause}); the fixture profiles were verified idle with no helper lease"
+                          + (f" (ended by token: {', '.join(ended)})" if ended else ""))
+
+    def stop_background(self):
+        """Stops every background tool still listed. One that cannot be
+        reaped is exit 9; a signal held meanwhile is acted on afterwards."""
+        held = None
+        unreaped = []
+        # Every tool gets its bounded stop before any outcome is acted on.
+        while self.background:
+            tool = self.background.pop()
+            if tool.released:
+                continue
+            if not tool.stop():
+                unreaped.append(tool.name)
+            held = held or tool.interrupted_by
+        if unreaped:
+            raise Stop(EXIT_STOP, f"{', '.join(unreaped)} could not be stopped"
+                                  + (f" (after: interrupted by {held})" if held else ""), keep="fixture-checks")
+        if held:
+            raise Interrupted(held)
+
+    def background_tool(self, name, args, private=False):
+        tool = BackgroundTool(self.host, name, [str(self.host.zeovpn_tool())] + args)
+        tool.private = tool.private or private
+        self.background.append(tool)
+        return tool.start()
+
+    def profiles_now(self, name):
+        status = app_status(self.host, name)
+        if status is None:
+            raise CheckFailed(f"{name}: the app did not answer")
+        return {p.get("id"): p for p in status.get("profiles") or [] if isinstance(p, dict)}
+
+    def ready_to_connect(self, slot):
+        """Before each connect: the profile still matches its slot and the
+        fixture's pin, and it is idle (disconnected or failed, nothing owed)."""
+        profile_id = self.check_ids[slot]
+        try:
+            self.revalidate_profiles({slot: profile_id}, self.check_pins)
+        except FixtureFailed as error:
+            raise CheckFailed(f"before connecting {slot}: {error}")
+        shown = self.profiles_now(f"status before connecting {slot}").get(profile_id)
+        if not profile_idle(shown):
+            raise CheckFailed(f"before connecting {slot}: the profile is not idle "
+                              f"({state_label(shown)})")
+
+    def start_tracked(self, slot, until):
+        """`connect --json-lines` in the background. Its token is owned from
+        the first line on. `until` is "connected" (the result reached with
+        the profile connected, exit 0) or "challenge" (its own attempt waits
+        for the gateway's challenge, with the needs-input notice on its error
+        stream). Returns (tool, token)."""
+        self.ready_to_connect(slot)
+        profile_id = self.check_ids[slot]
+        tool = self.background_tool(f"connect --json-lines {slot}", ["connect", "--json-lines", profile_id])
+        deadline = self.host.monotonic() + (CHECK_CONNECT if until == "connected" else CHECK_INPUT_WAIT)
+        token = None
+        while True:
+            line = tool.next_line(deadline)
+            if line == "timeout":
+                raise CheckFailed(f"connect {slot} did not reach {until} in time")
+            if line is None:
+                raise CheckFailed(f"connect {slot} ended before {until}"
+                                  + (f" ({tool.problem})" if tool.problem else ""))
+            value = parse_line(line)
+            event = value.get("event") if value else None
+            if token is None:
+                if event != "accepted" or not isinstance(value.get("attempt"), str) \
+                        or not ATTEMPT_RE.match(value["attempt"]):
+                    raise CheckFailed(f"connect {slot} did not begin with its attempt token")
+                # Not yet owned: the begin frame only names the token. The
+                # attempt is ours once the app reports it (a state or a
+                # reached result carrying the token); a stream lost before
+                # that sends no cancel, and the teardown needs it settled.
+                token = value["attempt"]
+                continue
+            if value.get("attempt") == token and (
+                    (event == "state" and isinstance(value.get("state"), dict)
+                     and value["state"].get("id") == profile_id)
+                    or (event == "result" and (value.get("result") or {}).get("outcome") == "reached")):
+                self.owned[slot] = token
+            if event == "result":
+                if until == "connected" and value.get("attempt") == token:
+                    problem = result_problem(value.get("result"), "reached", "connected", profile_id)
+                    if problem:
+                        raise CheckFailed(f"connect {slot}: {problem}")
+                    code = tool.wait_exit(CHECK_TOOL_EXIT)
+                    if code != 0:
+                        raise CheckFailed(f"connect {slot} exit {code} after reaching connected")
+                    return tool, token
+                raise CheckFailed(f"connect {slot} ended before {until}: "
+                                  f"{(value.get('result') or {}).get('outcome')!r}")
+            state = value.get("state") if event == "state" and isinstance(value.get("state"), dict) else None
+            if state is None:
+                raise CheckFailed(f"connect {slot} printed an unexpected line")
+            if until == "challenge" and value.get("attempt") == token and state.get("id") == profile_id \
+                    and state.get("state") == "waitingForChallenge" \
+                    and str(state.get("inputRequest") or "").startswith("challenge-"):
+                break
+        notice_deadline = self.host.monotonic() + CHECK_NOTICE_WAIT
+        while b"needs input in the app" not in tool.err:
+            if self.host.monotonic() >= notice_deadline:
+                raise CheckFailed(f"connect {slot} waited without the needs-input notice")
+            self.host.sleep(0.2)
+        return tool, token
+
+    def finish_tracked(self, tool, token, slot, status, outcome=None, state=None, cause=None):
+        """The tracked connect's exit status, and its last line (a result for
+        this attempt) when an outcome is expected."""
+        code = tool.wait_exit(CHECK_TOOL_EXIT)
+        if code is None:
+            raise CheckFailed(f"connect {slot} did not end within {CHECK_TOOL_EXIT} s")
+        if code != status:
+            raise CheckFailed(f"connect {slot} exit {code}, expected {status}")
+        if tool.problem:
+            raise CheckFailed(f"connect {slot}: {tool.problem}")
+        if outcome is not None:
+            lines = bytes(tool.out).splitlines()
+            last = parse_line(lines[-1]) if lines else None
+            if not last or last.get("event") != "result" or last.get("attempt") != token:
+                raise CheckFailed(f"connect {slot} did not end with its attempt's result")
+            problem = result_problem(last.get("result"), outcome, state, self.check_ids[slot], cause)
+            if problem:
+                raise CheckFailed(f"connect {slot}: {problem}")
+
+    def end_owned(self, slot, cancelled):
+        """`disconnect --attempt` for the owned attempt: a waiting attempt
+        ends failed (userCancelled), exit 2; a connected one disconnected,
+        exit 0. Exit 7 means the profile's current attempt is not ours: exit
+        9, nothing else is touched. The token stays owned until the status
+        shows the profile idle."""
+        profile_id, token = self.check_ids[slot], self.owned[slot]
+        call = self.host.zeovpn(f"disconnect --attempt {slot}", ["disconnect", "--json", "--attempt", token,
+                                                                  profile_id], timeout=CHECK_CONNECT)
+        if call.status == 7:
+            self.app_uncertain = "an attempt that was not this run's"
+            raise Stop(EXIT_STOP, f"the current attempt on fixture profile {slot} is not this run's",
+                       keep="fixture-ownership")
+        expected = (2, "failed", "failed", "userCancelled") if cancelled else (0, "reached", "disconnected", None)
+        if call.status != expected[0]:
+            raise CheckFailed(f"disconnect --attempt {slot} exit {call.status}, expected {expected[0]}")
+        problem = result_problem(parse_line(call.stdout), *expected[1:3], profile_id, expected[3])
+        if problem:
+            raise CheckFailed(f"disconnect --attempt {slot}: {problem}")
+
+    def expect_idle(self, slot, name):
+        """The profile is idle with nothing owed; its attempt is no longer owned."""
+        shown = self.profiles_now(name).get(self.check_ids[slot])
+        if not profile_idle(shown):
+            raise CheckFailed(f"{name}: {slot} is {state_label(shown)!r}"
+                              + (", cleanup owed" if shown and shown.get("cleanup") is not None else ""))
+        self.owned.pop(slot, None)
+
+    def expect_states(self, expected, name):
+        """`status --json` shows each slot's profile in one of its states."""
+        profiles = self.profiles_now(name)
+        for slot, states in expected.items():
+            shown = profiles.get(self.check_ids[slot])
+            if shown is None:
+                raise CheckFailed(f"{name}: profile {slot} is missing")
+            if shown.get("state") not in states:
+                raise CheckFailed(f"{name}: {slot} is {shown.get('state')!r}, expected {' or '.join(sorted(states))}")
+
+    def expect_network(self, routed, name):
+        """Polls until exactly the slots in `routed` have a fixture route: the
+        slot's whole network (/24, no host or other route inside it) on the
+        interface the app reports for that profile, a new utun of its own;
+        no utun added otherwise."""
+        reading = None
+        problem = None
+        for attempt in range(NETWORK_SETTLE):
+            reading = fixture_network(self.host, name)
+            interfaces = self.connection_interfaces(routed, name) if routed else {}
+            problem = None if reading is None else self.network_problem(reading, routed, interfaces)
+            if reading is not None and problem is None:
+                return
+            self.host.sleep(1)
+        raise CheckFailed(f"{name}: " + (problem or "the routes or interfaces could not be read"))
+
+    def connection_interfaces(self, routed, name):
+        """The tunnel interface `status --json` reports for each routed slot's
+        profile (None when it reports none)."""
+        try:
+            profiles = self.profiles_now(f"{name} (status)")
+        except CheckFailed:
+            return {}
+        found = {}
+        for slot in routed:
+            connection = (profiles.get(self.check_ids[slot]) or {}).get("connection")
+            interface = connection.get("interface") if isinstance(connection, dict) else None
+            found[slot] = interface if isinstance(interface, str) else None
+        return found
+
+    def network_problem(self, reading, routed, interfaces):
+        utuns, routes = reading
+        new = utuns - self.base_utuns
+        if not self.base_utuns <= utuns:
+            return f"missing utuns {sorted(self.base_utuns - utuns)}"
+        if set(routes) != set(routed):
+            return f"fixture routes {sorted(routes) or 'none'}, new utuns {sorted(new) or 'none'}"
+        if len(new) != len(routed):
+            return f"fixture routes {sorted(routes) or 'none'}, new utuns {sorted(new) or 'none'}"
+        used = set()
+        for slot in sorted(routed):
+            interface = interfaces.get(slot)
+            if interface is None or interface not in new or interface in used:
+                return f"{slot}: the app reports interface {interface!r}, not a new utun of its own ({sorted(new)})"
+            # The tunnel's own address (the fixture assigns .10) must have
+            # its host route on that utun. The session runs the normal build,
+            # which applies no split routes (they come with PRD #4), so the
+            # /24 (netstat prints "192.0.2" or "192.0.2/24") is allowed there
+            # but not required: split routing is unmeasured here. Nothing
+            # else inside the network, nor on another interface.
+            prefix = FIXTURE_NETWORKS[slot]
+            host = (prefix + FIXTURE_CLIENT_HOST, interface)
+            allowed = {host, (prefix, interface), (prefix + "/24", interface)}
+            if host not in routes[slot] or not routes[slot] <= allowed:
+                return (f"{slot}'s routes are {sorted(routes[slot])}, expected the host route of "
+                        f"{prefix}{FIXTURE_CLIENT_HOST} on {interface} (and at most its /24 there)")
+            used.add(interface)
+        return None
+
+    def check_a(self, ids):
+        tool, _ = self.start_tracked("A", "connected")
+        self.expect_states({"A": {"connected"}}, "status with A connected")
+        self.expect_network({"A"}, "network with A connected")
+        self.end_owned("A", cancelled=False)
+        self.expect_idle("A", "status after A disconnected")
+        self.expect_network(set(), "network after A disconnected")
+        return ("connected with no input through its own utun and host route; disconnected by its token, none left "
+                "(split routing unmeasured: the normal build applies none)")
+
+    def check_b(self, ids):
+        tool, token = self.start_tracked("B", "challenge")
+        self.expect_states({"B": {"waitingForChallenge"}}, "status with B waiting")
+        self.end_owned("B", cancelled=True)
+        self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
+        self.expect_idle("B", "status after B was cancelled")
+        self.expect_network(set(), "network after B was cancelled")
+        return "waited for the challenge with the notice; cancelled by its token (exit 2, userCancelled)"
+
+    def check_two(self, ids):
+        self.start_tracked("A", "connected")
+        tool, token = self.start_tracked("B", "challenge")
+        self.expect_states({"A": {"connected"}, "B": {"waitingForChallenge"}}, "status with both")
+        self.expect_network({"A"}, "network with A connected and B waiting")
+        self.end_owned("B", cancelled=True)
+        self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
+        self.end_owned("A", cancelled=False)
+        self.expect_idle("A", "status of A after both ended")
+        self.expect_idle("B", "status of B after both ended")
+        self.expect_network(set(), "network after both ended")
+        return "A connected while B waited; both ended by their tokens, clean"
+
+    def check_quit(self, ids):
+        tool, token = self.start_tracked("B", "challenge")
+        # Its lines can name any profile: only its exit status is kept.
+        follow = self.background_tool("logs --follow", ["logs", "--follow"], private=True)
+        if follow.wait_exit(1) is not None:
+            raise CheckFailed("logs --follow ended before the quit")
+        call = self.host.zeovpn("quit --expect-attempt", ["quit", "--json", "--expect-attempt", token], timeout=60)
+        answer = parse_line(call.stdout)
+        if call.status == 75 or call.status is None:
+            # Unconfirmed: the app may or may not quit, and another quit may
+            # have won, so nothing about the attempt is known.
+            self.app_uncertain = "the guarded quit"
+            raise Stop(EXIT_STOP, f"the guarded quit is unconfirmed (exit {call.status})", keep="fixture-quit")
+        if call.status != 0 or not answer or answer.get("outcome") != "quit":
+            # Refused (5 or 7) or malformed: the app's view of the attempt
+            # differs from the runner's, so nothing more is sent to it.
+            self.app_uncertain = "the guarded quit"
+            raise Stop(EXIT_STOP, f"the guarded quit was refused: exit {call.status}, outcome "
+                                  f"{(answer or {}).get('outcome')!r}", keep="fixture-quit")
+        self.finish_tracked(tool, token, "B", 75)
+        code = follow.wait_exit(CHECK_TOOL_EXIT)
+        if code != 0:
+            raise CheckFailed("logs --follow " + ("did not end" if code is None else f"exit {code}") + " after the quit")
+        reached, state = await_state(self.host, app_quit_state)
+        if not reached:
+            raise CheckFailed(f"the app did not exit after the quit: {state}")
+        self.relaunch_app()
+        self.expect_states({"B": {"disconnected"}}, "status after the relaunch")
+        self.expect_idle("B", "status of B after the relaunch")
+        self.expect_network(set(), "network after the relaunch")
+        return "guarded quit accepted; connect exit 75, follow exit 0; after the relaunch B is disconnected, nothing owed"
+
+    def relaunch_app(self):
+        self.host.run("open app (relaunch)", ["/usr/bin/open", str(self.host.applications / APP_NAME)], 60)
+        deadline = self.host.monotonic() + APP_RELAUNCH
+        while self.host.monotonic() < deadline:
+            kind, status = app_probe(self.host, "status after the relaunch", fresh=True)
+            if kind == "answering" and helper_token(status) == "ready":
+                return
+            self.host.sleep(2)
+        raise CheckFailed(f"the relaunched app did not answer with the helper ready within {APP_RELAUNCH} s")
+
+    def teardown(self, ids):
+        """Ends every attempt this run still owns, by its token only; then
+        both fixture profiles must be idle with no fixture route or new utun.
+        A profile active with no owned attempt, or a teardown that cannot be
+        verified, is exit 9 (the evidence is kept): the runner never ends an
+        attempt it did not start."""
+        problems = []
+        kind, _ = app_probe(self.host, "app before the teardown")
+        if kind == "not-running":
+            try:
+                self.relaunch_app()
+            except CheckFailed as error:
+                raise Stop(EXIT_STOP, f"teardown: {error}", keep="fixture-teardown")
+            problems.append("the app had to be relaunched")
+        try:
+            profiles = self.profiles_now("status before the teardown")
+            for slot in sorted(ids):
+                shown = profiles.get(ids[slot])
+                if shown is not None and shown.get("cleanup") is not None:
+                    raise Stop(EXIT_STOP, f"teardown: fixture profile {slot} owes cleanup", keep="fixture-teardown")
+                if profile_idle(shown):
+                    self.owned.pop(slot, None)
+                    continue
+                if slot not in self.owned:
+                    self.app_uncertain = "an attempt that was not this run's"
+                    raise Stop(EXIT_STOP, f"teardown: fixture profile {slot} is "
+                                          f"{state_label(shown)!r} with no attempt of this run",
+                               keep="fixture-ownership")
+                problems.append(f"{slot} was still active")
+                self.end_owned(slot, cancelled=shown.get("state") not in ("connected",
+                                                                          "connectedWithPersistenceWarning"))
+            for slot in sorted(ids):
+                self.expect_idle(slot, f"status of {slot} after the teardown")
+            self.expect_network(set(), "network after the teardown")
+        except CheckFailed as error:
+            raise Stop(EXIT_STOP, f"the fixture teardown could not be verified: {error}", keep="fixture-teardown")
+        self.item("fixture teardown", "fail" if problems else "pass",
+                  "; ".join(problems) or "both profiles idle, no fixture route or new utun")
+
+    def check_leases(self, name="check leases"):
+        """A lease count that is not a verified zero, or a profile not
+        settled, is a safety stop: the helper may still hold network state."""
+        kind, status = app_probe(self.host, "status (leases)", fresh=True)
+        if kind != "answering":
+            raise Stop(EXIT_STOP, f"the helper's leases could not be read: the app did not answer a fresh read "
+                                  f"({kind})", keep="fixture-leases")
+        leases = status["app"].get("helperLeases")
+        if helper_token(status) != "ready" or type(leases) is not int or leases != 0 or not profiles_settled(status):
+            raise Stop(EXIT_STOP, f"the helper's leases are not verified zero: helper {helper_token(status)}, "
+                                  f"leases {leases!r}, profiles settled: {profiles_settled(status)}",
+                       keep="fixture-leases")
+        self.item(name, "pass", "no helper lease, no attempt, no cleanup owed")
+
+    def revalidate_profiles(self, ids, pins):
+        """`zeovpn profile show --json` for each recorded ID must match the
+        slot exactly; any difference or a missing profile is FixtureFailed,
+        naming them, before any connect."""
+        problems = []
+        for name in sorted(ids):
+            slot, recorded = FIXTURE_SLOTS[name], ids[name]
+            call = self.host.zeovpn(f"profile show {name}", ["profile", "show", "--json", recorded], timeout=30)
+            if call.status == 65:
+                problems.append(f"slot {name}: no profile {recorded}")
+                continue
+            if not call.ok:
+                problems.append(f"slot {name}: profile show exit {call.status}" + (" (output over the bound)"
+                                                                                  if call.oversize else ""))
+                continue
+            try:
+                settings = json.loads(call.stdout, object_pairs_hook=strict_object)
+            except ValueError:
+                settings = None
+            if not isinstance(settings, dict) or not set(settings) <= PROFILE_SETTINGS_KEYS:
+                problems.append(f"slot {name}: profile show answered an unexpected shape")
+                continue
+            differing = profile_differences(settings, slot, recorded, pins[name])
+            if differing:
+                problems.append(f"slot {name}: {', '.join(differing)} differ")
+        if problems:
+            raise FixtureFailed("fixture profiles do not match: " + "; ".join(problems))
+
+    def run_session(self):
+        original = self.record_original_state()
+        self.remove_helper_and_quit(original)
+        console(describe_manifest(self.args.sha, self.manifest))
+        self.reset_sudo("before the launch")
+        cleared = False
+        # From the moment sudo may launch, the ticket is unknown until a reset
+        # and a refused probe prove otherwise.
+        self.ticket = "unknown"
+        try:
+            self.session = BrokerSession(self.host, self.artifacts.broker, self.run_dir, self.manifest)
+            self.session.start()
+            self.session.wait_ready()
+            # Authenticated: from here a stop aborts the broker in execute().
+            self.reset_sudo("after ready")
+            cleared = True
+        finally:
+            if not cleared:
+                self.clean_up_failed_start()
+        self.host.watch = self.session.poll
+        console("== Broker ready")
+        lane_event = None
+        for token in self.session.itinerary:
+            if self.app_failure is not None and token.startswith("lane-"):
+                # No lane runs after an app-side failure. The broker accepts no
+                # skipped step, so such an itinerary ends as a stop instead.
+                raise Stop(EXIT_STOP, f"{token} would run after an app-side failure ({self.app_failure.reason})")
+            event = self.session.step(token)
+            ok = event.get("ok") is True
+            console(f"   step {token}: {'ok' if ok else 'failed'}"
+                    f"{(' (' + str(event.get('detail') or event.get('safety')) + ')') if not ok else ''}")
+            if token == "lane-root-cases":
+                lane_event = event
+            if not ok:
+                if token == "verify-root-cases" or event.get("safety"):
+                    raise Stop(EXIT_STOP, f"{token}: {event.get('safety') or event.get('detail')}")
+                raise Stop(EXIT_FAIL, f"{token} failed: {event.get('detail')}")
+            if token == "verify-root-cases":
+                grade, detail = self.grade_lane(lane_event, event)
+                self.item("lane root-cases", grade, detail)
+            elif token == "wait-install":
+                self.install_app_and_helper()
+                self.verify_intended_state()
+            elif token == "baseline-app":
+                # F holds whatever the app side left; it must not change before
+                # the final snapshot (a late approval included).
+                self.helper_at_f = self.helper_state("at F")
+                if self.helper_at_f is None:
+                    raise Stop(EXIT_STOP, "the helper state at F is unreadable")
+                if self.helper_at_f != self.graded_observation:
+                    raise Stop(EXIT_STOP, f"the helper state changed between its grading and F: "
+                                          f"{self.graded_observation} -> {self.helper_at_f}", keep="helper-state-changed")
+                self.notes.append(f"at F: {self.helper_at_f}")
+            elif token == "wait-fixture-checks":
+                self.fixture_phase()
+            elif token == "snapshot-app":
+                final = self.helper_state("at the final snapshot")
+                if final != self.helper_at_f:
+                    raise Stop(EXIT_STOP, f"the helper state changed between F and the final snapshot: "
+                                          f"{self.helper_at_f} -> {final or 'unreadable'}", keep="helper-state-changed")
+        ended = self.session.finish(abort=False)
+        if ended is None or ended.get("outcome") != "completed":
+            raise Stop(EXIT_STOP, "the session did not end with verified cleanup")
+        self.item("restoration and cleanup", "pass", "verified by the broker")
+        if self.app_failure is not None:
+            raise self.app_failure
+
+
+# MARK: Evidence and summary
+
+
+def scan_secrets(run_dir):
+    hits = []
+    for path in sorted(run_dir.rglob("*")):
+        if path.is_file() and not path.is_symlink() and path.name != "summary-share.txt":
+            data = path.read_bytes()
+            for pattern in SECRET_PATTERNS:
+                count = len(pattern.findall(data))
+                if count:
+                    hits.append(f"{path.relative_to(run_dir)}: {count} match(es) of {pattern.pattern.decode()}")
+    return hits
+
+
+def redact(text):
+    data = text.encode()
+    for pattern in SECRET_PATTERNS:
+        data = pattern.sub(b"[redacted]", data)
+    return data.decode(errors="replace")
+
+
+def overall(items, stop):
+    if stop is not None and stop.code == EXIT_STOP:
+        return EXIT_STOP
+    grades = [grade for _, grade, _ in items]
+    if stop is not None and stop.code == EXIT_FAIL or "fail" in grades:
+        return EXIT_FAIL
+    if stop is not None and stop.code == EXIT_PARTIAL or "partial" in grades:
+        return EXIT_PARTIAL
+    if stop is not None:
+        return stop.code
+    return EXIT_PASS
+
+
+def write_summary(run_dir, args, items, stop, code, recovery, notes=()):
+    lines = [f"Live session {run_dir.name}", f"reviewed SHA {args.sha}, phases {args.phases}", ""]
+    for name, grade, detail in items:
+        lines.append(f"{grade.upper():8} {name}{(': ' + detail) if detail else ''}")
+    lines.append("SKIPPED  --route-slice-cases, --network-spike (by design: not allowlisted in M1)")
+    if stop is not None:
+        lines += ["", f"stopped: {stop.reason}"]
+    if recovery:
+        lines += ["", f"recovery: {recovery}"]
+    for note in notes:
+        lines += ["", f"note: {note}"]
+    hits = scan_secrets(run_dir)
+    if hits:
+        lines += ["", "secret-like patterns in the evidence (not edited; see summary-share.txt for sharing):"] + hits
+    lines += ["", f"EXIT {code}", f"evidence: {run_dir}"]
+    text = "\n".join(lines) + "\n"
+    atomic_write(run_dir / "summary.txt", text.encode())
+    atomic_write(run_dir / "summary-share.txt", redact(text).encode())
+    summary = {"run": run_dir.name, "sha": args.sha, "phases": args.phases, "exit": code,
+               "items": [{"name": n, "grade": g, "detail": d} for n, g, d in items],
+               "stopped": stop.reason if stop else None, "secretHits": hits}
+    atomic_write(run_dir / "summary.json", json.dumps(summary, indent=2, sort_keys=True).encode())
+    return text
+
+
+# MARK: Entry
+
+
+def parse_arguments(argv, environ):
+    parser = argparse.ArgumentParser(description="Unattended live test session (PRD #20)")
+    parser.add_argument("--sha", default=environ.get("ZEOVPN_LIVE_SHA"))
+    parser.add_argument("--app-run", default=environ.get("ZEOVPN_LIVE_RUN"),
+                        help="the run name given to task app:build-live")
+    parser.add_argument("--run", default=environ.get("ZEOVPN_SESSION_RUN"))
+    parser.add_argument("--phases", default=environ.get("ZEOVPN_SESSION_PHASES", "root,helper"))
+    parser.add_argument("--real-gateways", action="store_true")
+    args = parser.parse_args(argv)
+    # The same override Scripts/setup-live-fixtures honours.
+    args.fixture_state = environ.get("ZEOVPN_FIXTURE_STATE_DIR") or None
+    if args.fixture_state is not None and not args.fixture_state.startswith("/"):
+        parser.error("ZEOVPN_FIXTURE_STATE_DIR must be an absolute path")
+    if not args.sha or not SHA_RE.match(args.sha):
+        parser.error("--sha (or ZEOVPN_LIVE_SHA) must be a full 40-hex commit SHA")
+    for name in ("app_run", "run"):
+        value = getattr(args, name)
+        if not value or not NAME_RE.match(value):
+            parser.error(f"--{name.replace('_', '-')} must match [A-Za-z0-9][A-Za-z0-9._-]{{0,63}}")
+    if args.phases not in ("root,helper", "all"):
+        parser.error("--phases must be root,helper or all")
+    if args.real_gateways and args.phases != "all":
+        parser.error("--real-gateways needs --phases all")
+    return args
+
+
+def make_run_dir(home, run):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    parent = home / RUNS_DIRECTORY
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(parent, 0o700)
+    run_dir = parent / f"{run}-{stamp}"
+    run_dir.mkdir(mode=0o700)  # exclusive: an existing directory raises
+    return run_dir
+
+
+def main(argv=None, environ=None, host_factory=Host):
+    args = parse_arguments(sys.argv[1:] if argv is None else argv, os.environ if environ is None else environ)
+    home = Path(os.path.expanduser("~"))
+    run_dir = make_run_dir(home, args.run)
+    host = host_factory(Recorder(run_dir), home=home)
+    return Runner(args, host, run_dir).execute()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
