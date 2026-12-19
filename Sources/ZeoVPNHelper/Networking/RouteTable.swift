@@ -201,6 +201,17 @@ final class POSIXRouteTable: RouteTable, @unchecked Sendable {
     func change(_ request: RouteRequest) throws { try send(request, Int32(ZEOVPN_ROUTE_CHANGE)) }
     func delete(_ request: RouteRequest) throws { try send(request, Int32(ZEOVPN_ROUTE_DELETE)) }
 
+    /// One request with the failure's provenance (`ZEOVPN_ROUTE_PROVENANCE_*`),
+    /// sharing this table's process-wide sequence. Code 0 on success.
+    static func sendDetailed(_ spec: zeovpn_route_spec, type: Int32) -> (code: Int32, provenance: Int32) {
+        var spec = spec
+        var provenance = Int32(ZEOVPN_ROUTE_PROVENANCE_UNKNOWN)
+        let code: Int32 = POSIXRouteTable().exchange { seq in
+            zeovpn_route_send_detailed(&spec, type, seq, timeoutMilliseconds, nil, &provenance) == 0 ? 0 : errno
+        }
+        return (code, provenance)
+    }
+
     private func send(_ request: RouteRequest, _ type: Int32) throws {
         var spec = try KernelRouteMapping.spec(for: request)
         let code: Int32 = exchange { seq in zeovpn_route_send(&spec, type, seq, Self.timeoutMilliseconds, nil) == 0 ? 0 : errno }

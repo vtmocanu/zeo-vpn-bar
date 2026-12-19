@@ -80,6 +80,11 @@ int zeovpn_route_encode(const struct zeovpn_route_spec *spec, int type, pid_t pi
         || (spec->gateway_kind == ZEOVPN_ROUTE_GATEWAY_LINK && with_gateway && !spec->gateway_index)) {
         errno = EINVAL; return -1;
     }
+    if (spec->reject && (spec->family != AF_INET || spec->prefix_length != 31 || spec->gateway_kind != ZEOVPN_ROUTE_GATEWAY_LINK
+                         || spec->gateway_index != spec->interface_index || spec->scoped
+                         || (type != ZEOVPN_ROUTE_ADD && type != ZEOVPN_ROUTE_DELETE))) {
+        errno = EINVAL; return -1;
+    }
     int host = spec->prefix_length == (unsigned)width * 8;
     struct rt_msghdr header;
     memset(&header, 0, sizeof(header));
@@ -89,7 +94,7 @@ int zeovpn_route_encode(const struct zeovpn_route_spec *spec, int type, pid_t pi
     header.rtm_seq = seq;
     header.rtm_flags = RTF_UP | (with_gateway ? RTF_STATIC | RTF_PROTO1 : 0) | (host ? RTF_HOST : 0)
         | (with_gateway && spec->gateway_kind == ZEOVPN_ROUTE_GATEWAY_ADDRESS ? RTF_GATEWAY : 0)
-        | (spec->scoped ? RTF_IFSCOPE : 0);
+        | (spec->scoped ? RTF_IFSCOPE : 0) | (spec->reject ? RTF_REJECT : 0);
     header.rtm_index = (u_short)(spec->scoped ? spec->interface_index
         : spec->gateway_kind == ZEOVPN_ROUTE_GATEWAY_LINK ? spec->gateway_index : spec->interface_index);
     header.rtm_addrs = RTA_DST | (with_gateway ? RTA_GATEWAY : 0) | (host ? 0 : RTA_NETMASK)
@@ -258,8 +263,19 @@ static long long now_ms(void) {
 
 static const int message_types[] = {0, RTM_GET, RTM_ADD, RTM_DELETE, RTM_CHANGE};
 
+/* The matcher behind zeovpn_route_reply_match. `kernel`, when given, is set
+ * only for a reply to this request with the right type and valid framing
+ * that carries a nonzero rtm_errno: the kernel's own verdict. */
+static int match_reply(const unsigned char *message, size_t length, int type, pid_t pid, int seq,
+                       struct zeovpn_route_row *reply, int *kernel);
+
 int zeovpn_route_reply_match(const unsigned char *message, size_t length, int type, pid_t pid, int seq,
                              struct zeovpn_route_row *reply) {
+    return match_reply(message, length, type, pid, seq, reply, NULL);
+}
+
+static int match_reply(const unsigned char *message, size_t length, int type, pid_t pid, int seq,
+                       struct zeovpn_route_row *reply, int *kernel) {
     if (type < ZEOVPN_ROUTE_GET || type > ZEOVPN_ROUTE_CHANGE || !message) { errno = EINVAL; return -1; }
     struct rt_msghdr header;
     if (length < sizeof(header)) return 0;
@@ -267,12 +283,24 @@ int zeovpn_route_reply_match(const unsigned char *message, size_t length, int ty
     if (header.rtm_pid != pid || header.rtm_seq != seq) return 0;
     struct zeovpn_route_row row;
     if (header.rtm_type != message_types[type] || zeovpn_route_parse(message, length, &row)) { errno = EPROTO; return -1; }
-    if (row.error) { errno = row.error; return -1; }
+    if (row.error) {
+        if (kernel) *kernel = 1;
+        errno = row.error;
+        return -1;
+    }
     if (reply) *reply = row;
     return 1;
 }
 
+/* Waits for this request's reply. `kernel`, when given, is set only when a
+ * valid reply to this request carried rtm_errno. */
+static int await_reply(int fd, int type, pid_t pid, int seq, int timeout_ms, struct zeovpn_route_row *reply, int *kernel);
+
 int zeovpn_route_await(int fd, int type, pid_t pid, int seq, int timeout_ms, struct zeovpn_route_row *reply) {
+    return await_reply(fd, type, pid, seq, timeout_ms, reply, NULL);
+}
+
+static int await_reply(int fd, int type, pid_t pid, int seq, int timeout_ms, struct zeovpn_route_row *reply, int *kernel) {
     if (timeout_ms <= 0 || timeout_ms > 10000) { errno = EINVAL; return -1; }
     long long deadline = now_ms();
     if (deadline < 0) return -1;
@@ -290,8 +318,10 @@ int zeovpn_route_await(int fd, int type, pid_t pid, int seq, int timeout_ms, str
         if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (count < 0) return -1;
         if (count == 0) { errno = EPIPE; return -1; }
-        int matched = zeovpn_route_reply_match(buffer, (size_t)count, type, pid, seq, reply);
+        struct zeovpn_route_row row;
+        int matched = match_reply(buffer, (size_t)count, type, pid, seq, &row, kernel);
         if (matched < 0) return -1;
+        if (matched && reply) *reply = row;
         if (matched) return 0;
     }
 }
@@ -313,6 +343,56 @@ int zeovpn_route_send(const struct zeovpn_route_spec *spec, int type, int seq, i
     if (written < 0) { code = errno; goto done; }
     if ((size_t)written != length) { code = EIO; goto done; }
     if (zeovpn_route_await(fd, type, pid, seq, timeout_ms, reply)) code = errno;
+done:
+    close(fd);
+    if (code) { errno = code; return -1; }
+    return 0;
+}
+
+static long system_write(int fd, const void *bytes, size_t length) { return (long)write(fd, bytes, length); }
+
+int zeovpn_route_exchange(int fd, const unsigned char *request, size_t length, int type, pid_t pid, int seq,
+                          int timeout_ms, struct zeovpn_route_row *reply, int *provenance, zeovpn_route_writer writer) {
+    if (!provenance || !writer || !request || type < ZEOVPN_ROUTE_GET || type > ZEOVPN_ROUTE_CHANGE
+        || timeout_ms <= 0 || timeout_ms > 10000) {
+        if (provenance) *provenance = ZEOVPN_ROUTE_PROVENANCE_UNKNOWN;
+        errno = EINVAL; return -1;
+    }
+    *provenance = ZEOVPN_ROUTE_PROVENANCE_UNKNOWN;
+    long written = writer(fd, request, length);
+    if (written < 0 || (size_t)written != length) {
+        int syscall = written < 0 && errno ? errno : EIO;
+        /* The kernel echoes a refused request with rtm_errno and also fails
+         * the write with it: only that echo makes the failure the kernel's. */
+        int kernel = 0;
+        if (written < 0 && await_reply(fd, type, pid, seq, timeout_ms, NULL, &kernel) && kernel) {
+            *provenance = ZEOVPN_ROUTE_PROVENANCE_KERNEL;
+            return -1;
+        }
+        errno = syscall;
+        return -1;
+    }
+    int kernel = 0;
+    if (await_reply(fd, type, pid, seq, timeout_ms, reply, &kernel)) {
+        if (kernel) *provenance = ZEOVPN_ROUTE_PROVENANCE_KERNEL;
+        return -1;
+    }
+    return 0;
+}
+
+int zeovpn_route_send_detailed(const struct zeovpn_route_spec *spec, int type, int seq, int timeout_ms,
+                               struct zeovpn_route_row *reply, int *provenance) {
+    if (!provenance || timeout_ms <= 0 || timeout_ms > 10000) { errno = EINVAL; return -1; }
+    *provenance = ZEOVPN_ROUTE_PROVENANCE_UNKNOWN;
+    unsigned char request[ZEOVPN_ROUTE_MESSAGE_MAX];
+    size_t length = 0;
+    pid_t pid = getpid();
+    if (zeovpn_route_encode(spec, type, pid, seq, request, sizeof(request), &length)) return -1;
+    int fd = socket(PF_ROUTE, SOCK_RAW, 0);
+    if (fd < 0) return -1;
+    int code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto done; }
+    if (zeovpn_route_exchange(fd, request, length, type, pid, seq, timeout_ms, reply, provenance, system_write)) code = errno;
 done:
     close(fd);
     if (code) { errno = code; return -1; }

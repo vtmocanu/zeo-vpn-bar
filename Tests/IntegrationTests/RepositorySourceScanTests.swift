@@ -40,6 +40,7 @@ struct RepositorySourceScanTests {
     static let reflectiveRule = "reflective lookup"
     static let routeRule = "routing table access"
     static let storeWriteRule = "dynamic store write"
+    static let rejectRouteRule = "reject route request"
 
     static let rules: [Rule] = [
         Rule(
@@ -75,6 +76,10 @@ struct RepositorySourceScanTests {
         Rule(name: routeRule, patterns: [#"\b(RTM_ADD|RTM_DELETE|RTM_CHANGE|PF_ROUTE|AF_ROUTE|NET_RT_DUMP|NET_RT_FLAGS)\b"#]),
         // Only the resolver store session writes the dynamic store (allowlist).
         Rule(name: storeWriteRule, patterns: [#"\bSCDynamicStore(SetValue|AddValue|AddTemporaryValue|RemoveValue|SetMultiple)\b"#]),
+        // A reject route is requested only through the spec field (route.c
+        // is the one routing writer, by the route rule), and only the guard
+        // table sets it.
+        Rule(name: rejectRouteRule, patterns: [#"\.(?<tok>reject)\s*=(?!=)"#, #"->(?<tok>reject)\b"#]),
         // Setup keys are never touched, read or written.
         Rule(name: "network setup key", patterns: [#""Setup:"#]),
         // Any mention: a looked-up symbol or class defeats every name rule above.
@@ -120,6 +125,13 @@ struct RepositorySourceScanTests {
             "Sources/ZeoVPNHelper/Networking/SystemResolverStoreSession.swift": [
                 "SCDynamicStoreAddTemporaryValue", "SCDynamicStoreRemoveValue",
             ],
+        ],
+        // PRD #4 M3 D1e: the loopback reject guard. The encoder honours the
+        // field only for an unscoped IPv4 /31 add or delete on its own link,
+        // and only the system guard table sets it.
+        rejectRouteRule: [
+            "Sources/ZeoVPNHelperLaunch/route.c": ["reject"],
+            "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift": ["reject"],
         ],
         // PRD #8: the command-line tool must write to a terminal. Exactly its
         // entry point may name the standard streams; it handles no secret,
@@ -244,6 +256,22 @@ struct RepositorySourceScanTests {
         #expect(Self.violations([path: "SCDynamicStoreSetValue(store, key, value)\n"]) == ["\(path): \(Self.storeWriteRule)"])
         #expect(Self.violations(["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift": "SCDynamicStoreRemoveValue(s, k)\n"])
             == ["Sources/ZeoVPNHelper/Networking/ResolverLifecycle.swift: \(Self.storeWriteRule)"])
+    }
+
+    /// PRD #4 M3 D1e: the guard table and the encoder exist and name the
+    /// reject field; setting it anywhere else is a violation.
+    @Test("the reject route request is set only by the guard table and read only by the encoder")
+    func rejectRouteMatchesItsAllowlist() throws {
+        let rule = try #require(Self.rules.first { $0.name == Self.rejectRouteRule })
+        for path in ["Sources/ZeoVPNHelperLaunch/route.c", "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift"] {
+            let text = try #require(try Self.productionFiles()[path])
+            #expect(Set(rule.patterns.flatMap { Self.tokens(of: $0, in: text) }) == ["reject"])
+        }
+        let elsewhere = "Sources/ZeoVPNHelper/Networking/RouteTable.swift"
+        #expect(Self.violations([elsewhere: "spec.reject = 1\n"]) == ["\(elsewhere): \(Self.rejectRouteRule)"])
+        #expect(Self.violations(["Sources/ZeoVPNHelperLaunch/interface.c": "if (spec->reject) {}\n"])
+            == ["Sources/ZeoVPNHelperLaunch/interface.c: \(Self.rejectRouteRule)"])
+        #expect(Self.violations([elsewhere: "if spec.reject == 1 {}\n"]).isEmpty)
     }
 
     @Test("the auth launcher exists and positively matches its launch allowlist")

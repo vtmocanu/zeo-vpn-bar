@@ -34,6 +34,10 @@ struct zeovpn_route_spec {
     unsigned gateway_scope;
     unsigned interface_index;
     int scoped;
+    /* M3 D1e: a loopback reject guard (RTF_REJECT). Accepted only for an
+     * unscoped IPv4 /31 ADD or DELETE whose link gateway is also its
+     * interface; zero for every other route. */
+    int reject;
 };
 
 /* One parsed routing message. `gateway_kind` is 0 when the message has no
@@ -88,6 +92,25 @@ int zeovpn_route_send(const struct zeovpn_route_spec *spec, int type, int seq, i
  * rtm_errno. */
 int zeovpn_route_reply_match(const unsigned char *message, size_t length, int type, pid_t pid, int seq,
                              struct zeovpn_route_row *reply);
+
+/* Where a failure came from: the kernel's own reply to this request, or
+ * anything else (socket setup, the write, a timeout, a malformed or foreign
+ * reply), whose effect is unknown. */
+enum { ZEOVPN_ROUTE_PROVENANCE_UNKNOWN = 0, ZEOVPN_ROUTE_PROVENANCE_KERNEL = 1 };
+
+/* Like zeovpn_route_send, and also reports the failure's provenance. After a
+ * failed write it still reads, within the timeout, for the kernel's reply:
+ * KERNEL with that reply's rtm_errno when a valid reply to this request
+ * carries one, otherwise UNKNOWN with the write's errno. Success leaves
+ * `provenance` UNKNOWN. */
+int zeovpn_route_send_detailed(const struct zeovpn_route_spec *spec, int type, int seq, int timeout_ms,
+                               struct zeovpn_route_row *reply, int *provenance);
+
+/* The exchange behind zeovpn_route_send_detailed on an open routing socket,
+ * with the write injectable for tests. */
+typedef long (*zeovpn_route_writer)(int fd, const void *bytes, size_t length);
+int zeovpn_route_exchange(int fd, const unsigned char *request, size_t length, int type, pid_t pid, int seq,
+                          int timeout_ms, struct zeovpn_route_row *reply, int *provenance, zeovpn_route_writer writer);
 
 /* Reads messages from `fd` until the matching reply, its error, end of file
  * (EPIPE) or the deadline (ETIMEDOUT). */
