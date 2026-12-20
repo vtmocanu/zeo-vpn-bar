@@ -161,10 +161,12 @@ struct RouteSliceApplyTests {
 
     @Test("an apply that outlives its deadline after a write ends the attempt, and teardown removes what was written")
     func lateCompletion() async throws {
-        let fixture = try EngineFixture(networkApplyTimeout: .milliseconds(800))
+        // The injected clock moves past the deadline only at the checkpoint
+        // after the protection add, so host load cannot expire it earlier.
+        let clock = TestClock()
+        let fixture = try EngineFixture(clock: clock, networkApplyTimeout: .seconds(10))
         try fixture.harness.routes.add(defaultRoute)
-        // The checkpoint after the protection add is reached past the deadline.
-        fixture.harness.snapshot.onRead = { read in if read == 3 { Thread.sleep(forTimeInterval: 1.2) } }
+        fixture.harness.snapshot.onRead = { read in if read == 3 { clock.advance(by: .seconds(11)) } }
         let (lease, _) = try await startSlice(fixture, metadata: try routedMetadata())
         #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
         #expect(fixture.harness.routes.operations.contains(.add(protection)) && !fixture.harness.routes.operations.contains(.add(gatewayNet)))
@@ -222,9 +224,10 @@ struct RouteSliceApplyTests {
 
     @Test("a tunnel add that returns past the deadline fails the attempt and its installed routes are rolled back")
     func deadlineDuringTunnelAdd() async throws {
-        let fixture = try EngineFixture(networkApplyTimeout: .milliseconds(800))
+        let clock = TestClock()
+        let fixture = try EngineFixture(clock: clock, networkApplyTimeout: .seconds(10))
         try fixture.harness.routes.add(defaultRoute)
-        fixture.harness.routes.onAdd = { request in if request == gatewayNet { Thread.sleep(forTimeInterval: 1.2) } }
+        fixture.harness.routes.onAdd = { request in if request == gatewayNet { clock.advance(by: .seconds(11)) } }
         let (lease, _) = try await startSlice(fixture, metadata: try routedMetadata())
         #expect(await eventually { sliceStatus(fixture, lease)?.exitReason == .networkApplyFailed })
         let rows = fixture.harness.routes.rows
