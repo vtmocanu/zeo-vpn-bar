@@ -132,10 +132,10 @@ struct NetworkSectionMonotonicWaitTests {
         #expect(await eventually { ran.value })
     }
 
-    @Test("the section never waits on a wall-clock deadline")
+    @Test("the section and the DNS driver never wait on a wall-clock deadline")
     func noWallClockWaits() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        for file in ["Sources/ZeoVPNHelper/Networking/NetworkOwnership.swift"] {
+        for file in ["Sources/ZeoVPNHelper/Networking/NetworkOwnership.swift", "Sources/ZeoVPNHelper/Engine/DNSDriver.swift"] {
             let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             #expect(!text.contains("NSCondition") && !text.contains("Date("), "\(file)")
         }

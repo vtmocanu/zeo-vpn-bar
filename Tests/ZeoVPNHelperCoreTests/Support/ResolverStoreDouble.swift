@@ -43,11 +43,15 @@ final class ResolverStoreDouble: @unchecked Sendable {
         /// The next add takes effect and then reports this error, once: the
         /// caller cannot tell from the error whether the add happened.
         var failAfterAdd: ResolverStoreError?
-        private var addCount = 0
+        private var addCount = 0, removeCount = 0
+        /// Removes attempted through this session.
+        var removes: Int { store.lock.withLock { removeCount } }
         /// Adds attempted through this session.
         var adds: Int { store.lock.withLock { addCount } }
         /// Runs after each add, outside the store lock.
         var onAdd: (@Sendable () -> Void)?
+        /// Runs at the start of every close call, outside the store lock.
+        var onClose: (@Sendable () -> Void)?
 
         init(store: ResolverStoreDouble, generation: Int) {
             self.store = store
@@ -86,6 +90,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
 
         func remove(_ key: ResolverKey) throws(ResolverStoreError) {
             let result: ResolverStoreError? = store.lock.withLock {
+                removeCount += 1
                 if let refusal = refusal() { return refusal }
                 store.values[key] = nil
                 store.owners[key] = nil
@@ -103,6 +108,7 @@ final class ResolverStoreDouble: @unchecked Sendable {
         }
 
         func close() {
+            onClose?()
             store.lock.withLock {
                 guard !closed else { return }
                 closed = true

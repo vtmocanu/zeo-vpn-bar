@@ -18,6 +18,8 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     /// Runs inside every add, before it takes effect, outside the lock: a
     /// test can block, stop or race the caller there.
     var onAdd: (@Sendable (RouteRequest) -> Void)?
+    /// Runs inside every get, before it answers, outside the lock.
+    var onGet: (@Sendable (IPPrefix) -> Void)?
     /// Runs before every dump, outside the lock.
     var onRoutes: (@Sendable () -> Void)?
     /// Runs inside every change, before it takes effect, outside the lock.
@@ -41,6 +43,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
 
     func get(_ prefix: IPPrefix, scope: UInt32?) throws -> KernelRoute? {
         try record(.get(prefix, scope))
+        lock.withLock { onGet }?(prefix)
         return lock.withLock { selections[Selection(prefix: prefix, scope: scope)] }
     }
 

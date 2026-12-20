@@ -47,6 +47,11 @@ final class ResolverPublication: Equatable {
     /// was attempted; later retries may only read and prune.
     fileprivate(set) var deletable = true
 
+    /// Ends deletion authority for good (M3 D2c-2): the owner observed drift
+    /// (the key absent, changed or unreadable), so a value seen later may be
+    /// a replacement, even one with identical bytes.
+    func revokeDeletion() { deletable = false }
+
     fileprivate init(record: ResolverRecord, entry: ResolverEntry, session: ResolverStoreSession) {
         self.record = record; self.entry = entry; self.session = session
     }

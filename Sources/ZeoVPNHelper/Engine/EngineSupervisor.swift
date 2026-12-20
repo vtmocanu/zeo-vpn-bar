@@ -785,6 +785,10 @@ final class EngineSupervisor: @unchecked Sendable {
                 engine.markUp(metadata: metadata)
             case .reconnecting:
                 engine.markReconnecting()
+                #if ZEOVPN_ROUTE_SLICE
+                // Readiness and readback evidence from before the reconnect no longer counts.
+                dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control.reconnectStarted()
+                #endif
             case .reconnected(let metadata):
                 guard metadata.gatewayAddress == engine.gatewayAddress else {
                     violation(engine)
@@ -817,6 +821,9 @@ final class EngineSupervisor: @unchecked Sendable {
                         return
                     }
                     guard up else { return }
+                    // The DNS the attempt was authorized for must still be what the gateway pushed.
+                    dnsDriver(leaseID: engine.leaseID, attemptID: engine.attemptID)?.control
+                        .reconnected(dnsChanged: !Self.sameDNSPolicy(previous, metadata))
                     continue
                 }
                 #endif
@@ -1114,6 +1121,12 @@ final class EngineSupervisor: @unchecked Sendable {
     /// Whether two metadata values would yield the same route plan inputs
     /// (includes, excludes, assignments, gateway, route truncation). DNS-only
     /// changes, DNS overflow included, are not route-affecting.
+    /// The metadata a scoped DNS authorization depends on (M3 D2c-2).
+    static func sameDNSPolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
+        Set(a.dnsServers) == Set(b.dnsServers) && Set(a.splitDNSDomains) == Set(b.splitDNSDomains)
+            && a.defaultDomain == b.defaultDomain && a.overflow == b.overflow
+    }
+
     static func sameRoutePolicy(_ a: EngineNetworkMetadata, _ b: EngineNetworkMetadata) -> Bool {
         Set(a.ipv4SplitInclude) == Set(b.ipv4SplitInclude) && Set(a.ipv4SplitExclude) == Set(b.ipv4SplitExclude)
             && Set(a.ipv6SplitInclude) == Set(b.ipv6SplitInclude) && Set(a.ipv6SplitExclude) == Set(b.ipv6SplitExclude)
@@ -1357,7 +1370,7 @@ final class EngineSupervisor: @unchecked Sendable {
         let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
                                                             servers: plan.servers, domains: plan.matchDomains)
         guard let authorization = DNSAuthorization.bind(ledger.fixtureActivation(now: wall(), probe: probe),
-                                                        subject: authorizationSubject, now: wall())
+                                                        subject: authorizationSubject, now: wall(), at: environment.now())
         else { return .skipped }
         let others = lock.withLock { dnsDrivers.filter { $0.key != leaseID }.map(\.value.driver) }
         let facts = ResolverGuardPlan.Facts(
@@ -1385,10 +1398,16 @@ final class EngineSupervisor: @unchecked Sendable {
         // Asked after each intent commit (which can block), immediately
         // before the write it guards.
         // The fresh activation read and owner probe first (they can block),
-        // then the exact journal attempt, the stop and the deadline.
-        let proceed = { authorization.holds(ledger.fixtureActivation(now: wall(), probe: probe), now: wall())
-            && ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) != .attemptMismatch
-            && !engine.shouldAbandon && now() < deadline }
+        // then the exact journal attempt (a ledger read, which can block),
+        // the stop, and last both monotonic bounds: the deadline and the
+        // authorization's expiry.
+        let proceed = {
+            guard authorization.holds(ledger.fixtureActivation(now: wall(), probe: probe), now: wall(), at: now()),
+                  ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) != .attemptMismatch, !engine.shouldAbandon
+            else { return false }
+            let instant = now()
+            return instant < deadline && instant < authorization.expiryInstant
+        }
         if case .advanced(.guardsReady) = lifecycle.prepare(plan: plan, interfaceName: interface.name, guards: guards, proceed: proceed) {
             _ = lifecycle.publish(proceed: proceed)
         }
@@ -1408,14 +1427,19 @@ final class EngineSupervisor: @unchecked Sendable {
                 return .skipped
             }
         }
-        let network = self.network, timeout = environment.networkApplyTimeout
+        let network = self.network, timeout = environment.networkApplyTimeout, makeSession = environment.resolverStore
         let driver = DNSDriver(
             lifecycle: lifecycle, authorization: authorization, tunnelIndex: tunnelIndex, plannedGuards: guards,
             reader: environment.renderingReader(),
             dependencies: .init(
                 now: now, wallNow: wall, readActivation: { ledger.fixtureActivation(now: wall(), probe: probe) },
                 routes: environment.routes, guardTable: environment.guardTable,
-                inSection: { work in network.withSection(until: now().advanced(by: timeout), now: now) { _ in work() } != nil }))
+                inSection: { work in network.withSection(until: now().advanced(by: timeout), now: now) { _ in work() } != nil },
+                makeSession: makeSession,
+                attemptCurrent: { [weak engine] in
+                    guard let engine, !engine.shouldAbandon else { return false }
+                    return ledger.dnsRecords(leaseID: leaseID, attemptID: attemptID) != .attemptMismatch
+                }))
         lock.withLock { dnsDrivers[leaseID] = (attemptID, driver) }
         return .started(driver)
     }

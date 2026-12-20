@@ -222,6 +222,16 @@ struct ResolverLifecycleTests {
         #expect(h.table.rows.isEmpty && h.lifecycle.record == nil && h.journal.record == nil)
     }
 
+    @Test("a reconnect resets readiness: a pass before it never pairs with one after it")
+    func readinessResets() throws {
+        let h = try published()
+        try poll(h, 0)
+        h.lifecycle.resetReadiness()
+        // The pair that would have been ready only anchors a new run.
+        #expect(try poll(h, 120) == .advanced(.published(addedAt: h.clock.base)))
+        #expect(try poll(h, 240) == .advanced(.configured(readyAt: h.clock.at(250))))
+    }
+
     @Test("a stop that lands during the final guard dump before the add: zero adds")
     func interruptedDuringFinalDump() throws {
         let h = try prepared()

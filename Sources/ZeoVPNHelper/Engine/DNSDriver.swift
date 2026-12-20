@@ -7,7 +7,9 @@ import VPNCore
 /// DNS start (M3 D2c-2). Every later check needs a fresh read of the same
 /// owner and run, an equal entry for the same subject, and the initial
 /// expiry not yet reached: a replacement record never inherits a
-/// publication, and nothing renews it.
+/// publication, and nothing renews it. The expiry is also fixed on the
+/// monotonic clock at binding, so a wall-clock rollback at any later point
+/// (during prepare, the add, or a driver step) cannot extend it.
 struct DNSAuthorization: Equatable, Sendable {
     struct Subject: Equatable, Sendable {
         let profileID: ProfileID
@@ -21,17 +23,21 @@ struct DNSAuthorization: Equatable, Sendable {
     let entry: FixtureDNSActivation.Entry
     let expiresAt: Int64
     let subject: Subject
+    /// `expiresAt` on the monotonic clock, as of binding.
+    let expiryInstant: ContinuousClock.Instant
 
-    static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64) -> DNSAuthorization? {
+    static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
         guard case .active(let activation) = read,
               let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                                  servers: subject.servers, domains: subject.domains, now: now)
         else { return nil }
-        return DNSAuthorization(owner: activation.owner, entry: entry, expiresAt: activation.expiresAt, subject: subject)
+        return DNSAuthorization(owner: activation.owner, entry: entry, expiresAt: activation.expiresAt, subject: subject,
+                                expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))))
     }
 
-    func holds(_ read: FixtureActivationRead, now: Int64) -> Bool {
-        guard now < expiresAt, case .active(let activation) = read, activation.owner == owner,
+    /// Both clocks must be before the expiry; then a fresh read must match.
+    func holds(_ read: FixtureActivationRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
+        guard instant < expiryInstant, now < expiresAt, case .active(let activation) = read, activation.owner == owner,
               activation.expiresAt == expiresAt else { return false }
         return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                       servers: subject.servers, domains: subject.domains, now: now) == entry
@@ -55,8 +61,14 @@ final class DNSDriverControl: @unchecked Sendable {
 
     private enum State { case running, stopRequested, fenced, exited }
 
-    private let condition = NSCondition()
+    private let condition = MonotonicCondition()
     private var state = State.running
+    /// Bumped at each reconnect start and end: a step's evidence counts
+    /// only if no reconnect began or ended since it was collected.
+    private var generationValue: UInt64 = 0
+    private var reconnectingValue = false
+    /// A finished reconnect not yet handled: whether its DNS metadata changed.
+    private var pendingReconnect: Bool?
     /// The fenced driver finished its own cleanup attempt.
     private var driverDone = false
     /// A supervisor-side claim is in progress.
@@ -69,15 +81,55 @@ final class DNSDriverControl: @unchecked Sendable {
         return state == .running
     }
 
-    /// Sleeps until `deadline` or a stop request; false once stopped.
-    func wait(until deadline: ContinuousClock.Instant, now: () -> ContinuousClock.Instant) -> Bool {
+    /// Sleeps until `deadline`, a finished reconnect or a stop request;
+    /// false once stopped. Relative waits, re-armed from the monotonic
+    /// clock: a wall-clock change never delays the wakeup.
+    func wait(until deadline: ContinuousClock.Instant?, now: () -> ContinuousClock.Instant) -> Bool {
         condition.lock(); defer { condition.unlock() }
-        while state == .running {
+        while state == .running, pendingReconnect == nil {
+            guard let deadline else {
+                condition.wait()
+                continue
+            }
             let left = now().duration(to: deadline)
             guard left > .zero else { return true }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: Self.seconds(left)))
+            condition.wait(for: min(left, Self.slice))
         }
-        return false
+        return state == .running
+    }
+
+    /// Short slices, so an injected clock is re-read promptly.
+    private static let slice: Duration = .milliseconds(50)
+
+    /// The current reconnect generation, and whether a reconnect is under way.
+    var epoch: (generation: UInt64, reconnecting: Bool) {
+        condition.withLock { (generationValue, reconnectingValue) }
+    }
+
+    /// The engine began a transport reconnect.
+    func reconnectStarted() {
+        condition.withLock {
+            generationValue += 1
+            reconnectingValue = true
+        }
+    }
+
+    /// The engine finished a transport reconnect; wakes the driver.
+    func reconnected(dnsChanged: Bool) {
+        condition.withLock {
+            generationValue += 1
+            reconnectingValue = false
+            pendingReconnect = (pendingReconnect ?? false) || dnsChanged
+            condition.broadcast()
+        }
+    }
+
+    /// The finished reconnect to handle, if any (whether DNS changed).
+    func takeReconnect() -> Bool? {
+        condition.withLock {
+            defer { pendingReconnect = nil }
+            return pendingReconnect
+        }
     }
 
     func requestStop() {
@@ -97,7 +149,7 @@ final class DNSDriverControl: @unchecked Sendable {
                 state = .fenced
                 return .driver
             }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: Self.seconds(left)))
+            condition.wait(for: min(left, Self.slice))
         }
         return .teardown
     }
@@ -141,11 +193,6 @@ final class DNSDriverControl: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         return verified
     }
-
-    private static func seconds(_ duration: Duration) -> TimeInterval {
-        let (whole, attoseconds) = duration.components
-        return TimeInterval(whole) + TimeInterval(attoseconds) / 1e18
-    }
 }
 
 /// One route-slice attempt's scoped DNS after its publication (M3 D2c-2).
@@ -165,9 +212,20 @@ final class DNSDriver: @unchecked Sendable {
         /// Runs a cleanup step inside the network section, bounded; false
         /// when the section was not entered in time.
         var inSection: @Sendable (@escaping () -> Void) -> Bool
+        /// A fresh store session, for recovery after a store loss.
+        var makeSession: @Sendable () -> ResolverStoreSession
+        /// The engine still runs this attempt: not stopping, and the journal
+        /// still holds it.
+        var attemptCurrent: @Sendable () -> Bool
     }
 
     static let pollInterval: Duration = .milliseconds(150)
+    /// Configured (or ready to re-add) authorization revalidation.
+    static let revalidationInterval: Duration = .seconds(15)
+    /// Authorization checks while the store is lost.
+    static let storeLostCheckInterval: Duration = .seconds(1)
+    /// Store restart attempts: 1 s after the loss, doubling to 15 s.
+    static let restartDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
     /// The bound on draining a killed rendering child at cleanup.
     static let readerDrain: Duration = .seconds(1)
 
@@ -183,6 +241,17 @@ final class DNSDriver: @unchecked Sendable {
     private let labelLock = NSLock()
     private var labelValue: ResolverLifecycle.Label
     private var nextPoll: ContinuousClock.Instant
+    /// The authorization's expiry on the monotonic clock, fixed at binding.
+    var expiryInstant: ContinuousClock.Instant { authorization.expiryInstant }
+    private var nextRevalidation: ContinuousClock.Instant
+    private var nextStoreLostCheck: ContinuousClock.Instant?
+    private var nextRestart: ContinuousClock.Instant?
+    private var restartAttempts = 0
+    /// A revocation decided but not yet run (the section was not entered in
+    /// time): retried at once until it runs or the driver stops.
+    private var revokePending = false
+    /// Test seam: driver steps taken, to prove an idle driver does not spin.
+    private(set) var steps = 0
     /// Test seam: every label the driver publishes, on its thread.
     var onLabel: (@Sendable (ResolverLifecycle.Label) -> Void)?
     /// Test seam: runs after a poll's evidence is collected, before the
@@ -195,7 +264,9 @@ final class DNSDriver: @unchecked Sendable {
         self.plannedGuards = plannedGuards
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
-        nextPoll = dependencies.now()
+        let start = dependencies.now()
+        nextPoll = start
+        nextRevalidation = start.advanced(by: Self.revalidationInterval)
     }
 
     /// The lifecycle's status label, as of the last completed step.
@@ -205,8 +276,8 @@ final class DNSDriver: @unchecked Sendable {
     /// claimed the cleanup (teardown fenced it), after that cleanup.
     func run(cleaned: @escaping (_ clear: Bool) -> Void) {
         while true {
-            let due = nextDue() ?? dependencies.now().advanced(by: .seconds(3_600))
-            guard control.wait(until: due, now: dependencies.now) else { break }
+            guard control.wait(until: nextDue(), now: dependencies.now) else { break }
+            steps += 1
             step()
             publishLabel()
         }
@@ -250,10 +321,20 @@ final class DNSDriver: @unchecked Sendable {
         onLabel?(label)
     }
 
+    /// The next instant a step is due; nil sleeps until a stop or a
+    /// finished reconnect. Expiry is scheduled while something can still be
+    /// published or re-added; never once revoked or withdrawing.
     private func nextDue() -> ContinuousClock.Instant? {
+        if revokePending { return dependencies.now() }
         switch lifecycle.state {
         case .published(let addedAt):
-            return min(nextPoll, addedAt.advanced(by: ResolverLifecycle.deadline))
+            return min(nextPoll, addedAt.advanced(by: ResolverLifecycle.deadline), expiryInstant)
+        case .configured, .republishReady:
+            return min(nextRevalidation, expiryInstant)
+        case .storeLost(.publication):
+            return [nextStoreLostCheck, nextRestart, expiryInstant].compactMap { $0 }.min()
+        case .storeLost(.withdrawal), .storeLost(.dnsCleanup):
+            return nextRestart
         case .withdrawing(let startedAt, let done) where done < ResolverLifecycle.cleanupChecks.count:
             return startedAt.advanced(by: ResolverLifecycle.cleanupChecks[done])
         default:
@@ -263,21 +344,35 @@ final class DNSDriver: @unchecked Sendable {
 
     /// Runs one lifecycle mutation inside the network section, after
     /// re-checking stop and fence there (a blocking read may have outlasted
-    /// either). False when nothing ran.
+    /// either). With `generation`, a mutation derived from evidence also
+    /// requires that no reconnect began or ended since it was collected.
+    /// False when nothing ran.
     @discardableResult
-    private func mutate(_ body: @escaping () -> Void) -> Bool {
+    private func mutate(evidenceFrom generation: UInt64? = nil, _ body: @escaping () -> Void) -> Bool {
         let control = self.control
         var ran = false
         _ = dependencies.inSection {
             guard control.isRunning else { return }
+            if let generation {
+                let epoch = control.epoch
+                guard epoch.generation == generation, !epoch.reconnecting else { return }
+            }
             body()
             ran = true
         }
         return ran
     }
 
+    /// The monotonic expiry first, then a fresh read of the activation.
     private func authorized() -> Bool {
-        authorization.holds(dependencies.readActivation(), now: dependencies.wallNow())
+        authorization.holds(dependencies.readActivation(), now: dependencies.wallNow(), at: dependencies.now())
+    }
+
+    /// Latched until it runs: a section acquisition that timed out retries.
+    private func revoke() {
+        let lifecycle = self.lifecycle, now = dependencies.now
+        revokePending = true
+        if mutate({ _ = lifecycle.revoke(now: now()) }) { revokePending = false }
     }
 
     /// One step. Every lifecycle mutation runs through `mutate`: guard
@@ -285,6 +380,21 @@ final class DNSDriver: @unchecked Sendable {
     /// stop or fence arrived. Polls and reads run outside the section.
     private func step() {
         let lifecycle = self.lifecycle, now = dependencies.now
+        // A finished reconnect: changed DNS metadata withdraws; otherwise
+        // the authorization is revalidated now.
+        if let dnsChanged = control.takeReconnect() {
+            // Readiness starts over: no run straddles a reconnect.
+            lifecycle.resetReadiness()
+            if dnsChanged {
+                revoke()
+                return
+            }
+            nextRevalidation = now()
+        }
+        if revokePending {
+            revoke()
+            return
+        }
         let start = now()
         switch lifecycle.state {
         case .published(let addedAt):
@@ -294,28 +404,118 @@ final class DNSDriver: @unchecked Sendable {
                 return
             }
             nextPoll = start.advanced(by: Self.pollInterval)
-            guard authorized() else {
-                mutate { _ = lifecycle.revoke(now: now()) }
-                return
-            }
+            guard authorized() else { return revoke() }
+            // No readiness evidence while a reconnect is under way.
+            let epoch = control.epoch
+            guard !epoch.reconnecting else { return }
             guard let evidence = collect(until: readinessDeadline) else { return }
             onEvidence?()
-            guard authorized() else {
-                mutate { _ = lifecycle.revoke(now: now()) }
-                return
-            }
+            guard authorized() else { return revoke() }
             // Timed inside the section, after the last authorization read and
             // any wait for the section: evidence that ends at or past the
-            // deadline is never graded.
-            mutate {
+            // deadline, or that a reconnect overtook, is never graded.
+            let expiry = expiryInstant
+            mutate(evidenceFrom: epoch.generation) {
                 let end = now()
-                guard end < readinessDeadline else { return }
+                guard end < readinessDeadline, end < expiry else { return }
                 _ = lifecycle.poll(evidence, start: start, end: end)
             }
+        case .configured:
+            guard start >= nextRevalidation || start >= expiryInstant else { return }
+            nextRevalidation = start.advanced(by: Self.revalidationInterval)
+            guard authorized() else { return revoke() }
+            let epoch = control.epoch
+            guard !epoch.reconnecting, let read = lifecycle.readPublication() else { return }
+            switch read.value {
+            case .success(.entry(let present)) where present == lifecycle.entry:
+                return
+            case .failure(.sessionInvalid):
+                // A dead session is not stale evidence: it never revives.
+                lost()
+            default:
+                // Absent, changed or unreadable: deletion authority ends.
+                mutate(evidenceFrom: epoch.generation) { _ = lifecycle.readbackLost(now: now()) }
+            }
+        case .republishReady:
+            guard start >= nextRevalidation || start >= expiryInstant else { return }
+            nextRevalidation = start.advanced(by: Self.revalidationInterval)
+            if !authorized() { revoke() }
+        case .storeLost(let origin):
+            restartStep(origin: origin, at: start)
         case .withdrawing:
             mutate { _ = lifecycle.cleanupCheck(now: now()) }
         default:
             return
+        }
+    }
+
+    /// The store session was lost: the restart schedule begins.
+    private func lost() {
+        let lifecycle = self.lifecycle
+        guard mutate({ _ = lifecycle.storeLost() }) else { return }
+        let now = dependencies.now()
+        restartAttempts = 0
+        nextRestart = now.advanced(by: Self.restartDelays[0])
+        nextStoreLostCheck = now.advanced(by: Self.storeLostCheckInterval)
+    }
+
+    /// While the store is lost: authorization every second (a failure
+    /// latches cleanup-only before any restart), and restart attempts with
+    /// a fresh session, backing off while the store stays unavailable.
+    private func restartStep(origin: ResolverLifecycle.Origin, at start: ContinuousClock.Instant) {
+        let lifecycle = self.lifecycle, now = dependencies.now
+        if origin == .publication, start >= (nextStoreLostCheck ?? start) || start >= expiryInstant {
+            nextStoreLostCheck = start.advanced(by: Self.storeLostCheckInterval)
+            if !authorized() {
+                revoke()
+                return
+            }
+        }
+        guard let due = nextRestart, start >= due else { return }
+        let session = dependencies.makeSession()
+        var after: ResolverLifecycle.State?
+        let ran = mutate { [self] in
+            // Everything that can block (the new session, the section, the
+            // old session's close, the route lookups) comes first; then the
+            // fresh authorization read (with expiry), the attempt and the
+            // stop, last before the decision. Anything that would stop a
+            // re-add latches cleanup only before the restart reads the old
+            // key, so the guards go once it is proven absent.
+            lifecycle.closeSession()
+            if case .storeLost(.publication) = lifecycle.state {
+                let routesIntact = serversSelectTunnel()
+                if !authorized() {
+                    _ = lifecycle.revoke(now: now())
+                } else if !routesIntact || !dependencies.attemptCurrent() || !control.isRunning {
+                    _ = lifecycle.abandonRepublish()
+                }
+            }
+            _ = lifecycle.storeRestarted(session: session, revalidation: .init(attemptCurrent: true, routesIntact: true))
+            after = lifecycle.state
+        }
+        guard ran else {
+            session.close()
+            return
+        }
+        if case .storeLost = after {
+            restartAttempts += 1
+            let delay = Self.restartDelays[min(restartAttempts, Self.restartDelays.count - 1)]
+            nextRestart = now().advanced(by: delay)
+        } else {
+            nextRestart = nil
+            nextStoreLostCheck = nil
+            nextRevalidation = now().advanced(by: Self.revalidationInterval)
+        }
+    }
+
+    /// Every server's unscoped lookup selects the attempt's tunnel.
+    private func serversSelectTunnel() -> Bool {
+        guard let entry = lifecycle.entry else { return false }
+        return entry.servers.allSatisfy { server in
+            let bits = server.family == .ipv4 ? 32 : 128
+            guard let prefix = IPPrefix(rawValue: "\(server.rawValue)/\(bits)"),
+                  let route = try? dependencies.routes.get(prefix, scope: nil) else { return false }
+            return route.interfaceIndex == tunnelIndex
         }
     }
 
@@ -328,8 +528,7 @@ final class DNSDriver: @unchecked Sendable {
         switch read.value {
         case .success(let value): readback = (publication, value)
         case .failure(.sessionInvalid):
-            let lifecycle = self.lifecycle
-            mutate { _ = lifecycle.storeLost() }
+            lost()
             return nil
         case .failure: readback = nil
         }

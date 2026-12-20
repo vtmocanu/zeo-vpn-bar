@@ -77,6 +77,9 @@ final class ResolverLifecycle {
         /// Preparation stopped before a guard write or the add: a stop, the
         /// apply deadline or lost authorization (M3 D2c-2).
         case interrupted
+        /// A configured entry's readback was absent, changed or unreadable
+        /// (M3 D2c-2): withdrawn without deletion authority.
+        case readbackLost
     }
 
     /// Where a store-session loss happened, which bounds what may follow.
@@ -181,6 +184,8 @@ final class ResolverLifecycle {
     /// Authorization was revoked: every later withdrawal or cleanup reports
     /// it, and nothing may publish again.
     private var revoked = false
+    /// A configured readback drifted: the withdrawal's end reason.
+    private var readbackDrift = false
     /// Polls whose evidence was accepted for grading (M3 D2c-2), so a
     /// driver's refusal of late or unauthorized evidence is observable.
     private(set) var acceptedPolls = 0
@@ -421,13 +426,36 @@ final class ResolverLifecycle {
         case .pruned:
             self.publication = nil
             if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
-            return finish(.dnsFailed(revoked ? .activationRevoked : .notReady))
+            return finish(.dnsFailed(withdrawalReason))
         case .held(_, let hold):
             if done + 1 == Self.cleanupChecks.count { return finish(.dnsFailedCleanupPending(.resolver(hold))) }
             return finish(.withdrawing(startedAt: startedAt, checksDone: done + 1))
         case .published:
             preconditionFailure("removal never publishes")
         }
+    }
+
+    private var withdrawalReason: Failure {
+        revoked ? .activationRevoked : readbackDrift ? .readbackLost : .notReady
+    }
+
+    /// A transport reconnect finished (M3 D2c-2): passes graded before it
+    /// never pair with passes after it.
+    func resetReadiness() {
+        run = nil
+    }
+
+    /// A configured entry's readback was absent, changed or unreadable (M3
+    /// D2c-2). Deletion authority ends first, for good: the bounded
+    /// withdrawal then only reads, prunes on proven absence and holds
+    /// anything present, even our own bytes; the guards stay until absence
+    /// is committed.
+    func readbackLost(now instant: ContinuousClock.Instant) -> Step {
+        guard case .configured = state, let publication else { return .invalidInput }
+        publication.revokeDeletion()
+        readbackDrift = true
+        state = .withdrawing(startedAt: instant, checksDone: 0)
+        return cleanupCheck()
     }
 
     /// Authorization was lost (M3 D2c-2): published or configured starts the
@@ -531,6 +559,15 @@ final class ResolverLifecycle {
         return finish(.storeLost(origin))
     }
 
+    /// The publication can no longer be re-added (its attempt or routes did
+    /// not revalidate) while the store is lost (M3 D2c-2): latches cleanup
+    /// only, so the restart proves the old key absent and releases the
+    /// guards instead of stopping short of them.
+    func abandonRepublish() -> Step {
+        guard case .storeLost(.publication) = state else { return .invalidInput }
+        return finish(.storeLost(.dnsCleanup))
+    }
+
     /// A replacement session after a store loss. The prior key is only read,
     /// never deleted: pruned on proven absence, held otherwise. Guards stay
     /// until that absence is committed. Cleanup origins only clean up; only a
@@ -557,7 +594,7 @@ final class ResolverLifecycle {
             return finish(.tornDown)
         case .withdrawal, .dnsCleanup:
             if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
-            return finish(.dnsFailed(revoked ? .activationRevoked : origin == .withdrawal ? .notReady : .storeLost))
+            return finish(.dnsFailed(origin == .withdrawal ? withdrawalReason : revoked ? .activationRevoked : .storeLost))
         case .publication:
             guard revalidation.attemptCurrent, revalidation.routesIntact else { return finish(.dnsFailed(.storeLost)) }
             let rows = try? guardTable.readRoutes()
