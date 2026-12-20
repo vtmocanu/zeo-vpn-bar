@@ -59,7 +59,7 @@ public struct SessionDeadlines: Sendable {
         case .snapshot: return snapshot
         case .lane: return lane
         case .verifyLane: return verify
-        case .wait, .cleanup: return cleanup
+        case .wait, .fixture, .cleanup: return cleanup
         }
     }
 
@@ -501,6 +501,10 @@ public final class BrokerSession: @unchecked Sendable {
             return compare(with: baseline)
         case .wait:
             return StepResult(ok: true)
+        case .fixture:
+            // Unreachable: a manifest naming the fixture DNS case is refused
+            // until the broker implements it.
+            return StepResult(ok: false, detail: "fixture DNS case not supported")
         case .cleanup:
             return compare(with: .app)
         }

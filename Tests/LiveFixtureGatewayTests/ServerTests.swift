@@ -103,6 +103,46 @@ struct LiveSlotBTests {
     }
 }
 
+@Suite("Live fixture: pushed DNS", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
+struct LiveSlotDNSTests {
+    @Test func slotAWithPushDNSSendsItsServerAndSplitDomain() throws {
+        let harness = try LiveHarness(slot: LiveSlotConfiguration.slotA.pushingDNS())
+        let form = try #require(try exchange(harness.port, post(initBody)))
+        let cookie = try #require(form.loginCookie)
+        let complete = try #require(try exchange(harness.port, post(replyBody(username: "fixture-user", password: "fixture-password"), cookie: cookie)))
+        let token = try #require(complete.sessionToken)
+        let client = try LiveTestClient(port: harness.port)
+        try client.send(connectRequest(token: token))
+        var head: [UInt8] = []
+        while !head.suffix(4).elementsEqual(Array("\r\n\r\n".utf8)) { head += try #require(client.receive(max: 1)) }
+        let lines = try #require(HTTPResponse(head)).head.components(separatedBy: "\r\n")
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-DNS") } == ["X-CSTP-DNS: 192.0.2.53"])
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-Split-DNS") } == ["X-CSTP-Split-DNS: a.fixture.test"])
+        #expect(lines.filter { $0.hasPrefix("X-CSTP-Split-Include:") } == ["X-CSTP-Split-Include: 192.0.2.0/255.255.255.0"])
+        #expect(!lines.contains { $0.hasPrefix("X-CSTP-Default-Domain") })
+        #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
+        #expect(harness.stop() == .requested)
+    }
+
+    @Test func eachPushedServerLiesInItsSlotsSplitAndAvoidsTheSlotAddress() {
+        for slot in LiveGatewayMain.slots {
+            let dns = try? #require(slot.pushingDNS().dns)
+            #expect(dns?.server.hasPrefix(String(slot.address.split(separator: ".").prefix(3).joined(separator: ".")) + ".") == true)
+            #expect(dns?.server != slot.address && dns?.domain.hasSuffix(".test") == true)
+            #expect(slot.dns == nil)
+        }
+    }
+
+    @Test func aReadyLineWithDNSNamesTheServerAndDomain() {
+        let pin = "pin-sha256:" + String(repeating: "A", count: 43) + "="
+        let dns = LiveSlotConfiguration.pushedDNS["B"]
+        #expect(LiveGatewayOutput.readyLine(slot: "B", port: 18444, pin: pin, dns: dns)
+            == "{\"dnsDomains\":[\"b.fixture.test\"],\"dnsServers\":[\"198.51.100.53\"],\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":18444,\"slot\":\"B\"}")
+        #expect(LiveGatewayOutput.readyLine(slot: "B", port: 18444, pin: pin)
+            == "{\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":18444,\"slot\":\"B\"}")
+    }
+}
+
 @Suite("Live fixture: slot A server", .serialized, .offCooperativePool, .timeLimit(.minutes(2)))
 struct LiveSlotServerTests {
     @Test func slotALogsInAndHoldsTheTunnelThroughDPD() throws {

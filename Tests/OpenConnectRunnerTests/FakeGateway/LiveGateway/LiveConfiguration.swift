@@ -1,5 +1,18 @@
 import Darwin
 
+/// The scoped DNS one slot pushes with `--push-dns`: one documentation
+/// server inside the slot's split include and one `.test` domain. The /31
+/// partner of the server is never assigned by the fixture.
+public struct LiveSlotDNS: Sendable, Equatable {
+    public let server: String
+    public let domain: String
+
+    public init(server: String, domain: String) {
+        self.server = server
+        self.domain = domain
+    }
+}
+
 /// One fixture gateway slot. Every value is a published dummy, never a secret.
 public struct LiveSlotConfiguration: Sendable, Equatable {
     public let name: String
@@ -15,9 +28,12 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
     /// File names in the state directory, fixed and without a separator.
     public let serverKeyFile: String
     public let caKeyFile: String
+    /// Pushed only with `--push-dns`; nil pushes no DNS header at all.
+    public let dns: LiveSlotDNS?
 
     public init(name: String, port: UInt16, username: String, password: String, challengeAnswer: String? = nil,
-                address: String, netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String) {
+                address: String, netmask: String, splitInclude: String, serverKeyFile: String, caKeyFile: String,
+                dns: LiveSlotDNS? = nil) {
         self.name = name
         self.port = port
         self.username = username
@@ -28,6 +44,7 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
         self.splitInclude = splitInclude
         self.serverKeyFile = serverKeyFile
         self.caKeyFile = caKeyFile
+        self.dns = dns
     }
 
     /// Slot A: username and password, split-include 192.0.2.0/24, no DNS and
@@ -47,11 +64,24 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
         serverKeyFile: "slot-b-server.key", caKeyFile: "slot-b-ca.key"
     )
 
+    /// The DNS each slot pushes with `--push-dns`, by slot name.
+    public static let pushedDNS: [String: LiveSlotDNS] = [
+        "A": LiveSlotDNS(server: "192.0.2.53", domain: "a.fixture.test"),
+        "B": LiveSlotDNS(server: "198.51.100.53", domain: "b.fixture.test"),
+    ]
+
     /// The same slot on another port, for tests that need a free port.
     public func on(port: UInt16) -> LiveSlotConfiguration {
         LiveSlotConfiguration(name: name, port: port, username: username, password: password,
             challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
-            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile)
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: dns)
+    }
+
+    /// The same slot pushing its fixed scoped DNS.
+    public func pushingDNS() -> LiveSlotConfiguration {
+        LiveSlotConfiguration(name: name, port: port, username: username, password: password,
+            challengeAnswer: challengeAnswer, address: address, netmask: netmask, splitInclude: splitInclude,
+            serverKeyFile: serverKeyFile, caKeyFile: caKeyFile, dns: Self.pushedDNS[name])
     }
 }
 
@@ -120,9 +150,15 @@ public enum LiveGatewayStop: String, Sendable, Equatable {
 }
 
 public enum LiveGatewayOutput {
-    /// The one readiness line per slot, with a fixed key order.
-    public static func readyLine(slot: String, port: UInt16, pin: String) -> String {
-        "{\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":\(port),\"slot\":\"\(slot)\"}"
+    /// The one readiness line per slot, with a fixed key order. A slot that
+    /// pushes DNS also names its server and domain, so a reader can check
+    /// them against its own fixed values.
+    public static func readyLine(slot: String, port: UInt16, pin: String, dns: LiveSlotDNS? = nil) -> String {
+        guard let dns else {
+            return "{\"event\":\"ready\",\"pin\":\"\(pin)\",\"port\":\(port),\"slot\":\"\(slot)\"}"
+        }
+        return "{\"dnsDomains\":[\"\(dns.domain)\"],\"dnsServers\":[\"\(dns.server)\"],\"event\":\"ready\","
+            + "\"pin\":\"\(pin)\",\"port\":\(port),\"slot\":\"\(slot)\"}"
     }
 
     public static func eventLine(slot: String, event: LiveGatewayEvent) -> String {

@@ -35,7 +35,10 @@ let package = Package(
         .target(name: "SessionBrokerCore", dependencies: ["StrictJSON"], path: "Tests/SessionBrokerCore"),
         // The broker's file-system and process side, with the root paths and
         // owner injected so it is tested as the desktop user.
-        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore"], path: "Tests/SessionBrokerRuntime"),
+        // The broker's one credential-dropping launcher: the scoped-DNS
+        // fixture as the desktop user (PRD #4 M3 D2c-3).
+        .target(name: "SessionBrokerSupport", path: "Tests/SessionBrokerSupport"),
+        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore", "SessionBrokerSupport"], path: "Tests/SessionBrokerRuntime"),
         // The broker executable: started once with sudo, it stages itself and
         // re-executes the staged copy (see prds/20).
         .executableTarget(name: "ZeoVPNSessionBroker", dependencies: ["SessionBrokerRuntime"], path: "Tests/SessionBroker"),

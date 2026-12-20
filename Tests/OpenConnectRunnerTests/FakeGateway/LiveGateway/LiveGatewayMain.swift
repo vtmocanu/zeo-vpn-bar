@@ -11,7 +11,9 @@ public enum LiveGatewayMain {
     /// lifetime or attempt limit; 78 state directory or key file refused; 69
     /// a fixed port is in use; 70 anything else. Refusals print one fixed
     /// reason, never a path, request text or library error.
-    public static func serve(directoryPath: String, stopOnEndOfInput: Bool) -> Int32 {
+    /// `pushDNS` adds each slot's fixed scoped DNS to its tunnel headers and
+    /// its readiness line.
+    public static func serve(directoryPath: String, stopOnEndOfInput: Bool, pushDNS: Bool = false) -> Int32 {
         let output = LiveOutput()
         let directory: LiveStateDirectory
         var servers: [LiveSlotServer] = []
@@ -21,7 +23,7 @@ public enum LiveGatewayMain {
             output.line(failure: "state-directory-refused")
             return 78
         }
-        for slot in slots {
+        for slot in slots.map({ pushDNS ? $0.pushingDNS() : $0 }) {
             let identity: LiveSlotIdentity
             do {
                 identity = try LiveSlotIdentity(directory: directory, slot: slot, limits: .production)
@@ -56,7 +58,7 @@ public enum LiveGatewayMain {
         }
         defer { sources.forEach { $0.cancel() } }
         for server in servers {
-            output.line(LiveGatewayOutput.readyLine(slot: server.slot.name, port: server.port, pin: server.pin))
+            output.line(LiveGatewayOutput.readyLine(slot: server.slot.name, port: server.port, pin: server.pin, dns: server.slot.dns))
         }
         let stop = run.run(input: stopOnEndOfInput ? STDIN_FILENO : nil) { slot, event in
             output.line(LiveGatewayOutput.eventLine(slot: slot, event: event))

@@ -133,6 +133,7 @@ public final class LiveLoginExchange {
         "X-CSTP-Version: 1\r\nX-CSTP-Address: \(slot.address)\r\nX-CSTP-Netmask: \(slot.netmask)\r\n"
             + "X-CSTP-MTU: 1400\r\nX-CSTP-Keepalive: \(limits.keepaliveSeconds)\r\nX-CSTP-DPD: \(limits.dpdSeconds)\r\n"
             + "X-CSTP-Split-Include: \(slot.splitInclude)\r\n"
+            + (slot.dns.map { "X-CSTP-DNS: \($0.server)\r\nX-CSTP-Split-DNS: \($0.domain)\r\n" } ?? "")
     }
 
     static func randomToken() -> String {
