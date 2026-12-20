@@ -1,5 +1,6 @@
 import PrivilegedIPC
 import VPNCore
+import FixtureDNSRecord
 
 /// M3 D1c: the loopback reject guards one attempt's resolver needs, or why
 /// publication stays held. Pure: every system read is passed in.
@@ -109,10 +110,7 @@ enum ResolverGuardPlan {
 
     /// The other address in the covering `/31`.
     static func partner(of address: IPAddressLiteral) -> IPAddressLiteral? {
-        guard address.family == .ipv4 else { return nil }
-        var bytes = address.bytes
-        bytes[3] ^= 0x01
-        return IPAddressLiteral(rawValue: bytes.map(String.init).joined(separator: "."))
+        FixtureDNSActivation.partner(of: address)
     }
 
     /// Whether any fact shows the partner in use. Covering prefixes such as a

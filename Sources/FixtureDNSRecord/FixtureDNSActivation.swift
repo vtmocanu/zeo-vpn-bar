@@ -3,7 +3,8 @@ import StrictJSON
 import VPNCore
 
 /// M3 D1c: the default-off record that lets one supervised fixture run
-/// publish scoped DNS. Without a valid, unexpired record that matches an
+/// publish scoped DNS. Its own module (M3 D2c-3), so the helper that reads
+/// it and the session broker that writes it decode it the same way. Without a valid, unexpired record that matches an
 /// attempt exactly, publication stays held. Pure: the caller reads the file
 /// (root-owned, regular, no symlink; D2) and passes its bytes and the clock.
 ///
@@ -12,37 +13,46 @@ import VPNCore
 /// connection actually matched, the exact resolver servers and domains, and
 /// the `/31` partners known unused. Names must sit under the reserved `test`
 /// top-level domain, so a record can never point system DNS at a real zone.
-struct FixtureDNSActivation: Equatable, Sendable {
-    static let maximumBytes = 4096
-    static let maximumLifetimeSeconds: Int64 = 2 * 60 * 60
-    static let maximumEntries = 2
-    static let maximumDomains = 4
+public struct FixtureDNSActivation: Equatable, Sendable {
+    public static let maximumBytes = 4096
+    public static let maximumLifetimeSeconds: Int64 = 2 * 60 * 60
+    public static let maximumEntries = 2
+    public static let maximumDomains = 4
+    /// One guard per server; equal to the journal's per-engine guard cap.
+    public static let maximumServersPerEntry = 3
 
-    struct Entry: Equatable, Sendable {
-        let profileID: ProfileID
-        let endpoint: VPNEndpoint
-        let serverPin: ServerPin
-        let servers: [IPAddressLiteral]
-        let domains: [DNSDomain]
+    public struct Entry: Equatable, Sendable {
+        public let profileID: ProfileID
+        public let endpoint: VPNEndpoint
+        public let serverPin: ServerPin
+        public let servers: [IPAddressLiteral]
+        public let domains: [DNSDomain]
         /// Each listed server's `/31` partner, one per server.
-        let unusedPartners: Set<IPAddressLiteral>
+        public let unusedPartners: Set<IPAddressLiteral>
     }
 
     /// The broker process that wrote the record and holds its lock. The
     /// record counts only while this exact process lives (M3 D2c-1).
-    struct Owner: Equatable, Sendable {
+    public struct Owner: Equatable, Sendable {
         /// Binds the record to one approved run; evidence only, never probed.
-        let runID: UUID
-        let pid: Int32
-        let startSeconds: Int64
-        let startMicroseconds: Int32
+        public let runID: UUID
+        public let pid: Int32
+        public let startSeconds: Int64
+        public let startMicroseconds: Int32
+
+        public init(runID: UUID, pid: Int32, startSeconds: Int64, startMicroseconds: Int32) {
+            self.runID = runID
+            self.pid = pid
+            self.startSeconds = startSeconds
+            self.startMicroseconds = startMicroseconds
+        }
     }
 
-    let expiresAt: Int64
-    let owner: Owner
-    let entries: [Entry]
+    public let expiresAt: Int64
+    public let owner: Owner
+    public let entries: [Entry]
 
-    enum Refusal: Error, Equatable, Sendable {
+    public enum Refusal: Error, Equatable, Sendable {
         case tooLarge
         case malformed
         case unsupportedVersion
@@ -52,7 +62,7 @@ struct FixtureDNSActivation: Equatable, Sendable {
     }
 
     /// Parses and bounds-checks a record against the current time.
-    static func parse(_ data: Data, now: Int64) throws(Refusal) -> FixtureDNSActivation {
+    public static func parse(_ data: Data, now: Int64) throws(Refusal) -> FixtureDNSActivation {
         guard data.count <= maximumBytes else { throw .tooLarge }
         guard let document = try? JSONScanner.parse(data, maxDepth: 5), case .object(let root) = document else { throw .malformed }
         // Version first, so an older record reads as unsupported, not malformed.
@@ -79,7 +89,7 @@ struct FixtureDNSActivation: Equatable, Sendable {
 
     /// The entry authorizing exactly this attempt's publication, if any.
     /// Servers and domains compare as sets; everything else exactly.
-    func authorizing(profileID: ProfileID, endpoint: VPNEndpoint, matchedPin: ServerPin,
+    public func authorizing(profileID: ProfileID, endpoint: VPNEndpoint, matchedPin: ServerPin,
                      servers: [IPAddressLiteral], domains: [DNSDomain], now: Int64) -> Entry? {
         guard now < expiresAt else { return nil }
         return entries.first {
@@ -107,7 +117,7 @@ struct FixtureDNSActivation: Equatable, Sendable {
         guard strings(fields["servers"])?.count == servers.count, servers.map(\.rawValue) == strings(fields["servers"]),
               domains.map(\.rawValue) == strings(fields["domains"]),
               partners.map(\.rawValue) == strings(fields["unusedPartners"]),
-              (1...LeaseJournalSnapshot.maximumGuardsPerEngine).contains(servers.count), Set(servers).count == servers.count,
+              (1...maximumServersPerEntry).contains(servers.count), Set(servers).count == servers.count,
               (1...maximumDomains).contains(domains.count), Set(domains).count == domains.count,
               Set(partners).count == partners.count
         else { throw .invalidEntry }
@@ -115,7 +125,7 @@ struct FixtureDNSActivation: Equatable, Sendable {
               domains.allSatisfy({ $0.rawValue.hasSuffix(".test") })
         else { throw .invalidEntry }
         // One partner per server, and none of them a listed server.
-        let expected = Set(servers.compactMap(ResolverGuardPlan.partner(of:)))
+        let expected = Set(servers.compactMap(partner(of:)))
         guard Set(partners) == expected, expected.isDisjoint(with: servers) else { throw .invalidEntry }
         return Entry(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains,
                      unusedPartners: Set(partners))
@@ -130,6 +140,14 @@ struct FixtureDNSActivation: Equatable, Sendable {
               (0...999_999).contains(micros)
         else { return nil }
         return Owner(runID: runID, pid: Int32(pid), startSeconds: Int64(seconds), startMicroseconds: Int32(micros))
+    }
+
+    /// The other address of an IPv4 server's `/31`; nil for IPv6.
+    public static func partner(of address: IPAddressLiteral) -> IPAddressLiteral? {
+        guard address.family == .ipv4 else { return nil }
+        var bytes = address.bytes
+        bytes[3] ^= 0x01
+        return IPAddressLiteral(rawValue: bytes.map(String.init).joined(separator: "."))
     }
 
     private static func strings(_ value: JSONValue?) -> [String]? {

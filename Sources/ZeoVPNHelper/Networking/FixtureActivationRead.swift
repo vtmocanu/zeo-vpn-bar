@@ -1,6 +1,7 @@
 #if ZEOVPN_ROUTE_SLICE
 import Darwin
 import Foundation
+import FixtureDNSRecord
 
 /// M3 D2c-1: the activation file as the lease store read it.
 enum FixtureActivationFile: Equatable, Sendable {

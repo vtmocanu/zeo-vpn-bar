@@ -62,6 +62,9 @@ let package = Package(
         // A strict, bounded JSON scanner that rejects duplicate keys: the
         // profile store and the control channel's create request. Foundation only.
         .target(name: "StrictJSON"),
+        // The fixture DNS activation record (PRD #4 M3): pure decoding, shared
+        // by the helper that reads it and the session broker that writes it.
+        .target(name: "FixtureDNSRecord", dependencies: ["VPNCore", "StrictJSON"]),
         // The app control channel (PRD #8): frames, socket, server and
         // client. Foundation only, so the command-line tool stays small.
         .target(name: "AppControl", dependencies: ["StrictJSON"]),
@@ -145,7 +148,7 @@ let package = Package(
             name: "ZeoVPNHelperCore",
             dependencies: [
                 "VPNCore", "PrivilegedIPC", "PrivilegedIPCCodec", "EngineRunnerProtocol", "RunnerTrust", "StrictJSON",
-                "ZeoVPNHelperLaunch",
+                "ZeoVPNHelperLaunch", "FixtureDNSRecord",
             ],
             path: "Sources/ZeoVPNHelper",
             // Read-only use: the system resolvers in State:/Network/Global/DNS.
@@ -227,7 +230,7 @@ let package = Package(
             name: "ZeoVPNHelperCoreTests",
             dependencies: [
                 "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
-                "VPNCore",
+                "VPNCore", "FixtureDNSRecord",
             ]
         ),
         .testTarget(

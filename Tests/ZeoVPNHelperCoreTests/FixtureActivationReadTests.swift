@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Testing
 @testable import ZeoVPNHelperCore
+import FixtureDNSRecord
 
 // M3 D2c-1: reading the fixture DNS activation beside the lease journal,
 // and the owner probe. Unprivileged: the sandbox store's owner is the test

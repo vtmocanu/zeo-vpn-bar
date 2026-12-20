@@ -5,6 +5,7 @@ import PrivilegedIPC
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
+import FixtureDNSRecord
 
 // M3 D2c-2: the DNS driver, its stop control and the authorization binding.
 

@@ -4,6 +4,7 @@ import PrivilegedIPC
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
+import FixtureDNSRecord
 
 // Route slice S4b: applying a route-slice engine's plan before it is reported
 // up. Doubles only: the physical interface is index 4, every fake tunnel 9.

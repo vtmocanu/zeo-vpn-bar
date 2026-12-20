@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PrivilegedIPC
+import FixtureDNSRecord
 
 /// The helper's on-disk lease state beneath one compiled-in root.
 ///

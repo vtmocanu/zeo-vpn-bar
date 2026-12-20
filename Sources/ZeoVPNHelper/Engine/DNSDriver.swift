@@ -2,6 +2,7 @@
 import Foundation
 import PrivilegedIPC
 import VPNCore
+import FixtureDNSRecord
 
 /// What a route-slice attempt's scoped DNS was authorized as, bound once at
 /// DNS start (M3 D2c-2). Every later check needs a fresh read of the same

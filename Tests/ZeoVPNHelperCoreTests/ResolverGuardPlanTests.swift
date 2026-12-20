@@ -4,6 +4,7 @@ import PrivilegedIPC
 import Testing
 import VPNCore
 @testable import ZeoVPNHelperCore
+import FixtureDNSRecord
 
 private func ip(_ text: String) -> IPAddressLiteral { IPAddressLiteral(rawValue: text)! }
 private func net(_ text: String) -> IPPrefix { IPPrefix(rawValue: text)! }
@@ -140,6 +141,17 @@ private func entry(profileID: String = profile, host: String = "gateway-a.test",
 
 @Suite("Fixture DNS activation")
 struct FixtureDNSActivationTests {
+    @Test("the shared record module's caps and partner rule are the helper's")
+    func sharedRules() throws {
+        #expect(FixtureDNSActivation.maximumServersPerEntry == LeaseJournalSnapshot.maximumGuardsPerEngine)
+        for text in ["192.0.2.52", "192.0.2.53", "198.51.100.0", "203.0.113.255"] {
+            let address = try #require(IPAddressLiteral(rawValue: text))
+            #expect(FixtureDNSActivation.partner(of: address) == ResolverGuardPlan.partner(of: address))
+            #expect(FixtureDNSActivation.partner(of: address).flatMap(FixtureDNSActivation.partner(of:)) == address)
+        }
+        #expect(FixtureDNSActivation.partner(of: try #require(IPAddressLiteral(rawValue: "2001:db8::53"))) == nil)
+    }
+
     private func parsed(_ data: Data = record()) throws -> FixtureDNSActivation {
         try FixtureDNSActivation.parse(data, now: now)
     }
