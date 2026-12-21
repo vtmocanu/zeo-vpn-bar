@@ -69,7 +69,7 @@ END_MARGIN = 60
 # only needs an upper bound to stop waiting; the broker enforces the real ones.
 STEP_DEADLINES = {
     "quiescence": 120, "baseline": 120, "snapshot": 120, "lane": 2 * 3600,
-    "verify": 300, "wait": 300, "cleanup": 300,
+    "verify": 300, "wait": 300, "cleanup": 300, "fixture": 300,
 }
 
 M1_ITINERARY = [
@@ -78,12 +78,14 @@ M1_ITINERARY = [
 ]
 
 
-def itinerary(phases):
+def itinerary(phases, dns=False):
     """The broker's step order for the manifest's phases (Itinerary.swift):
-    `all` adds the fixture-checks wait point right after baseline F."""
+    `all` adds the fixture-checks wait point right after baseline F; with the
+    scoped-DNS fixture case the broker's fixture steps surround it."""
     steps = list(M1_ITINERARY)
     if phases == "all":
-        steps.insert(steps.index("baseline-app") + 1, "wait-fixture-checks")
+        at = steps.index("baseline-app") + 1
+        steps[at:at] = DNS_FIXTURE_STEPS if dns else ["wait-fixture-checks"]
     return steps
 
 # Per-invocation lane exit tables (PRD "Lane exit statuses differ per
@@ -138,6 +140,18 @@ CHECK_TOOL_EXIT = 30  # a background tool's exit after the action that ends it
 CHECK_NOTICE_WAIT = 5  # the needs-input notice after the waiting state
 NETWORK_SETTLE = 15  # polls (1 s apart) for routes and utuns to match
 APP_RELAUNCH = 60
+# The scoped-DNS fixture case (PRD #4 M3, `--dns-fixture`): each slot's fixed
+# server, `.test` domain and unused /31 partner, as the broker binds them
+# (FixtureReadiness.swift). The broker owns that fixture; the runner only
+# connects its profiles and reads what the helper published.
+FIXTURE_DNS = {
+    "A": {"server": "192.0.2.53", "domain": "a.fixture.test", "partner": "192.0.2.52"},
+    "B": {"server": "198.51.100.53", "domain": "b.fixture.test", "partner": "198.51.100.52"},
+}
+DNS_FIXTURE_STEPS = ["fixture-start", "fixture-dns-activate", "wait-fixture-checks", "fixture-dns-withdraw",
+                     "fixture-stop"]
+DNS_SETTLE = 30  # polls (1 s apart) for a resolver to appear or go
+CANONICAL_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
 
 
@@ -642,7 +656,10 @@ class Artifacts:
         }
 
 
-def build_manifest(sha, phases, artifacts, quiescence):
+def build_manifest(sha, phases, artifacts, quiescence, fixture_dns=None):
+    """`fixture_dns`: (state directory, {slot: profile ID}) for the scoped-DNS
+    fixture case, bound here so the digest shown before the password covers
+    them; None leaves the manifest exactly as without the case."""
     files = {}
     for name, path in artifacts.files().items():
         size, digest = digest_file(path)
@@ -650,6 +667,9 @@ def build_manifest(sha, phases, artifacts, quiescence):
     manifest = {"version": 1, "sha": sha, "phases": phases, "lanes": ["root-cases"], "files": files}
     if quiescence is not None:
         manifest["quiescence"] = quiescence
+    if fixture_dns is not None:
+        directory, ids = fixture_dns
+        manifest["fixtureDNS"] = {"stateDirectory": str(directory), "profiles": {"A": ids["A"], "B": ids["B"]}}
     data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     if len(data) > MAX_MANIFEST:
         raise Stop(EXIT_STOP, f"manifest is over {MAX_MANIFEST} bytes")
@@ -674,6 +694,12 @@ def describe_manifest(sha, data):
         for entry in quiescence["filters"]:
             lines.append(f"   allowed filter   {entry['bundle']} (team {entry['team']})")
         lines.append(f"   agent names      {len(quiescence['agents'])}: {', '.join(quiescence['agents']) or '-'}")
+    fixture_dns = manifest.get("fixtureDNS")
+    if fixture_dns is not None:
+        lines.append("   DNS fixture case the broker runs the fixture and publishes its resolvers for these profiles")
+        lines.append(f"      state dir     {fixture_dns['stateDirectory']}")
+        for slot in sorted(fixture_dns["profiles"]):
+            lines.append(f"      profile {slot}     {fixture_dns['profiles'][slot]}")
     lines += ["", "sudo will ask for your password: that starts the session above.", ""]
     return "\n".join(lines)
 
@@ -698,10 +724,19 @@ class BrokerSession:
         self.manifest = manifest
         self.manifest_digest = hashlib.sha256(manifest).hexdigest()
         try:
-            phases = json.loads(manifest).get("phases")
+            decoded = json.loads(manifest)
+            phases, dns = decoded.get("phases"), "fixtureDNS" in decoded
         except (ValueError, AttributeError):
-            phases = None
-        self.itinerary = itinerary(phases)
+            phases, dns = None, False
+        self.itinerary = itinerary(phases, dns)
+        # The broker's fixture event lines (`--dns-fixture`), counted on the
+        # reader thread: their sequence must run 1, 2, … without a gap, and
+        # the fixture stop's final count must equal the last one seen. A
+        # fault is never cleared.
+        self.fixture_seq = 0
+        self.fixture_fault = None
+        self.fixture_lost = None
+        self.fixture_running = False
         self.events = queue.Queue()
         self.ended = None  # the terminal session-ended event
         self.safety = None
@@ -870,7 +905,24 @@ class BrokerSession:
         elif kind == "lane-overflow":
             self.overflowed = True
         elif kind == "output-dropped":
-            self.dropped = max(self.dropped, int(event.get("count", 0)))
+            count = event.get("count")
+            self.dropped = max(self.dropped, count if type(count) is int else 1)
+            if self.fixture_running:
+                self.fixture_fault = self.fixture_fault or "broker output was dropped while the fixture ran"
+        elif kind == "fixture-event":
+            # Every field is type-checked before any lookup: a list or an
+            # object there is a fault, never an exception on this thread.
+            seq, event_kind, slot = event.get("seq"), event.get("kind"), event.get("slot")
+            if set(event) != {"event", "kind", "slot", "seq"} or type(event_kind) is not str \
+                    or type(slot) is not str or type(seq) is not int \
+                    or event_kind not in GatewayFixture.EVENTS or slot not in FIXTURE_SLOTS:
+                self.fixture_fault = self.fixture_fault or "a malformed fixture event"
+            elif seq != self.fixture_seq + 1:
+                self.fixture_fault = self.fixture_fault or f"fixture event {seq} after {self.fixture_seq}"
+            else:
+                self.fixture_seq = seq
+        elif kind == "fixture-lost":
+            self.fixture_lost = self.fixture_lost or event
         elif kind == "session-ended":
             self.ended = event
             if event.get("outcome") == "safety-stop":
@@ -938,9 +990,16 @@ class BrokerSession:
                 if event.get("step") != token:
                     raise Protocol(f"step-finished for {event.get('step')} while {token} is outstanding")
                 return event
-            if kind in ("lane-output", "lane-overflow", "output-dropped", "restoration-check"):
+            if kind in ("lane-output", "lane-overflow", "output-dropped", "restoration-check", "fixture-event"):
                 continue
+            if kind == "fixture-lost":
+                raise self.lost_stop()
             raise Protocol(f"unexpected event during {token}: {kind}")
+
+    def lost_stop(self):
+        lost = self.fixture_lost or {}
+        return Stop(EXIT_STOP, f"the broker lost the fixture: {lost.get('detail')!r} "
+                               f"(record revoked: {lost.get('revoked')!r})", keep="fixture-lost")
 
     def poll(self):
         """Drains pending events without waiting (during the install)."""
@@ -955,6 +1014,8 @@ class BrokerSession:
                 raise Protocol("the broker ended during the install")
             if value["event"] == "session-ended":
                 raise Protocol(f"the session ended during the install: {value.get('reason')}")
+            if value["event"] == "fixture-lost":
+                raise self.lost_stop()
 
     def finish(self, abort, keep=None):
         """Ends the session: optional abort (keeping the evidence when `keep`
@@ -1841,6 +1902,120 @@ def fixture_network(host, name):
     return utuns, {slot: frozenset(pairs) for slot, pairs in routed.items()}
 
 
+SCUTIL_SECTIONS = ["DNS configuration", "DNS configuration (for scoped queries)"]
+
+
+def read_resolvers(text):
+    """`scutil --dns` read strictly, as the broker's withdrawal check reads
+    it: a final newline; the ordinary then the scoped section, each with
+    resolver blocks numbered from 1 without gaps; every block complete
+    through its `flags` and `reach` lines (printed after its domain and
+    nameserver lines). Returns {section: [block]}, a block being
+    {"domain": str or None, "nameservers": [str], "port": str or None,
+    "interface": str or None (its `if_index`), "lines": [str]}; None for
+    anything else, so a cut or reordered answer is never read as clean."""
+    if not text.endswith("\n"):
+        return None
+    sections = []
+
+    def complete(blocks):
+        return not blocks or {"flags", "reach"} <= blocks[-1]["keys"]
+
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("DNS configuration"):
+            if sections and (not sections[-1][1] or not complete(sections[-1][1])):
+                return None
+            sections.append((line, []))
+        elif line.startswith("resolver #"):
+            if not sections or not complete(sections[-1][1]):
+                return None
+            blocks = sections[-1][1]
+            if line[len("resolver #"):] != str(len(blocks) + 1):
+                return None
+            blocks.append({"keys": set(), "domain": None, "nameservers": [], "port": None, "interface": None,
+                           "lines": []})
+        else:
+            if not sections or not sections[-1][1] or ":" not in line:
+                return None
+            block = sections[-1][1][-1]
+            key, value = (part.strip() for part in line.split(":", 1))
+            name = key.split("[", 1)[0].strip()
+            block["keys"].add(name)
+            block["lines"].append(f"{key}: {value}")
+            if name == "domain":
+                if block["domain"] is not None:
+                    return None
+                block["domain"] = value
+            elif name == "nameserver":
+                block["nameservers"].append(value)
+            elif name in ("port", "if_index"):
+                field = "port" if name == "port" else "interface"
+                if block[field] is not None:
+                    return None
+                block[field] = value
+    if [name for name, _ in sections] != SCUTIL_SECTIONS or any(not blocks for _, blocks in sections) \
+            or not complete(sections[-1][1]):
+        return None
+    return {name: [{key: block[key] for key in ("domain", "nameservers", "port", "interface", "lines")}
+                   for block in blocks]
+            for name, blocks in sections}
+
+
+def dns_domain(text):
+    """A printed domain as the helper compares it: lowercase, without a
+    trailing root dot."""
+    text = (text or "").lower()
+    return text[:-1] if text.endswith(".") else text
+
+
+def dns_problem(resolvers, published):
+    """None when exactly the slots in `published` have the fixture's resolver
+    and no other slot's domain or server appears; else what differs. A
+    published slot has exactly one block in the ordinary section naming its
+    domain or server, with that exact domain and the exact server as its
+    only nameserver, on the default port (none printed, or 53) and bound to
+    no interface (no `if_index`), as the helper's own readiness check reads
+    it; nothing in the scoped section names either. Naming is containment in
+    the lowercased lines, so any mention, in any case or with a trailing
+    dot, counts against absence."""
+    def names(block, slot):
+        values = FIXTURE_DNS[slot]
+        return any(values["domain"] in line.lower() or values["server"] in line for line in block["lines"])
+
+    ordinary, scoped = (resolvers[name] for name in SCUTIL_SECTIONS)
+    for slot in sorted(FIXTURE_DNS):
+        values = FIXTURE_DNS[slot]
+        found = [block for block in ordinary if names(block, slot)]
+        if any(names(block, slot) for block in scoped):
+            return f"the scoped section names slot {slot}'s domain or server"
+        if slot not in published:
+            if found:
+                return f"slot {slot}'s domain or server is in the resolver configuration"
+            continue
+        if len(found) != 1:
+            return f"{len(found)} resolver blocks name slot {slot}'s domain or server, expected exactly one"
+        block = found[0]
+        if dns_domain(block["domain"]) != values["domain"] or block["nameservers"] != [values["server"]]:
+            return (f"slot {slot}'s resolver is domain {block['domain']!r} with nameservers {block['nameservers']}, "
+                    f"expected {values['domain']} with {values['server']} only")
+        if block["port"] not in (None, "53"):
+            return f"slot {slot}'s resolver uses port {block['port']!r}, expected the default"
+        if block["interface"] is not None:
+            return f"slot {slot}'s resolver is bound to an interface ({block['interface']!r})"
+    return None
+
+
+def published_rendering(resolvers, slot):
+    """The published slot's block as scutil printed it, for the item."""
+    for block in resolvers[SCUTIL_SECTIONS[0]]:
+        if dns_domain(block["domain"]) == FIXTURE_DNS[slot]["domain"]:
+            return "; ".join(block["lines"])
+    return ""
+
+
 # The machine tokens `status --json` documents for a profile's state (and
 # failure cause); a message names any other value only as "unknown".
 STATE_TOKENS = {"disconnected", "connecting", "waitingForChallenge", "waitingForCredentials", "waitingForKeychain",
@@ -1884,6 +2059,10 @@ def result_problem(result, outcome, state, profile_id, cause=None):
 
 
 class Runner:
+    # Outside the scoped-DNS fixture case nothing is published.
+    dns_mode = False
+    dns_published = frozenset()
+
     def __init__(self, args, host, run_dir, repo=REPO):
         self.repo = repo
         self.args = args
@@ -1893,6 +2072,13 @@ class Runner:
         # An app-side failure (no answer, approval timeout, install exit) is
         # graded at the end; the session still captures F and cleans up.
         self.app_failure = None
+        # The scoped-DNS fixture case: the bound profile IDs, the pins the
+        # broker's fixture reported, and the slots whose resolver the checks
+        # expect published right now.
+        self.dns_mode = bool(getattr(args, "dns_fixture", False))
+        self.dns_ids = None
+        self.dns_pins = None
+        self.dns_published = frozenset()
         self.helper_at_f = None
         # The app side the install outcome was graded on, as observe() gives
         # it; before F, F and the final snapshot must all equal it.
@@ -2064,11 +2250,17 @@ class Runner:
         if not lane_bin.startswith(str(self.repo / ".build/privileged-lane") + "/") or "\n" in lane_bin:
             raise Stop(EXIT_STOP, "the lane build's output path could not be read")
         self.artifacts = Artifacts(self.args.sha, self.args.app_run, lane_bin, repo=self.repo)
+        dns = getattr(self.args, "dns_fixture", False)
         env = dict(os.environ, ZEOVPN_LIVE_SHA=self.args.sha, ZEOVPN_LIVE_RUN=self.args.app_run)
+        if dns:
+            # The verifier then refuses unless the run's sealed build mode is
+            # route-slice; the helper is the app's embedded one.
+            env["ZEOVPN_ROUTE_SLICE"] = "1"
         verify = host.run("verify live app", [str(self.repo / "Scripts/build-live-app.sh"), "--verify"], 1800, env=env)
         if not verify.ok:
-            raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification "
-                                  "(build it with task app:build-live)")
+            raise Stop(EXIT_STOP, f"the live app for {self.args.sha} run {self.args.app_run} failed verification"
+                                  + (" as a route-slice build (build it with ZEOVPN_ROUTE_SLICE=1 task app:build-live)"
+                                     if dns else " (build it with task app:build-live)"))
         sign = host.run("codesign live app", ["/usr/bin/codesign", "--verify", "--deep", "--strict",
                                               str(self.artifacts.app)], 300)
         if not sign.ok:
@@ -2077,7 +2269,19 @@ class Runner:
         quiescence = read_private_quiescence(host.home)
         if getattr(self.args, "real_gateways", False):
             self.real_gateways = read_private_real_gateways(host.home)
-        self.manifest = build_manifest(self.args.sha, self.args.phases, self.artifacts, quiescence)
+        fixture_dns = None
+        if dns:
+            directory = Path(getattr(self.args, "fixture_state", None) or host.home / FIXTURE_STATE_DIRECTORY)
+            try:
+                ids = read_fixture_state(directory, host.uid())
+            except FixtureFailed as error:
+                raise Stop(EXIT_STOP, f"the DNS fixture case cannot be bound: {error}")
+            if not all(CANONICAL_ID_RE.match(value) for value in ids.values()):
+                raise Stop(EXIT_STOP, "the DNS fixture case needs the setup state's profile IDs in lowercase "
+                                      "canonical form: run Scripts/setup-live-fixtures again")
+            fixture_dns = (directory, ids)
+            self.dns_ids = dict(ids)
+        self.manifest = build_manifest(self.args.sha, self.args.phases, self.artifacts, quiescence, fixture_dns)
         atomic_write(self.run_dir / "manifest.json", self.manifest)
         digest = hashlib.sha256(self.manifest).hexdigest()
         atomic_write(self.run_dir / "manifest.sha256", (digest + "  manifest.json\n").encode())
@@ -2446,6 +2650,171 @@ class Runner:
                 self.notes.append(f"the fixture's private copy could not be removed: {error}")
         self.real_gateway_step()
 
+    # The scoped-DNS fixture case (`--dns-fixture`): the broker runs the
+    # fixture and owns its DNS record; the runner checks around each step.
+    def before_fixture_step(self, token):
+        if token not in DNS_FIXTURE_STEPS or token == "wait-fixture-checks":
+            return
+        if token == "fixture-start":
+            if self.app_failure is not None:
+                raise Stop(EXIT_FAIL, f"the DNS fixture case would run after an app-side failure "
+                                      f"({self.app_failure.reason})")
+            console("== DNS fixture case")
+            # Nothing of the fixture's may exist before it starts.
+            self.dns_quiet("before the fixture starts", keep=None)
+            self.session.fixture_running = True
+        elif token == "fixture-dns-withdraw":
+            # The runner's confirmation: every attempt ended, nothing leased,
+            # no fixture resolver. Otherwise the record is not withdrawn by
+            # this command but by the broker's abort, keeping the evidence.
+            self.dns_quiet("before the withdrawal", keep="dns-unconfirmed")
+        elif token == "fixture-stop":
+            self.dns_quiet("after the withdrawal", keep="dns-unconfirmed-after-revoke")
+
+    def after_fixture_step(self, token, event):
+        if token == "fixture-start":
+            pins = event.get("pins")
+            if not isinstance(pins, dict) or set(pins) != set(FIXTURE_SLOTS) \
+                    or not all(isinstance(pin, str) and PIN_RE.match(pin) for pin in pins.values()):
+                raise Stop(EXIT_FAIL, "fixture-start reported no valid pin for each slot")
+            try:
+                self.revalidate_profiles(self.dns_ids, pins)
+            except FixtureFailed as error:
+                raise Stop(EXIT_FAIL, f"the fixture profiles do not match the broker's fixture: {error}")
+            self.dns_pins = dict(pins)
+            self.host.verified_fixture_ids = tuple(self.dns_ids.values())
+            self.item("fixture profiles", "pass", ", ".join(f"{slot} {self.dns_ids[slot]}" for slot in sorted(self.dns_ids))
+                      + " match their slots and the pins the broker's fixture reported")
+            self.dns_quiet("before the activation", keep=None)
+        elif token == "fixture-dns-activate":
+            self.notes.append(f"fixture DNS record active: run {event.get('runID')!r}, "
+                              f"expires at {event.get('expiresAt')!r}")
+        elif token == "fixture-stop":
+            session = self.session
+            session.fixture_running = False
+            count, problems = event.get("fixtureEvents"), []
+            if type(count) is not int or count != session.fixture_seq:
+                problems.append(f"the broker counted {count!r} fixture events, the runner saw {session.fixture_seq}")
+            if session.fixture_fault:
+                problems.append(session.fixture_fault)
+            if event.get("waitStatus") != 0:
+                problems.append(f"wait status {event.get('waitStatus')!r}")
+            if event.get("anomalies"):
+                problems.append(f"anomalies {event.get('anomalies')!r}")
+            self.item("fixture stop", "fail" if problems else "pass",
+                      "; ".join(problems) or f"stopped on end of input after {count} event(s), all seen in order")
+
+    def dns_fixture_phase(self):
+        """The unattended checks against the broker's fixture, with the DNS
+        evidence: only A connects; B only waits for its challenge."""
+        console("== Fixture phase (the broker's fixture, scoped DNS)")
+        self.run_checks(self.dns_ids, self.dns_pins)
+
+    def fixture_entries(self, status):
+        """Both bound fixture profiles, each exactly once, with documented
+        states, from a status answer whose profile list is a list of
+        objects: {slot: entry}, or what is wrong."""
+        profiles = status.get("profiles") if isinstance(status, dict) else None
+        if not isinstance(profiles, list) or not all(isinstance(p, dict) for p in profiles):
+            return "the status has no profile list"
+        found = {}
+        for slot, profile_id in sorted(self.dns_ids.items()):
+            entries = [p for p in profiles if p.get("id") == profile_id]
+            if len(entries) != 1:
+                return f"fixture profile {slot} appears {len(entries)} times in the status"
+            found[slot] = entries[0]
+        for profile in profiles:
+            # state_label type-checks first: an array or object is "unknown".
+            if state_label(profile) == "unknown" or "state" not in profile:
+                return f"a profile's state is {state_label(profile)!r}"
+        return found
+
+    def dns_quiet(self, when, keep):
+        """A fresh status with the helper ready, no lease, no profile active
+        or owing cleanup, and no fixture domain or server in either resolver
+        section. `keep` None makes a miss exit 1 (nothing was published by
+        this run yet); otherwise exit 9 with the evidence kept."""
+        problem = None
+        kind, status = app_probe(self.host, f"status {when}", fresh=True)
+        leases = status["app"].get("helperLeases") if kind == "answering" else None
+        if kind != "answering" or helper_token(status) != "ready" or type(leases) is not int or leases != 0 \
+                or not profiles_settled(status):
+            problem = (f"the app must answer a fresh read with the helper ready, no lease and every profile settled "
+                       f"(it answered {kind}" + (f", helper {helper_token(status)}, leases {leases!r}, settled "
+                                                 f"{profiles_settled(status)}" if kind == "answering" else "") + ")")
+        elif isinstance(self.fixture_entries(status), str):
+            problem = self.fixture_entries(status)
+        else:
+            reading = self.read_dns(f"resolvers {when}")
+            problem = "the resolver configuration could not be read strictly" if reading is None \
+                else dns_problem(reading, frozenset())
+        if problem:
+            raise Stop(EXIT_STOP if keep else EXIT_FAIL, f"{when}: {problem}", keep=keep)
+        self.item(f"DNS quiet {when}", "pass", "helper ready, no lease or attempt, no fixture resolver")
+
+    def read_dns(self, name, timeout=30):
+        call = self.host.run(name, ["/usr/sbin/scutil", "--dns"], timeout)
+        return read_resolvers(call.stdout.decode(errors="replace")) if call.ok else None
+
+    def expect_dns(self, name):
+        """Polls until exactly `self.dns_published` have their resolver, all
+        within one DNS_SETTLE-second deadline: each read gets only the time
+        left, and a reading that returns after the deadline does not count.
+        Returns the published slots' renderings, for the item."""
+        deadline = self.host.monotonic() + DNS_SETTLE
+        problem = "no reading within the deadline"
+        while True:
+            left = deadline - self.host.monotonic()
+            if left <= 0:
+                break
+            reading = self.read_dns(name, left)
+            late = self.host.monotonic() > deadline
+            problem = "the resolver configuration could not be read strictly" if reading is None \
+                else dns_problem(reading, self.dns_published)
+            if late:
+                problem = problem or "the matching reading came after the deadline"
+                break
+            if problem is None:
+                return "; ".join(f"{slot}'s resolver [{published_rendering(reading, slot)}]"
+                                 for slot in sorted(self.dns_published))
+            self.host.sleep(min(1, max(0, deadline - self.host.monotonic())))
+        raise CheckFailed(f"{name} (within {DNS_SETTLE} s): {problem}")
+
+    def dns_leases(self, name):
+        """In the DNS case, a fresh status at each check point: the helper
+        ready; every other profile settled; no fixture profile owing cleanup;
+        and the aggregate lease count between the connected and the active
+        fixture profiles (it cannot name a lease's owner). Exit 9 otherwise."""
+        kind, status = app_probe(self.host, name, fresh=True)
+        if kind != "answering" or helper_token(status) != "ready":
+            raise Stop(EXIT_STOP, f"{name}: the app did not answer a fresh read with the helper ready ({kind})",
+                       keep="lease-mismatch")
+        entries = self.fixture_entries(status)
+        if isinstance(entries, str):
+            raise Stop(EXIT_STOP, f"{name}: {entries}", keep="lease-mismatch")
+        fixture_ids = set(self.dns_ids.values())
+        for profile in status["profiles"]:
+            if profile.get("id") not in fixture_ids and not profile_idle(profile):
+                raise Stop(EXIT_STOP, f"{name}: a profile outside the fixture is {state_label(profile)!r}"
+                                      + (" with cleanup owed" if profile.get("cleanup") is not None else ""),
+                           keep="lease-mismatch")
+        connected = active = 0
+        for slot, profile in sorted(entries.items()):
+            if profile.get("cleanup") is not None:
+                raise Stop(EXIT_STOP, f"{name}: fixture profile {slot} owes cleanup", keep="lease-mismatch")
+            if profile_idle(profile):
+                continue
+            # Activity counts toward the leases only as this run's own attempt.
+            if slot not in getattr(self, "owned", {}):
+                raise Stop(EXIT_STOP, f"{name}: fixture profile {slot} is {state_label(profile)!r} with no attempt "
+                                      "of this run", keep="lease-mismatch")
+            active += 1
+            connected += profile.get("state") in ("connected", "connectedWithPersistenceWarning")
+        leases = status["app"].get("helperLeases")
+        if type(leases) is not int or not connected <= leases <= active:
+            raise Stop(EXIT_STOP, f"{name}: {leases!r} helper leases with {connected} fixture profile(s) connected "
+                                  f"and {active} active", keep="lease-mismatch")
+
     # The optional real-gateway step (`--real-gateways`), after the fixture.
     def real_gateway_step(self):
         """Only on explicit opt-in, and only after the fixture teardown, the
@@ -2741,6 +3110,8 @@ class Runner:
         if not profile_idle(shown):
             raise CheckFailed(f"before connecting {slot}: the profile is not idle "
                               f"({state_label(shown)})")
+        if self.dns_mode:
+            self.dns_leases(f"leases before connecting {slot}")
 
     def start_tracked(self, slot, until):
         """`connect --json-lines` in the background. Its token is owned from
@@ -2858,6 +3229,8 @@ class Runner:
                 raise CheckFailed(f"{name}: profile {slot} is missing")
             if shown.get("state") not in states:
                 raise CheckFailed(f"{name}: {slot} is {shown.get('state')!r}, expected {' or '.join(sorted(states))}")
+        if self.dns_mode:
+            self.dns_leases(f"leases ({name})")
 
     def expect_network(self, routed, name):
         """Polls until exactly the slots in `routed` have a fixture route: the
@@ -2912,46 +3285,94 @@ class Runner:
             prefix = FIXTURE_NETWORKS[slot]
             host = (prefix + FIXTURE_CLIENT_HOST, interface)
             allowed = {host, (prefix, interface), (prefix + "/24", interface)}
-            if host not in routes[slot] or not routes[slot] <= allowed:
+            required = {host}
+            if slot in self.dns_published:
+                # A published resolver: its server's /31 guard on the
+                # loopback is required, its server's host route on the
+                # slot's own utun allowed.
+                values = FIXTURE_DNS[slot]
+                guard = (values["partner"] + "/31", "lo0")
+                required.add(guard)
+                allowed |= {guard, (values["server"], interface)}
+            if not required <= routes[slot] or not routes[slot] <= allowed:
+                if slot in self.dns_published:
+                    return (f"{slot}'s routes are {sorted(routes[slot])}, expected {sorted(required)} "
+                            f"(and at most {sorted(allowed - required)})")
                 return (f"{slot}'s routes are {sorted(routes[slot])}, expected the host route of "
                         f"{prefix}{FIXTURE_CLIENT_HOST} on {interface} (and at most its /24 there)")
             used.add(interface)
         return None
 
+    def a_connected(self, name):
+        """With A connected: its network and, in the DNS case, its resolver
+        and guard (the evidence returned for the item)."""
+        if not self.dns_mode:
+            self.expect_network({"A"}, name)
+            return ""
+        self.dns_published = frozenset({"A"})
+        self.expect_network({"A"}, name)
+        return self.expect_dns(f"resolvers ({name})")
+
+    def all_ended(self, name):
+        """Nothing routed and, in the DNS case, no fixture resolver."""
+        self.dns_published = frozenset()
+        self.expect_network(set(), name)
+        if self.dns_mode:
+            self.expect_dns(f"resolvers ({name})")
+
+    def b_waiting_clean(self, name):
+        """In the DNS case, B's resolver stays absent while it waits (A's as
+        expected): B publication is not exercised here."""
+        if self.dns_mode:
+            self.expect_dns(f"resolvers ({name})")
+
     def check_a(self, ids):
         tool, _ = self.start_tracked("A", "connected")
         self.expect_states({"A": {"connected"}}, "status with A connected")
-        self.expect_network({"A"}, "network with A connected")
+        published = self.a_connected("network with A connected")
         self.end_owned("A", cancelled=False)
         self.expect_idle("A", "status after A disconnected")
-        self.expect_network(set(), "network after A disconnected")
+        self.all_ended("network after A disconnected")
+        if self.dns_mode:
+            return ("connected with no input through its own utun and host route; published " + published
+                    + " with its guard; disconnected by its token, resolver and guard gone")
         return ("connected with no input through its own utun and host route; disconnected by its token, none left "
                 "(split routing unmeasured: the normal build applies none)")
 
     def check_b(self, ids):
         tool, token = self.start_tracked("B", "challenge")
         self.expect_states({"B": {"waitingForChallenge"}}, "status with B waiting")
+        self.b_waiting_clean("with B waiting")
         self.end_owned("B", cancelled=True)
         self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
         self.expect_idle("B", "status after B was cancelled")
-        self.expect_network(set(), "network after B was cancelled")
-        return "waited for the challenge with the notice; cancelled by its token (exit 2, userCancelled)"
+        self.all_ended("network after B was cancelled")
+        return ("waited for the challenge with the notice; cancelled by its token (exit 2, userCancelled)"
+                + ("; no resolver published (B publication: not exercised, D3)" if self.dns_mode else ""))
 
     def check_two(self, ids):
         self.start_tracked("A", "connected")
         tool, token = self.start_tracked("B", "challenge")
         self.expect_states({"A": {"connected"}, "B": {"waitingForChallenge"}}, "status with both")
-        self.expect_network({"A"}, "network with A connected and B waiting")
+        published = self.a_connected("network with A connected and B waiting")
         self.end_owned("B", cancelled=True)
         self.finish_tracked(tool, token, "B", 2, "failed", "failed", "userCancelled")
+        if self.dns_mode:
+            # Cancelling B leaves A's exact resolver and guard in place.
+            self.expect_states({"A": {"connected"}}, "status with A connected after B was cancelled")
+            self.a_connected("network with A connected after B was cancelled")
         self.end_owned("A", cancelled=False)
         self.expect_idle("A", "status of A after both ended")
         self.expect_idle("B", "status of B after both ended")
-        self.expect_network(set(), "network after both ended")
+        self.all_ended("network after both ended")
+        if self.dns_mode:
+            return ("A connected and published " + published + " while B waited; B's cancel left A's resolver and "
+                    "guard; both ended by their tokens, clean")
         return "A connected while B waited; both ended by their tokens, clean"
 
     def check_quit(self, ids):
         tool, token = self.start_tracked("B", "challenge")
+        self.b_waiting_clean("with B waiting before the quit")
         # Its lines can name any profile: only its exit status is kept.
         follow = self.background_tool("logs --follow", ["logs", "--follow"], private=True)
         if follow.wait_exit(1) is not None:
@@ -2979,7 +3400,7 @@ class Runner:
         self.relaunch_app()
         self.expect_states({"B": {"disconnected"}}, "status after the relaunch")
         self.expect_idle("B", "status of B after the relaunch")
-        self.expect_network(set(), "network after the relaunch")
+        self.all_ended("network after the relaunch")
         return "guarded quit accepted; connect exit 75, follow exit 0; after the relaunch B is disconnected, nothing owed"
 
     def relaunch_app(self):
@@ -3100,6 +3521,7 @@ class Runner:
                 # No lane runs after an app-side failure. The broker accepts no
                 # skipped step, so such an itinerary ends as a stop instead.
                 raise Stop(EXIT_STOP, f"{token} would run after an app-side failure ({self.app_failure.reason})")
+            self.before_fixture_step(token)
             event = self.session.step(token)
             ok = event.get("ok") is True
             console(f"   step {token}: {'ok' if ok else 'failed'}"
@@ -3127,7 +3549,12 @@ class Runner:
                                           f"{self.graded_observation} -> {self.helper_at_f}", keep="helper-state-changed")
                 self.notes.append(f"at F: {self.helper_at_f}")
             elif token == "wait-fixture-checks":
-                self.fixture_phase()
+                if self.dns_mode:
+                    self.dns_fixture_phase()
+                else:
+                    self.fixture_phase()
+            elif token in DNS_FIXTURE_STEPS:
+                self.after_fixture_step(token, event)
             elif token == "snapshot-app":
                 final = self.helper_state("at the final snapshot")
                 if final != self.helper_at_f:
@@ -3212,7 +3639,14 @@ def parse_arguments(argv, environ):
     parser.add_argument("--run", default=environ.get("ZEOVPN_SESSION_RUN"))
     parser.add_argument("--phases", default=environ.get("ZEOVPN_SESSION_PHASES", "root,helper"))
     parser.add_argument("--real-gateways", action="store_true")
+    parser.add_argument("--dns-fixture", action="store_true",
+                        help="the scoped-DNS fixture case: the broker runs the fixture and publishes its resolvers "
+                             "(needs --phases all and a route-slice live app)")
     args = parser.parse_args(argv)
+    dns_env = environ.get("ZEOVPN_LIVE_DNS_FIXTURE")
+    if dns_env not in (None, "", "0", "1"):
+        parser.error("ZEOVPN_LIVE_DNS_FIXTURE must be 0 or 1")
+    args.dns_fixture = args.dns_fixture or dns_env == "1"
     # The same override Scripts/setup-live-fixtures honours.
     args.fixture_state = environ.get("ZEOVPN_FIXTURE_STATE_DIR") or None
     if args.fixture_state is not None and not args.fixture_state.startswith("/"):
@@ -3227,6 +3661,10 @@ def parse_arguments(argv, environ):
         parser.error("--phases must be root,helper or all")
     if args.real_gateways and args.phases != "all":
         parser.error("--real-gateways needs --phases all")
+    if args.dns_fixture and args.phases != "all":
+        parser.error("--dns-fixture needs --phases all")
+    if args.dns_fixture and args.real_gateways:
+        parser.error("--dns-fixture and --real-gateways cannot share a run")
     return args
 
 

@@ -21,9 +21,20 @@ private func parseAllowing(_ text: String) throws -> SessionManifest {
 
 @Suite("Session manifest: the scoped-DNS fixture case")
 struct FixtureDNSManifestTests {
-    @Test func productionDecodingRefusesTheCaseUntilTheBrokerImplementsIt() {
-        #expect(!SessionManifest.fixtureDNSSupported)
-        expectFailure(.fixtureDNSUnsupported, withFixtureDNS(fixtureDNSJSON()))
+    @Test func productionDecodingAcceptsTheCaseOnlyWithEveryPhase() throws {
+        #expect(SessionManifest.fixtureDNSSupported)
+        let manifest = try parse(withFixtureDNS(fixtureDNSJSON()))
+        #expect(manifest.fixtureDNS == ManifestFixtureDNS(
+            stateDirectory: "/var/empty/Fixture State", profileA: profileA, profileB: profileB))
+        #expect(throws: SessionManifest.Failure.badFixtureDNS("phases")) {
+            try parse(withFixtureDNS(fixtureDNSJSON(), phases: "root,helper"))
+        }
+    }
+
+    @Test func aParseThatDisallowsTheCaseStillRefusesIt() {
+        #expect(throws: SessionManifest.Failure.fixtureDNSUnsupported) {
+            try SessionManifest.parse(Array(withFixtureDNS(fixtureDNSJSON()).utf8), allowFixtureDNS: false)
+        }
     }
 
     @Test func withoutTheKeyNothingChanges() throws {

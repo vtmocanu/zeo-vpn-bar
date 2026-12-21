@@ -135,9 +135,10 @@ public struct SessionManifest: Equatable, Sendable {
     /// The scoped-DNS fixture case; nil (the default) leaves the session
     /// exactly as without it.
     public let fixtureDNS: ManifestFixtureDNS?
-    /// False until the broker implements the case: a manifest naming it is
-    /// refused, so nothing can activate it.
-    public static let fixtureDNSSupported = false
+    /// The broker implements the case (PRD #4 M3 D2c-3). Only the runner's
+    /// explicit `--dns-fixture` writes the key, and the person approves the
+    /// manifest digest that names it before the one sudo prompt.
+    public static let fixtureDNSSupported = true
 
     public enum Failure: Error, Equatable, Sendable {
         case oversize
@@ -163,8 +164,8 @@ public struct SessionManifest: Equatable, Sendable {
     }
 
     /// `allowFixtureDNS` false refuses a manifest naming the case after its
-    /// shape is checked. Every production path calls `parse(_:)`; only tests
-    /// pass true while `fixtureDNSSupported` is false.
+    /// shape is checked. Every production path calls `parse(_:)`, which
+    /// passes `fixtureDNSSupported`; tests pass either value.
     public static func parse(_ bytes: [UInt8], allowFixtureDNS: Bool) throws -> SessionManifest {
         guard bytes.count <= maximumBytes else { throw Failure.oversize }
         let root: JSONValue

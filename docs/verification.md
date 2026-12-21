@@ -756,6 +756,43 @@ session's exit status. A gateway the runner cannot settle (an attempt that is
 not its own, a profile left active, a lease left) still stops the session
 with exit 9.
 
+### Scoped-DNS fixture case (optional)
+
+`--dns-fixture` (or `ZEOVPN_LIVE_DNS_FIXTURE=1`, with `--phases all`, never
+with `--real-gateways`) runs the fixture checks against a fixture the broker
+starts as you, from its staged copy, and publishes the fixture's resolvers
+for the two fixture profiles only. The live app must be a route-slice build
+(`ZEOVPN_ROUTE_SLICE=1 task app:build-live`); the runner verifies the
+recorded build mode before the password. The fixture state directory and
+both profile IDs from `Scripts/setup-live-fixtures` are written into the
+manifest and shown with its digest before the password.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture
+```
+
+Around the broker's fixture steps the runner checks:
+
+- Before the fixture starts and before activation: a fresh read with the
+  helper ready, no lease, every profile settled, and no fixture domain or
+  server in either `scutil --dns` section.
+- After the fixture starts: both profiles match their slots and the pins the
+  broker's fixture reported; otherwise nothing is activated (exit 1).
+- During the checks: with A connected, exactly one resolver in the ordinary
+  `scutil --dns` section with A's domain and server only, on the default
+  port and bound to no interface, nothing in the scoped section, and A's `/31` guard on `lo0`; B, which only waits for its
+  challenge, publishes nothing (B publication and DNS queries are not
+  exercised here). Cancelling B leaves A's resolver; after A disconnects both
+  are gone. At each check point the aggregate helper lease count must lie
+  between the connected and the active fixture profiles, with every other
+  profile settled.
+- Before the withdrawal and again after it, before the fixture stops: the
+  same quiet read as before the start. A miss ends the session with exit 9
+  and the evidence kept (`dns-unconfirmed`, `dns-unconfirmed-after-revoke`).
+- The broker's fixture events must arrive numbered 1, 2, … without a gap,
+  and the fixture stop's count must equal the last one seen; a lost fixture
+  is exit 9 (`fixture-lost`).
+
 ### Results
 
 | Exit | Meaning |

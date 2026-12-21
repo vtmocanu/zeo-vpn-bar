@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
@@ -84,10 +84,11 @@ def stub_broker(scenario):
         return
     digest = hashlib.sha256(body).hexdigest()
     try:
-        phases = json.loads(body).get("phases")
+        decoded = json.loads(body)
+        phases, dns = decoded.get("phases"), "fixtureDNS" in decoded
     except (ValueError, AttributeError):
-        phases = None
-    itinerary = runner.itinerary(phases)
+        phases, dns = None, False
+    itinerary = runner.itinerary(phases, dns)
     if scenario in ("wrong-digest", "wrong-digest-slow"):
         digest = "0" * 64
     if scenario == "wrong-itinerary":
@@ -125,6 +126,8 @@ def stub_broker(scenario):
             finished.update(status=0, reports=1, logComplete=True, logDropped=0)
         if token == "verify-root-cases":
             finished.update(lane="root-cases", verdict="pass")
+        if dns and stub_dns_step(scenario, token, finished, emit):
+            continue
         if scenario == "stop-at-final-status" and token == "wait-install":
             emit(finished)
             time.sleep(1)
@@ -146,6 +149,41 @@ def stub_broker(scenario):
         emit(finished)
     emit({"event": "session-ended", "outcome": "ended" if scenario == "not-completed" else "completed",
           "reason": "end of input"})
+
+
+# The fixture event sequences a DNS-case stub broker sends during the wait,
+# and the final count its fixture stop reports.
+DNS_EVENTS = {"dns-seq-gap": ([1, 3], 3), "dns-seq-repeat": ([1, 1], 2), "dns-drop-last": ([1], 2)}
+
+
+def stub_dns_step(scenario, token, finished, emit):
+    """The broker's fixture steps for the scoped-DNS case. True when it
+    emitted the step's whole answer itself."""
+    if token == "fixture-start":
+        finished.update(pins={"A": PIN_B if scenario == "dns-wrong-pin" else PIN_A, "B": PIN_B}, fixturePid=4242)
+    elif token == "fixture-dns-activate":
+        finished.update(runID="0000abcd-0000-4000-8000-000000000001", expiresAt=1_800_000_600)
+    elif token == "wait-fixture-checks":
+        # The fixture's events reach the runner while it runs the checks.
+        emit(finished)
+        if scenario == "dns-lost":
+            emit({"event": "fixture-lost", "detail": "the fixture exited (status 9)", "revoked": True,
+                  "fixtureEvents": 0})
+            return True
+        sequence, _ = DNS_EVENTS.get(scenario, ([1, 2], 2))
+        if scenario == "dns-malformed":
+            emit({"event": "fixture-event", "kind": ["tunnel-open"], "slot": "A", "seq": 1})
+            emit({"event": "fixture-event", "kind": "tunnel-open", "slot": {"A": 1}, "seq": 1})
+            emit({"event": "output-dropped", "count": {"n": 1}})
+        for seq in sequence:
+            emit({"event": "fixture-event", "kind": "tunnel-open", "slot": "A", "seq": seq})
+        if scenario == "dns-dropped":
+            emit({"event": "output-dropped", "count": 1})
+        return True
+    elif token == "fixture-stop":
+        _, count = DNS_EVENTS.get(scenario, ([1, 2], 2))
+        finished.update(fixtureEvents=count, waitStatus=0)
+    return False
 
 
 # MARK: Stub fixture gateways (a separate process)
@@ -515,7 +553,47 @@ class FakeApp:
                 lines.append(f"{prefix}.10         {prefix}.10         UH                {interface}")
             if "host route" in self.faults:
                 lines.append(f"{prefix}.7         link#30            UHS    {interface}")
+            if self.host.dns and slot in self.connected:
+                # A published resolver: its server's /31 guard on the
+                # loopback and the server's host route on the slot's utun.
+                values = runner.FIXTURE_DNS[slot]
+                if "no guard" not in self.faults:
+                    lines.append(f"{values['partner']}/31      link#1             UCS    lo0")
+                lines.append(f"{values['server']}         link#50            UHS    {interface}")
         return "\n".join(lines).encode()
+
+    SCUTIL_TAIL = ["flags    : Request A records", "reach    : 0x00000002 (Reachable)"]
+
+    def resolvers(self, name):
+        """`scutil --dns` as the helper leaves it: in the DNS case each
+        connected slot's supplemental resolver in the ordinary section."""
+        if "dns unreadable" in self.faults and self.connected:
+            return b"DNS configuration\n\nresolver #1\n  nameserver[0] : 203.0.113.53\n"
+        published = set(self.connected) if self.host.dns else set()
+        if "dns missing" in self.faults:
+            published = set()
+        if "dns lingers" in self.faults and self.count:
+            published.add("A")
+        if "dns after revoke" in self.faults and "after the withdrawal" in name:
+            published.add("A")
+        ordinary = [["nameserver[0] : 203.0.113.53", "if_index : 4 (en0)"] + self.SCUTIL_TAIL]
+        scoped = [["nameserver[0] : 203.0.113.53", "if_index : 4 (en0)"] + self.SCUTIL_TAIL]
+        for slot in sorted(published):
+            values = runner.FIXTURE_DNS[slot]
+            server = "203.0.113.9" if "dns wrong server" in self.faults else values["server"]
+            block = [f"domain   : {values['domain']}", f"nameserver[0] : {server}"] + self.SCUTIL_TAIL \
+                + ["order    : 100000"]
+            ordinary.append(block)
+            if "dns second block" in self.faults:
+                ordinary.append(block)
+            if "dns scoped" in self.faults:
+                scoped.append(block)
+        lines = []
+        for title, blocks in (("DNS configuration", ordinary), ("DNS configuration (for scoped queries)", scoped)):
+            lines += [title, ""]
+            for number, block in enumerate(blocks, 1):
+                lines += [f"resolver #{number}"] + ["  " + line for line in block] + [""]
+        return ("\n".join(lines) + "\n").encode()
 
 
 def install_json(outcome, state):
@@ -567,6 +645,8 @@ class FakeHost(runner.Host):
         self.unreapable = None
         self.app = FakeApp(self)
         self.leases = 0
+        self.dns = False  # the scoped-DNS fixture case: connected slots publish and lease
+        self.run_envs = {}
         self.private_names = set()
         # profile show answers by slot: (status, settings dict or raw bytes)
         self.profile_answers = {"A": (0, profile_settings(ID_A, "A")), "B": (0, profile_settings(ID_B, "B")),
@@ -600,6 +680,8 @@ class FakeHost(runner.Host):
 
     def run(self, name, argv, timeout, **kwargs):
         self.calls.append(name)
+        if "env" in kwargs:
+            self.run_envs[name] = kwargs["env"]
         if name in self.real:
             return runner.Host.run(self, name, self.real[name], timeout, **kwargs)
         answer = self.tools.get(name)
@@ -628,6 +710,8 @@ class FakeHost(runner.Host):
             return runner.Call(name, 0, self.app.interfaces(), b"", False, None)
         if name.endswith(" routes"):
             return runner.Call(name, 0, self.app.routes(), b"", False, None)
+        if argv and argv[0] == "/usr/sbin/scutil":
+            return runner.Call(name, 0, self.app.resolvers(name), b"", False, None)
         if name == "ditto app":
             shutil.copytree(argv[1], argv[2], symlinks=True, dirs_exist_ok=True)
         return runner.Call(name, 0, b"", b"", False, None)
@@ -694,9 +778,12 @@ class FakeHost(runner.Host):
                 app["helperFresh"] = True
                 if self.helper == "ready":
                     app["helperLeases"] = self.leases + (1 if "lease left" in self.app.faults and self.app.count else 0) \
-                        + (1 if "real lease" in self.app.faults and getattr(self.app, "real_ran", False) else 0)
+                        + (1 if "real lease" in self.app.faults and getattr(self.app, "real_ran", False) else 0) \
+                        + (len(self.app.connected) if self.dns else 0) \
+                        + (1 if "lease extra" in self.app.faults and self.app.connected else 0)
+            other = "connected" if "foreign active later" in self.app.faults and self.app.count else "disconnected"
             status = {"app": app,
-                      "profiles": [{"id": "1", "name": "Profile A", "state": "disconnected", "cleanup": None}]
+                      "profiles": [{"id": "1", "name": "Profile A", "state": other, "cleanup": None}]
                       + self.app.status_profiles()}
             return runner.Call(name, 0, json.dumps(status).encode(), b"", False, None)
         if args[:2] == ["helper", "remove"]:
@@ -789,7 +876,7 @@ def make_app(path, executable=b"app-binary"):
 class Fixture:
     """A temp repo with built products, a live app, an installed app and a run directory."""
 
-    def __init__(self, scenario="pass", phases="root,helper"):
+    def __init__(self, scenario="pass", phases="root,helper", dns=False):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.repo = root / "repo"
@@ -808,7 +895,8 @@ class Fixture:
         self.state_dir.mkdir(parents=True)
         self.state_dir.chmod(0o700)
         self.write_state({"profileA": ID_A, "profileB": ID_B})
-        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases=phases, real_gateways=False)
+        self.host.dns = dns
+        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases=phases, real_gateways=False, dns_fixture=dns)
         self.runner = runner.Runner(args, self.host, self.run_dir, repo=self.repo)
 
     def execute(self):
@@ -836,8 +924,8 @@ class Fixture:
 
 
 class FixtureCase(unittest.TestCase):
-    def fixture(self, scenario="pass", phases="root,helper"):
-        fixture = Fixture(scenario, phases)
+    def fixture(self, scenario="pass", phases="root,helper", dns=False):
+        fixture = Fixture(scenario, phases, dns)
         self.addCleanup(fixture.close)
         return fixture
 
@@ -3537,6 +3625,356 @@ for _name in [n for n in vars(CheckTests) if n.startswith("test_")]:
 # suite: the slowest test takes about 2.5 s, while a whole run reached 59 s on a
 # host with a load average above 100, so a suite-wide minute also failed
 # healthy runs under load.
+class ResolverReadTests(unittest.TestCase):
+    TAIL = "  flags    : Request A records\n  reach    : 0x00000002 (Reachable)\n"
+
+    def text(self, ordinary, scoped=None):
+        def section(title, blocks):
+            out = title + "\n\n"
+            for number, block in enumerate(blocks, 1):
+                out += f"resolver #{number}\n" + block + self.TAIL + "\n"
+            return out
+        return section("DNS configuration", ordinary) + section(
+            "DNS configuration (for scoped queries)", scoped or ["  nameserver[0] : 203.0.113.53\n"])
+
+    def test_reads_both_sections_and_each_block(self):
+        reading = runner.read_resolvers(self.text(["  nameserver[0] : 203.0.113.53\n",
+                                                   "  domain   : a.fixture.test\n  nameserver[0] : 192.0.2.53\n"]))
+        block = reading["DNS configuration"][1]
+        self.assertEqual((block["domain"], block["nameservers"]), ("a.fixture.test", ["192.0.2.53"]))
+        self.assertIsNone(runner.dns_problem(reading, frozenset({"A"})))
+        self.assertIn("exactly one", runner.dns_problem(reading, frozenset({"A", "B"})))
+        self.assertIn("slot A", runner.dns_problem(reading, frozenset()))
+
+    def test_anything_but_the_strict_shape_is_unreadable(self):
+        good = self.text(["  nameserver[0] : 203.0.113.53\n"])
+        self.assertIsNotNone(runner.read_resolvers(good))
+        cases = {
+            "no final newline": good.rstrip("\n"),
+            "scoped first": good.split("DNS configuration (for")[0].replace("DNS configuration", "DNS configuration (for scoped queries)", 1)
+            + "DNS configuration" + good.split("DNS configuration (for scoped queries)")[1],
+            "numbering gap": good.replace("resolver #1", "resolver #2", 1),
+            "no reach line": good.replace("  reach    : 0x00000002 (Reachable)\n", "", 1),
+            "only one section": good.split("DNS configuration (for")[0],
+            "empty section": good.split("resolver #1", 2)[0] + "DNS configuration (for scoped queries)\n\n"
+            + "resolver #1\n  nameserver[0] : 203.0.113.53\n" + self.TAIL,
+            "line outside a block": "stray : 1\n" + good,
+            "two domains": self.text(["  domain   : a.test\n  domain   : b.test\n"]),
+        }
+        for name, text in cases.items():
+            self.assertIsNone(runner.read_resolvers(text), name)
+
+    def test_a_published_slot_needs_its_exact_block_and_nothing_scoped(self):
+        published = "  domain   : a.fixture.test\n  nameserver[0] : 192.0.2.53\n"
+        scoped = runner.read_resolvers(self.text(["  nameserver[0] : 203.0.113.53\n", published], [published]))
+        self.assertIn("scoped section", runner.dns_problem(scoped, frozenset({"A"})))
+        extra = runner.read_resolvers(self.text([published.replace("\n  nameserver[0]",
+                                                                   "\n  nameserver[1] : 203.0.113.9\n  nameserver[0]")]))
+        self.assertIn("expected a.fixture.test with 192.0.2.53 only", runner.dns_problem(extra, frozenset({"A"})))
+        b_named = runner.read_resolvers(self.text([published, "  search domain[0] : x.b.fixture.test\n"]))
+        self.assertIn("slot B", runner.dns_problem(b_named, frozenset({"A"})))
+
+
+class ResolverEvidenceTests(unittest.TestCase):
+    def reading(self, block):
+        text = ResolverReadTests().text(["  nameserver[0] : 203.0.113.53\n", block])
+        return runner.read_resolvers(text)
+
+    def test_the_published_block_must_use_the_default_port_and_no_interface(self):
+        base = "  domain   : a.fixture.test\n  nameserver[0] : 192.0.2.53\n"
+        self.assertIsNone(runner.dns_problem(self.reading(base + "  port     : 53\n"), frozenset({"A"})))
+        self.assertIn("port '5353'", runner.dns_problem(self.reading(base + "  port     : 5353\n"), frozenset({"A"})))
+        self.assertIn("bound to an interface",
+                      runner.dns_problem(self.reading(base + "  if_index : 23 (utun10)\n"), frozenset({"A"})))
+
+    def test_domain_case_and_a_trailing_dot_are_normalised(self):
+        upper = self.reading("  domain   : A.Fixture.Test.\n  nameserver[0] : 192.0.2.53\n")
+        self.assertIsNone(runner.dns_problem(upper, frozenset({"A"})))
+        self.assertIn("slot A", runner.dns_problem(upper, frozenset()))
+        # Absence matches the domain alone, whatever its case.
+        other = self.reading("  domain   : A.FIXTURE.TEST.\n  nameserver[0] : 203.0.113.9\n")
+        self.assertIn("slot A", runner.dns_problem(other, frozenset()))
+
+
+class FixtureStatusTests(unittest.TestCase):
+    def runner_with(self, profiles, owned=()):
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.dns_ids = {"A": ID_A, "B": ID_B}
+        checker.owned = {slot: "t" for slot in owned}
+        checker.host = None
+        status = {"app": {"helper": "ready", "helperFresh": True, "helperLeases": 1}, "profiles": profiles}
+        return checker, status
+
+    def entry(self, profile_id, state="disconnected"):
+        return {"id": profile_id, "state": state, "cleanup": None}
+
+    def test_both_fixture_profiles_must_appear_once_with_documented_states(self):
+        checker, status = self.runner_with([])
+        self.assertIn("appears 0 times", checker.fixture_entries(status))
+        checker, status = self.runner_with([self.entry(ID_A), self.entry(ID_A), self.entry(ID_B)])
+        self.assertIn("A appears 2 times", checker.fixture_entries(status))
+        checker, status = self.runner_with([self.entry(ID_A, "sleeping"), self.entry(ID_B)])
+        self.assertIn("'unknown'", checker.fixture_entries(status))
+        checker, status = self.runner_with([self.entry(ID_A), self.entry(ID_B)])
+        self.assertEqual(set(checker.fixture_entries(status)), {"A", "B"})
+
+    def probe(self, status):
+        original = runner.app_probe
+        runner.app_probe = lambda host, name, fresh=False: ("answering", status)
+        self.addCleanup(setattr, runner, "app_probe", original)
+
+    def test_a_state_that_is_not_a_string_is_exit_9(self):
+        for shape in (["connected"], {"state": "connected"}, None):
+            with self.subTest(shape=shape):
+                checker, status = self.runner_with([self.entry(ID_A, shape), self.entry(ID_B)], owned=("A",))
+                self.probe(status)
+                with self.assertRaises(runner.Stop) as stop:
+                    checker.dns_leases("leases")
+                self.assertEqual(stop.exception.code, runner.EXIT_STOP)
+                self.assertEqual(stop.exception.keep, "lease-mismatch")
+                self.assertIn("state is", stop.exception.reason)
+
+    def test_activity_counts_only_as_an_owned_attempt(self):
+        checker, status = self.runner_with([self.entry(ID_A, "connected"), self.entry(ID_B)])
+        self.probe(status)
+        with self.assertRaises(runner.Stop) as stop:
+            checker.dns_leases("leases")
+        self.assertIn("no attempt of this run", stop.exception.reason)
+        self.assertEqual(stop.exception.keep, "lease-mismatch")
+        checker.owned = {"A": "t"}
+        checker.dns_leases("leases")  # one connected, one lease
+        status["profiles"] = []
+        with self.assertRaises(runner.Stop) as stop:
+            checker.dns_leases("leases")
+        self.assertIn("appears 0 times", stop.exception.reason)
+
+
+class DNSDeadlineTests(unittest.TestCase):
+    def test_polling_shares_one_deadline_and_a_late_reading_does_not_count(self):
+        clock = [0.0]
+        timeouts = []
+
+        class Host:
+            def monotonic(self):
+                return clock[0]
+
+            def sleep(self, seconds):
+                clock[0] += seconds
+
+            def run(self, name, argv, timeout):
+                timeouts.append(timeout)
+                clock[0] += 25  # a slow scutil
+                return runner.Call(name, 0, b"", b"", False, None)
+
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.host = Host()
+        checker.dns_published = frozenset({"A"})
+        with self.assertRaises(runner.CheckFailed) as failed:
+            checker.expect_dns("resolvers")
+        # Each slow reading is empty, so the problem is reported, not hidden.
+        self.assertIn("could not be read strictly", str(failed.exception))
+        self.assertEqual(len(timeouts), 2)
+        self.assertEqual(timeouts[0], runner.DNS_SETTLE)
+        self.assertLessEqual(timeouts[1], runner.DNS_SETTLE - 25)
+        self.assertLessEqual(clock[0], runner.DNS_SETTLE + 25)
+
+    def test_a_matching_reading_after_the_deadline_does_not_count(self):
+        clock = [0.0]
+        good = ResolverReadTests().text(["  nameserver[0] : 203.0.113.53\n",
+                                         "  domain   : a.fixture.test\n  nameserver[0] : 192.0.2.53\n"]).encode()
+
+        class Host:
+            def monotonic(self):
+                return clock[0]
+
+            def sleep(self, seconds):
+                clock[0] += seconds
+
+            def run(self, name, argv, timeout):
+                clock[0] += timeout + 1  # answers only after its time is up
+                return runner.Call(name, 0, good, b"", False, None)
+
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.host = Host()
+        checker.dns_published = frozenset({"A"})
+        with self.assertRaises(runner.CheckFailed) as failed:
+            checker.expect_dns("resolvers")
+        self.assertIn("the matching reading came after the deadline", str(failed.exception))
+
+
+class DNSFixtureTests(CheckTests):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, runner, "DNS_SETTLE", runner.DNS_SETTLE)
+        runner.DNS_SETTLE = 3
+
+    def run_dns(self, *faults, scenario="pass", setup=None):
+        fixture = self.fixture(scenario, phases="all", dns=True)
+        fixture.host.app.faults.update(faults)
+        if setup is not None:
+            setup(fixture)
+        code = fixture.execute()
+        return fixture, code, fixture.items()
+
+    def steps(self, fixture):
+        events = [json.loads(line) for line in (fixture.run_dir / "broker-events.jsonl").read_text().splitlines()]
+        return [e["step"] for e in events if e.get("event") == "step-finished"]
+
+    def ended(self, fixture):
+        return fixture.runner.session.ended["reason"]
+
+    def test_arguments(self):
+        parse = runner.parse_arguments
+        base = ["--sha", SHA, "--app-run", "a", "--run", "r"]
+        self.assertTrue(parse(base + ["--phases", "all", "--dns-fixture"], {}).dns_fixture)
+        self.assertTrue(parse(base + ["--phases", "all"], {"ZEOVPN_LIVE_DNS_FIXTURE": "1"}).dns_fixture)
+        self.assertFalse(parse(base + ["--phases", "all"], {}).dns_fixture)
+        for argv, environ in ((base + ["--dns-fixture"], {}), (base + ["--phases", "all", "--dns-fixture",
+                                                                       "--real-gateways"], {}),
+                              (base + ["--phases", "all"], {"ZEOVPN_LIVE_DNS_FIXTURE": "yes"})):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(argv, environ)
+
+    def test_the_itinerary_and_manifest_without_the_case_are_unchanged(self):
+        self.assertEqual(runner.itinerary("all"), runner.itinerary("all", False))
+        self.assertEqual(runner.itinerary("root,helper", True), runner.M1_ITINERARY)
+        steps = runner.itinerary("all", True)
+        at = steps.index("baseline-app") + 1
+        self.assertEqual(steps[at:at + 5], runner.DNS_FIXTURE_STEPS)
+        self.assertEqual(steps[:at] + steps[at + 5:], runner.M1_ITINERARY)
+        fixture = self.fixture(phases="all")
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        self.assertNotIn("fixtureDNS", json.loads((fixture.run_dir / "manifest.json").read_text()))
+        self.assertNotIn("ZEOVPN_ROUTE_SLICE", fixture.host.run_envs["verify live app"])
+
+    def test_a_passing_dns_session(self):
+        fixture, code, items = self.run_dns()
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        manifest = json.loads((fixture.run_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["fixtureDNS"], {"stateDirectory": str(fixture.state_dir),
+                                                  "profiles": {"A": ID_A, "B": ID_B}})
+        # The binding is shown with the digest, before the password.
+        shown = fixture.output.index("DNS fixture case")
+        self.assertLess(shown, fixture.output.index("sudo will ask for your password"))
+        self.assertIn(ID_A, fixture.output[shown:])
+        self.assertEqual(fixture.host.run_envs["verify live app"]["ZEOVPN_ROUTE_SLICE"], "1")
+        steps = self.steps(fixture)
+        at = steps.index("baseline-app") + 1
+        self.assertEqual(steps[at:at + 5], runner.DNS_FIXTURE_STEPS)
+        for name in self.CHECKS + ["fixture teardown", "check leases", "fixture profiles",
+                                   "DNS quiet before the fixture starts", "DNS quiet before the activation",
+                                   "DNS quiet before the withdrawal", "DNS quiet after the withdrawal"]:
+            self.assertEqual(items[name][0], "pass", (name, items[name]))
+        self.assertIn("A's resolver [domain: a.fixture.test; nameserver[0]: 192.0.2.53", items[self.CHECKS[0]][1])
+        self.assertIn("B publication: not exercised", items[self.CHECKS[1]][1])
+        self.assertIn("B's cancel left A's resolver", items[self.CHECKS[2]][1])
+        self.assertEqual(items["fixture stop"], ("pass", "stopped on end of input after 2 event(s), all seen in order"))
+        # The broker owns the fixture: the runner never starts one.
+        self.assertNotIn("gateway fixture", fixture.host.calls)
+        self.assertEqual(fixture.host.recorder.active, {})
+
+    def test_setup_ids_not_in_canonical_form_stop_before_sudo(self):
+        fixture = self.fixture(phases="all", dns=True)
+        fixture.write_state({"profileA": ID_A, "profileB": ID_B.upper()})
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("lowercase canonical form", fixture.output)
+        self.assertEqual(fixture.host.launched, [])
+
+    def test_a_missing_setup_state_stops_before_sudo(self):
+        fixture = self.fixture(phases="all", dns=True)
+        (fixture.state_dir / runner.FIXTURE_STATE_FILE).unlink()
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("cannot be bound", fixture.output)
+        self.assertEqual(fixture.host.launched, [])
+
+    def test_a_live_app_that_is_not_a_route_slice_build_stops(self):
+        fixture = self.fixture(phases="all", dns=True)
+        fixture.host.tools["verify live app"] = (1, b"")
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("as a route-slice build", fixture.output)
+        self.assertEqual(fixture.host.launched, [])
+
+    def test_pins_that_differ_from_the_broker_fixture_abort_before_activation(self):
+        fixture, code, items = self.run_dns(scenario="dns-wrong-pin")
+        # Exit 1 from the runner; the stub broker answers every abort as a
+        # safety stop, which makes it 9.
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("do not match the broker's fixture", fixture.output)
+        self.assertNotIn("fixture-dns-activate", self.steps(fixture))
+        self.assertEqual(self.ended(fixture), "abort")
+        self.assertFalse([n for n in fixture.host.calls if n.startswith("connect")])
+
+    def test_a_profile_outside_the_fixture_active_during_the_checks_is_exit_9(self):
+        fixture, code, items = self.run_dns("foreign active later")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("a profile outside the fixture is 'connected'", fixture.output)
+        self.assertEqual(self.ended(fixture), "abort keep-evidence lease-mismatch")
+
+    def test_event_faults_fail_the_fixture_stop(self):
+        for scenario, fragment in (("dns-seq-gap", "fixture event 3 after 1"),
+                                   ("dns-seq-repeat", "fixture event 1 after 1"),
+                                   ("dns-drop-last", "the broker counted 2 fixture events, the runner saw 1"),
+                                   ("dns-dropped", "dropped while the fixture ran")):
+            with self.subTest(scenario):
+                fixture, code, items = self.run_dns(scenario=scenario)
+                self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+                self.assertEqual(items["fixture stop"][0], "fail")
+                self.assertIn(fragment, items["fixture stop"][1])
+
+    def test_malformed_telemetry_is_a_fault_and_the_reader_goes_on(self):
+        fixture, code, items = self.run_dns(scenario="dns-malformed")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertEqual(items["fixture stop"][0], "fail")
+        self.assertIn("a malformed fixture event", items["fixture stop"][1])
+        # The later events and the session's end were still read.
+        self.assertEqual(fixture.runner.session.fixture_seq, 2)
+        self.assertEqual(items["restoration and cleanup"][0], "pass")
+
+    def test_a_lost_fixture_is_exit_9_with_the_evidence(self):
+        fixture, code, items = self.run_dns(scenario="dns-lost")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("the broker lost the fixture", fixture.output)
+        # The loss is seen at the runner's next call: before the checks it is
+        # kept as fixture-lost; during a connect the attempt may not be owned
+        # yet, and the stop that cannot end it keeps fixture-stop.
+        self.assertIn(self.ended(fixture), ("abort keep-evidence fixture-lost", "abort keep-evidence fixture-stop"))
+
+    def test_a_resolver_that_outlives_its_disconnect_is_not_confirmed(self):
+        fixture, code, items = self.run_dns("dns lingers")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertEqual(items[self.CHECKS[0]][0], "fail")
+        self.assertIn("slot A's domain or server is in the resolver configuration", items[self.CHECKS[0]][1])
+        self.assertEqual(self.ended(fixture), "abort keep-evidence dns-unconfirmed")
+        self.assertNotIn("fixture-dns-withdraw", self.steps(fixture))
+
+    def test_a_resolver_after_the_withdrawal_is_not_confirmed(self):
+        fixture, code, items = self.run_dns("dns after revoke")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("fixture-dns-withdraw", self.steps(fixture))
+        self.assertNotIn("fixture-stop", self.steps(fixture))
+        self.assertEqual(self.ended(fixture), "abort keep-evidence dns-unconfirmed-after-revoke")
+
+    def test_publication_faults_fail_check_a(self):
+        for fault, fragment in (("dns missing", "0 resolver blocks name slot A's"),
+                                ("dns second block", "2 resolver blocks name slot A's"),
+                                ("dns wrong server", "expected a.fixture.test with 192.0.2.53 only"),
+                                ("dns scoped", "the scoped section names slot A's"),
+                                ("dns unreadable", "could not be read strictly"),
+                                ("no guard", "192.0.2.52/31")):
+            with self.subTest(fault):
+                fixture, code, items = self.run_dns(fault)
+                self.assertIn(code, (runner.EXIT_FAIL, runner.EXIT_STOP), fixture.output)
+                self.assertEqual(items[self.CHECKS[0]][0], "fail", items)
+                self.assertIn(fragment, items[self.CHECKS[0]][1])
+
+    def test_a_lease_count_the_attempts_cannot_explain_is_exit_9(self):
+        fixture, code, items = self.run_dns("lease extra")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("2 helper leases with 1 fixture profile(s) connected and 1 active", fixture.output)
+        self.assertEqual(self.ended(fixture), "abort keep-evidence lease-mismatch")
+        self.assertEqual(fixture.runner.owned, {})
+
+
 PER_TEST_GUARD = 60
 
 
