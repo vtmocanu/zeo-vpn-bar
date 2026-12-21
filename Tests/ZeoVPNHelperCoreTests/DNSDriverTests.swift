@@ -247,7 +247,7 @@ struct DNSDriverTests {
                                               guardTable: table, commit: journal.commit, now: { clock.now })
             let plan = RouteSliceDNSPlan.Plan(servers: subject.servers, serverRoutes: [], matchDomains: subject.domains,
                                               skippedServers: [], skippedDomains: [])
-            guard lifecycle.prepare(plan: plan, interfaceName: nil, guards: DNSDriverTests.guards) == .advanced(.guardsReady),
+            guard lifecycle.prepare(plan: plan, guards: DNSDriverTests.guards) == .advanced(.guardsReady),
                   case .advanced(.published) = lifecycle.publish(),
                   let authorization = DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
             else { throw POSIXError(.EINVAL) }

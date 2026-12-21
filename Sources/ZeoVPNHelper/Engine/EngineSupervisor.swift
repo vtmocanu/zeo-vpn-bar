@@ -1408,7 +1408,7 @@ final class EngineSupervisor: @unchecked Sendable {
             let instant = now()
             return instant < deadline && instant < authorization.expiryInstant
         }
-        if case .advanced(.guardsReady) = lifecycle.prepare(plan: plan, interfaceName: interface.name, guards: guards, proceed: proceed) {
+        if case .advanced(.guardsReady) = lifecycle.prepare(plan: plan, guards: guards, proceed: proceed) {
             _ = lifecycle.publish(proceed: proceed)
         }
         switch lifecycle.state {

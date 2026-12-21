@@ -221,11 +221,12 @@ final class ResolverLifecycle {
     /// `proceed` is asked after each guard's intent commit, immediately
     /// before its write; false drops that unused intent, rolls back what
     /// this preparation wrote and ends in `.interrupted`.
-    func prepare(plan: RouteSliceDNSPlan.Plan, interfaceName: TunnelInterfaceName?, guards: [GuardRoute],
+    func prepare(plan: RouteSliceDNSPlan.Plan, guards: [GuardRoute],
                  proceed: () -> Bool = { true }) -> Step {
         guard state == .idle, record == nil, plan.publishes, !guards.isEmpty, guards.count <= Self.maximumGuards,
               (1...UInt32(UInt16.max)).contains(tunnelIndex), Self.covers(guards, servers: plan.servers),
-              let entry = try? ResolverEntry(servers: plan.servers, matchDomains: plan.matchDomains, interfaceName: interfaceName)
+              // No `InterfaceName`: the slice contract (measurement 9b).
+              let entry = try? ResolverEntry(servers: plan.servers, matchDomains: plan.matchDomains, interfaceName: nil)
         else { return .invalidInput }
         self.entry = entry
         self.guards = guards

@@ -108,7 +108,7 @@ struct ResolverLifecycleTests {
 
     private func prepared() throws -> Harness {
         let h = harness()
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.guardsReady))
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.guardsReady))
         return h
     }
 
@@ -163,18 +163,29 @@ struct ResolverLifecycleTests {
         #expect(!Lifecycle.newLookupsProtected && !Lifecycle.dnsProtected)
     }
 
+    @Test("the published entry carries no InterfaceName (the slice contract, measurement 9b)")
+    func publishedEntryHasNoInterfaceName() throws {
+        let h = try published()
+        guard case .entry(let entry) = h.store.value(fixedKey) else {
+            Issue.record("no entry published")
+            return
+        }
+        #expect(entry.interfaceName == nil)
+        #expect(Set(entry.storeValue.keys) == ["ServerAddresses", "SupplementalMatchDomains", "SupplementalMatchOrders"])
+    }
+
     @Test("prepare refuses a non-publishing plan, bad guard lists, an invalid tunnel and a second call, mutating nothing")
     func prepareRefusals() throws {
         let empty = RouteSliceDNSPlan.Plan(servers: [], serverRoutes: [], matchDomains: [], skippedServers: [], skippedDomains: [])
         for (plan, guards) in [(empty, [guardA]), (plan, []), (plan, [guardA, guardA])] {
             let h = harness()
-            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: guards) == .invalidInput)
+            #expect(h.lifecycle.prepare(plan: plan, guards: guards) == .invalidInput)
             #expect(h.table.installs == 0 && h.journal.history.isEmpty && h.lifecycle.state == .idle)
         }
         let zero = Harness(attempt: attempt, tunnel: 0, key: fixedKey)
-        #expect(zero.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .invalidInput)
+        #expect(zero.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .invalidInput)
         let h = try prepared()
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .invalidInput)
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .invalidInput)
     }
 
     @Test("the guards must cover every server, each guard some server, with unique prefixes and IPv4 servers only")
@@ -188,13 +199,13 @@ struct ResolverLifecycleTests {
         ]
         for (plan, guards) in refused {
             let h = harness()
-            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: guards) == .invalidInput)
+            #expect(h.lifecycle.prepare(plan: plan, guards: guards) == .invalidInput)
             #expect(h.table.installs == 0 && h.journal.history.isEmpty && h.lifecycle.state == .idle)
         }
         // One /31 covers both addresses of its pair.
         let pair = plan(["198.51.100.52", "198.51.100.53"].map { IPAddressLiteral(rawValue: $0)! })
         let h = harness()
-        #expect(h.lifecycle.prepare(plan: pair, interfaceName: nil, guards: [guardA]) == .advanced(.guardsReady))
+        #expect(h.lifecycle.prepare(plan: pair, guards: [guardA]) == .advanced(.guardsReady))
         #expect(h.table.rows == [GuardTableDouble.row(guardA)])
     }
 
@@ -205,7 +216,7 @@ struct ResolverLifecycleTests {
     func interruptedPreparation(allowed: Int) throws {
         let h = harness()
         var asked = 0
-        let step = h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB],
+        let step = h.lifecycle.prepare(plan: plan, guards: [guardA, guardB],
                                        proceed: { asked += 1; return asked <= allowed })
         #expect(step == .advanced(.dnsFailed(.interrupted)))
         #expect(h.table.rows.isEmpty && h.table.installs == allowed && h.lifecycle.record == nil && h.journal.record == nil)
@@ -249,7 +260,7 @@ struct ResolverLifecycleTests {
         var stopped = false
         // The second guard's intent commit is where the stop lands.
         h.journal.onCommit = { next in if (next?.guards.count ?? 0) == 2 { stopped = true } }
-        let step = h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB], proceed: { !stopped })
+        let step = h.lifecycle.prepare(plan: plan, guards: [guardA, guardB], proceed: { !stopped })
         #expect(step == .advanced(.dnsFailed(.interrupted)))
         #expect(h.table.installs == 1 && h.table.rows.isEmpty && h.journal.record == nil)
     }
@@ -259,7 +270,7 @@ struct ResolverLifecycleTests {
         for row in [GuardTableDouble.row(guardB), GuardTableDouble.row(guardB, flags: UInt32(RTF_UP | RTF_STATIC))] {
             let h = harness()
             h.table.add(row)
-            #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
+            #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
             #expect(h.table.installs == 0 && h.table.rows == [row] && h.journal.history.isEmpty)
             #expect(h.lifecycle.publish() == .invalidInput && h.session.adds == 0 && h.lifecycle.label == .dnsFailed)
         }
@@ -270,7 +281,7 @@ struct ResolverLifecycleTests {
         let h = harness()
         let foreign = GuardTableDouble.row(guardB)
         h.table.raceBeforeInstall[guardB] = foreign
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.foreignGuard)))
         #expect(h.table.rows == [foreign] && h.table.removes == 1 && h.journal.record == nil)
     }
 
@@ -278,7 +289,7 @@ struct ResolverLifecycleTests {
     func inexactReadback() throws {
         let h = harness()
         h.table.installFlags[guardB] = GuardTableDouble.guardFlags | UInt32(RTF_BLACKHOLE)
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB])
             == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardB))))
         #expect(h.table.rows.count == 1 && h.table.rows[0].prefix == guardB.prefix && h.table.removes == 1)
         #expect(h.journal.record == record([(guardB, .intent)]) && h.lifecycle.label == .dnsFailedCleanupPending)
@@ -288,7 +299,7 @@ struct ResolverLifecycleTests {
     func failedInstall() throws {
         let h = harness()
         h.table.failInstall[guardB] = .unavailable
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
         #expect(h.table.rows.isEmpty && h.journal.record == nil)
 
         // The readback after the failed install is unreadable (dumps 1 and 2 are
@@ -297,14 +308,14 @@ struct ResolverLifecycleTests {
         let unread = harness()
         unread.table.failInstall[guardB] = .unavailable
         unread.table.failDumpNumbers = [3]
-        #expect(unread.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
+        #expect(unread.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardNotInstalled)))
         #expect(unread.table.rows.isEmpty && unread.journal.record == nil)
 
         // The failed install left a row at the key: the intent is held, never deleted.
         let staged = harness()
         staged.table.failInstall[guardB] = .unavailable
         staged.table.raceBeforeInstall[guardB] = GuardTableDouble.row(guardB)
-        #expect(staged.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+        #expect(staged.lifecycle.prepare(plan: plan, guards: [guardA, guardB])
             == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardB))))
         #expect(staged.table.rows == [GuardTableDouble.row(guardB)] && staged.journal.record == record([(guardB, .intent)]))
     }
@@ -313,7 +324,7 @@ struct ResolverLifecycleTests {
     func unobservableBeforeInstall() throws {
         let h = harness()
         h.table.failDumps = 1
-        #expect(h.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardUnobservable)))
+        #expect(h.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.guardUnobservable)))
         #expect(h.table.installs == 0 && h.journal.history.isEmpty)
     }
 
@@ -617,13 +628,13 @@ struct ResolverLifecycleTests {
         // Guard A's intent: nothing installed.
         let first = harness()
         first.journal.failAt = 0
-        #expect(first.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB]) == .advanced(.dnsFailed(.commitFailed)))
+        #expect(first.lifecycle.prepare(plan: plan, guards: [guardA, guardB]) == .advanced(.dnsFailed(.commitFailed)))
         #expect(first.table.installs == 0 && first.journal.record == nil)
 
         // Guard A's applied: its route is installed under an intent, so it is held, not deleted.
         let applied = harness()
         applied.journal.failAt = 1
-        #expect(applied.lifecycle.prepare(plan: plan, interfaceName: nil, guards: [guardA, guardB])
+        #expect(applied.lifecycle.prepare(plan: plan, guards: [guardA, guardB])
             == .advanced(.dnsFailedCleanupPending(.guardAmbiguous(guardA))))
         #expect(applied.table.rows == [GuardTableDouble.row(guardA)] && applied.journal.record == record([(guardA, .intent)]))
 
