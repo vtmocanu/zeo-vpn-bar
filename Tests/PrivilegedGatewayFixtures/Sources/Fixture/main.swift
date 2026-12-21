@@ -275,11 +275,12 @@ func selfTest() async throws {
 guard geteuid() != 0, getuid() != 0 else { emit("fail", "desktop-required"); exit(77) }
 let arguments = Array(CommandLine.arguments.dropFirst())
 // --serve-live takes the state directory and, optionally and in this order,
-// --stop-on-eof and --push-dns; --setup-live takes --zeovpn PATH and the
+// --stop-on-eof, --push-dns and --answer-dns (only after --push-dns); --setup-live takes --zeovpn PATH and the
 // state directory; every other role takes no argument.
 let liveOptions = Array(arguments.dropFirst(2))
 let liveArguments = arguments.first == FixtureRole.serveLive.rawValue && arguments.count >= 2
-    && [[], ["--stop-on-eof"], ["--push-dns"], ["--stop-on-eof", "--push-dns"]].contains(liveOptions)
+    && [[], ["--stop-on-eof"], ["--push-dns"], ["--stop-on-eof", "--push-dns"], ["--push-dns", "--answer-dns"],
+        ["--stop-on-eof", "--push-dns", "--answer-dns"]].contains(liveOptions)
 let setupArguments = arguments.first == FixtureRole.setupLive.rawValue && arguments.count == 4
     && arguments[1] == "--zeovpn" && arguments[2].hasPrefix("/") && arguments[3].hasPrefix("/")
 guard let first = arguments.first, let role = FixtureRole(rawValue: first),
@@ -288,7 +289,8 @@ guard let first = arguments.first, let role = FixtureRole(rawValue: first),
 }
 if role == .serveLive {
     exit(LiveGatewayMain.serve(directoryPath: arguments[1], stopOnEndOfInput: liveOptions.contains("--stop-on-eof"),
-                               pushDNS: liveOptions.contains("--push-dns")))
+                               pushDNS: liveOptions.contains("--push-dns"),
+                               answerDNS: liveOptions.contains("--answer-dns")))
 }
 if role == .setupLive {
     guard let fixture = Bundle.main.executableURL?.resolvingSymlinksInPath().path else {

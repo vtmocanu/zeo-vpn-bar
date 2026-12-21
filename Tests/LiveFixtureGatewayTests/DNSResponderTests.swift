@@ -1,0 +1,234 @@
+import Foundation
+import LiveFixtureGateway
+import Testing
+
+/// A query packet built independently of the responder: IPv4 from `source`
+/// to `destination`, UDP from port 50000, one question for `name`.
+private struct Query {
+    var source: [UInt8] = [192, 0, 2, 10]
+    var destination: [UInt8] = [192, 0, 2, 53]
+    var destinationPort: UInt16 = 53
+    var name = "n0123456789abcdef.a.fixture.test"
+    var type: UInt16 = 1
+    var id: UInt16 = 0x1234
+    var flags: UInt16 = 0x0100
+    var questions: UInt16 = 1
+    var zeroUDPChecksum = false
+
+    var dns: [UInt8] {
+        var bytes = be(id) + be(flags) + be(questions) + be(0) + be(0) + be(0)
+        bytes += name.split(separator: ".").flatMap { [UInt8($0.utf8.count)] + Array($0.utf8) } + [0]
+        return bytes + be(type) + be(1)
+    }
+
+    func packet(dns payload: [UInt8]? = nil) -> [UInt8] {
+        let payload = payload ?? dns
+        var udp = be(50_000) + be(destinationPort) + be(UInt16(8 + payload.count)) + [0, 0] + payload
+        if !zeroUDPChecksum {
+            let sum = sum16(source + destination + [0, 17] + be(UInt16(udp.count)) + udp)
+            udp.replaceSubrange(6..<8, with: be(sum == 0 ? 0xffff : sum))
+        }
+        var header: [UInt8] = [0x45, 0] + be(UInt16(20 + udp.count)) + [0, 1, 0, 0, 64, 17, 0, 0] + source + destination
+        header.replaceSubrange(10..<12, with: be(sum16(header)))
+        return header + udp
+    }
+}
+
+private func be(_ value: UInt16) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xff)] }
+private func word(_ bytes: [UInt8], _ offset: Int) -> UInt16 { UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1]) }
+private func sum16(_ bytes: [UInt8]) -> UInt16 {
+    var sum: UInt32 = 0
+    for index in stride(from: 0, to: bytes.count, by: 2) {
+        sum += UInt32(bytes[index]) << 8 | (index + 1 < bytes.count ? UInt32(bytes[index + 1]) : 0)
+    }
+    while sum > 0xffff { sum = (sum & 0xffff) + (sum >> 16) }
+    return ~UInt16(sum)
+}
+
+/// Rewrites the IPv4 header checksum after a test edits a header byte.
+private func resealed(_ packet: [UInt8]) -> [UInt8] {
+    var packet = packet
+    packet.replaceSubrange(10..<12, with: [0, 0])
+    packet.replaceSubrange(10..<12, with: be(sum16(Array(packet[..<20]))))
+    return packet
+}
+
+private let slotA = LiveSlotConfiguration.slotA.pushingDNS()
+private let dnsA = slotA.dns!
+private let clientA: [UInt8] = [192, 0, 2, 10]
+
+@Suite("Live fixture: in-tunnel DNS responder")
+struct LiveDNSResponderTests {
+    @Test func aStrictQueryGetsTheSlotsAnswerWithBothChecksums() throws {
+        let query = Query()
+        let outcome = LiveDNSResponder.answer(query.packet(), client: clientA, dns: dnsA)
+        guard case .answered(let reply, let nonce) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(nonce == "n0123456789abcdef")
+        // IPv4: swapped addresses, valid header checksum, UDP, no fragment.
+        #expect(reply[0] == 0x45 && reply[9] == 17 && Int(word(reply, 2)) == reply.count)
+        #expect(sum16(Array(reply[..<20])) == 0)
+        #expect(Array(reply[12..<16]) == [192, 0, 2, 53] && Array(reply[16..<20]) == clientA)
+        let udp = Array(reply[20...])
+        #expect(word(udp, 0) == 53 && word(udp, 2) == 50_000 && Int(word(udp, 4)) == udp.count)
+        #expect(sum16([192, 0, 2, 53] + clientA + [0, 17] + be(UInt16(udp.count)) + udp) == 0)
+        // DNS: the same id, authoritative, RD copied, one question echoed, one A.
+        let dns = Array(udp[8...])
+        #expect(word(dns, 0) == 0x1234 && word(dns, 2) == 0x8500)
+        #expect(Array(dns[4..<12]) == be(1) + be(1) + be(0) + be(0))
+        let question = Array(query.dns[12...])
+        #expect(Array(dns[12..<(12 + question.count)]) == question)
+        let record = Array(dns[(12 + question.count)...])
+        #expect(record == [0xc0, 0x0c] + be(1) + be(1) + [0, 0, 0, 0] + be(4) + [203, 0, 113, 65])
+    }
+
+    @Test func aZeroUDPChecksumIsAccepted() {
+        var query = Query()
+        query.zeroUDPChecksum = true
+        guard case .answered = LiveDNSResponder.answer(query.packet(), client: clientA, dns: dnsA) else {
+            Issue.record("not answered"); return
+        }
+    }
+
+    @Test func slotBAnswersOnlyItsOwnServerAndDomain() {
+        let slotB = LiveSlotConfiguration.slotB.pushingDNS()
+        var query = Query()
+        query.source = [198, 51, 100, 10]
+        query.destination = [198, 51, 100, 53]
+        query.name = "nfedcba9876543210.b.fixture.test"
+        guard case .answered(let reply, _) = LiveDNSResponder.answer(query.packet(), client: [198, 51, 100, 10], dns: slotB.dns!)
+        else { Issue.record("not answered"); return }
+        #expect(Array(reply.suffix(4)) == [203, 0, 113, 66])
+        query.name = "nfedcba9876543210.a.fixture.test"
+        #expect(LiveDNSResponder.answer(query.packet(), client: [198, 51, 100, 10], dns: slotB.dns!) == .ignored(.name))
+    }
+
+    @Test func everyOtherPacketIsIgnoredWithItsReason() {
+        let good = Query().packet()
+        var cases: [(String, [UInt8], LiveDNSResponder.Ignored)] = []
+        cases.append(("oversize", good + [UInt8](repeating: 0, count: LiveDNSResponder.maximumPacketBytes), .size))
+        cases.append(("short", Array(good.prefix(19)), .ipHeader))
+        cases.append(("IPv6", resealed([0x60] + good.dropFirst()), .ipHeader))
+        cases.append(("options", resealed([0x46] + good.dropFirst()), .ipHeader))
+        cases.append(("length", resealed(Array(good[..<2]) + be(UInt16(good.count + 1)) + good[4...]), .ipHeader))
+        var badHeader = good
+        badHeader[10] ^= 0xff
+        cases.append(("header checksum", badHeader, .checksum))
+        var fragment = good
+        fragment[6] = 0x20
+        cases.append(("more fragments", resealed(fragment), .fragmented))
+        var tcp = good
+        tcp[9] = 6
+        cases.append(("TCP", resealed(tcp), .transport))
+        var other = Query()
+        other.source = [192, 0, 2, 11]
+        cases.append(("another source", other.packet(), .source))
+        other = Query()
+        other.destination = [198, 51, 100, 53]
+        cases.append(("slot B's server", other.packet(), .destination))
+        other = Query()
+        other.destinationPort = 5353
+        cases.append(("port", other.packet(), .port))
+        var badUDP = good
+        badUDP[good.count - 1] ^= 0x01
+        cases.append(("UDP checksum", badUDP, .checksum))
+        other = Query()
+        other.questions = 2
+        cases.append(("two questions", other.packet(), .question))
+        cases.append(("not DNS", Query().packet(dns: [1, 2, 3]), .question))
+        for name in ["a.fixture.test", "n0123456789abcdef.x.a.fixture.test", "n0123456789abcde.a.fixture.test",
+                     "x0123456789abcdef.a.fixture.test", "n0123456789abcdeg.a.fixture.test",
+                     "n0123456789abcdef.b.fixture.test", "n0123456789abcdef.fixture.test"] {
+            other = Query()
+            other.name = name
+            cases.append((name, other.packet(), .name))
+        }
+        other = Query()
+        other.type = 28
+        cases.append(("AAAA", other.packet(), .type))
+        other = Query()
+        other.flags = 0x8100
+        cases.append(("a response", other.packet(), .question))
+        for (label, packet, reason) in cases {
+            #expect(LiveDNSResponder.answer(packet, client: clientA, dns: dnsA) == .ignored(reason), "\(label)")
+        }
+    }
+
+    @Test func theReceiptFollowsOnlyASuccessfulSend() {
+        let packet = Query().packet()
+        var answered = 0
+        var events: [LiveGatewayEvent] = []
+        var sent: [[UInt8]] = []
+        // A failed send: no receipt, no count, and the tunnel ends.
+        #expect(!LiveSlotServer.respond(to: packet, slot: slotA, answered: &answered,
+                                        send: { sent.append($0); return false }, events: { events.append($0) }))
+        #expect(events.isEmpty && answered == 0 && sent.count == 1)
+        // A sent reply: one whole data frame, then the receipt.
+        sent = []
+        #expect(LiveSlotServer.respond(to: packet, slot: slotA, answered: &answered,
+                                       send: { sent.append($0); return events.isEmpty }, events: { events.append($0) }))
+        #expect(events == [.dnsQuery(nonce: "n0123456789abcdef")] && answered == 1)
+        guard case .answered(let reply, _) = LiveDNSResponder.answer(packet, client: clientA, dns: dnsA) else { return }
+        #expect(sent == [LiveCSTPHeader.encode(.data, length: reply.count) + reply])
+        // An ignored packet sends nothing and keeps the tunnel.
+        #expect(LiveSlotServer.respond(to: [0x45], slot: slotA, answered: &answered,
+                                       send: { sent.append($0); return true }, events: { events.append($0) }))
+        #expect(sent.count == 1 && events.count == 1)
+    }
+
+    @Test func answersStopAtTheCap() {
+        var answered = LiveSlotServer.maximumAnswersPerTunnel
+        var sends = 0
+        #expect(LiveSlotServer.respond(to: Query().packet(), slot: slotA, answered: &answered,
+                                       send: { _ in sends += 1; return true }, events: { _ in }))
+        #expect(sends == 0 && answered == LiveSlotServer.maximumAnswersPerTunnel)
+    }
+
+    @Test func theReceiptLineCarriesOnlyTheNonce() {
+        #expect(LiveGatewayOutput.eventLine(slot: "A", event: .dnsQuery(nonce: "n0123456789abcdef"))
+            == #"{"event":"dns-query","nonce":"n0123456789abcdef","slot":"A"}"#)
+        #expect(LiveGatewayOutput.eventLine(slot: "A", event: .tunnelOpen) == #"{"event":"tunnel-open","slot":"A"}"#)
+    }
+}
+
+@Suite("Live fixture: in-tunnel DNS over a session", .serialized, .offCooperativePool, .timeLimit(.minutes(1)))
+struct LiveDNSSessionTests {
+    @Test func aQueryInTheTunnelIsAnsweredAndReceipted() throws {
+        let harness = try LiveHarness(slot: slotA, answersDNS: true)
+        let client = try #require(try openTunnel(harness))
+        let packet = Query().packet()
+        #expect(client.send(LiveCSTPHeader.encode(.data, length: packet.count) + packet) == 0)
+        let header = try #require(client.receive(exactly: 8))
+        let frame = try #require(LiveCSTPHeader.parse(header, maximumLength: 1_024))
+        #expect(frame.kind == .data)
+        let reply = try #require(client.receive(exactly: frame.length))
+        #expect(Array(reply.suffix(4)) == [203, 0, 113, 65])
+        #expect(eventually(seconds: 5) { harness.log.events.contains(.dnsQuery(nonce: "n0123456789abcdef")) })
+        // The tunnel still answers DPD afterwards.
+        #expect(client.send(LiveCSTPHeader.encode(.dpdRequest)) == 0)
+        #expect(client.receive(exactly: 8) == LiveCSTPHeader.encode(.dpdResponse))
+        #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
+        #expect(client.closedByServer())
+        #expect(harness.stop() == .requested)
+        #expect(harness.log.events == [.loginAccepted, .tunnelOpen, .dnsQuery(nonce: "n0123456789abcdef"), .tunnelClosed])
+    }
+
+    @Test func withoutTheFlagADataFrameIsStillDiscarded() throws {
+        let harness = try LiveHarness(slot: slotA)
+        let client = try #require(try openTunnel(harness))
+        let packet = Query().packet()
+        #expect(client.send(LiveCSTPHeader.encode(.data, length: packet.count) + packet) == 0)
+        // The next frame the client sees answers its DPD, not the query.
+        #expect(client.send(LiveCSTPHeader.encode(.dpdRequest)) == 0)
+        #expect(client.receive(exactly: 8) == LiveCSTPHeader.encode(.dpdResponse))
+        #expect(client.send(LiveCSTPHeader.encode(.disconnect, length: 1) + [0xb0]) == 0)
+        #expect(client.closedByServer())
+        #expect(harness.stop() == .requested)
+        #expect(harness.log.events == [.loginAccepted, .tunnelOpen, .tunnelClosed])
+    }
+
+    @Test func aSlotWithoutPushedDNSNeverAnswers() throws {
+        let harness = try LiveHarness(slot: .slotA, answersDNS: true)
+        #expect(!harness.server.answersDNS)
+        #expect(harness.stop() == .requested)
+    }
+}

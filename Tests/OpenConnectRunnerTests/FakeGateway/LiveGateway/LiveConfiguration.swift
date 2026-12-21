@@ -2,14 +2,18 @@ import Darwin
 
 /// The scoped DNS one slot pushes with `--push-dns`: one documentation
 /// server inside the slot's split include and one `.test` domain. The /31
-/// partner of the server is never assigned by the fixture.
+/// partner of the server is never assigned by the fixture. `answer` is the
+/// documentation address the slot's in-tunnel responder gives for a nonce
+/// name (`--answer-dns` only); it is never pushed or printed.
 public struct LiveSlotDNS: Sendable, Equatable {
     public let server: String
     public let domain: String
+    public let answer: String
 
-    public init(server: String, domain: String) {
+    public init(server: String, domain: String, answer: String) {
         self.server = server
         self.domain = domain
+        self.answer = answer
     }
 }
 
@@ -66,8 +70,8 @@ public struct LiveSlotConfiguration: Sendable, Equatable {
 
     /// The DNS each slot pushes with `--push-dns`, by slot name.
     public static let pushedDNS: [String: LiveSlotDNS] = [
-        "A": LiveSlotDNS(server: "192.0.2.53", domain: "a.fixture.test"),
-        "B": LiveSlotDNS(server: "198.51.100.53", domain: "b.fixture.test"),
+        "A": LiveSlotDNS(server: "192.0.2.53", domain: "a.fixture.test", answer: "203.0.113.65"),
+        "B": LiveSlotDNS(server: "198.51.100.53", domain: "b.fixture.test", answer: "203.0.113.66"),
     ]
 
     /// The same slot on another port, for tests that need a free port.
@@ -131,13 +135,23 @@ public struct SystemMonotonicClock: LiveGatewayClock {
     public func milliseconds() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1_000_000) }
 }
 
-/// Fixed event tokens. Request text is never part of any output.
-public enum LiveGatewayEvent: String, Sendable, CaseIterable {
-    case loginAccepted = "login-accepted"
-    case loginRefused = "login-refused"
-    case tunnelOpen = "tunnel-open"
-    case tunnelClosed = "tunnel-closed"
-    case attemptLimit = "attempt-limit"
+/// Fixed event tokens. Request text is never part of any output; a DNS
+/// receipt carries only the validated nonce label.
+public enum LiveGatewayEvent: Sendable, Equatable {
+    case loginAccepted, loginRefused, tunnelOpen, tunnelClosed, attemptLimit
+    /// A query the in-tunnel responder answered, after its reply was sent.
+    case dnsQuery(nonce: String)
+
+    public var token: String {
+        switch self {
+        case .loginAccepted: "login-accepted"
+        case .loginRefused: "login-refused"
+        case .tunnelOpen: "tunnel-open"
+        case .tunnelClosed: "tunnel-closed"
+        case .attemptLimit: "attempt-limit"
+        case .dnsQuery: "dns-query"
+        }
+    }
 }
 
 /// Why a run ended.
@@ -162,7 +176,10 @@ public enum LiveGatewayOutput {
     }
 
     public static func eventLine(slot: String, event: LiveGatewayEvent) -> String {
-        "{\"event\":\"\(event.rawValue)\",\"slot\":\"\(slot)\"}"
+        if case .dnsQuery(let nonce) = event, LiveDNSResponder.isNonce(nonce) {
+            return "{\"event\":\"dns-query\",\"nonce\":\"\(nonce)\",\"slot\":\"\(slot)\"}"
+        }
+        return "{\"event\":\"\(event.token)\",\"slot\":\"\(slot)\"}"
     }
 
     public static func stoppedLine(_ stop: LiveGatewayStop) -> String {

@@ -62,12 +62,12 @@ final class LiveHarness: @unchecked Sendable {
     private var outcome: LiveGatewayStop?
 
     init(slot: LiveSlotConfiguration = .slotA, limits: LiveGatewayLimits = testLimits(),
-         clock: any LiveGatewayClock = SystemMonotonicClock(), input: Int32? = nil) throws {
+         clock: any LiveGatewayClock = SystemMonotonicClock(), input: Int32? = nil, answersDNS: Bool = false) throws {
         directory = try TemporaryStateDirectory()
         let state = try LiveStateDirectory(path: directory.path)
         let identity = try LiveSlotIdentity(directory: state, slot: slot, limits: limits)
         server = try LiveSlotServer(slot: slot.on(port: 0), identity: identity,
-                                    limits: limits, clock: clock)
+                                    limits: limits, clock: clock, answersDNS: answersDNS)
         run = try LiveGatewayRun(servers: [server], limits: limits, clock: clock)
         Thread { [run, log] in
             let stop = run.run(input: input) { log.record(slot: $0, event: $1) }

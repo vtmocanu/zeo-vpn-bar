@@ -10,7 +10,7 @@ private func elapsedSeconds(since start: ContinuousClock.Instant) -> Double {
 }
 
 /// Logs in, opens the tunnel and returns the client holding it.
-private func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
+func openTunnel(_ harness: LiveHarness) throws -> LiveTestClient? {
     guard let token = try login(harness.port)?.sessionToken else { return nil }
     let client = try LiveTestClient(port: harness.port)
     try client.send(connectRequest(token: token))

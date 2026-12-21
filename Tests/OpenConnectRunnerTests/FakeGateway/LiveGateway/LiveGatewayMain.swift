@@ -12,8 +12,10 @@ public enum LiveGatewayMain {
     /// a fixed port is in use; 70 anything else. Refusals print one fixed
     /// reason, never a path, request text or library error.
     /// `pushDNS` adds each slot's fixed scoped DNS to its tunnel headers and
-    /// its readiness line.
-    public static func serve(directoryPath: String, stopOnEndOfInput: Bool, pushDNS: Bool = false) -> Int32 {
+    /// its readiness line. `answerDNS` (only with `pushDNS`) runs each slot's
+    /// in-tunnel DNS responder, whose receipts are `dns-query` lines.
+    public static func serve(directoryPath: String, stopOnEndOfInput: Bool, pushDNS: Bool = false,
+                             answerDNS: Bool = false) -> Int32 {
         let output = LiveOutput()
         let directory: LiveStateDirectory
         var servers: [LiveSlotServer] = []
@@ -32,7 +34,8 @@ public enum LiveGatewayMain {
                 return 78
             }
             do {
-                servers.append(try LiveSlotServer(slot: slot, identity: identity, limits: .production))
+                servers.append(try LiveSlotServer(slot: slot, identity: identity, limits: .production,
+                                                  answersDNS: pushDNS && answerDNS))
             } catch LiveServerError.portUnavailable {
                 output.line(failure: "port-unavailable")
                 return 69
