@@ -780,12 +780,22 @@ Around the broker's fixture steps the runner checks:
   broker's fixture reported; otherwise nothing is activated (exit 1).
 - During the checks: with A connected, exactly one resolver in the ordinary
   `scutil --dns` section with A's domain and server only, on the default
-  port and bound to no interface, nothing in the scoped section, and A's `/31` guard on `lo0`; B, which only waits for its
-  challenge, publishes nothing (B publication and DNS queries are not
-  exercised here). Cancelling B leaves A's resolver; after A disconnects both
-  are gone. At each check point the aggregate helper lease count must lie
-  between the connected and the active fixture profiles, with every other
-  profile settled.
+  port and bound to no interface, nothing in the scoped section, and A's
+  `/31` guard on `lo0`. Then a delivery check: `dscacheutil` looks up a
+  fresh `n<16 hex>.a.fixture.test` name, which must answer A's fixed
+  documentation address only, and A's fixture must report receiving that
+  exact name (its receipt), all within one 30-second deadline. B, which
+  only waits for its challenge, publishes nothing and is never queried (B
+  publication and delivery are not exercised unattended). Cancelling B
+  leaves A's resolver, and A still resolves a fresh name; after A
+  disconnects both are gone. At each check point the aggregate helper lease
+  count must lie between the connected and the active fixture profiles,
+  with every other profile settled.
+- Every receipt up to the fixture stop must be for a name the runner asked,
+  from the slot it asked: an unknown or wrong-slot receipt fails "fixture
+  query delivery", even after its lookup passed. Delivery shows the query
+  reached the fixture through the published resolver; it does not show that
+  a fallback to ordinary DNS was impossible.
 - Before the withdrawal and again after it, before the fixture stops: the
   same quiet read as before the start. A miss ends the session with exit 9
   and the evidence kept (`dns-unconfirmed`, `dns-unconfirmed-after-revoke`).

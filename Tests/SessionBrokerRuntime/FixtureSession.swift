@@ -500,7 +500,7 @@ final class FixtureController: @unchecked Sendable {
 
     private func handle(_ line: FixtureOutputLine, output: BrokerOutput, onLoss: @escaping @Sendable (FixtureLoss) -> Void) {
         switch line {
-        case .event(let kind, let slot):
+        case .event, .dnsQuery:
             let sequence: Int? = statsLock.withLock {
                 guard !sawEndOfInputStop else { return nil }
                 events += 1
@@ -510,7 +510,15 @@ final class FixtureController: @unchecked Sendable {
                 problem("fixture output after the stopped line", onLoss)
                 return
             }
-            output.sendDroppable(["event": "fixture-event", "kind": kind, "slot": slot, "seq": sequence])
+            switch line {
+            case .event(let kind, let slot):
+                output.sendDroppable(["event": "fixture-event", "kind": kind, "slot": slot, "seq": sequence])
+            case .dnsQuery(let slot, let nonce):
+                output.sendDroppable(["event": "fixture-event", "kind": "dns-query", "slot": slot, "seq": sequence,
+                                      "nonce": nonce])
+            default:
+                break
+            }
         case .stopped(let reason):
             let expected: Bool = statsLock.withLock {
                 guard stopping, reason == FixtureOutputLine.endOfInput, !sawEndOfInputStop else { return false }

@@ -39,7 +39,7 @@ pid_t zeovpn_broker_spawn_fixture(const char *path, const char *state_directory,
         return -1;
     }
     char *const arguments[] = {
-        "ZeoVPNPrivilegedGatewayFixture", "--serve-live", (char *)state_directory, "--stop-on-eof", "--push-dns", 0,
+        "ZeoVPNPrivilegedGatewayFixture", "--serve-live", (char *)state_directory, "--stop-on-eof", "--push-dns", "--answer-dns", 0,
     };
     char *const environment[] = {0};
     sigset_t previous, all;

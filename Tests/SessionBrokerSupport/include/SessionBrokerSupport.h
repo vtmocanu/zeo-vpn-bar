@@ -5,7 +5,8 @@
 
 /* Starts the gateway fixture's scoped-DNS serving role as the desktop user
  * (PRD #4 M3 D2c-3): argv is fixed to
- * `ZeoVPNPrivilegedGatewayFixture --serve-live <state> --stop-on-eof --push-dns`,
+ * `ZeoVPNPrivilegedGatewayFixture --serve-live <state> --stop-on-eof --push-dns --answer-dns`
+ * (the last runs each slot's in-tunnel DNS responder, D3b),
  * the environment is empty, and the child gets `input`, `output` and `error`
  * as its standard descriptors and nothing else, in a new process group.
  *

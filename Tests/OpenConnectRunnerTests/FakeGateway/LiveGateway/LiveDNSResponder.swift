@@ -2,7 +2,8 @@ import Foundation
 import PrivilegedLaneProtocol
 
 /// Answers one kind of DNS query from inside a slot's tunnel: an A, IN
-/// question for exactly `n<16 lowercase hex>.<slot domain>`, sent over UDP
+/// question for exactly `n<16 hex>.<slot domain>` (the shared parser
+/// lowercases labels, so the nonce and its receipt are lowercase), sent over UDP
 /// from the slot's client address to its pushed server on port 53. The
 /// answer is the slot's fixed documentation address with TTL 0. Every other
 /// packet is ignored with a reason and never answered. Pure: no socket, no
@@ -48,8 +49,8 @@ public enum LiveDNSResponder {
                                         destinationPort: word(udp, 0)), nonce: nonce)
     }
 
-    /// `n` and 16 lowercase hexadecimal digits: the only name part a receipt
-    /// may carry.
+    /// `n` and 16 lowercase hexadecimal digits (after the parser lowercased
+    /// the label): the only name part a receipt may carry.
     public static func isNonce(_ label: String) -> Bool {
         let bytes = Array(label.utf8)
         return bytes.count == 17 && bytes[0] == UInt8(ascii: "n")

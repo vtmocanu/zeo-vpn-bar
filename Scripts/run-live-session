@@ -27,6 +27,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import select
 import signal
 import shutil
@@ -145,11 +146,18 @@ APP_RELAUNCH = 60
 # (FixtureReadiness.swift). The broker owns that fixture; the runner only
 # connects its profiles and reads what the helper published.
 FIXTURE_DNS = {
-    "A": {"server": "192.0.2.53", "domain": "a.fixture.test", "partner": "192.0.2.52"},
-    "B": {"server": "198.51.100.53", "domain": "b.fixture.test", "partner": "198.51.100.52"},
+    "A": {"server": "192.0.2.53", "domain": "a.fixture.test", "partner": "192.0.2.52", "answer": "203.0.113.65"},
+    "B": {"server": "198.51.100.53", "domain": "b.fixture.test", "partner": "198.51.100.52",
+          "answer": "203.0.113.66"},
 }
+# A fixture DNS receipt's nonce: the only part of a queried name the broker
+# relays (lowercase after the fixture's parser normalises it).
+NONCE_RE = re.compile(r"\An[0-9a-f]{16}\Z")
 DNS_FIXTURE_STEPS = ["fixture-start", "fixture-dns-activate", "wait-fixture-checks", "fixture-dns-withdraw",
                      "fixture-stop"]
+# The lookups an unattended DNS fixture run must pass: check A, and check
+# two while B waits and after B's cancel.
+DELIVERY_LOOKUPS = 3
 DNS_SETTLE = 30  # polls (1 s apart) for a resolver to appear or go
 CANONICAL_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
@@ -737,6 +745,13 @@ class BrokerSession:
         self.fixture_fault = None
         self.fixture_lost = None
         self.fixture_running = False
+        # Delivery evidence: each nonce the runner asked, with its slot,
+        # registered before its lookup starts and kept through fixture-stop;
+        # every receipt in arrival order; and the first receipt for a nonce
+        # never asked or from another slot (sticky, even after a pass).
+        self.expected_nonces = {}
+        self.receipts = []
+        self.receipt_fault = None
         self.events = queue.Queue()
         self.ended = None  # the terminal session-ended event
         self.safety = None
@@ -913,14 +928,24 @@ class BrokerSession:
             # Every field is type-checked before any lookup: a list or an
             # object there is a fault, never an exception on this thread.
             seq, event_kind, slot = event.get("seq"), event.get("kind"), event.get("slot")
-            if set(event) != {"event", "kind", "slot", "seq"} or type(event_kind) is not str \
-                    or type(slot) is not str or type(seq) is not int \
-                    or event_kind not in GatewayFixture.EVENTS or slot not in FIXTURE_SLOTS:
+            receipt = event_kind == "dns-query"
+            nonce = event.get("nonce")
+            if set(event) != {"event", "kind", "slot", "seq"} | ({"nonce"} if receipt else set()) \
+                    or type(event_kind) is not str or type(slot) is not str or type(seq) is not int \
+                    or not (receipt or event_kind in GatewayFixture.EVENTS) or slot not in FIXTURE_SLOTS \
+                    or receipt and (type(nonce) is not str or not NONCE_RE.match(nonce)):
                 self.fixture_fault = self.fixture_fault or "a malformed fixture event"
             elif seq != self.fixture_seq + 1:
                 self.fixture_fault = self.fixture_fault or f"fixture event {seq} after {self.fixture_seq}"
             else:
                 self.fixture_seq = seq
+                if receipt:
+                    self.receipts.append((slot, nonce))
+                    asked = self.expected_nonces.get(nonce)
+                    if asked is None:
+                        self.receipt_fault = self.receipt_fault or f"a receipt from {slot} for a nonce never asked"
+                    elif asked != slot:
+                        self.receipt_fault = self.receipt_fault or f"a receipt from {slot} for {asked}'s nonce"
         elif kind == "fixture-lost":
             self.fixture_lost = self.fixture_lost or event
         elif kind == "session-ended":
@@ -1002,7 +1027,8 @@ class BrokerSession:
                                f"(record revoked: {lost.get('revoked')!r})", keep="fixture-lost")
 
     def poll(self):
-        """Drains pending events without waiting (during the install)."""
+        """Drains pending events without waiting (during the install and the
+        fixture checks): a broker failure or a lost fixture raises."""
         while True:
             try:
                 kind, value = self.events.get_nowait()
@@ -1964,6 +1990,36 @@ def read_resolvers(text):
             for name, blocks in sections}
 
 
+def lookup_problem(call, query, answer):
+    """What is wrong with `dscacheutil -q host -a name <query>` output, or
+    None: exit 0, only `name:`, `ip_address:` and `ipv6_address:` lines and
+    blank separators, one entry named exactly the query, with exactly one
+    IPv4 address, the slot's answer, and no IPv6 address. A problem names
+    line classes and counts, never the output's text."""
+    if not call.ok:
+        return f"dscacheutil exit {call.status}"
+    try:
+        text = call.stdout.decode("ascii")
+    except UnicodeDecodeError:
+        return "the output is not ASCII"
+    fields = {"name": [], "ip_address": [], "ipv6_address": []}
+    for line in text.split("\n"):
+        if not line:
+            continue
+        key, separator, value = line.partition(": ")
+        if not separator or key not in fields:
+            return "the output has a line that is not a name or an address"
+        fields[key].append(value)
+    if [name.lower().rstrip(".") for name in fields["name"]] != [query]:
+        return f"{len(fields['name'])} entr(ies), expected one named the query"
+    if fields["ipv6_address"]:
+        return f"{len(fields['ipv6_address'])} IPv6 address(es), expected none"
+    if fields["ip_address"] != [answer]:
+        return (f"{len(fields['ip_address'])} IPv4 address(es)"
+                + (", not the slot's answer" if fields["ip_address"] else "") + f", expected {answer} only")
+    return None
+
+
 def dns_domain(text):
     """A printed domain as the helper compares it: lowercase, without a
     trailing root dot."""
@@ -2062,6 +2118,7 @@ class Runner:
     # Outside the scoped-DNS fixture case nothing is published.
     dns_mode = False
     dns_published = frozenset()
+    deliveries = ()
 
     def __init__(self, args, host, run_dir, repo=REPO):
         self.repo = repo
@@ -2079,6 +2136,8 @@ class Runner:
         self.dns_ids = None
         self.dns_pins = None
         self.dns_published = frozenset()
+        self.deliveries = []  # each passed lookup's evidence, for the delivery item
+        self.lookups = 0  # lookups started
         self.helper_at_f = None
         # The app side the install outcome was graded on, as observe() gives
         # it; before F, F and the final snapshot must all equal it.
@@ -2703,6 +2762,21 @@ class Runner:
                 problems.append(f"anomalies {event.get('anomalies')!r}")
             self.item("fixture stop", "fail" if problems else "pass",
                       "; ".join(problems) or f"stopped on end of input after {count} event(s), all seen in order")
+            # Delivery as a whole: every required lookup passed, every
+            # receipt up to the stop was asked for from its slot, and the
+            # event stream itself was verified.
+            if session.receipt_fault:
+                self.item("fixture query delivery", "fail", session.receipt_fault)
+            elif problems:
+                self.item("fixture query delivery", "fail", "the fixture event stream was not verified")
+            elif len(self.deliveries) != DELIVERY_LOOKUPS or self.lookups != DELIVERY_LOOKUPS:
+                self.item("fixture query delivery", "fail",
+                          f"{len(self.deliveries)} of {DELIVERY_LOOKUPS} required lookups passed "
+                          f"({self.lookups} started)")
+            else:
+                self.item("fixture query delivery", "pass",
+                          "; ".join(self.deliveries) + "; no receipt for a nonce never asked or from another slot "
+                          "(ordinary DNS fallback not excluded)")
 
     def dns_fixture_phase(self):
         """The unattended checks against the broker's fixture, with the DNS
@@ -3305,13 +3379,54 @@ class Runner:
 
     def a_connected(self, name):
         """With A connected: its network and, in the DNS case, its resolver
-        and guard (the evidence returned for the item)."""
+        and guard, then a query delivered through A's fixture (the evidence
+        returned for the item)."""
         if not self.dns_mode:
             self.expect_network({"A"}, name)
             return ""
         self.dns_published = frozenset({"A"})
         self.expect_network({"A"}, name)
-        return self.expect_dns(f"resolvers ({name})")
+        published = self.expect_dns(f"resolvers ({name})")
+        return published + "; delivered " + self.expect_delivery("A", name)
+
+    def expect_delivery(self, slot, name):
+        """One lookup of a fresh name under the slot's domain through the
+        system resolver, and its receipt from the slot's own fixture, within
+        one DNS_SETTLE-second deadline. The nonce is registered before the
+        lookup starts; a late answer or receipt does not count."""
+        values = FIXTURE_DNS[slot]
+        nonce = "n" + secrets.token_hex(8)
+        while nonce in self.session.expected_nonces:
+            nonce = "n" + secrets.token_hex(8)
+        self.session.expected_nonces[nonce] = slot
+        query = f"{nonce}.{values['domain']}"
+        self.lookups += 1
+        deadline = self.host.monotonic() + DNS_SETTLE
+        call = self.host.run(f"lookup ({name})", ["/usr/bin/dscacheutil", "-q", "host", "-a", "name", query],
+                             DNS_SETTLE)
+        if self.host.monotonic() >= deadline:
+            raise CheckFailed(f"lookup ({name}): the answer came at or after {DNS_SETTLE} s")
+        problem = lookup_problem(call, query, values["answer"])
+        if problem:
+            raise CheckFailed(f"lookup ({name}) of slot {slot}'s fresh name: {problem}")
+        while True:
+            # A lost fixture ends the wait at once; Host.sleep reads no event.
+            self.session.poll()
+            if self.session.fixture_lost:
+                raise self.session.lost_stop()
+            if self.session.receipt_fault:
+                raise CheckFailed(f"lookup ({name}): {self.session.receipt_fault}")
+            left = deadline - self.host.monotonic()
+            if left <= 0:
+                raise CheckFailed(f"lookup ({name}): answered, but no receipt from {slot}'s fixture within "
+                                  f"{DNS_SETTLE} s")
+            count = self.session.receipts.count((slot, nonce))
+            if count:
+                break
+            self.host.sleep(min(0.2, left))
+        evidence = f"{query} -> {values['answer']}, {count} receipt(s) from {slot}"
+        self.deliveries.append(evidence)
+        return evidence
 
     def all_ended(self, name):
         """Nothing routed and, in the DNS case, no fixture resolver."""

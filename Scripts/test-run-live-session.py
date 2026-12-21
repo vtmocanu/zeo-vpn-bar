@@ -60,9 +60,12 @@ def stub_broker(scenario):
     """Reads the manifest frame, answers ready, then follows `scenario`."""
     stdin, stdout = sys.stdin.buffer, sys.stdout.buffer
 
+    emit_lock = threading.Lock()
+
     def emit(event):
-        stdout.write(json.dumps(event).encode() + b"\n")
-        stdout.flush()
+        with emit_lock:
+            stdout.write(json.dumps(event).encode() + b"\n")
+            stdout.flush()
 
     if scenario == "silent":
         time.sleep(30)
@@ -156,6 +159,31 @@ def stub_broker(scenario):
 DNS_EVENTS = {"dns-seq-gap": ([1, 3], 3), "dns-seq-repeat": ([1, 1], 2), "dns-drop-last": ([1], 2)}
 
 
+# The stub broker's fixture: its event numbering and the thread that turns
+# each lookup the fake host records ("<slot> <nonce>" lines in the file named
+# by ZEOVPN_TEST_QUERIES) into a dns-query receipt.
+STUB_FIXTURE = {"seq": 0, "receipts": 0, "stop": None, "thread": None}
+
+
+def stub_receipts(emit, stop):
+    path, offset = Path(os.environ["ZEOVPN_TEST_QUERIES"]), 0
+    while not stop.is_set():
+        data = path.read_bytes() if path.exists() else b""
+        while b"\n" in data[offset:]:
+            end = data.index(b"\n", offset)
+            slot, nonce = data[offset:end].decode().split()
+            offset = end + 1
+            if slot == "LOST":
+                emit({"event": "fixture-lost", "detail": "the fixture exited (status 9)", "revoked": True,
+                      "fixtureEvents": STUB_FIXTURE["seq"]})
+                return
+            STUB_FIXTURE["seq"] += 1
+            STUB_FIXTURE["receipts"] += 1
+            emit({"event": "fixture-event", "kind": "dns-query", "slot": slot, "seq": STUB_FIXTURE["seq"],
+                  "nonce": nonce})
+        stop.wait(0.05)
+
+
 def stub_dns_step(scenario, token, finished, emit):
     """The broker's fixture steps for the scoped-DNS case. True when it
     emitted the step's whole answer itself."""
@@ -177,11 +205,26 @@ def stub_dns_step(scenario, token, finished, emit):
             emit({"event": "output-dropped", "count": {"n": 1}})
         for seq in sequence:
             emit({"event": "fixture-event", "kind": "tunnel-open", "slot": "A", "seq": seq})
+        # The broker's own numbering continues after its count so far, a
+        # dropped or repeated event included.
+        STUB_FIXTURE["seq"] = DNS_EVENTS.get(scenario, ([1, 2], 2))[1]
+        if scenario == "dns-malformed-receipt":
+            STUB_FIXTURE["seq"] += 1
+            emit({"event": "fixture-event", "kind": "dns-query", "slot": "A", "seq": STUB_FIXTURE["seq"],
+                  "nonce": "N0123456789ABCDEF"})
         if scenario == "dns-dropped":
             emit({"event": "output-dropped", "count": 1})
+        stop = threading.Event()
+        thread = threading.Thread(target=stub_receipts, args=(emit, stop), daemon=True)
+        STUB_FIXTURE.update(stop=stop, thread=thread)
+        thread.start()
         return True
     elif token == "fixture-stop":
+        if STUB_FIXTURE["thread"] is not None:
+            STUB_FIXTURE["stop"].set()
+            STUB_FIXTURE["thread"].join()
         _, count = DNS_EVENTS.get(scenario, ([1, 2], 2))
+        count += STUB_FIXTURE["receipts"] + (scenario == "dns-malformed-receipt")
         finished.update(fixtureEvents=count, waitStatus=0)
     return False
 
@@ -632,6 +675,8 @@ class FakeHost(runner.Host):
         self.launchd_reading = None  # a fixed launchctl exit status, when set
         self.zeovpn_calls = {}  # name -> (arguments, subprocess timeout) of the last call
         self.ticket_marker = self.root / "sudo-ticket"  # written by a stub sudo that authenticates
+        self.queries = self.root / "dns-queries"  # each lookup the stub broker's fixture receipts
+        self.lookup_count = 0
         self.launched = []
         self.after_launch = None
         self.signals = []
@@ -712,9 +757,58 @@ class FakeHost(runner.Host):
             return runner.Call(name, 0, self.app.routes(), b"", False, None)
         if argv and argv[0] == "/usr/sbin/scutil":
             return runner.Call(name, 0, self.app.resolvers(name), b"", False, None)
+        if argv and argv[0] == "/usr/bin/dscacheutil":
+            return self.lookup(name, argv[-1])
         if name == "ditto app":
             shutil.copytree(argv[1], argv[2], symlinks=True, dirs_exist_ok=True)
         return runner.Call(name, 0, b"", b"", False, None)
+
+    def lookup(self, name, query):
+        """The system resolver answering through the fixture: the answer
+        text, and a receipt line for the stub broker's fixture."""
+        faults = self.app.faults
+        nonce, _, domain = query.partition(".")
+        slot = next(s for s, v in runner.FIXTURE_DNS.items() if v["domain"] == domain)
+        answer = runner.FIXTURE_DNS[slot]["answer"]
+
+        def record(line):
+            with self.queries.open("a") as handle:
+                handle.write(line + "\n")
+
+        self.lookup_count += 1
+        if "lose during receipt" in faults:
+            record("LOST -")
+            return runner.Call(name, 0, f"name: {query}\nip_address: {answer}\n\n".encode(), b"", False, None)
+        if "second lookup fails" in faults and self.lookup_count == 2:
+            return runner.Call(name, 1, b"", b"", False, None)
+        if "late wrong-slot receipt" in faults and self.lookup_count == 1:
+            threading.Timer(0.5, record, args=(f"B {nonce}",)).start()
+        if "stray receipt" in faults:
+            record("A n" + "f" * 16)  # before the lookup's own, so the check sees it
+        if "receipt other slot" in faults:
+            record(f"B {nonce}")
+        elif "no receipt" not in faults:
+            record(f"{slot} {nonce}")
+            if "receipt twice" in faults:
+                record(f"{slot} {nonce}")
+        if "late stray receipt" in faults:
+            threading.Timer(0.5, record, args=("A n" + "e" * 16,)).start()
+        if "lookup exit" in faults:
+            return runner.Call(name, 1, b"", b"", False, None)
+        text = f"name: {query}\nip_address: {answer}\n\n"
+        if "lookup wrong address" in faults:
+            text = text.replace(answer, "203.0.113.99")
+        if "lookup ipv6" in faults:
+            text = text.replace("\n\n", "\nipv6_address: 2001:db8::1\n\n")
+        if "lookup wrong name" in faults:
+            text = text.replace(f"name: {query}", "name: other.a.fixture.test")
+        if "lookup empty" in faults:
+            text = ""
+        if "lookup unreadable" in faults:
+            text = "garbage line\n"
+        if "lookup late" in faults:
+            self.clock_offset += runner.DNS_SETTLE + 1
+        return runner.Call(name, 0, text.encode(), b"", False, None)
 
     private_calls = False
 
@@ -841,7 +935,8 @@ class FakeHost(runner.Host):
     def launch_broker(self, broker_path):
         process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "--stub-broker", self.scenario],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
-                                   env=dict(os.environ, ZEOVPN_TEST_TICKET=str(self.ticket_marker)))
+                                   env=dict(os.environ, ZEOVPN_TEST_TICKET=str(self.ticket_marker),
+                                            ZEOVPN_TEST_QUERIES=str(self.queries)))
         self.launched.append(process)
         if self.after_launch is not None:
             self.after_launch(process)
@@ -3868,7 +3963,17 @@ class DNSFixtureTests(CheckTests):
         self.assertIn("A's resolver [domain: a.fixture.test; nameserver[0]: 192.0.2.53", items[self.CHECKS[0]][1])
         self.assertIn("B publication: not exercised", items[self.CHECKS[1]][1])
         self.assertIn("B's cancel left A's resolver", items[self.CHECKS[2]][1])
-        self.assertEqual(items["fixture stop"], ("pass", "stopped on end of input after 2 event(s), all seen in order"))
+        # Two fixture events and one receipt for each of A's three lookups.
+        self.assertEqual(items["fixture stop"], ("pass", "stopped on end of input after 5 event(s), all seen in order"))
+        self.assertRegex(items[self.CHECKS[0]][1], r"delivered n[0-9a-f]{16}\.a\.fixture\.test -> 203\.0\.113\.65, "
+                                                   r"1 receipt\(s\) from A")
+        delivery = items["fixture query delivery"]
+        self.assertEqual(delivery[0], "pass")
+        self.assertEqual(delivery[1].count("-> 203.0.113.65"), 3)
+        self.assertIn("ordinary DNS fallback not excluded", delivery[1])
+        nonces = [n for s, n in fixture.runner.session.receipts]
+        self.assertEqual(len(set(nonces)), 3)
+        self.assertEqual(set(fixture.runner.session.expected_nonces.values()), {"A"})
         # The broker owns the fixture: the runner never starts one.
         self.assertNotIn("gateway fixture", fixture.host.calls)
         self.assertEqual(fixture.host.recorder.active, {})
@@ -3913,7 +4018,7 @@ class DNSFixtureTests(CheckTests):
     def test_event_faults_fail_the_fixture_stop(self):
         for scenario, fragment in (("dns-seq-gap", "fixture event 3 after 1"),
                                    ("dns-seq-repeat", "fixture event 1 after 1"),
-                                   ("dns-drop-last", "the broker counted 2 fixture events, the runner saw 1"),
+                                   ("dns-drop-last", "fixture event 3 after 1"),
                                    ("dns-dropped", "dropped while the fixture ran")):
             with self.subTest(scenario):
                 fixture, code, items = self.run_dns(scenario=scenario)
@@ -3927,8 +4032,86 @@ class DNSFixtureTests(CheckTests):
         self.assertEqual(items["fixture stop"][0], "fail")
         self.assertIn("a malformed fixture event", items["fixture stop"][1])
         # The later events and the session's end were still read.
-        self.assertEqual(fixture.runner.session.fixture_seq, 2)
+        session = fixture.runner.session
+        self.assertEqual(session.fixture_seq, 2 + len(session.receipts))
+        self.assertTrue(session.receipts)
         self.assertEqual(items["restoration and cleanup"][0], "pass")
+
+    def test_retransmitted_receipts_from_the_right_slot_pass(self):
+        fixture, code, items = self.run_dns("receipt twice")
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        receipts = fixture.runner.session.receipts
+        self.assertEqual(len(receipts), 6)
+        self.assertTrue(all(receipts.count(receipt) == 2 for receipt in receipts))
+        self.assertEqual(items["fixture query delivery"][0], "pass")
+
+    def test_lookup_faults_fail_check_a(self):
+        for fault, fragment in (("lookup exit", "dscacheutil exit 1"),
+                                ("lookup wrong address", "not the slot's answer"),
+                                ("lookup ipv6", "1 IPv6 address(es)"),
+                                ("lookup wrong name", "expected one named the query"),
+                                ("lookup empty", "0 entr(ies)"),
+                                ("lookup unreadable", "not a name or an address"),
+                                ("lookup late", "the answer came at or after"),
+                                ("no receipt", "no receipt from A's fixture"),
+                                ("receipt other slot", "a receipt from B for A's nonce"),
+                                ("stray receipt", "a receipt from A for a nonce never asked")):
+            with self.subTest(fault):
+                fixture, code, items = self.run_dns(fault)
+                self.assertIn(code, (runner.EXIT_FAIL, runner.EXIT_STOP), fixture.output)
+                self.assertEqual(items[self.CHECKS[0]][0], "fail", items)
+                self.assertIn(fragment, items[self.CHECKS[0]][1])
+
+    def test_a_stray_receipt_after_a_passed_lookup_still_fails_delivery(self):
+        fixture, code, items = self.run_dns("late stray receipt")
+        self.assertEqual(items[self.CHECKS[0]][0], "pass", items)
+        self.assertNotEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertEqual(items["fixture query delivery"],
+                         ("fail", "a receipt from A for a nonce never asked"))
+
+    def test_a_failed_later_lookup_fails_delivery_after_a_pass(self):
+        fixture, code, items = self.run_dns("second lookup fails")
+        self.assertEqual(items[self.CHECKS[0]][0], "pass", items)
+        self.assertEqual(items[self.CHECKS[2]][0], "fail", items)
+        self.assertEqual(items["fixture query delivery"], ("fail", "1 of 3 required lookups passed (2 started)"))
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+
+    def test_a_wrong_slot_receipt_after_a_passed_lookup_fails_delivery(self):
+        fixture, code, items = self.run_dns("late wrong-slot receipt")
+        self.assertEqual(items[self.CHECKS[0]][0], "pass", items)
+        self.assertEqual(items["fixture query delivery"], ("fail", "a receipt from B for A's nonce"))
+        self.assertNotEqual(code, runner.EXIT_PASS, fixture.output)
+
+    def test_an_unverified_event_stream_fails_delivery(self):
+        fixture, code, items = self.run_dns(scenario="dns-seq-gap")
+        self.assertEqual(items["fixture query delivery"], ("fail", "the fixture event stream was not verified"))
+
+    def test_a_fixture_lost_while_waiting_for_a_receipt_is_exit_9(self):
+        fixture, code, items = self.run_dns("lose during receipt")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("the broker lost the fixture", fixture.output)
+        self.assertIn(self.ended(fixture), ("abort keep-evidence fixture-lost", "abort keep-evidence fixture-stop"))
+        self.assertNotIn("fixture query delivery", items)
+        # The loss ended the receipt wait itself, not its deadline.
+        self.assertNotIn("no receipt from A's fixture", fixture.output)
+
+    def test_a_malformed_receipt_is_a_fixture_fault(self):
+        fixture, code, items = self.run_dns(scenario="dns-malformed-receipt")
+        self.assertEqual(code, runner.EXIT_FAIL, fixture.output)
+        self.assertIn("a malformed fixture event", items["fixture stop"][1])
+
+    def test_lookup_output_is_read_strictly(self):
+        call = lambda text, status=0: runner.Call("lookup", status, text.encode(), b"", False, None)
+        query, answer = "n0123456789abcdef.a.fixture.test", "203.0.113.65"
+        good = f"name: {query}\nip_address: {answer}\n\n"
+        self.assertIsNone(runner.lookup_problem(call(good), query, answer))
+        self.assertIsNone(runner.lookup_problem(call(good.replace(query, query.upper() + ".")), query, answer))
+        for text, fragment in ((good + good, "2 entr(ies)"), (good.replace("ip_address", "ip address"), "not a name"),
+                               (good + f"ip_address: {answer}\n", "2 IPv4"), ("name: x\n", "expected one named"),
+                               (f"name: {query}\n", "0 IPv4 address(es), expected"), ("\xff", "not ASCII")):
+            with self.subTest(text):
+                self.assertIn(fragment, runner.lookup_problem(runner.Call("lookup", 0, text.encode("latin-1"), b"",
+                                                                          False, None), query, answer))
 
     def test_a_lost_fixture_is_exit_9_with_the_evidence(self):
         fixture, code, items = self.run_dns(scenario="dns-lost")

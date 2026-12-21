@@ -187,6 +187,17 @@ private func reaped(_ pid: pid_t) -> Bool {
         #expect(line(#"{"caseID":"desktop-gateway","reason":"x","status":"fail"}"#) == .unexpected)
         #expect(line("not json") == .unexpected)
         #expect(line(#"{"event":"tunnel-open","slot":"A","x":1}"#) == .unexpected)
+        #expect(line(#"{"event":"dns-query","nonce":"n0123456789abcdef","slot":"B"}"#)
+            == .dnsQuery(slot: "B", nonce: "n0123456789abcdef"))
+        for bad in [#"{"event":"dns-query","slot":"A"}"#, #"{"event":"dns-query","nonce":"n0123456789ABCDEF","slot":"A"}"#,
+                    #"{"event":"dns-query","nonce":"n0123456789abcde","slot":"A"}"#,
+                    #"{"event":"dns-query","nonce":"x0123456789abcdef","slot":"A"}"#,
+                    #"{"event":"dns-query","nonce":"n0123456789abcdef","slot":"C"}"#,
+                    #"{"event":"dns-query","nonce":["n0123456789abcdef"],"slot":"A"}"#,
+                    #"{"event":"tunnel-open","nonce":"n0123456789abcdef","slot":"A"}"#,
+                    #"{"event":"dns-query","nonce":"n0123456789abcdef","slot":"A","x":1}"#] {
+            #expect(line(bad) == .unexpected, "\(bad)")
+        }
     }
 
     @Test("the setup state must name exactly the manifest's canonical IDs")
@@ -325,7 +336,8 @@ private func reaped(_ pid: pid_t) -> Bool {
 @Suite(.timeLimit(.minutes(2))) struct FixtureSessionTests {
     @Test("start, activate, relay events, withdraw, stop: the record exists only between activate and withdraw")
     func happyPath() async throws {
-        let test = try FixtureCase(script: readiness + "\nprintf '%s\\n' '{\"event\":\"tunnel-open\",\"slot\":\"A\"}'\n" + stoppedOnEOF)
+        let test = try FixtureCase(script: readiness + "\nprintf '%s\\n' '{\"event\":\"tunnel-open\",\"slot\":\"A\"}'"
+            + " '{\"event\":\"dns-query\",\"nonce\":\"n0123456789abcdef\",\"slot\":\"A\"}'\n" + stoppedOnEOF)
         test.harness.start()
         #expect(await offPool { test.steps(before: "fixture-start") })
         let start = try #require(await offPool { test.step("fixture-start") })
@@ -339,12 +351,17 @@ private func reaped(_ pid: pid_t) -> Bool {
         #expect(record.owner.pid == getpid())
         let event = await offPool { test.harness.output.wait { $0["event"] as? String == "fixture-event" } }
         #expect(event?["kind"] as? String == "tunnel-open" && event?["slot"] as? String == "A" && event?["seq"] as? Int == 1)
+        // A receipt is relayed with its nonce, in the same numbering.
+        let receipt = await offPool { test.harness.output.wait { $0["kind"] as? String == "dns-query" } }
+        #expect(receipt?["event"] as? String == "fixture-event" && receipt?["slot"] as? String == "A"
+            && receipt?["seq"] as? Int == 2 && receipt?["nonce"] as? String == "n0123456789abcdef")
+        #expect(receipt.map { Set($0.fields.keys) } == ["event", "kind", "slot", "seq", "nonce"])
         #expect(await offPool { test.step("wait-fixture-checks") }?["ok"] as? Bool == true)
         #expect(await offPool { test.step("fixture-dns-withdraw") }?["ok"] as? Bool == true)
         #expect(!test.recordPresent)
         let stop = try #require(await offPool { test.step("fixture-stop") })
         #expect(stop["ok"] as? Bool == true)
-        #expect(stop["waitStatus"] as? Int == 0 && stop["fixtureEvents"] as? Int == 1)
+        #expect(stop["waitStatus"] as? Int == 0 && stop["fixtureEvents"] as? Int == 2)
         let rest = test.harness.staging.itineraryTokens.drop { $0 != "fixture-stop" }.dropFirst()
         for token in rest { #expect(await offPool { test.step(token) }?["ok"] as? Bool == true) }
         #expect(await offPool { test.harness.outcome() } == .completed)

@@ -132,7 +132,7 @@ struct FixtureLaunchTests {
         #expect(reap(child.pid) == 0)
         close(child.output)
         let lines = stub.errorText.split(separator: "\n").map(String.init)
-        #expect(lines.contains("args:--serve-live /state dir --stop-on-eof --push-dns"))
+        #expect(lines.contains("args:--serve-live /state dir --stop-on-eof --push-dns --answer-dns"))
         // /usr/bin/env under an empty environment still sees the few that
         // /bin/sh itself sets (PWD, SHLVL, _), never the test's.
         let count = try #require(lines.first { $0.hasPrefix("env:") }.flatMap { Int($0.dropFirst(4)) })
