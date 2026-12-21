@@ -364,12 +364,15 @@ struct LiveSlotServerTests {
         let holder = try LiveTestClient(port: harness.port)
         var competitors: [Int32] = []
         defer { competitors.forEach { close($0) } }
-        for _ in 0..<10 {
-            let descriptor = live_gateway_tcp_connect(harness.port, 1_000)
-            if descriptor >= 0 { competitors.append(descriptor) }
+        // One competitor at a time, each accepted before the next, so a
+        // loaded host never meets a full listen queue. Setup is bounded.
+        try #require(eventually(seconds: 5) { harness.server.attempts == 1 }, "the holder was not accepted")
+        for index in 1...10 {
+            let descriptor = live_gateway_tcp_connect(harness.port, 2_000)
+            try #require(descriptor >= 0, "competitor \(index) did not connect: errno \(-descriptor)")
+            competitors.append(descriptor)
+            try #require(eventually(seconds: 5) { harness.server.attempts == index + 1 }, "competitor \(index) was not accepted")
         }
-        #expect(competitors.count == 10)
-        #expect(eventually(seconds: 5) { harness.server.attempts == 11 })
         let start = ContinuousClock.now
         #expect(harness.stop() == .requested)
         #expect(elapsedSeconds(since: start) < 2)
