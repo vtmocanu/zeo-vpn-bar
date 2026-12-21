@@ -315,7 +315,10 @@ public enum BrokerEntry {
         let configuration = SessionConfiguration(
             staging: staging, snapshotter: SystemSnapshotter(helperLabel: SessionHelper.label),
             quiescence: SystemQuiescence(policy: QuiescencePolicy(staging.manifest.quiescence)),
-            processes: SystemProcessScanner(), laneEnvironment: user.laneEnvironment
+            processes: SystemProcessScanner(), laneEnvironment: user.laneEnvironment,
+            // Reached only by a manifest naming the case, which parsing
+            // refuses while `SessionManifest.fixtureDNSSupported` is false.
+            fixtureDNS: FixtureDNSRuntime(user: user)
         )
         let outcome = BrokerSession(configuration: configuration, output: output)
             .run(commandFD: 0, framer: BrokerInputFramer(manifestReceived: true))

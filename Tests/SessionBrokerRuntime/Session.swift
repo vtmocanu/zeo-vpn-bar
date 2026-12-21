@@ -1,4 +1,5 @@
 import Darwin
+import FixtureDNSRecord
 import Foundation
 import SessionBrokerCore
 
@@ -151,11 +152,13 @@ public struct SessionConfiguration {
     /// The longest the session waits (real time) for a running step to stop
     /// after it is cancelled, and for an end-of-session restoration check.
     public var stopWait: Duration
+    /// The scoped-DNS fixture case; nil fails its steps closed.
+    public var fixtureDNS: FixtureDNSRuntime?
 
     public init(staging: SessionStaging, snapshotter: HostSnapshotting, quiescence: QuiescenceChecking,
                 processes: ProcessScanning, laneEnvironment: [String: String], laneLimits: LaneLimits = .production,
                 clock: SessionClock = MonotonicSessionClock(), deadlines: SessionDeadlines = .production,
-                pollInterval: Duration = .seconds(1), stopWait: Duration? = nil) {
+                pollInterval: Duration = .seconds(1), stopWait: Duration? = nil, fixtureDNS: FixtureDNSRuntime? = nil) {
         self.staging = staging
         self.snapshotter = snapshotter
         self.quiescence = quiescence
@@ -167,6 +170,7 @@ public struct SessionConfiguration {
         self.pollInterval = pollInterval
         self.stopWait = stopWait
             ?? laneLimits.interruptGrace + laneLimits.terminateGrace + laneLimits.settle * 2 + .seconds(60)
+        self.fixtureDNS = fixtureDNS
     }
 }
 
@@ -237,6 +241,9 @@ public final class BrokerSession: @unchecked Sendable {
         /// while a step runs.
         case secondCommand
         case stepDone(StepResult)
+        /// The fixture went away while the session did not stop it: the
+        /// session ends at once as a safety stop.
+        case fixtureLost(FixtureLoss)
     }
 
     /// The lane step's launch state, so a cancel that lands before or during
@@ -292,6 +299,16 @@ public final class BrokerSession: @unchecked Sendable {
     private var cancelRequest: CancelReason?
     private var baselines: [Baseline: HostSnapshot] = [:]
     private var laneRecords: [LaneRecord] = []
+    /// Published from the spawn on, so the end of the session always finds it.
+    private var fixture: FixtureController?
+    private var fixtureReady: [String: FixtureSlotReady] = [:]
+    /// Set when the session starts to end: a fixture spawned later is
+    /// stopped by its own step instead of published.
+    private var fixtureClosed = false
+    /// Binds this session's fixture DNS record to it.
+    private let fixtureRunID = UUID()
+    /// Session thread: a fixture loss was reported and recorded.
+    private var fixtureLossHandled = false
 
     // Session thread only.
     private var cursor: ItineraryCursor
@@ -327,6 +344,12 @@ public final class BrokerSession: @unchecked Sendable {
         while true {
             let event = nextEvent(timeout: configuration.pollInterval)
             let now = configuration.clock.now()
+            // An event taken as a deadline passes goes back first: `end` still
+            // needs a step result or a fixture loss among them.
+            let stepExpired = cursor.running != nil && stepDeadline.map { now >= $0 } == true
+            if let event, now >= lifetime || stepExpired || idleDeadline.map({ now >= $0 }) == true {
+                mailbox.withLock { events.insert(event, at: 0) }
+            }
             if now >= lifetime { return end("session lifetime reached", cancel: .lifetime) }
             if let deadline = stepDeadline, now >= deadline, let step = cursor.running {
                 return end("step deadline: \(step.token)", cancel: .deadline)
@@ -343,6 +366,9 @@ public final class BrokerSession: @unchecked Sendable {
                 continue
             case .secondCommand:
                 return end(Self.describe(.busy), cancel: .abort)
+            case .fixtureLost(let loss):
+                handleFixtureLoss(loss)
+                return end("fixture lost: \(loss.detail)", cancel: .abort)
             case .command(let command):
                 switch cursor.accept(command) {
                 case .run(let step):
@@ -350,7 +376,7 @@ public final class BrokerSession: @unchecked Sendable {
                     stepDeadline = now + configuration.deadlines.running(step)
                     output.send(["event": "step-started", "step": step.token,
                                  "deadlineSeconds": Int(configuration.deadlines.running(step).seconds)])
-                    startStep(step)
+                    startStep(step, deadline: now + configuration.deadlines.running(step))
                 case .abort(let reason):
                     var kept: String?
                     if case .keepEvidence(let code) = reason { kept = code }
@@ -437,8 +463,10 @@ public final class BrokerSession: @unchecked Sendable {
         return false
     }
 
-    private func startStep(_ step: SessionStep) {
-        let thread = Thread { [self] in post(.stepDone(perform(step))) }
+    /// `deadline`: the loop's own, on the session clock, so the worker's
+    /// scheduling delay counts against it.
+    private func startStep(_ step: SessionStep, deadline: Duration) {
+        let thread = Thread { [self] in post(.stepDone(perform(step, deadline: deadline))) }
         thread.name = "broker-step"
         thread.start()
     }
@@ -469,7 +497,7 @@ public final class BrokerSession: @unchecked Sendable {
 
     // MARK: Steps (on a step thread)
 
-    private func perform(_ step: SessionStep) -> StepResult {
+    private func perform(_ step: SessionStep, deadline: Duration) -> StepResult {
         do { try staging.verify() } catch {
             return StepResult(ok: false, detail: "staging verification failed: \(error)")
         }
@@ -501,10 +529,8 @@ public final class BrokerSession: @unchecked Sendable {
             return compare(with: baseline)
         case .wait:
             return StepResult(ok: true)
-        case .fixture:
-            // Unreachable: a manifest naming the fixture DNS case is refused
-            // until the broker implements it.
-            return StepResult(ok: false, detail: "fixture DNS case not supported")
+        case .fixture(let action):
+            return performFixture(action, deadline: deadline)
         case .cleanup:
             return compare(with: .app)
         }
@@ -665,6 +691,217 @@ public final class BrokerSession: @unchecked Sendable {
         return failures.isEmpty ? .restored : .failed(failures)
     }
 
+    // MARK: Fixture DNS case (on a step thread)
+
+    /// The loopback host the fixture profiles connect to, as the fixture
+    /// setup writes it: `INADDR_LOOPBACK` in dotted form.
+    static let fixtureHost: String = {
+        var address = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &address, &buffer, socklen_t(buffer.count)) != nil else { return "" }
+        return String(cString: buffer)
+    }()
+    static let fixtureLogName = "fixture.log"
+
+    private func performFixture(_ action: FixtureAction, deadline: Duration) -> StepResult {
+        guard let runtime = configuration.fixtureDNS, let bound = staging.manifest.fixtureDNS else {
+            return StepResult(ok: false, detail: "fixture DNS case not supported")
+        }
+        switch action {
+        case .start: return startFixture(runtime, bound)
+        case .activateDNS: return activateFixtureDNS(runtime, bound, deadline: deadline)
+        case .withdrawDNS:
+            guard let controller = mailbox.withLock({ fixture }) else { return StepResult(ok: false, detail: "no fixture running") }
+            if let failure = controller.withdraw() {
+                return StepResult(ok: false, safety: "fixture DNS record not withdrawn: \(failure)")
+            }
+            if let failure = controller.verifyAbsence() { return StepResult(ok: false, safety: failure) }
+            return StepResult(ok: true)
+        case .stop:
+            guard let controller = mailbox.withLock({ fixture }) else { return StepResult(ok: false, detail: "no fixture running") }
+            if let failure = controller.withdraw() {
+                return StepResult(ok: false, safety: "fixture DNS record not withdrawn: \(failure)")
+            }
+            let result = controller.stop()
+            var extra: [String: Any] = ["fixtureEvents": result.events]
+            if let status = result.waitStatus { extra["waitStatus"] = Int(status) }
+            if !result.anomalies.isEmpty { extra["anomalies"] = Self.capped(result.anomalies) }
+            if let why = result.unconfirmed {
+                return StepResult(ok: false, safety: "fixture stop not confirmed: \(why)", extra: extra)
+            }
+            controller.release()
+            mailbox.withLock { if fixture === controller { fixture = nil } }
+            guard result.anomalies.isEmpty else {
+                return StepResult(ok: false, detail: "fixture stop: " + result.anomalies.prefix(5).joined(separator: "; "), extra: extra)
+            }
+            return StepResult(ok: true, extra: extra)
+        }
+    }
+
+    private func startFixture(_ runtime: FixtureDNSRuntime, _ bound: ManifestFixtureDNS) -> StepResult {
+        guard mailbox.withLock({ fixture == nil }) else { return StepResult(ok: false, detail: "a fixture is already running") }
+        do { try FixtureSetupReader.verify(directory: bound.stateDirectory, user: runtime.user, bound: bound) } catch {
+            return StepResult(ok: false, detail: "fixture setup state: \(error)")
+        }
+        guard mailbox.withLock({ cancelRequest == nil }) else { return StepResult(ok: false, detail: "cancelled before launch") }
+        let errorLog: Int32
+        switch openFixtureLog() {
+        case .success(let fd): errorLog = fd
+        case .failure(let reason): return StepResult(ok: false, detail: "fixture log: \(reason.text)")
+        }
+        let child: FixtureChild
+        do {
+            defer { close(errorLog) }
+            child = try runtime.launcher.start(executable: staging.path + "/" + SessionFile.fixture.rawValue,
+                                               stateDirectory: bound.stateDirectory, user: runtime.user, errorLog: errorLog)
+        } catch {
+            return StepResult(ok: false, detail: "fixture start failed: \(error)")
+        }
+        let controller = FixtureController(child: child, runtime: runtime)
+        let published: Bool = mailbox.withLock {
+            guard !fixtureClosed else { return false }
+            fixture = controller
+            return true
+        }
+        guard published else { return abandonFixture(controller, "the session ended while the fixture started") }
+        let readiness: (ready: [String: FixtureSlotReady], rest: [UInt8])
+        do { readiness = try runtime.launcher.readReadiness(from: child.output, within: runtime.readinessLimit) } catch {
+            return abandonFixture(controller, "fixture readiness: \(error)")
+        }
+        mailbox.withLock { fixtureReady = readiness.ready }
+        if let failure = controller.startMonitor(rest: readiness.rest, output: output, onLoss: { [weak self] loss in
+            self?.post(.fixtureLost(loss))
+        }) {
+            return abandonFixture(controller, "fixture monitor: \(failure)")
+        }
+        let pins = readiness.ready.mapValues(\.pin)
+        return StepResult(ok: true, extra: ["pins": pins, "fixturePid": Int(child.pid)])
+    }
+
+    /// Stops a fixture whose start failed, closes the output no monitor
+    /// took, and unpublishes it once its end is confirmed.
+    private func abandonFixture(_ controller: FixtureController, _ detail: String) -> StepResult {
+        let stopped = controller.stop()
+        controller.closeUnmonitoredOutput()
+        var extra: [String: Any] = [:]
+        if let status = stopped.waitStatus { extra["waitStatus"] = Int(status) }
+        if let why = stopped.unconfirmed {
+            return StepResult(ok: false, safety: "\(detail); fixture stop not confirmed: \(why)", extra: extra)
+        }
+        controller.release()
+        mailbox.withLock { if fixture === controller { fixture = nil } }
+        return StepResult(ok: false, detail: detail, extra: extra)
+    }
+
+    private func activateFixtureDNS(_ runtime: FixtureDNSRuntime, _ bound: ManifestFixtureDNS,
+                                    deadline: Duration) -> StepResult {
+        let (controller, ready) = mailbox.withLock { (fixture, fixtureReady) }
+        guard let controller else { return StepResult(ok: false, detail: "no fixture running") }
+        let profiles = [FixtureDNSSlot.a.name: bound.profileA, FixtureDNSSlot.b.name: bound.profileB]
+        var entries: [FixtureDNSEntryInput] = []
+        for slot in FixtureDNSSlot.all {
+            guard let pin = ready[slot.name]?.pin, let profile = profiles[slot.name] else {
+                return StepResult(ok: false, detail: "no readiness for slot \(slot.name)")
+            }
+            entries.append(FixtureDNSEntryInput(profileID: profile, host: Self.fixtureHost, port: slot.port, serverPin: pin,
+                                                servers: [slot.server], domains: [slot.domain],
+                                                unusedPartners: [slot.unusedPartner]))
+        }
+        guard let owner = FixtureDNSActivation.Owner.currentProcess(runID: fixtureRunID) else {
+            return StepResult(ok: false, detail: "the broker's own start time could not be read")
+        }
+        let left = configuration.deadlines.lifetime - configuration.clock.now()
+        let window = min(configuration.deadlines.fixtureWait + configuration.deadlines.cleanup, left)
+        let now = runtime.wallClock()
+        let clock = configuration.clock
+        let lastInstant = min(deadline, configuration.deadlines.lifetime)
+        switch controller.activate(entries: entries, owner: owner, window: window, now: now,
+                                   deadlinePassed: { clock.now() >= lastInstant }) {
+        case .activated:
+            let expiresAt = now + min(window.components.seconds, FixtureDNSActivation.maximumLifetimeSeconds)
+            return StepResult(ok: true, extra: ["runID": fixtureRunID.uuidString.lowercased(), "expiresAt": expiresAt])
+        case .failed(let detail):
+            return StepResult(ok: false, detail: detail)
+        case .safety(let detail):
+            return StepResult(ok: false, safety: detail)
+        }
+    }
+
+    private struct LogFailure: Error { let text: String }
+
+    /// `logs/fixture.log` in staging, for the fixture's standard error.
+    private func openFixtureLog() -> Result<Int32, LogFailure> {
+        let logs = openat(staging.descriptor, SessionStaging.logsName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard logs >= 0 else { return .failure(LogFailure(text: "logs directory open errno \(errno)")) }
+        defer { close(logs) }
+        let fd = openat(logs, Self.fixtureLogName, O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return .failure(LogFailure(text: "open errno \(errno)")) }
+        return .success(fd)
+    }
+
+    /// Session thread, at the end, whatever steps ran: withdraw the record,
+    /// show it gone, stop and reap the fixture, release the fixture
+    /// directory, all within the runtime's cleanup limit; then record any
+    /// fixture loss the loop did not take. Nil when all of it held.
+    private func finishFixture() -> String? {
+        var problems: [String] = []
+        let controller = mailbox.withLock { fixture }
+        if let controller {
+            let limit = configuration.fixtureDNS?.cleanupLimit ?? .seconds(60)
+            switch onThread(within: limit, { Self.cleanUp(controller) }) {
+            case nil:
+                problems.append("fixture cleanup did not finish within \(Int(limit.seconds)) s")
+            case let (failure, confirmed)?:
+                if let failure { problems.append(failure) }
+                if confirmed { mailbox.withLock { if fixture === controller { fixture = nil } } }
+            }
+        }
+        // A loss can reach the mailbox after a step result or a command that
+        // ended the session; the stop above waited for the monitor.
+        let pending: [FixtureLoss] = mailbox.withLock {
+            var losses: [FixtureLoss] = []
+            events.removeAll { event in
+                guard case .fixtureLost(let loss) = event else { return false }
+                losses.append(loss)
+                return true
+            }
+            return losses
+        }
+        for loss in pending where !fixtureLossHandled { handleFixtureLoss(loss) }
+        if !fixtureLossHandled, let loss = controller?.reportedLoss { handleFixtureLoss(loss) }
+        return problems.isEmpty ? nil : problems.joined(separator: "; ")
+    }
+
+    private static func cleanUp(_ controller: FixtureController) -> (String?, Bool) {
+        var problems: [String] = []
+        if let failure = controller.withdraw() {
+            problems.append("fixture DNS record not withdrawn: \(failure)")
+        } else if controller.needsAbsenceCheck, let failure = controller.verifyAbsence() {
+            problems.append(failure)
+        }
+        let stopped = controller.stop()
+        if let why = stopped.unconfirmed {
+            problems.append("fixture stop not confirmed: \(why)")
+        } else {
+            controller.release()
+        }
+        return (problems.isEmpty ? nil : problems.joined(separator: "; "), stopped.confirmed)
+    }
+
+    /// Reports a fixture loss once and makes the session a safety stop.
+    private func handleFixtureLoss(_ loss: FixtureLoss) {
+        guard !fixtureLossHandled else { return }
+        fixtureLossHandled = true
+        var fields: [String: Any] = ["event": "fixture-lost", "detail": loss.detail,
+                                     "revoked": loss.revokeFailure == nil, "fixtureEvents": loss.events]
+        if let status = loss.waitStatus { fields["waitStatus"] = Int(status) }
+        if let failure = loss.revokeFailure { fields["revokeError"] = failure }
+        output.send(fields)
+        if safety == nil {
+            safety = "fixture lost: \(loss.detail)" + (loss.revokeFailure.map { "; record not withdrawn: \($0)" } ?? "")
+        }
+    }
+
     // MARK: Ending (session thread)
 
     /// `keepEvidence`: the runner's code for a difference or an unconfirmed
@@ -674,6 +911,11 @@ public final class BrokerSession: @unchecked Sendable {
                      keepEvidence: String? = nil) -> SessionOutcome {
         stepDeadline = nil
         idleDeadline = nil
+        // No fixture is published from here on, and none publishes a record.
+        mailbox.withLock {
+            fixtureClosed = true
+            return fixture
+        }?.retire()
         if let step = cursor.running {
             if let cancel {
                 let run: LaneRun? = mailbox.withLock {
@@ -684,10 +926,18 @@ public final class BrokerSession: @unchecked Sendable {
                 run?.cancel(cancel)
             }
             guard let result = awaitStepResult(within: configuration.stopWait) else {
-                return keepBundle(reason, safety: "step \(step.token) did not stop")
+                // The step may still hold the fixture: retired, it publishes
+                // nothing more, and the cleanup waits for it within its limit.
+                var problems = ["step \(step.token) did not stop"]
+                if let failure = finishFixture() { problems.append(failure) }
+                if let safety { problems.append(safety) }
+                return keepBundle(reason, safety: problems.joined(separator: "; "))
             }
             record(step, StepResult(ok: false, detail: result.detail ?? "cancelled", safety: result.safety, extra: result.extra))
         }
+        // Before restoration: the record withdrawn and shown gone, the
+        // fixture stopped and reaped, the fixture directory released.
+        if let failure = finishFixture(), safety == nil { safety = failure }
         if safety == nil, !completed {
             switch cursor.restorationReference {
             case .untouched:

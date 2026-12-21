@@ -108,6 +108,9 @@ public enum FixtureDNSStoreFailure: Error, Equatable, Sendable {
     /// The file in place is not the one this session wrote; it is kept.
     case notOwned(String)
     case invalidRequest(String)
+    /// The caller called off the write right before the rename: nothing
+    /// was published.
+    case abandoned(String)
 }
 
 /// The fixture DNS activation record, from the broker's side (PRD #4 M3
@@ -284,8 +287,12 @@ public final class FixtureDNSStore: @unchecked Sendable {
     /// record's two-hour bound), and reads it back. From the moment the
     /// rename succeeds the record is this session's to withdraw, even when
     /// the sync or the read-back then fails.
+    ///
+    /// `beforeRename` runs once the temporary file is written and synced,
+    /// right before the rename publishes it; a reason it returns calls the
+    /// write off (`abandoned`), and the temporary file is removed.
     public func activate(entries: [FixtureDNSEntryInput], owner: FixtureDNSActivation.Owner, window: Duration,
-                         now: Int64) throws(FixtureDNSStoreFailure) {
+                         now: Int64, beforeRename: (() -> String?)? = nil) throws(FixtureDNSStoreFailure) {
         lock.lock()
         defer { lock.unlock() }
         guard !released else { throw .invalidRequest("released") }
@@ -317,6 +324,10 @@ public final class FixtureDNSStore: @unchecked Sendable {
         } catch {
             _ = unlinkat(directory, Self.temporaryName, 0)
             throw error
+        }
+        if let reason = beforeRename?() {
+            _ = unlinkat(directory, Self.temporaryName, 0)
+            throw .abandoned(reason)
         }
         let identity = FixtureFileIdentity(device: info.st_dev, inode: info.st_ino)
         // Never replaces a record: the sweep left none, and anything that

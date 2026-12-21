@@ -311,7 +311,13 @@ public final class SessionStaging {
     /// manifest. On any failure the partial directory is removed, or
     /// `rollbackFailed` names it.
     public static func create(parent: StagingParent, manifestBytes: [UInt8]) throws -> SessionStaging {
-        let manifest = try SessionManifest.parse(manifestBytes)
+        try create(parent: parent, manifestBytes: manifestBytes, allowFixtureDNS: SessionManifest.fixtureDNSSupported)
+    }
+
+    /// Tests: stages a manifest naming the fixture DNS case before it is
+    /// supported.
+    static func create(parent: StagingParent, manifestBytes: [UInt8], allowFixtureDNS: Bool) throws -> SessionStaging {
+        let manifest = try SessionManifest.parse(manifestBytes, allowFixtureDNS: allowFixtureDNS)
         let (directory, fd) = try parent.makeDirectory(prefix: prefix)
         let staging = SessionStaging(parent: parent, directory: directory, manifest: manifest,
                                      manifestBytes: manifestBytes, descriptor: fd)
@@ -336,7 +342,9 @@ public final class SessionStaging {
             guard fchmod(fd, 0o755) == 0 else { throw StagingFailure.create(directory.name, errno) }
             try staging.verify()
             let staged = try FileCopy.readSmall(in: fd, name: manifestName, limit: maximumManifestFile, policy: parent.policy)
-            guard (try? SessionManifest.parse(staged)) == manifest else { throw StagingFailure.manifestFile("staged copy differs") }
+            guard (try? SessionManifest.parse(staged, allowFixtureDNS: allowFixtureDNS)) == manifest else {
+                throw StagingFailure.manifestFile("staged copy differs")
+            }
         } catch {
             throw parent.rollback(directory, after: error)
         }

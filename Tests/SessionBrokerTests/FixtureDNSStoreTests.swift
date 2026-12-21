@@ -452,9 +452,10 @@ struct FixtureOwnerProbeTests {
     @Test("a zombie is dead, and so is a reaped process")
     func zombieThenGone() throws {
         var pid: pid_t = 0
-        let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/usr/bin/true"), nil]
+        // Alive long enough to read its start time, even on a loaded host.
+        let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("0.5"), nil]
         defer { arguments.forEach { free($0) } }
-        #expect(posix_spawn(&pid, "/usr/bin/true", nil, nil, arguments, nil) == 0)
+        #expect(posix_spawn(&pid, "/bin/sleep", nil, nil, arguments, nil) == 0)
         let started = try start(of: pid)
         let probe = ProcessFixtureOwnerProbe(expectedUID: getuid())
         // Unreaped, it lingers as a zombie once it exits: Darwin then answers

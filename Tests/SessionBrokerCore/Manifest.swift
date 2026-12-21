@@ -163,8 +163,9 @@ public struct SessionManifest: Equatable, Sendable {
     }
 
     /// `allowFixtureDNS` false refuses a manifest naming the case after its
-    /// shape is checked.
-    static func parse(_ bytes: [UInt8], allowFixtureDNS: Bool) throws -> SessionManifest {
+    /// shape is checked. Every production path calls `parse(_:)`; only tests
+    /// pass true while `fixtureDNSSupported` is false.
+    public static func parse(_ bytes: [UInt8], allowFixtureDNS: Bool) throws -> SessionManifest {
         guard bytes.count <= maximumBytes else { throw Failure.oversize }
         let root: JSONValue
         do { root = try StrictJSONBridge.parse(bytes) } catch { throw Failure.malformed("json") }
