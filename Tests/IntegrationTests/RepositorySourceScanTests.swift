@@ -151,7 +151,8 @@ struct RepositorySourceScanTests {
             "Sources/ZeoVPNHelper/Networking/SystemResolverGuardTable.swift": ["reject"],
         ],
         // PRD #4 M3 D2c-1: the fixture DNS activation lives beside the lease
-        // journal; only the lease store names it (the broker joins in D2c-3).
+        // journal; only the lease store names it. The session broker's record
+        // store writes it from Tests/, which this scan does not cover.
         fixtureActivationRule: [
             "Sources/ZeoVPNHelper/LeaseStore.swift": ["fixture-dns", "activation.json"],
         ],

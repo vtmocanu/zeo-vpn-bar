@@ -4,6 +4,7 @@ import Foundation
 import Testing
 @testable import ZeoVPNHelperCore
 import FixtureDNSRecord
+import FixtureRecordFileCases
 
 // M3 D2c-1: reading the fixture DNS activation beside the lease journal,
 // and the owner probe. Unprivileged: the sandbox store's owner is the test
@@ -68,6 +69,23 @@ struct FixtureActivationReadTests {
         #expect(empty.readFixtureActivation() == .absent)
         let directoryOnly = try store { #expect(mkdir($0, 0o700) == 0) }
         #expect(directoryOnly.readFixtureActivation() == .absent)
+    }
+
+    /// The same table runs against the broker's reader (FixtureDNSStoreTests).
+    @Test("the shared file layouts read as the broker's reader reads them", arguments: FixtureRecordFileCase.allCases)
+    func sharedLayouts(_ layout: FixtureRecordFileCase) throws {
+        let opened = try store { try layout.lay(at: $0) }
+        let outcome: FixtureRecordFileCase.Outcome?
+        switch opened.readFixtureActivation() {
+        case .absent: outcome = .absent
+        case .bytes: outcome = .bytes
+        case .refused(.wrongType): outcome = .wrongType
+        case .refused(.wrongMode): outcome = .wrongMode
+        case .refused(.linked): outcome = .linked
+        case .refused(.tooLarge): outcome = .tooLarge
+        case .refused: outcome = nil
+        }
+        #expect(outcome == layout.expected)
     }
 
     @Test("a symlinked directory or file, or a non-directory, is the wrong type")

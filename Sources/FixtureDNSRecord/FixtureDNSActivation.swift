@@ -63,6 +63,16 @@ public struct FixtureDNSActivation: Equatable, Sendable {
 
     /// Parses and bounds-checks a record against the current time.
     public static func parse(_ data: Data, now: Int64) throws(Refusal) -> FixtureDNSActivation {
+        try decode(data, now: now)
+    }
+
+    /// Every check but the clock's: the broker's sweep treats a leftover as
+    /// expired only once the whole record, entries included, validates.
+    public static func parseIgnoringClock(_ data: Data) throws(Refusal) -> FixtureDNSActivation {
+        try decode(data, now: nil)
+    }
+
+    private static func decode(_ data: Data, now: Int64?) throws(Refusal) -> FixtureDNSActivation {
         guard data.count <= maximumBytes else { throw .tooLarge }
         guard let document = try? JSONScanner.parse(data, maxDepth: 5), case .object(let root) = document else { throw .malformed }
         // Version first, so an older record reads as unsupported, not malformed.
@@ -73,8 +83,10 @@ public struct FixtureDNSActivation: Equatable, Sendable {
         guard case .number(let expiryToken)? = root["expiresAt"], let expiry = integerValue(from: expiryToken).map(Int64.init),
               case .array(let rawEntries)? = root["entries"]
         else { throw .malformed }
-        guard expiry > now else { throw .expired }
-        guard expiry - now <= maximumLifetimeSeconds else { throw .expiryTooFar }
+        if let now {
+            guard expiry > now else { throw .expired }
+            guard expiry - now <= maximumLifetimeSeconds else { throw .expiryTooFar }
+        }
         guard (1...maximumEntries).contains(rawEntries.count) else { throw .invalidEntry }
         let entries = try rawEntries.map { (raw) throws(Refusal) -> Entry in try entry(raw) }
         // Across the record: one entry per profile, no server in two entries,

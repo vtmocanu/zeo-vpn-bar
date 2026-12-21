@@ -229,6 +229,22 @@ struct FixtureDNSActivationTests {
         #expect(refusal(record(expiresAt: now + FixtureDNSActivation.maximumLifetimeSeconds)) == nil)
     }
 
+    @Test("without the clock, every other check still applies; an invalid expired record is invalid, not expired")
+    func ignoringClock() throws {
+        let expired = record(expiresAt: now - 1)
+        #expect(refusal(expired) == .expired)
+        let clockless = try FixtureDNSActivation.parseIgnoringClock(expired)
+        #expect(clockless.expiresAt == now - 1 && clockless.entries.count == 1 && clockless.owner.pid == 4242)
+        #expect(try FixtureDNSActivation.parseIgnoringClock(record(expiresAt: now + 10 * 86_400)).expiresAt == now + 10 * 86_400)
+        let invalidExpired = record(expiresAt: now - 1, entries: [entry(partners: ["192.0.2.53"])])
+        #expect(refusal(invalidExpired) == .expired)
+        #expect(throws: FixtureDNSActivation.Refusal.invalidEntry) { try FixtureDNSActivation.parseIgnoringClock(invalidExpired) }
+        #expect(throws: FixtureDNSActivation.Refusal.malformed) {
+            try FixtureDNSActivation.parseIgnoringClock(record(expiresAt: now - 1, owner: nil))
+        }
+        #expect(throws: FixtureDNSActivation.Refusal.unsupportedVersion) { try FixtureDNSActivation.parseIgnoringClock(record(version: 3)) }
+    }
+
     @Test("the owner is required, exact and bounded")
     func ownerFields() throws {
         let owner = try parsed().owner

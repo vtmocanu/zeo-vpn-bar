@@ -38,7 +38,11 @@ let package = Package(
         // The broker's one credential-dropping launcher: the scoped-DNS
         // fixture as the desktop user (PRD #4 M3 D2c-3).
         .target(name: "SessionBrokerSupport", path: "Tests/SessionBrokerSupport"),
-        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore", "SessionBrokerSupport"], path: "Tests/SessionBrokerRuntime"),
+        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore", "SessionBrokerSupport", "FixtureDNSRecord"],
+                path: "Tests/SessionBrokerRuntime"),
+        // One table of activation-file layouts that the helper's reader and
+        // the broker's reader must refuse alike (PRD #4 M3 D2c-3).
+        .target(name: "FixtureRecordFileCases", path: "Tests/FixtureRecordFileCases"),
         // The broker executable: started once with sudo, it stages itself and
         // re-executes the staged copy (see prds/20).
         .executableTarget(name: "ZeoVPNSessionBroker", dependencies: ["SessionBrokerRuntime"], path: "Tests/SessionBroker"),
@@ -230,7 +234,7 @@ let package = Package(
             name: "ZeoVPNHelperCoreTests",
             dependencies: [
                 "ZeoVPNHelperCore", "EngineRunnerProtocol", "RunnerTrust", "PrivilegedIPC", "PrivilegedIPCCodec",
-                "VPNCore", "FixtureDNSRecord",
+                "VPNCore", "FixtureDNSRecord", "FixtureRecordFileCases",
             ]
         ),
         .testTarget(
@@ -250,7 +254,11 @@ let package = Package(
             name: "ZeoVPNBarUITests",
             dependencies: ["ZeoVPNBarUI", "VPNCore", "PrivilegedIPC", "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "HelperClient", "VPNRuntime", "AppControl"]
         ),
-        .testTarget(name: "SessionBrokerTests", dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC"]),
+        .testTarget(
+            name: "SessionBrokerTests",
+            dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
+                           "FixtureRecordFileCases"]
+        ),
         .testTarget(
             name: "IntegrationTests",
             dependencies: [
