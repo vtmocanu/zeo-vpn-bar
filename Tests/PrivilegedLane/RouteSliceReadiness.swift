@@ -232,6 +232,50 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         failing.start()
         try waitFor { stuck.lock.withLock { stuck.polled } }
         guard !failing.finish(), stuck.lock.withLock({ stuck.abandoned }), failing.result.failed else { throw Failed() }
+        // A real subprocess: cancellation with it running terminates and reaps it.
+        final class Process: RouteSliceReadinessLookup, @unchecked Sendable {
+            let child: LaneChild
+            let lock = NSLock()
+            var polled = false
+            init() throws {
+                var pid: pid_t = 0
+                let arguments: [UnsafeMutablePointer<CChar>?] = [strdup("/bin/sleep"), strdup("30"), nil]
+                defer { arguments.forEach { free($0) } }
+                // Default dispositions and an empty mask, so the cooperative SIGTERM is what ends it.
+                var attributes: posix_spawnattr_t?
+                guard posix_spawnattr_init(&attributes) == 0 else { throw Failed() }
+                defer { posix_spawnattr_destroy(&attributes) }
+                var all = sigset_t(), none = sigset_t()
+                sigfillset(&all); sigemptyset(&none)
+                guard posix_spawnattr_setsigdefault(&attributes, &all) == 0, posix_spawnattr_setsigmask(&attributes, &none) == 0,
+                      posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)) == 0,
+                      posix_spawn(&pid, "/bin/sleep", nil, &attributes, arguments, nil) == 0, pid > 0 else { throw Failed() }
+                child = LaneChild(pid: pid)
+            }
+            var childInterval: (start: Int64, end: Int64)? { nil }
+            func poll(milliseconds: Int32) throws -> NetworkSpikeLookupOutcome? {
+                lock.withLock { polled = true }
+                guard try child.poll() == nil else { throw Failed() }
+                return nil
+            }
+            func stop() throws { _ = try child.stop(grace: .seconds(1)) }
+            func abandon() { _ = try? child.killAndReap() }
+        }
+        let real = try Process()
+        let subprocess = prober { _ in real }
+        // Fallback cleanup after the assertions, whichever way they end: stop
+        // the prober, then reap the child if it is still owned.
+        defer {
+            _ = subprocess.finish()
+            _ = try? real.child.killAndReap()
+        }
+        subprocess.start()
+        try waitFor { real.lock.withLock { real.polled } }
+        guard Darwin.kill(real.child.pid, 0) == 0, subprocess.finish(), subprocess.result.failed,
+              let outcome = try real.child.poll(), outcome.signal == SIGTERM, !outcome.forced else { throw Failed() }
+        // Reaped: the pid is no longer this process's child.
+        var status: Int32 = 0
+        guard waitpid(real.child.pid, &status, WNOHANG) == -1, errno == ECHILD else { throw Failed() }
         // A prober never started is clean.
         guard prober({ _ in Fake() }).finish() else { throw Failed() }
     }
