@@ -2746,6 +2746,148 @@ run window, the socket-filter extension's log recorded no accepted flow.
   and set no minimum or production wait. Established-stream confinement
   remains open.
 
+### Measurement 18: the two-pass rule on the production path (design)
+
+Status: design only (2026-12-22); not built or run. Measurement 17 found
+the separated two-pass rule quiet on this host for `getaddrinfo`,
+`dscacheutil` and `multiResolver`, but behind the spike lane's own
+publisher. The route-slice helper's `ResolverLifecycle` now implements the
+same rule (100 ms separation, 250 ms maximum gap, 10 s deadline from the
+add's return). Measurement 18 asks whether the shipped code path gives the
+same result. It changes nothing in the helper.
+
+**Three claims, kept apart.**
+
+- *Fixture delivery* (the D3b and D4 checks): a matching query reached the
+  tunnel's resolver, shown by its nonce receipt. It says nothing about the
+  physical path.
+- *Readiness on the production path* (this measurement): for one
+  publication, from its readiness instant onward and while the entry stays
+  verified, no question for a match domain leaves the physical interface.
+- *Established-stream confinement* (measurement 12e): held connections
+  across faults. Not measured here; it stays open.
+
+**Readiness instant and the observed label.** R is the end of the
+confirming poll of the first separated two-pass run that ends within 10 s
+of the add's return, as the shipped lifecycle computes it for the current
+publication. The driver sets R inside its step and publishes the status
+label afterwards, so the label can lag R. The lane does not export R. It
+samples `engine.status` every 10 ms, each sample pinned to the same lease,
+attempt and publication. L is the start of the last sample not showing
+`configured`, and C is the end of the first sample showing it. [L, C]
+brackets when the label became observable, not R itself. Then R <= C
+holds, but L < R does not.
+
+**Placement.** C is the conservative boundary. A lookup whose possible
+start is at or after C is a fresh post-readiness lookup. Nothing before C
+can be assigned to the disclosed initial-publication interval, since
+there is no lower bound on R. Lookups and packets before C are reported as
+unassigned, and they never make a case exposed or quiet. A missed deadline
+(no `configured`, then withdrawal) is no readiness, and the case is
+inconclusive.
+
+**Clock alignment.** Status samples and probe starts use the lane's
+monotonic clock (`CLOCK_MONOTONIC_RAW`). Building the batch starts by
+checking whether this macOS build's BPF can stamp packets on a monotonic
+clock. If a verified mode exists, the capture uses it and packet times need
+no mapping. Otherwise capture timestamps are wall time, and the case
+assumes the wall clock moves with the monotonic clock. That assumption is
+checked, not trusted: while the capture runs, the lane reads a clock pair
+(the existing `NetworkSpikeClockPair`) every 100 ms. Each packet time maps
+to the monotonic clock through the pairs on either side of it. Its error
+bound is the wider of the two pair reads plus the change in the
+wall-minus-monotonic offset between them. The case is inconclusive if any
+of these occurs:
+
+- the offset between consecutive pairs changes by more than 1 ms (a step,
+  a reversal or a slew);
+- a gap between consecutive pairs is above 250 ms;
+- a packet falls outside the sampled span.
+
+Packet times are placed as intervals widened by their bound, so a packet
+whose interval reaches C counts as at or after C.
+
+**Egress paths.** The preflight lists every interface that is up and has
+an address, apart from loopback and the helper's own tunnels. A run with
+another VPN or tunnel interface present is refused, as the lanes already
+do. The capture runs on every listed interface, both families. A routing
+socket watches the whole case for:
+
+- an interface coming up;
+- an address being added;
+- a new interface;
+- a route change whose gateway or interface is not a captured interface.
+
+The lane also lists the interfaces again at the end of the case. The case
+cannot be quiet, and is inconclusive, if any of these occurs:
+
+- such an event;
+- a mismatch between the end inventory and the start inventory;
+- an interface that could not be captured;
+- a capture that stopped early or reported a drop;
+- a routing-socket overflow, which would leave a gap in the monitoring.
+
+**Evidence.** Each probe asks a fresh nonce name under the fixture's match
+domain, through `getaddrinfo`, `dscacheutil` (with measurement 17's bounded
+starts) or `multiResolver`, on measurement 17's 250 ms cadence. BPF on the
+listed egress interfaces counts UDP and TCP port-53 questions whose name
+carries a probe's nonce, to any destination, on IPv4 and IPv6.
+Each case first runs two controls before publication:
+
+1. A name outside every match domain must be seen physically. This shows
+   the capture and the API path work.
+2. The match-domain name with no entry published must be seen physically.
+   This shows the name would leak without the entry.
+
+A missing control makes the case inconclusive. The run's preflight
+verifies port-53 interception absent: third-party DNS proxies off, and the
+socket-filter log showing no accepted flow. Encrypted DNS (port 853 and
+DoH) is out of scope.
+
+**Grading, per case.**
+
+- *Exposed*: a fresh post-readiness lookup with a matching physical
+  question, or a matching packet wholly after C.
+- *Quiet*: needs all of these.
+  - No exposure.
+  - No matching physical packet whose time interval reaches C or later,
+    whichever probe it belongs to. A late packet from a lookup that started
+    earlier is reported apart from fresh-lookup exposure.
+  - The first definitely placed post-readiness probe starts within 250 ms
+    after C.
+  - A full 10 s window from C, with at least 40 successful placed probes
+    spread across all three thirds.
+  - A matching fixture receipt for every probe counted toward quiet.
+  - Valid controls, egress capture complete and monitored for the whole
+    case, every packet's mapping bounded within 1 ms with no clock
+    discontinuity, and a clean cleanup.
+- *Inconclusive*: anything else.
+
+The report also gives L, C, add-to-C, lookups and packets before C
+(unassigned), each lookup whose possible start straddles C, late packets
+by destination class, and the mapping bound.
+
+**Invalidation (observation).** One case per API forces a readback drift
+after C (the D3c `dns-readback-drift` mechanism). It records the time from
+the fault to the first sample that no longer shows `configured`, and any
+matching physical question in that interval. The shipped driver re-reads
+authorization and the entry every 15 s once configured, and does not watch
+guards or server routes. So the latency measured here describes that
+schedule; it sets no requirement. The broader invalidation contract
+(guards, server routes, interface changes, store and configd restarts,
+monitor health, and invalidation never reopening the disclosed interval)
+remains pending design.
+
+**What it can show.** Five quiet cases per API would be candidate evidence
+on the production path, scoped to this host and its macOS build. It would
+not accept production readiness, enable real-profile publication, or
+satisfy the two environments **DNS protected** needs.
+
+**Delivery.** A route-slice lane batch, `production-readiness`. It reuses
+the spike lane's capture, lookup client and grading. It drives the
+route-slice helper with the fixture activation the D3 lane cases use. It
+joins the pending combined user session.
+
 ## LAN prefix collisions (measurement 7b, design)
 
 Run B ran this batch on 2026-12-01; the results are in PRD #4
