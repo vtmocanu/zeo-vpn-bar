@@ -246,4 +246,28 @@ pid_t zeovpn_lane_spawn_desktop_network_lookup(const char *path, uid_t uid, gid_
 pid_t zeovpn_lane_spawn_desktop_dscacheutil(const char *name, uid_t uid, gid_t gid, int output);
 int zeovpn_lane_root_parent(int descriptor);
 pid_t zeovpn_lane_spawn_desktop_live_agent(const char *path, uid_t uid, gid_t gid, int channel);
+/* Measurement 18 routing-socket watch. Event kinds are closed. */
+enum {
+    ZEOVPN_ROUTE_EVENT_OTHER = 0,
+    ZEOVPN_ROUTE_EVENT_ROUTE_SET = 1,
+    ZEOVPN_ROUTE_EVENT_ROUTE_DELETE = 2,
+    ZEOVPN_ROUTE_EVENT_INTERFACE = 3,
+    ZEOVPN_ROUTE_EVENT_ADDRESS_ADD = 4,
+    ZEOVPN_ROUTE_EVENT_ADDRESS_DELETE = 5,
+    ZEOVPN_ROUTE_EVENT_UNREADABLE = 6,
+};
+struct zeovpn_lane_route_event {
+    int kind;
+    int type;
+    unsigned index;
+    int flags;
+};
+int zeovpn_lane_route_monitor_open(void);
+int zeovpn_lane_route_monitor_parse(const unsigned char *bytes, size_t count, struct zeovpn_lane_route_event *events, int capacity);
+/* One receive result: errno-style error when count < 0, the receive's
+ * message flags otherwise. Sets *stop when reading must end and *overflow
+ * when coverage is lost; -1 for a hard error. */
+int zeovpn_lane_route_monitor_absorb(long count, int error, int message_flags, const unsigned char *bytes,
+                                     struct zeovpn_lane_route_event *events, int capacity, int *overflow, int *stop);
+int zeovpn_lane_route_monitor_read(int fd, struct zeovpn_lane_route_event *events, int capacity, int *overflow);
 #endif
