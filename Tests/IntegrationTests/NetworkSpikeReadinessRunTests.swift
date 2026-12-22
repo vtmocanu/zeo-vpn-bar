@@ -41,13 +41,14 @@ struct NetworkSpikeReadinessRunTests {
         #expect(backwards.step(now: 999_999, running: 0, configuredAt: nil) == .stop(capped: true))
     }
 
-    @Test("starts at the cadence within the cap never outnumber the nonces one capture tracks")
+    @Test("starts at the cadence within the cap leave the reserved labels in the capture's tracked nonces")
     func fitsCapture() {
-        #expect(Schedule.cap / Schedule.cadence == Int64(NetworkSpikeMarkerLimits.trackedNonces))
+        let probes = NetworkSpikeMarkerLimits.trackedNonces - NetworkSpikeReadinessCapture.reservedLabels
+        #expect(Schedule.cap / Schedule.cadence == Int64(probes))
         var schedule = Schedule()
         var now: Int64 = 0
         while schedule.step(now: now, running: 0, configuredAt: nil) == .start { now += Schedule.cadence }
-        #expect(schedule.started == NetworkSpikeMarkerLimits.trackedNonces)
+        #expect(schedule.started == probes)
         #expect(schedule.step(now: now, running: 0, configuredAt: nil) == .stop(capped: true))
     }
 

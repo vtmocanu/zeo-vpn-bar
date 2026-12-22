@@ -25,7 +25,11 @@ public enum NetworkSpikeProductionReadiness {
         public init(start: Int64, end: Int64, configured: Bool) { self.start = start; self.end = end; self.configured = configured }
     }
 
-    public enum Destination: String, Equatable, Sendable { case fixture, other }
+    /// `fixture` is measurement 18's fixture server, `spikeFixture` the older
+    /// spike fixture servers, `unknown` a label seen going to more than one
+    /// class (the capture keeps counts per label, not per stamp). Every class
+    /// counts for exposure alike.
+    public enum Destination: String, Equatable, Sendable { case fixture, spikeFixture, other, unknown }
 
     /// One matching physical question attributed to a probe by its nonce.
     /// `time` is nil when the capture stamp could not be mapped within the

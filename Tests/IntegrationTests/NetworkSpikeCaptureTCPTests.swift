@@ -74,6 +74,23 @@ struct NetworkSpikeCaptureTCPTests {
         #expect(r.matchedByLabel[nonce.label] == nil)
     }
 
+    @Test("Measurement 18: a label's questions to its fixture server are counted apart, within elsewhere")
+    func readinessServerPerLabel() throws {
+        let tracked = try NetworkSpikeNonce(hex: "00000000000000c2")
+        let readiness = NetworkSpikeCapturedPacket.readinessServer
+        var r = NetworkSpikeTCPStreamReducer(nonce: nonce, matchDomains: ["probe.a.test"])
+        r.track(tracked)
+        let question = framed(query(domain: tracked.label + ".probe.a.test"))
+        for f in [frame(seq: 100, flags: 2, to: readiness), frame(seq: 101, payload: question, to: readiness),
+                  frame(seq: 500, flags: 2, port: 50_001, to: elsewhere), frame(seq: 501, payload: question, port: 50_001, to: elsewhere),
+                  frame(seq: 900, flags: 2, port: 50_002), frame(seq: 901, payload: question, port: 50_002)] {
+            try r.ingest(NetworkSpikeCapturedPacket.tcp(f, link: .raw))
+        }
+        _ = try r.finish()
+        #expect(r.matchedByLabel[tracked.label]?.fixture == 1 && r.matchedByLabel[tracked.label]?.other == 2)
+        #expect(r.readinessServerByLabel[tracked.label] == 1 && r.readinessServerByLabel.count == 1)
+    }
+
     @Test("A SYN and one framed nonce question count as server path evidence and one matched message")
     func singleQuestion() throws {
         let c = try reduce([frame(seq: 100, flags: 2), frame(seq: 101, payload: framed(query()))])

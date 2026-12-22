@@ -180,6 +180,8 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
     public private(set) var trackedNonces: [NetworkSpikeNonce] = []
     /// Measurement 14: matched reassembled questions per nonce label (fixture, other destination).
     public private(set) var matchedByLabel: [String: (fixture: UInt32, other: UInt32)] = [:]
+    /// Measurement 18: of each label's `other` questions, those sent to its fixture server.
+    public private(set) var readinessServerByLabel: [String: UInt32] = [:]
     private var flows: [Key: Epoch] = [:]
     private var counts = NetworkSpikeCaptureTCPCounts()
     private var sealed: NetworkSpikeCaptureTCPCounts?
@@ -300,6 +302,7 @@ public struct NetworkSpikeTCPStreamReducer: Sendable {
                 var entry = matchedByLabel[label] ?? (0, 0)
                 if result == .matchedUDP { entry.fixture &+= 1 } else { entry.other &+= 1 }
                 matchedByLabel[label] = entry
+                if destination == NetworkSpikeCapturedPacket.readinessServer { readinessServerByLabel[label, default: 0] &+= 1 }
             }
             switch result {
             case .matchedUDP: try counts.increment(\.matchedPhysicalTCPQueries)

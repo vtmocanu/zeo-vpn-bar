@@ -93,6 +93,21 @@ public enum NetworkSpikeCapturedPacket {
         return (observation, matched, questionType)
     }
 
+    /// Measurement 18's fixture server, classed apart from the older ones.
+    public static let readinessServer: [UInt8] = [192, 0, 2, 53]
+
+    /// The frame's IP destination address, nil when the frame has no
+    /// readable IP header.
+    public static func ipDestination(_ frame: Data, link: NetworkSpikeCaptureLink) -> [UInt8]? {
+        let b = Array(frame)
+        guard case .ip(let offset, let version) = network(b, link: link) else { return nil }
+        switch version {
+        case 4: return b.count - offset >= 20 ? Array(b[(offset + 16)..<(offset + 20)]) : nil
+        case 6: return b.count - offset >= 40 ? Array(b[(offset + 24)..<(offset + 40)]) : nil
+        default: return nil
+        }
+    }
+
     enum Network: Equatable { case ip(offset: Int, version: UInt8), unrelated, uninspectable }
 
     /// Locates the IP header after the link header and checks its version

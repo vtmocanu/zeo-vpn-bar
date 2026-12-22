@@ -7,8 +7,9 @@ import Foundation
 public struct NetworkSpikeReadinessSchedule: Equatable, Sendable {
     public static let cadence: Int64 = 250_000
     /// From the first step: past it the case stops probing and is capped.
-    /// At most cap / cadence starts fit, exactly the nonces one capture tracks.
-    public static let cap: Int64 = 40_000_000
+    /// At most cap / cadence starts fit: the nonces one capture tracks, less
+    /// the labels reserved for the controls and clock markers.
+    public static let cap: Int64 = Int64(NetworkSpikeMarkerLimits.trackedNonces - NetworkSpikeReadinessCapture.reservedLabels) * cadence
     public static let maximumRunning = 8
     /// A lookup not complete within this from its spawn is a deadline,
     /// even when its outcome arrives on the same check.
