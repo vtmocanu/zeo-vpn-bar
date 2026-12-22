@@ -94,6 +94,9 @@ struct AuthAgentSetup: Codable {
     /// Which fixed lane profile the agent connects: absent or 1 is "Profile
     /// A", 2 is "Profile B" (the M2 two-profile cases run one agent each).
     var profileSlot: Int? = nil
+    /// Measurement 18's production-readiness batch only: once connected,
+    /// sample `engine.status` every 10 ms through the session's lease handle.
+    var statusSampling: Bool? = nil
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
@@ -105,7 +108,7 @@ struct AuthAgentSetup: Codable {
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
-                                             "certificateMode", "profileSlot"])
+                                             "certificateMode", "profileSlot", "statusSampling"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -119,7 +122,8 @@ struct AuthAgentSetup: Codable {
               ServerPin(rawValue: setup.pin) != nil,
               setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12",
               setup.certificateMode == nil || setup.identityFile != nil,
-              setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true
+              setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true,
+              setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
         return setup
     }
@@ -160,6 +164,22 @@ struct AuthAgentSetup: Codable {
         slotted["profileSlot"] = 2
         guard try decode(JSONSerialization.data(withJSONObject: slotted)).profile.id == profiles[2]!.id,
               try decode(bytes).profile.id == profiles[1]!.id else { throw LaneMessageError.ioFailure }
+        // Status sampling: only true, only for slot A, never with a certificate mode.
+        var sampled = fields
+        sampled["statusSampling"] = true
+        guard try decode(JSONSerialization.data(withJSONObject: sampled)).statusSampling == true,
+              try decode(bytes).statusSampling == nil else { throw LaneMessageError.ioFailure }
+        var sampledCertificate = sampled
+        sampledCertificate["identityFile"] = directory.path + "/fixture.p12"
+        sampledCertificate["certificateMode"] = SyntheticCertificateMode.reconnect.rawValue
+        var sampledSlot = sampled
+        sampledSlot["profileSlot"] = 2
+        var sampledFalse = fields
+        sampledFalse["statusSampling"] = false
+        for invalid in [sampledCertificate, sampledSlot, sampledFalse] {
+            do { _ = try decode(JSONSerialization.data(withJSONObject: invalid)); throw LaneMessageError.ioFailure }
+            catch LaneMessageError.malformedHeader {}
+        }
         for (key, value) in [("host", "vpn.example.com" as Any), ("port", 0), ("runner", "relative"),
                              ("host", valid.host + "\0vpn.example.com"), ("profileSlot", 3), ("profileSlot", 0),
                              ("arm64Hash", "invalid"), ("pin", "invalid"), ("identityFile", "/fixture/elsewhere.p12"),
@@ -240,15 +260,26 @@ func runAuthAgent() async throws {
     let credentials = CredentialStore(backend: InMemoryCredentialBackend())
     let adapter = OpenConnectAdapter(profileStore: store, paths: paths,
         launcher: AuthRunnerLauncher(executable: runner, verifier: verifier))
+    let leases = SessionLeaseRecorder()
+    let sampling = setup.statusSampling == true
+    let engineAdapter: any EngineAdapter = sampling ? LeaseRecordingAdapter(inner: adapter, recorder: leases) : adapter
     for slot in adapter.credentialSlots(for: profile) {
         let value = slot.id == OpenConnectAdapter.certificatePassphrase ? "fixture-passphrase" : "fixture-password"
         try await credentials.save(profileID: id, descriptor: slot, secret: SecretBytes(copying: Array(value.utf8)))
     }
     let reconnect = AgentReconnectObservation(transport: transport)
     let runtime = RuntimeCoordinator(profileStore: store, credentialStore: credentials, helper: client,
-        engineService: client, adapters: EngineAdapterRegistry(adapters: [adapter]), detailsObserver: { _, details in
+        engineService: client, adapters: EngineAdapterRegistry(adapters: [engineAdapter]), detailsObserver: { _, details in
             if setup.certificateMode == .reconnect { reconnect.observe(details) }
         })
+    var sampler: Task<(ending: AgentStatusSampler.Ending, sent: Int), Never>?
+    /// Stops the sampler and waits for it, so no status request follows.
+    func joinSampler() async {
+        guard let running = sampler else { return }
+        running.cancel()
+        _ = await running.value
+        sampler = nil
+    }
     do {
         if cancellation.isRequested { try transport.progress(.cancelled); return }
         _ = try await runtime.connect(profileID: id)
@@ -259,13 +290,21 @@ func runAuthAgent() async throws {
             guard !reconnect.hasFailed else { throw LaneMessageError.ioFailure }
             if case .connected = state, !connected {
                 connected = true
+                if sampling {
+                    // Exactly one session so far; a second handle is a reconnect.
+                    guard let handle = leases.onlyHandle else { throw LaneMessageError.ioFailure }
+                    sampler = Task { await AgentStatusSampler.run(handle, stopped: { cancellation.isRequested }) }
+                }
                 try transport.progress(.connected)
             }
+            // No handle yet while authenticating; never more than one.
+            if sampling, leases.handleCount > 1 { throw LaneMessageError.ioFailure }
             if case .failed(let cause) = state { try? transport.failureCause(cause); throw LaneMessageError.ioFailure }
             if case .cleanupPending = state { throw LaneMessageError.ioFailure }
             try await Task.sleep(for: .milliseconds(25))
         }
         guard cancellation.isRequested else { throw LaneMessageError.ioFailure }
+        await joinSampler()
         await runtime.disconnect(profileID: id)
         switch await runtime.state(of: id) {
         case .disconnected: try transport.progress(.disconnected)
@@ -273,6 +312,7 @@ func runAuthAgent() async throws {
         default: throw LaneMessageError.ioFailure
         }
     } catch {
+        await joinSampler()
         await runtime.disconnect(profileID: id)
         try? transport.progress(.failed)
         throw error

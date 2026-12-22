@@ -3,7 +3,61 @@ import Darwin
 import Foundation
 import PrivilegedLaneProtocol
 import PrivilegedIPC
+import PrivilegedIPCCodec
+import VPNCore
 @testable import ZeoVPNHelperCore
+
+/// One helper exchange as the relay forwarded it, typed: the operation and
+/// request ID, the lease and attempt an `engine.status` names, and the
+/// lane's CLOCK_MONOTONIC_RAW microseconds when the request was handed to
+/// the helper and when its reply came back. Never request bytes or the
+/// capability; the reply is the helper's own result envelope.
+struct RelayExchange {
+    /// Nil for an operation the codec does not know.
+    let operation: PrivilegedIPCOperation?
+    let requestID: RequestID
+    let leaseID: LeaseID?
+    let attemptID: AttemptID?
+    let forwardedAt: Int64
+    let repliedAt: Int64
+    let reply: Data
+
+    static func now() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000) }
+
+    /// The typed fields of a request; the decoded status request, with its
+    /// capability, goes out of scope here.
+    static func identify(_ request: Data) -> (PrivilegedIPCOperation?, RequestID, LeaseID?, AttemptID?)? {
+        guard case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else { return nil }
+        guard case .known(let operation) = frame.operation else { return (nil, frame.requestID, nil, nil) }
+        guard operation == .engineStatus else { return (operation, frame.requestID, nil, nil) }
+        guard let status = try? RequestPayloadDecoders.decodeEngineStatus(frame.payload) else { return nil }
+        return (operation, frame.requestID, status.leaseID, status.attemptID)
+    }
+
+    /// A status request yields its operation, request ID, lease and attempt;
+    /// another operation only its operation and request ID; a malformed
+    /// status payload or a non-envelope is refused.
+    static func selfTest() throws {
+        let requestID = RequestID(rawValue: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")!
+        let leaseID = LeaseID(rawValue: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
+        let attemptID = AttemptID(rawValue: "dddddddd-dddd-4ddd-8ddd-dddddddddddd")!
+        let status = EngineStatusRequest(profileID: ProfileID(rawValue: "00000000-0000-4000-8000-000000000009")!,
+            leaseID: leaseID, capability: try LeaseCapability(copying: [UInt8](repeating: 7, count: LeaseCapability.byteCount)),
+            attemptID: attemptID)
+        let frame = try WireEnvelopeCodec.encodeEngineStatusRequest(requestID: requestID, protocolVersion: 2, request: status)
+        let bytes = frame.withUnsafeBytes { Data($0) }
+        guard let typed = identify(bytes), typed.0 == .engineStatus, typed.1 == requestID, typed.2 == leaseID,
+              typed.3 == attemptID else { throw LaneMessageError.ioFailure }
+        let query = WireEnvelopeCodec.encodeRequestFrame(requestID: requestID, protocolVersion: 2, operation: .leaseQuery,
+                                                         payload: .object([:]))
+        guard let other = identify(query), other.0 == .leaseQuery, other.2 == nil, other.3 == nil else {
+            throw LaneMessageError.ioFailure
+        }
+        let malformed = WireEnvelopeCodec.encodeRequestFrame(requestID: requestID, protocolVersion: 2, operation: .engineStatus,
+                                                             payload: .object([:]))
+        guard identify(malformed) == nil, identify(Data("not a frame".utf8)) == nil else { throw LaneMessageError.ioFailure }
+    }
+}
 
 /// Root reads only lane framing and production helper envelopes; gateway
 /// traffic is parsed exclusively by desktop fixture/auth processes.
@@ -13,6 +67,7 @@ final class RootAgentRelay: @unchecked Sendable {
     private let handle: @Sendable (Data) -> (Data?, Error?)
     private let invalidateConnection: @Sendable () -> Void
     private let observeReply: @Sendable (Data) throws -> Void
+    private let observeExchange: (@Sendable (RelayExchange) throws -> Void)?
     private let live: Bool
     private let end = DispatchSemaphore(value: 0)
     private var connected = false
@@ -28,15 +83,17 @@ final class RootAgentRelay: @unchecked Sendable {
     private var agentFailure: String?
     private var liveReports: [String: LiveSlotReport] = [:]
     init(descriptor: Int32, router: HelperRequestRouter, live: Bool = false,
-         observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
+         observeReply: @escaping @Sendable (Data) throws -> Void = { _ in },
+         observeExchange: (@Sendable (RelayExchange) throws -> Void)? = nil) {
         self.descriptor = descriptor
-        self.live = live; self.observeReply = observeReply
+        self.live = live; self.observeReply = observeReply; self.observeExchange = observeExchange
         handle = { router.handle($0) }
         invalidateConnection = { router.connectionInvalidated() }
     }
-    init(descriptor: Int32, driver: RootDriverConnection, observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
+    init(descriptor: Int32, driver: RootDriverConnection, observeReply: @escaping @Sendable (Data) throws -> Void = { _ in },
+         observeExchange: (@Sendable (RelayExchange) throws -> Void)? = nil) {
         self.descriptor = descriptor
-        live = false; self.observeReply = observeReply
+        live = false; self.observeReply = observeReply; self.observeExchange = observeExchange
         handle = { data in
             do { return (try driver.request(data), nil) }
             catch { return (nil, error) }
@@ -81,11 +138,21 @@ final class RootAgentRelay: @unchecked Sendable {
                     case .helperRequest:
                         guard lock.withLock({ terminal == nil }) else { throw LaneMessageError.unknownKind }
                         stage = "helper-handle"
+                        // Identify before forwarding: only an exchange the
+                        // relay could type is timed.
+                        let identity = observeExchange == nil ? nil : RelayExchange.identify(message.body)
+                        if observeExchange != nil, identity == nil { throw LaneMessageError.malformedHeader }
+                        let forwardedAt = RelayExchange.now()
                         let (reply, error) = handle(message.body)
+                        let repliedAt = RelayExchange.now()
                         if let error { throw error }
                         guard let reply else { throw LaneMessageError.ioFailure }
                         stage = "observe-reply"
                         try observeReply(reply)
+                        if let observeExchange, let (operation, requestID, leaseID, attemptID) = identity {
+                            try observeExchange(RelayExchange(operation: operation, requestID: requestID, leaseID: leaseID,
+                                attemptID: attemptID, forwardedAt: forwardedAt, repliedAt: repliedAt, reply: reply))
+                        }
                         stage = "reply-write"
                         try LaneMessage(kind: .helperReply, body: reply).write(to: descriptor)
                     case .setup:
