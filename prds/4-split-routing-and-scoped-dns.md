@@ -986,7 +986,28 @@ M4, M5 and M6 may run in parallel after M3 when their files are disjoint (editor
 
 ## Where to pick up
 
-**Current (2026-11-27).** Work continues on `feature/prd-4-split-routing-and-scoped-dns`
+**Current (2026-12-22).** The M3 DNS slice of the 2026-12-19 plan is built
+on `feature/prd-4-split-routing-and-scoped-dns` (D1 to D4, last `b3f3096`):
+fixture-only scoped DNS in route-slice builds, the broker-owned fixture DNS
+case, the D3c lane fault cases (`dns-readback-drift`,
+`dns-crash-recovery`) and the supervised two-profile run
+(`--dns-supervised`). None of it has run live yet. M3 itself stays open:
+real profiles stay held (the production readiness criterion, live
+configd-restart re-add, domain ownership and takeover, special-domain skips
+and the resolver in details are not built).
+
+Pending user tests, for one combined session (none run one at a time):
+
+1. The route-slice lane with every case, the D3c DNS cases included
+   (`docs/live-helper-verification.md`, "Scoped-DNS lane cases"). Cisco's
+   agents must be off first (their socket filter proxies port 53).
+2. A live session with a fresh route-slice app:
+   `Scripts/run-live-session --phases all --dns-fixture --dns-supervised`
+   (`docs/verification.md`, "Supervised two-profile run"). The app's
+   provisioning profile lasts 7 days, so build it close to the session.
+3. Still open from earlier: measurement 1's offline-publication half.
+
+**History (2026-11-27).** Work continues on `feature/prd-4-split-routing-and-scoped-dns`
 (worktree `../zeo-vpn-bar-prd-4`), which now includes the route-only slice
 (merged from `feature/prd-4-route-slice`). Measurement results 9-17 are in
 `docs/network-measurement-spike.md`; live app checks are in
