@@ -95,6 +95,9 @@ public enum NetworkSpikeCapturedPacket {
 
     /// Measurement 18's fixture server, classed apart from the older ones.
     public static let readinessServer: [UInt8] = [192, 0, 2, 53]
+    /// Measurement 18's clock-marker destination: a documentation address
+    /// nothing answers, reached over the physical interface.
+    public static let markerDestination: [UInt8] = [203, 0, 113, 56]
 
     /// The frame's IP destination address, nil when the frame has no
     /// readable IP header.

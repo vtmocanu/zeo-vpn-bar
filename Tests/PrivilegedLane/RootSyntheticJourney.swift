@@ -300,7 +300,7 @@ func rootSyntheticJourney(
         try routes?.afterTeardown(files.path)
         try stopFixture()
         if let receipts = routes?.receipts {
-            guard receipts.join(), !receipts.snapshot.malformed else { throw RootJourneyFailure.gatewaySetup }
+            guard receipts.join(), routes?.gradeReceiptFaults == true || !receipts.snapshot.malformed else { throw RootJourneyFailure.gatewaySetup }
         }
         try cleanup()
         reader.invalidate()

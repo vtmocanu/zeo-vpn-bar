@@ -115,6 +115,35 @@ public enum NetworkSpikeReadinessCapture {
             && markers.allSatisfy { markerValid($0, track: track) }
     }
 
+    /// One pre-publication control: its lookup's monotonic interval, whether
+    /// the lookup reached an outcome, and the capture stamps of physical
+    /// questions carrying its own nonce.
+    public struct Control: Equatable, Sendable {
+        public let start: Int64
+        public let end: Int64
+        public let completed: Bool
+        public let stamps: [Int64]
+        public init(start: Int64, end: Int64, completed: Bool, stamps: [Int64]) {
+            self.start = start; self.end = end; self.completed = completed; self.stamps = stamps
+        }
+    }
+    /// How long after its lookup ends a control's question may still be read.
+    public static let controlSlack: Int64 = 1_000_000
+
+    /// A control is seen when its lookup completed and a question with its
+    /// nonce maps, through the verified track, into the lookup's interval
+    /// (to its end plus the slack). Another control's packet never counts:
+    /// each control has its own nonce.
+    public static func controlSeen(_ control: Control, track: NetworkSpikeClockTrack) -> Bool {
+        guard control.completed, track.problem == nil, control.start <= control.end else { return false }
+        let (latest, overflow) = control.end.addingReportingOverflow(controlSlack)
+        guard !overflow else { return false }
+        return control.stamps.contains { stamp in
+            guard case .success(let time) = track.monotonic(ofWall: stamp) else { return false }
+            return time.upperBound >= control.start && time.lowerBound <= latest
+        }
+    }
+
     /// Everything that keeps the egress capture from being complete. Any one
     /// set prevents a quiet case.
     public struct Egress: Equatable, Sendable {

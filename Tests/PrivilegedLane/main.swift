@@ -477,12 +477,25 @@ do {
         catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
     }
 #if ZEOVPN_ROUTE_SLICE
-    // Measurement 18's opt-in batch, checked before the role's root guard; refused
-    // until its capture, clock alignment and controls land.
+    // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
     var readiness: [NetworkSpikeMethod]?
-    if role == .routeSliceCases && CommandLine.arguments.count == 3 {
+    // The private quiescence policy arrives on standard input from the
+    // unprivileged launcher (`--quiescence-policy-stdin`); without it the
+    // policy is empty and any active content filter blocks. The launcher
+    // first validates the same bytes without root (`--quiescence-policy-check`).
+    var policyOnStdin = false
+    if role == .routeSliceCases && (CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4) {
         guard let methods = RouteSliceReadinessEntry.parse(CommandLine.arguments[2]) else { report("entry", "fail", "invalid-arguments"); exit(64) }
-        guard RouteSliceReadinessEntry.enabled else { report("production-readiness", "blocked", "capture-clock-and-controls-pending"); exit(69) }
+        if CommandLine.arguments.count == 4 {
+            switch CommandLine.arguments[3] {
+            case "--quiescence-policy-stdin": policyOnStdin = true
+            case "--quiescence-policy-check":
+                guard geteuid() != 0 else { report("quiescence-policy", "fail", "desktopRequired"); exit(77) }
+                guard RouteSliceQuiescence.readPolicy(from: 0) != nil else { report("quiescence-policy", "fail", "quiescence-policy-unreadable"); exit(65) }
+                report("quiescence-policy", "pass", "valid"); exit(0)
+            default: report("entry", "fail", "invalid-arguments"); exit(64)
+            }
+        }
         readiness = methods
     }
 #endif
@@ -566,7 +579,7 @@ do {
         )
         try executableIsSafe(for: identity.uid)
 #if ZEOVPN_ROUTE_SLICE
-        let extra = readiness == nil ? 0 : 1
+        let extra = readiness == nil ? 0 : (policyOnStdin ? 2 : 1)
 #else
         let extra = 0
 #endif
@@ -576,7 +589,14 @@ do {
         }
         if role == .routeSliceCases {
 #if ZEOVPN_ROUTE_SLICE
-            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, readiness: readiness)
+            var policy = RouteSliceQuiescence.Policy.empty
+            if policyOnStdin {
+                guard let read = RouteSliceQuiescence.readPolicy(from: 0) else {
+                    report("production-readiness", "fail", "quiescence-policy-unreadable"); exit(64)
+                }
+                policy = read
+            }
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, readiness: readiness, policy: policy)
 #else
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
 #endif

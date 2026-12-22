@@ -159,6 +159,17 @@ public struct SessionManifest: Equatable, Sendable {
         lanes.reduce(into: [SessionFile.broker]) { $0.formUnion($1.files) }
     }
 
+    /// The private quiescence file on its own (`{"filters":[…],"agents":[…]}`),
+    /// under the manifest's own rules, for a lane that receives it on its
+    /// standard input from the unprivileged launcher.
+    public static let maximumQuiescenceBytes = 64 * 1_024
+    public static func parseQuiescencePolicy(_ bytes: [UInt8]) throws -> ManifestQuiescence {
+        guard bytes.count <= maximumQuiescenceBytes else { throw Failure.oversize }
+        let root: JSONValue
+        do { root = try StrictJSONBridge.parse(bytes) } catch { throw Failure.malformed("json") }
+        return try parseQuiescence(root)
+    }
+
     public static func parse(_ bytes: [UInt8]) throws -> SessionManifest {
         try parse(bytes, allowFixtureDNS: fixtureDNSSupported)
     }

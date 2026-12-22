@@ -18,6 +18,25 @@ struct NetworkSpikeReadinessCaptureTests {
     /// The wall stamp of a monotonic instant on that track.
     static func wall(_ monotonic: Int64) -> Int64 { monotonic + offset }
 
+    @Test("A control is seen only by its own nonce's packet inside its lookup's interval")
+    func controlSeen() {
+        let track = Self.track(samples: 41)
+        func control(_ stamps: [Int64], start: Int64 = 1_000_000, end: Int64 = 1_500_000, completed: Bool = true) -> Capture.Control {
+            .init(start: start, end: end, completed: completed, stamps: stamps.map(Self.wall))
+        }
+        #expect(Capture.controlSeen(control([1_200_000]), track: track))
+        // Within the slack after the end, and not before the start.
+        #expect(Capture.controlSeen(control([2_400_000]), track: track))
+        #expect(!Capture.controlSeen(control([2_600_000]), track: track))
+        #expect(!Capture.controlSeen(control([900_000]), track: track))
+        // No packet, an incomplete lookup, a stamp off the track, a reversed interval.
+        #expect(!Capture.controlSeen(control([]), track: track))
+        #expect(!Capture.controlSeen(control([1_200_000], completed: false), track: track))
+        #expect(!Capture.controlSeen(control([9_000_000]), track: track))
+        #expect(!Capture.controlSeen(control([1_200_000], start: 1_500_000, end: 1_000_000), track: track))
+        #expect(!Capture.controlSeen(control([1_200_000], end: .max), track: track))
+    }
+
     @Test("A label's class is the single one seen; more than one is unknown; the server's share must fit")
     func classes() {
         #expect(Classes(spikeFixture: 0, elsewhere: 2, readinessServer: 2) == Classes(fixture: 2))

@@ -85,6 +85,9 @@ enum RouteSliceLaneGate {
         try RootDNSActivation.selfTest()
         try RouteSliceReadinessEntry.selfTest()
         try RouteSliceReadinessProber.selfTest()
+        try RouteSliceQuiescence.selfTest()
+        try RouteSliceReadinessBatch.selfTest()
+        try RouteSliceReadinessEgress.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
@@ -142,6 +145,10 @@ struct RootRouteSliceJourney {
     /// DNS inside the tunnel and this log, the channel's only reader once the
     /// tunnel is up, records its receipts.
     var receipts: FixtureReceiptLog? = nil
+    /// Measurement 18: a malformed receipt log (its reader ended) is left to
+    /// the grade, which keeps it from quiet without hiding exposure. A
+    /// reader that never ended still fails the journey.
+    var gradeReceiptFaults = false
     /// Measurement 18: runs after the helper is active (and publication
     /// armed) and the relay serves, before the agent is told to connect.
     var beforeConnect: (() throws -> Void)? = nil
@@ -596,7 +603,7 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
 /// with its own store and ownership ledger.
 /// `readiness` selects measurement 18's opt-in cases instead of the S7 set.
 func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation,
-                        readiness: [NetworkSpikeMethod]? = nil) throws {
+                        readiness: [NetworkSpikeMethod]? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
     guard getuid() == 0, geteuid() == 0, laneRouteSliceBuild else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
@@ -627,22 +634,14 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
     do {
 #if ZEOVPN_ROUTE_SLICE
         if let readiness {
-            for method in readiness {
+            try RouteSliceReadinessBatch.all(readiness) { method in
                 try run("production-readiness-" + method.rawValue) {
-                    let (journey, stopProbes, grade) = try rootRouteSliceProductionReadiness(method: method, identity: invoking)
-                    do {
+                    let readinessCase = try rootRouteSliceProductionReadiness(method: method, identity: invoking, policy: policy)
+                    try RouteSliceReadinessBatch.run(prepare: readinessCase.prepare, journey: {
                         try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
-                            runner: runner, identity: identity, cancellation: cancellation, routes: journey)
-                    } catch {
-                        // Any exit after the probes started: stop and reap them first.
-                        if !stopProbes() { report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete") }
-                        throw error
-                    }
-                    guard stopProbes() else {
-                        report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete")
-                        throw RouteSliceMultiFailure.setup
-                    }
-                    try grade()
+                            runner: runner, identity: identity, cancellation: cancellation, routes: readinessCase.journey)
+                    }, stop: readinessCase.stop, grade: readinessCase.grade, salvage: readinessCase.salvage,
+                    cleanupFailed: { report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete") })
                 }
             }
             try cleanup()

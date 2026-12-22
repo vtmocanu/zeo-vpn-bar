@@ -55,6 +55,13 @@ final class RootNetworkSpikeCapture {
     /// any of them.
     private(set) var udpReadinessServerByLabel: [String: UInt32] = [:]
     private(set) var udpIndicesByLabel: [String: Set<UInt32>] = [:]
+    /// Measurement 18: of each label's matched physical UDP questions, those
+    /// sent to the clock-marker destination.
+    private(set) var udpMarkerDestinationByLabel: [String: UInt32] = [:]
+    /// Measurement 18: each control nonce's physical question stamps (the
+    /// unmatched name's and the unpublished match-domain name's), the
+    /// earliest `NetworkSpikeMarkerProbeRow.maximumTimes` kept.
+    private(set) var controlStampsByLabel: [String: [Int64]] = [:]
     /// Measurement 18: of each label's matched TCP questions, those sent to its fixture server.
     var tcpReadinessServerByLabel: [String: UInt32] { tcp?.readinessServerByLabel ?? sealedTCPReadiness }
     private var sealedTCPReadiness: [String: UInt32] = [:]
@@ -129,15 +136,18 @@ final class RootNetworkSpikeCapture {
                 try tcp?.ingest(segment)
                 tcpControl?.ingest(segment, index: index, at: stamp)
                 try fault?.ingest(segment, at: stamp, interface: index)
-                if !controlNonces.isEmpty,
-                   [.matchedUDP, .matchedUDPElsewhere].contains(NetworkSpikeCapturedPacket.classify(frame, link: link, nonces: controlNonces,
-                                                                                                     matchDomains: matchDomains)) {
-                    try increment(&unpublishedControlMatches)
-                    continue
+                if !controlNonces.isEmpty {
+                    let control = NetworkSpikeCapturedPacket.classifyQuestion(frame, link: link, nonces: controlNonces, matchDomains: matchDomains)
+                    if control.observation == .matchedUDP || control.observation == .matchedUDPElsewhere {
+                        try increment(&unpublishedControlMatches)
+                        if let label = control.nonce?.label { noteControl(label, stamp) }
+                        continue
+                    }
                 }
                 let attributed = NetworkSpikeCapturedPacket.classifyQuestion(frame, link: link, nonces: [nonce] + trackedNonces,
                                                                             matchDomains: matchDomains)
                 let classified = attributed.observation
+                if classified == .controlUDP, let label = attributed.nonce?.label { noteControl(label, stamp) }
                 if attributed.nonce == nonce, let questionType = attributed.questionType,
                    classified == .matchedUDP || classified == .matchedUDPElsewhere {
                     questions.append((stamp, questionType, classified == .matchedUDP))
@@ -156,9 +166,9 @@ final class RootNetworkSpikeCapture {
                     udpStampsByLabel[label] = stamps
                     udpLastStampByLabel[label] = max(udpLastStampByLabel[label] ?? stamp, stamp)
                     udpIndicesByLabel[label, default: []].insert(index)
-                    if NetworkSpikeCapturedPacket.ipDestination(frame, link: link) == NetworkSpikeCapturedPacket.readinessServer {
-                        udpReadinessServerByLabel[label, default: 0] &+= 1
-                    }
+                    let destination = NetworkSpikeCapturedPacket.ipDestination(frame, link: link)
+                    if destination == NetworkSpikeCapturedPacket.readinessServer { udpReadinessServerByLabel[label, default: 0] &+= 1 }
+                    if destination == NetworkSpikeCapturedPacket.markerDestination { udpMarkerDestinationByLabel[label, default: 0] &+= 1 }
                 }
                 try fault?.ingestUDP(classified, at: stamp)
                 switch classified {
@@ -174,6 +184,14 @@ final class RootNetworkSpikeCapture {
             if !empty { drained = false }
         }
         return drained
+    }
+
+    private func noteControl(_ label: String, _ stamp: Int64) {
+        var stamps = controlStampsByLabel[label] ?? []
+        stamps.append(stamp)
+        stamps.sort()
+        if stamps.count > NetworkSpikeMarkerProbeRow.maximumTimes { stamps.removeLast() }
+        controlStampsByLabel[label] = stamps
     }
 
     /// Terminal: drains, seals the reducers and reports once. A fault window

@@ -58,6 +58,8 @@ let package = Package(
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
                 "FixtureDNSRecord", "FixtureDNSActivationStore",
+                // Measurement 18's interception check: the session broker's own.
+                "SessionBrokerCore", "SessionBrokerRuntime",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
             path: "Tests/PrivilegedLane",

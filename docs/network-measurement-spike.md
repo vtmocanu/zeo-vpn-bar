@@ -2748,7 +2748,9 @@ run window, the socket-filter extension's log recorded no accepted flow.
 
 ### Measurement 18: the two-pass rule on the production path (design)
 
-Status: design only (2026-12-22); not built or run. Measurement 17 found
+Status: built as the route-slice lane's `production-readiness` batch
+(2026-12-22); not yet run. The implementation notes follow the design
+below. Measurement 17 found
 the separated two-pass rule quiet on this host for `getaddrinfo`,
 `dscacheutil` and `multiResolver`, but behind the spike lane's own
 publisher. The route-slice helper's `ResolverLifecycle` now implements the
@@ -2887,6 +2889,82 @@ satisfy the two environments **DNS protected** needs.
 the spike lane's capture, lookup client and grading. It drives the
 route-slice helper with the fixture activation the D3 lane cases use. It
 joins the pending combined user session.
+
+**As built.** These choices settle what the design left open.
+
+- *Clock.* BPF on this macOS build stamps packets with wall time only, so
+  every packet time is mapped through the clock track. The lane samples
+  the clock pair every 100 ms from before the capture opens until after
+  its final drain, and the track must span that whole interval.
+- *Markers.* The mapping is checked against the lane's own traffic: a
+  marker question for a fresh name under the fixture domain, sent over
+  UDP to the physical control address (`203.0.113.56`, a documentation
+  address nothing answers) every 3 s and once after teardown. Its bracket
+  runs from just before the send to the capture read that returned its
+  frame, at most 50 ms wide. A marker counts only for one question, sent
+  to that address and seen on the capture handle of the interface its
+  route selected, whose mapped time meets the bracket. A final marker
+  not read within 5 s prevents quiet. At least two markers, all valid, are needed.
+  The markers are synthetic traffic to a fixed public destination.
+- *Controls.* Both pre-publication controls run through the graded API
+  and the host's own resolver; there is no replacement resolver. Each has
+  its own fresh nonce, registered with the capture first; the lookup must
+  reach an outcome before its deadline, and a physical question carrying
+  that nonce must map, through the verified clock, into the lookup's
+  interval (up to a second after it ends). The unmatched control runs again after teardown, to
+  show the capture still works at the end. Each control's lookup child
+  must be confirmed reaped, or the case's cleanup fails. The controls
+  deliberately query the host resolver, so their questions leave the
+  physical interface.
+- *Capacity.* One capture tracks 160 names: 27 are kept for the controls
+  and markers, so the schedule stops at 133 probes.
+- *Destinations.* Each matched question is classed by destination: the
+  batch's fixture server, the older spike fixture servers, other, or
+  unknown when a name went to more than one. The class is reported; any
+  class counts as exposure.
+- *Preflight.* Another tunnel counts when an up, non-loopback interface
+  that is point-to-point or has a tunnel name holds an IPv4 address or a
+  non-link-local IPv6 address (macOS keeps its own tunnels with
+  link-local addresses only). The IPv4 and IPv6 default routes, every
+  resolver in the DNS configuration (scoped resolvers within their
+  interface) and the marker destination must select a captured interface,
+  before the case and again after teardown. A local DNS forwarder on the
+  loopback interface fails this check, so it must be stopped first. The
+  preflight, the interception check and the controls all run before the
+  case activates anything or starts an agent; a refusal there reports the
+  case inconclusive and starts nothing.
+- *Interception.* The lane runs the session broker's quiescence check
+  itself, before the case and after the final drain, and both must pass
+  with the same filters. The user's own shell reads its private
+  allowlist once into a bounded snapshot, validates it with the lane's
+  parser without root, and prints its digest, all before any sudo; those
+  same bytes then reach the lane on standard input, which it reads with a
+  size limit and a deadline. Root never opens the user's file. Without it
+  the allowlist is empty.
+- *Socket filter log.* The lane cannot read it. A case the lane grades
+  quiet is reported as `quiet-pending-filter-log` with the capture's wall
+  clock window and exits inconclusive (75). Only the session's check of
+  the socket filter's log for exactly that window, showing coverage and
+  no accepted flow, turns it into quiet. An exposed case stays exposed.
+- *Evidence loss.* Any of these prevents quiet: uninspectable packets,
+  incomplete TCP reassembly, a capture pass that left frames unread, an
+  incomplete final drain, dropped packets, a routing-socket gap, overflow
+  or event on an uncaptured path, a changed interface index or inventory,
+  an uncaptured route, a changed interception result, a capture
+  registration that failed, more than an hour of clock samples, more
+  route events than the watch keeps, an unconfirmed control reap, or
+  untrustworthy receipt or lookup evidence (then no probe counts as
+  answered). None of these hides exposure the
+  remaining evidence proves: an exposed case stays exposed.
+- *Batch.* Each requested API runs as its own case and is graded; an
+  exposed or inconclusive case moves on to the next. The batch's result is
+  the worst of them (exposed, then inconclusive); any other failure stops
+  it. A case whose journey failed but whose probes and sampler stopped
+  cleanly is still graded for exposure: proven exposure is reported
+  before the failure stops the batch. A failed cleanup stops the batch at
+  once.
+- *Launch.* `Scripts/print-privileged-lane-command.sh --route-slice-cases
+  production-readiness:<api>[,...]` prints the commands.
 
 ## LAN prefix collisions (measurement 7b, design)
 

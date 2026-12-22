@@ -94,19 +94,25 @@ public enum NetworkSpikeReadinessEvidence {
     /// The probes: succeeded only with the fixture's exact answer, receipt
     /// only when the gateway recorded exactly this nonce once. Packets are
     /// added per nonce by the caller's capture reduction.
+    /// The probes are always returned, so packets already captured still
+    /// grade as exposure; a refusal means the receipt or lookup evidence is
+    /// not trustworthy, and then no probe carries a receipt and the case
+    /// cannot be quiet.
     public static func probes(_ lookups: [Lookup], receipts: [String], exhausted: Bool, logClean: Bool,
                               packets: [String: [NetworkSpikeProductionReadiness.Packet]] = [:])
-        -> Result<[NetworkSpikeProductionReadiness.Probe], Refusal> {
-        guard logClean else { return .failure(.receiptLog) }
-        guard !exhausted else { return .failure(.receiptsExhausted) }
+        -> (probes: [NetworkSpikeProductionReadiness.Probe], refusal: Refusal?) {
         let labels = lookups.map(\.nonce.label)
-        guard Set(labels).count == labels.count, lookups.allSatisfy({ $0.outcome != nil }) else { return .failure(.lookupIncomplete) }
-        guard Set(receipts).count == receipts.count else { return .failure(.duplicateReceipt) }
-        guard Set(receipts).isSubset(of: Set(labels)) else { return .failure(.foreignReceipt) }
-        let answered = Set(receipts)
-        return .success(lookups.map { lookup in
+        let refusal: Refusal?
+        if !logClean { refusal = .receiptLog }
+        else if exhausted { refusal = .receiptsExhausted }
+        else if Set(labels).count != labels.count || lookups.contains(where: { $0.outcome == nil }) { refusal = .lookupIncomplete }
+        else if Set(receipts).count != receipts.count { refusal = .duplicateReceipt }
+        else if !Set(receipts).isSubset(of: Set(labels)) { refusal = .foreignReceipt }
+        else { refusal = nil }
+        let answered = refusal == nil ? Set(receipts) : []
+        return (lookups.map { lookup in
             .init(start: lookup.start, succeeded: lookup.outcome == .firstAnswer, receipt: answered.contains(lookup.nonce.label),
                   packets: packets[lookup.nonce.label] ?? [])
-        })
+        }, refusal)
     }
 }

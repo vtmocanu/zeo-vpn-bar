@@ -27,9 +27,15 @@ for role in --root-cases --live --network-spike --network-spike-plan --network-s
 done
 # Its own role still needs root.
 expect_refusal "$slice" --route-slice-cases 77 rootRequired
-# Measurement 18's batch is refused, before the root check, until its capture lands.
-expect_refusal "$slice" --route-slice-cases 69 capture-clock-and-controls-pending production-readiness:getaddrinfo
+# Measurement 18's batch: its arguments are checked before the root check, which it then needs.
+expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo
+expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo --quiescence-policy-stdin
 expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-readiness:bindBypass
+expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-readiness:getaddrinfo --quiescence-policy
+# The policy check runs without root and validates exactly its standard input.
+printf '%s' '{"filters":[],"agents":[]}' | "$slice" --route-slice-cases production-readiness:getaddrinfo --quiescence-policy-check >/dev/null \
+    || fail 'The policy check refused a valid policy.'
+printf '%s' '{"filters":[],"agents":[]' | expect_refusal "$slice" --route-slice-cases 65 quiescence-policy-unreadable production-readiness:getaddrinfo --quiescence-policy-check
 # The normal lane never runs S7.
 expect_refusal "$normal" --route-slice-cases 64 route-slice-lane-only
 
@@ -50,6 +56,42 @@ runner="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Help
     printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases)"
     [[ "$printed" == *"$slice_dir/ZeoVPNPrivilegedLane"* && "$printed" != *"$normal_dir/"* ]] || fail 'The S7 printer did not stage the route-slice lane only.'
     [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases'* ]] || fail 'The S7 printer did not run the S7 role.'
+    # Measurement 18: one bounded snapshot of the private policy is validated
+    # and hashed before any sudo, and only those bytes reach the lane.
+    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases production-readiness:getaddrinfo,multiResolver)"
+    snapshot="$(printf '%s\n' "$printed" | grep -m1 '^policy_ok=0; ')" || fail 'The measurement 18 printer printed no policy snapshot.'
+    [[ "$snapshot" != *sudo* ]] || fail 'The policy snapshot line uses sudo.'
+    while IFS= read -r line; do
+        [[ "$line" != *sudo* || "$line" == '[ "$policy_ok" = 1 ] && '* ]] || fail "A sudo line runs without the policy check: $line"
+    done <<< "$printed"
+    [[ "$(printf '%s\n' "$printed" | grep -n -m1 sudo | cut -d: -f1)" -gt "$(printf '%s\n' "$printed" | grep -n -m1 '^policy_ok=0; ' | cut -d: -f1)" ]] \
+        || fail 'A sudo line precedes the policy snapshot.'
+    [[ "$printed" == *'/usr/bin/xxd -r -p <<< "$policy_hex" | sudo "$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases production-readiness:getaddrinfo\,multiResolver --quiescence-policy-stdin'* ]] \
+        || fail "The measurement 18 printer did not pipe the snapshot: $printed"
+    # Run the snapshot line itself against a throwaway home.
+    home="$(mktemp -d)"
+    trap 'rm -rf "$home"' EXIT
+    mkdir -p "$home/.config/zeo-vpn-bar"
+    run_snapshot() { HOME="$home" bash -c "{ $snapshot; } >/dev/null 2>&1"'; printf %s "$policy_ok"'; }
+    printf '%s' '{"filters":[],"agents":["openconnect"]}' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 1 ]] || fail 'A valid policy snapshot did not pass.'
+    printf '%s' '{"filters":[]}' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 0 ]] || fail 'A malformed policy snapshot passed.'
+    # A NUL byte must reach the parser, not vanish in the shell.
+    printf '{"filters":[],"agents":[]}\0' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 0 ]] || fail 'A policy snapshot with a NUL byte passed.'
+    printf '{"filters":[],\0"agents":[]}' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 0 ]] || fail 'A policy snapshot with an inner NUL byte passed.'
+    # The hex snapshot hands on exactly the file's bytes.
+    printf '{"filters":[],"agents":["a"]}\n\n' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(HOME="$home" bash -c "{ $snapshot; } >/dev/null 2>&1"'; /usr/bin/xxd -r -p <<< "$policy_hex" | /usr/bin/shasum -a 256')" \
+        == "$(/usr/bin/shasum -a 256 < "$home/.config/zeo-vpn-bar/session-quiescence.json")" ]] || fail 'The policy snapshot changed the bytes.'
+    head -c 65537 /dev/zero | tr '\0' ' ' > "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 0 ]] || fail 'An oversized policy snapshot passed.'
+    rm -f "$home/.config/zeo-vpn-bar/session-quiescence.json"
+    [[ "$(run_snapshot)" == 0 ]] || fail 'A missing policy passed.'
+    "$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases production-readiness:bindBypass >/dev/null 2>&1 \
+        && fail 'The printer accepted an unknown measurement 18 API.'
     printed="$("$root/Scripts/print-privileged-lane-command.sh")"
     [[ "$printed" == *"$normal_dir/ZeoVPNPrivilegedLane"* && "$printed" != *"$slice_dir/"* ]] || fail 'The normal printer referenced the route-slice lane.'
     printf '%s\n' 'PASS: printer selection'

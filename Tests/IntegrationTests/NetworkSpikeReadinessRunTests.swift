@@ -83,19 +83,26 @@ struct NetworkSpikeReadinessRunTests {
     func probes() throws {
         let lookups = [lookup(1), lookup(2, .otherAnswer), lookup(3), lookup(4, .deadline)]
         let packet = NetworkSpikeProductionReadiness.Packet(time: 1...2, destination: .other)
-        let probes = try Evidence.probes(lookups, receipts: [nonce(1).label, nonce(2).label], exhausted: false, logClean: true,
-                                         packets: [nonce(3).label: [packet]]).get()
+        let built = Evidence.probes(lookups, receipts: [nonce(1).label, nonce(2).label], exhausted: false, logClean: true,
+                                    packets: [nonce(3).label: [packet]])
+        #expect(built.refusal == nil)
+        let probes = built.probes
         #expect(probes.map(\.succeeded) == [true, false, true, false])
         #expect(probes.map(\.receipt) == [true, true, false, false])
         #expect(probes.map(\.packets) == [[], [], [packet], []])
         #expect(probes.map(\.start) == lookups.map(\.start))
     }
 
-    @Test("incomplete or untrustworthy receipt evidence refuses the case")
+    @Test("incomplete or untrustworthy receipt evidence refuses the case but keeps its packets")
     func refusals() {
+        let packet = NetworkSpikeProductionReadiness.Packet(time: 1...2, destination: .other)
         func refusal(_ lookups: [Evidence.Lookup], _ receipts: [String], exhausted: Bool = false, clean: Bool = true) -> Evidence.Refusal? {
-            if case .failure(let refusal) = Evidence.probes(lookups, receipts: receipts, exhausted: exhausted, logClean: clean) { return refusal }
-            return nil
+            let built = Evidence.probes(lookups, receipts: receipts, exhausted: exhausted, logClean: clean, packets: [nonce(1).label: [packet]])
+            // Every probe is still built with its packets; no receipt counts under a refusal.
+            #expect(built.probes.count == lookups.count)
+            #expect(built.probes.allSatisfy { $0.packets == [packet] })
+            if built.refusal != nil { #expect(built.probes.allSatisfy { !$0.receipt }) }
+            return built.refusal
         }
         #expect(refusal([lookup(1)], [], clean: false) == .receiptLog)
         #expect(refusal([lookup(1)], [], exhausted: true) == .receiptsExhausted)
