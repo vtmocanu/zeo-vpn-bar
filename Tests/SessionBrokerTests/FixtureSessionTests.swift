@@ -1,4 +1,5 @@
 import Darwin
+@testable import FixtureDNSActivationStore
 import FixtureDNSRecord
 import Foundation
 import SessionBrokerCore

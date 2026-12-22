@@ -89,6 +89,7 @@ func rootSyntheticJourney(
     var relay: RootAgentRelay?
     var fixtureChannel: Int32?
     var fixtureChild: LaneChild?
+    var dnsActivation: RootDNSActivation?
 
     func spawn(agent: Bool) throws -> (LaneChild, Int32) {
         try spawnLaneDesktopChild(agent: agent, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
@@ -100,9 +101,15 @@ func rootSyntheticJourney(
     }
 
     func cleanup() throws {
+        // The record goes first: a helper still up then revokes its
+        // publication. A refused withdrawal is reported; the process, engine,
+        // route and interface cleanup below still runs, and the run's files
+        // (the unverified record among them) are kept for review.
+        var withdrawal: (any Error)?
+        do { try dnsActivation?.withdraw() } catch { withdrawal = error }
         // Keep the relay serving during the ledger's cooperative agent stop.
         // EOF invalidates its router, including after a forced agent kill.
-        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: {
+        try resources.cleanUp(files: files, priorFailure: withdrawal, stopEngines: {}, enginesGone: {
             !(coordinator?.engineSupervisor.hasActiveEngines ?? false) && (runtime?.processes.isClean ?? true)
                 && (relay?.hasEnded ?? true)
         }, sweep: { uid in
@@ -125,17 +132,26 @@ func rootSyntheticJourney(
         var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": certificate]
         if let certificateMode { gatewaySetup["certificateMode"] = certificateMode.rawValue }
         if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
+        if routes?.fixtureDNS == true { gatewaySetup["fixtureDNS"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
         let ready = try RootGatewayReady.decode(readyMessage.body, directory: files.desktopPath, certificate: certificate)
-        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil)
+        let environment = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil,
+                                                 fixtureDNS: routes?.fixtureDNS == true)
         runtime = environment
         try RootPreflight.check()
         let helper = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,
             random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: environment.environment)
         coordinator = helper
         guard helper.currentHealth().mode == .active else { throw journeyFailure("helper-not-active", nil) }
+        if routes?.fixtureDNS == true {
+            // Held before anything is published: cleanup withdraws whatever
+            // a failed activation left.
+            let activation = try RootDNSActivation.acquire(storePath: files.storePath)
+            dnsActivation = activation
+            try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+        }
         let (agent, agentFD) = try spawn(agent: true)
         do { try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15)) }
         catch { _ = try agent.killAndReap(); throw error }

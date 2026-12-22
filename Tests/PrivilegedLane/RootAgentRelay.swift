@@ -34,9 +34,9 @@ final class RootAgentRelay: @unchecked Sendable {
         handle = { router.handle($0) }
         invalidateConnection = { router.connectionInvalidated() }
     }
-    init(descriptor: Int32, driver: RootDriverConnection) {
+    init(descriptor: Int32, driver: RootDriverConnection, observeReply: @escaping @Sendable (Data) throws -> Void = { _ in }) {
         self.descriptor = descriptor
-        live = false; observeReply = { _ in }
+        live = false; self.observeReply = observeReply
         handle = { data in
             do { return (try driver.request(data), nil) }
             catch { return (nil, error) }

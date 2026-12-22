@@ -125,8 +125,12 @@ final class RootResources: @unchecked Sendable {
     /// The parent keeps the RPC reader alive during cooperative agent stop.
     /// Engine children belong to the supervisor and are never waitpid'd here;
     /// its bounded teardown verifier must finish before identities/files go.
+    /// `priorFailure` (an unverified activation withdrawal, M3 D3c) still
+    /// lets every process, engine, route and interface step run, but keeps
+    /// the run's files for review and is the error thrown.
     func cleanUp(
         files: RootLaneFiles,
+        priorFailure: (any Error)? = nil,
         stopEngines: () -> Void,
         enginesGone: () -> Bool,
         sweep: (UInt32) -> Bool
@@ -139,7 +143,7 @@ final class RootResources: @unchecked Sendable {
         }
         if !needed { return }
         defer { lock.withLock { cleaning = false } }
-        var firstFailure: Error?
+        var firstFailure: Error? = priorFailure
         func attempt(_ operation: () throws -> Void) {
             do { try operation() }
             catch { if firstFailure == nil { firstFailure = error } }

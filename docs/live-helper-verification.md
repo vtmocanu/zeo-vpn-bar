@@ -286,6 +286,30 @@ teardown, without attributing its removal. Right after startup recovery no
 fixture row of either family remains, the journal is engine-free v2, and
 defaults and marked rows of both families are unchanged.
 
+### Scoped-DNS lane cases (not yet run)
+
+The route-slice lane also runs two scoped-DNS cases (PRD #4 M3 D3c). The lane
+gateway pushes `192.0.2.53` for `a.fixture.test` with the `192.0.2.0/24`
+include, and the lane writes the fixture activation record into the journey's
+own helper store, owned by the root lane process.
+
+- **`dns-readback-drift`.** Once the helper reports DNS configured, the lane
+  reads the run's one resolver and guard from the v6 journal, matches them in
+  the dynamic store and the kernel, re-reads the key and removes only it. It
+  then expects **DNS failed** while the engine stays up, the tunnel route kept,
+  the guard row and the journal records released, and no helper key at any
+  sample for at least two 15-second revalidation intervals. After disconnect
+  nothing remains.
+- **`dns-crash-recovery`.** The helper runs in the lane's driver process and
+  is killed. Before recovery, the key must be gone with the dead helper's store
+  session while its v6 records and the guard row remain. Startup recovery runs
+  in a fresh coordinator in the lane process (another process, not a launchd
+  restart); right after it there is no key, guard, include row or rendered
+  resolver, and the journal is engine-free v2.
+
+Missed readiness, hard-add rollback, store-session loss and a crash with the
+key still present are covered by offline tests only.
+
 Live protection-route installation stays parked. The production planner
 reuses an existing host route to the gateway, so a gateway on a loopback alias
 would only exercise that reuse. A real install needs the fixture served from a

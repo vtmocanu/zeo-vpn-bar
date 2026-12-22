@@ -430,3 +430,15 @@ public final class FixtureDNSStore: @unchecked Sendable {
         }
     }
 }
+
+extension FixtureDNSActivation.Owner {
+    /// This process, with its kernel start time and a fresh run ID: the
+    /// broker's owner, and the privileged lane's (M3 D3c).
+    public static func currentProcess(runID: UUID) -> FixtureDNSActivation.Owner? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return FixtureDNSActivation.Owner(runID: runID, pid: getpid(), startSeconds: Int64(info.pbi_start_tvsec),
+                                          startMicroseconds: Int32(info.pbi_start_tvusec))
+    }
+}

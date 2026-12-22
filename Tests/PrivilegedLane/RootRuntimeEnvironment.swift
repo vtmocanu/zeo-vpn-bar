@@ -133,7 +133,10 @@ struct RootRuntimeEnvironment {
     /// `extraResolvers` (M2 cases only) are documentation addresses the plan
     /// treats as system resolvers ahead of the real ones, so a protection
     /// route can be exercised without touching the machine's DNS.
-    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = []) {
+    /// `fixtureDNS` (M3 D3c cases only, beside `routeSlice`) adds the
+    /// production resolver store and guard table, as the root helper has.
+    init(runner: URL, root: String, resources: RootResources, routeSlice: Bool = false, extraResolvers: [IPAddressLiteral] = [],
+         fixtureDNS: Bool = false) {
         let processes = RootRuntimeProcesses(resources: resources, root: root)
         let channels = RootRuntimeChannels()
         self.processes = processes
@@ -149,8 +152,16 @@ struct RootRuntimeEnvironment {
             environment.interfacePresence = POSIXInterfacePresenceObserver()
             environment.networkSnapshot = LaneResolverSnapshot(extra: extraResolvers)
         }
+        precondition(!fixtureDNS || routeSlice, "fixture DNS runs only beside the route seams")
+        if fixtureDNS {
+            environment.resolverStore = { () -> any ResolverStoreSession in
+                if let session = SystemResolverStoreSession() { return session }
+                return UnavailableResolverStoreSession()
+            }
+            environment.guardTable = SystemResolverGuardTable()
+        }
 #else
-        precondition(!routeSlice && extraResolvers.isEmpty, "route seams exist only in a route-slice lane build")
+        precondition(!routeSlice && extraResolvers.isEmpty && !fixtureDNS, "route seams exist only in a route-slice lane build")
 #endif
         self.environment = environment
     }

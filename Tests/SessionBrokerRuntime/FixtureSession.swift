@@ -1,4 +1,5 @@
 import Darwin
+import FixtureDNSActivationStore
 import FixtureDNSRecord
 import Foundation
 import SessionBrokerCore
@@ -849,15 +850,4 @@ final class FixtureController: @unchecked Sendable {
     }
 
     var eventCount: Int { statsLock.withLock { events } }
-}
-
-extension FixtureDNSActivation.Owner {
-    /// This process, with its kernel start time and a fresh run ID.
-    static func currentProcess(runID: UUID) -> FixtureDNSActivation.Owner? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        return FixtureDNSActivation.Owner(runID: runID, pid: getpid(), startSeconds: Int64(info.pbi_start_tvsec),
-                                          startMicroseconds: Int32(info.pbi_start_tvusec))
-    }
 }

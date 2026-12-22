@@ -37,6 +37,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
     var snapshot: RootDriverSnapshot?
     var recovery: LeaseCoordinator?
     var recoveryRuntime: RootRuntimeEnvironment?
+    var dnsActivation: RootDNSActivation?
 
     func spawn(_ role: Int) throws -> (LaneChild, Int32) {
         let executable = role == 0 ? fixturePath : source
@@ -92,6 +93,12 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
     }
     func cleanup() throws {
+        // The record goes first: a helper still up then revokes its
+        // publication. A refused withdrawal is reported; the process, engine,
+        // route and interface cleanup below still runs, and the run's files
+        // (the unverified record among them) are kept for review.
+        var withdrawal: (any Error)?
+        do { try dnsActivation?.withdraw() } catch { withdrawal = error }
         if let driver, try driver.poll() == nil { _ = try driver.stop() }
         if let value = snapshot, !(try orphanGone(value)) {
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
@@ -111,7 +118,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         }
         if let value = snapshot, (try? orphanGone(value)) == true { resources.engineReaped(pid: value.p) }
         relay?.invalidate(); connection?.invalidate()
-        try resources.cleanUp(files: files, stopEngines: {}, enginesGone: {
+        try resources.cleanUp(files: files, priorFailure: withdrawal, stopEngines: {}, enginesGone: {
             knownEnginesGone() && !(recovery?.engineSupervisor.hasActiveEngines ?? false)
                 && (recoveryRuntime?.processes.isClean ?? true)
         }, sweep: { uid in
@@ -128,6 +135,7 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         var gatewaySetup: [String: Any] = ["directory": files.desktopPath, "clientCertificate": true]
         if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
         else { gatewaySetup["certificateMode"] = SyntheticCertificateMode.helperCrash.rawValue }
+        if routes?.fixtureDNS == true { gatewaySetup["fixtureDNS"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyFrame = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyFrame.kind == .setup else { throw LaneMessageError.unknownKind }
@@ -135,13 +143,24 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         let (helper, helperFD) = try spawn(2)
         driver = helper
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(RootDriverSetup(root: files.path, uid: invoking.uid, gid: invoking.gid,
-            routeSlice: routes == nil ? nil : true))).write(to: helperFD)
+            routeSlice: routes == nil ? nil : true, fixtureDNS: routes?.fixtureDNS == true ? true : nil))).write(to: helperFD)
         try waitForFixedProgress(descriptor: helperFD, code: "driver-ready", lifetime: .seconds(30))
+        // The driver's coordinator created the store; the record must be in
+        // place before the agent connects.
+        if routes?.fixtureDNS == true {
+            // Held before anything is published: cleanup withdraws whatever
+            // a failed activation left.
+            let activation = try RootDNSActivation.acquire(storePath: files.storePath)
+            dnsActivation = activation
+            try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+        }
         let remote = RootDriverConnection(descriptor: helperFD)
         connection = remote
         let (agent, agentFD) = try spawn(1)
         try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15))
-        let reader = RootAgentRelay(descriptor: agentFD, driver: remote)
+        let observeReply: @Sendable (Data) throws -> Void
+        if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
+        let reader = RootAgentRelay(descriptor: agentFD, driver: remote, observeReply: observeReply)
         relay = reader; reader.start()
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm64.hex, x86Hash: x86.hex,
@@ -223,7 +242,8 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         try requireRetainedFile()
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         if routes == nil { report("helper-crash-retained-state", "pass", "owned-0400-identity-and-engine-journal-present-before-recovery") }
-        let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil)
+        let runtime = RootRuntimeEnvironment(runner: runner, root: files.path, resources: resources, routeSlice: routes != nil,
+                                             fixtureDNS: routes?.fixtureDNS == true)
         recoveryRuntime = runtime
         try RootPreflight.check()
         let restarted = LeaseCoordinator(root: files.storePath, expectedOwnerUID: 0,

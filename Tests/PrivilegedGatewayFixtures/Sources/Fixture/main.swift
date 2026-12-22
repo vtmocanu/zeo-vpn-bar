@@ -27,6 +27,8 @@ func emit(_ status: String, _ reason: String) {
 /// the same documentation resolver (.53) under a third key, so the M2
 /// re-point case's second profile still needs the protection on its own.
 enum FixtureSplitInclude: String, Decodable, CaseIterable {
+    /// The scoped-DNS cases' include (M3 D3c): it routes slot A's resolver.
+    case firstDocumentation = "192.0.2.0/24"
     case secondDocumentation = "198.51.100.0/24"
     case thirdDocumentation = "203.0.113.0/24"
     case ipv6Documentation = "2001:db8:1::/64"
@@ -36,6 +38,7 @@ enum FixtureSplitInclude: String, Decodable, CaseIterable {
     /// a prefix length for IPv6.
     var header: String {
         switch self {
+        case .firstDocumentation: "X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n"
         case .secondDocumentation: "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n"
         case .thirdDocumentation: "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n"
         case .ipv6Documentation: "X-CSTP-Split-Include: 2001:db8:1::/64\r\n"
@@ -65,15 +68,26 @@ struct GatewaySetup: Decodable {
     var splitIncludes: [FixtureSplitInclude]? = nil
     /// Absent for every existing case: 192.0.2.10. Only beside split includes.
     var tunnelAddress: FixtureTunnelAddress? = nil
+    /// Absent for every existing case: no DNS is pushed. True pushes slot
+    /// A's fixed scoped DNS (M3 D3c), only beside the include that routes
+    /// its server.
+    var fixtureDNS: Bool? = nil
     var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
+    /// The scoped DNS the D3c cases push: one documentation server and one
+    /// `.test` domain, the same tuple as the live fixture's slot A.
+    static let fixtureDNSHeaders = "X-CSTP-DNS: 192.0.2.53\r\nX-CSTP-Split-DNS: a.fixture.test\r\n"
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress"])
+              Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
+                                             "fixtureDNS"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
               setup.certificateMode == nil || setup.clientCertificate,
-              setup.tunnelAddress == nil || setup.splitIncludes != nil else { throw FixtureFailure.configuration }
+              setup.tunnelAddress == nil || setup.splitIncludes != nil,
+              setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true else {
+            throw FixtureFailure.configuration
+        }
         if let includes = setup.splitIncludes {
             // At least one, each at most once, and never combined with a certificate fault mode.
             guard !includes.isEmpty, Set(includes).count == includes.count, setup.certificateMode == nil else {
@@ -159,7 +173,7 @@ func serve(_ setup: GatewaySetup) throws {
     X-CSTP-Keepalive: 60\r
     X-CSTP-DPD: 60\r
 
-    """ + FixtureSplitInclude.headers(setup.splitIncludes ?? [])
+    """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
     if setup.certificateMode == .reconnect {
@@ -197,7 +211,7 @@ func selfTest() async throws {
     }
     // Split includes: only the closed documentation prefixes, once each, without a fault mode.
     for includes in [["198.51.100.0/24"], ["198.51.100.0/24", "203.0.113.0/24"], ["2001:db8:1::/64"], ["203.0.113.0/26"],
-                     ["203.0.113.32/27"]] {
+                     ["203.0.113.32/27"], ["192.0.2.0/24"]] {
         var configuration = base
         configuration["splitIncludes"] = includes
         let setup = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration))
@@ -219,6 +233,21 @@ func selfTest() async throws {
           FixtureSplitInclude.thirdDocumentationUpper.header == "X-CSTP-Split-Include: 203.0.113.32/255.255.255.224\r\n" else {
         throw FixtureFailure.protocolViolation
     }
+    // Slot A's scoped DNS: only `true`, only beside split includes.
+    var pushed = base
+    pushed["splitIncludes"] = ["192.0.2.0/24"]
+    pushed["fixtureDNS"] = true
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: pushed)).fixtureDNS == true,
+          GatewaySetup.fixtureDNSHeaders == "X-CSTP-DNS: 192.0.2.53\r\nX-CSTP-Split-DNS: a.fixture.test\r\n",
+          FixtureSplitInclude.firstDocumentation.header == "X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n" else {
+        throw FixtureFailure.protocolViolation
+    }
+    for refused in [["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
+                    ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]]] as [[String: Any]] {
+        let configuration = base.merging(refused) { $1 }
+        do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
+        catch FixtureFailure.configuration {}
+    }
     // A prefix outside the closed set is refused, including another /27.
     var unlisted = base
     unlisted["splitIncludes"] = ["203.0.113.64/27"]
@@ -236,13 +265,14 @@ func selfTest() async throws {
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch FixtureFailure.configuration {}
     }
-    for refused in [["203.0.113.0/25"], ["192.0.2.0/24"], ["2001:db8::/64"], ["2001:db8:1::/48"], ["198.51.100.0/255.255.255.0"]] {
+    for refused in [["203.0.113.0/25"], ["192.0.2.0/25"], ["2001:db8::/64"], ["2001:db8:1::/48"], ["198.51.100.0/255.255.255.0"]] {
         var configuration = base
         configuration["splitIncludes"] = refused
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch is DecodingError {}
     }
-    guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
+    guard FixtureSplitInclude.allCases.map(\.header) == ["X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n",
+                                                          "X-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r\n",
                                                           "X-CSTP-Split-Include: 203.0.113.0/255.255.255.0\r\n",
                                                           "X-CSTP-Split-Include: 2001:db8:1::/64\r\n",
                                                           "X-CSTP-Split-Include: 203.0.113.0/255.255.255.192\r\n",

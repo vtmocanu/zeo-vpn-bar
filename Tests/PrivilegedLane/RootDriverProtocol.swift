@@ -12,13 +12,18 @@ struct RootDriverSetup: Codable {
     /// The S7 crash case: the driver's runtime gets the production route
     /// seams. Absent for every other caller; only a route-slice lane accepts it.
     var routeSlice: Bool? = nil
+    /// The M3 D3c crash case: the production resolver store and guard
+    /// table too. Only `true`, and only beside `routeSlice`.
+    var fixtureDNS: Bool? = nil
     static func decode(_ body: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              Set(fields.keys) == ["root", "uid", "gid"] || Set(fields.keys) == ["root", "uid", "gid", "routeSlice"] else {
+              Set(fields.keys) == ["root", "uid", "gid"] || Set(fields.keys) == ["root", "uid", "gid", "routeSlice"]
+                || Set(fields.keys) == ["root", "uid", "gid", "routeSlice", "fixtureDNS"] else {
             throw LaneMessageError.malformedHeader
         }
         let setup = try JSONDecoder().decode(Self.self, from: body)
-        guard setup.routeSlice == nil || (setup.routeSlice == true && laneRouteSliceBuild) else { throw LaneMessageError.malformedHeader }
+        guard setup.routeSlice == nil || (setup.routeSlice == true && laneRouteSliceBuild),
+              setup.fixtureDNS == nil || (setup.fixtureDNS == true && setup.routeSlice == true) else { throw LaneMessageError.malformedHeader }
         let prefix = RootLanePaths.directory + "/run."
         guard setup.root.hasPrefix(prefix), setup.root.dropFirst(prefix.count).utf8.count == 6,
               setup.root.dropFirst(prefix.count).utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }),

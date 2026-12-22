@@ -38,7 +38,12 @@ let package = Package(
         // The broker's one credential-dropping launcher: the scoped-DNS
         // fixture as the desktop user (PRD #4 M3 D2c-3).
         .target(name: "SessionBrokerSupport", path: "Tests/SessionBrokerSupport"),
-        .target(name: "SessionBrokerRuntime", dependencies: ["SessionBrokerCore", "SessionBrokerSupport", "FixtureDNSRecord"],
+        // The fixture DNS activation file's locked writer, withdrawer and
+        // sweeper, shared by the broker and the privileged lane (M3 D3c).
+        .target(name: "FixtureDNSActivationStore", dependencies: ["FixtureDNSRecord"],
+                path: "Tests/FixtureDNSActivationStore"),
+        .target(name: "SessionBrokerRuntime",
+                dependencies: ["SessionBrokerCore", "SessionBrokerSupport", "FixtureDNSRecord", "FixtureDNSActivationStore"],
                 path: "Tests/SessionBrokerRuntime"),
         // One table of activation-file layouts that the helper's reader and
         // the broker's reader must refuse alike (PRD #4 M3 D2c-3).
@@ -52,6 +57,7 @@ let package = Package(
                 "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
+                "FixtureDNSRecord", "FixtureDNSActivationStore",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),
             ],
             path: "Tests/PrivilegedLane",
@@ -257,7 +263,7 @@ let package = Package(
         .testTarget(
             name: "SessionBrokerTests",
             dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
-                           "FixtureRecordFileCases"]
+                           "FixtureRecordFileCases", "FixtureDNSActivationStore"]
         ),
         .testTarget(
             name: "IntegrationTests",

@@ -51,6 +51,10 @@ enum RouteSliceLaneGate {
         // This binary's own mode decides the entry gate.
         guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }
         try journalControls()
+#if ZEOVPN_ROUTE_SLICE
+        try RootDNSDriftWatch.selfTest()
+        try RootDNSActivation.selfTest()
+#endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
               [RouteSliceMultiFailure.routes, .foreignChanged, .setup].allSatisfy({ routeSliceCaseEnding($0) == .failed }),
@@ -100,6 +104,9 @@ struct RootRouteSliceJourney {
     var observeReply: (@Sendable (Data) throws -> Void)? = nil
     /// The host addresses the owned utun must carry once up.
     var hostAddresses = [IPAddressLiteral(rawValue: "192.0.2.10")!]
+    /// M3 D3c: the gateway pushes slot A's DNS, the helper gets the resolver
+    /// store and guard table, and the lane writes the activation record.
+    var fixtureDNS = false
 }
 
 /// The route outcome from the journey's own authenticated `engine.status`
@@ -108,12 +115,27 @@ struct RootRouteSliceJourney {
 final class RouteSliceStatusRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: (interface: String, report: EngineNetworkReport)?
+    /// How many up reports were recorded: a later one is a fresh reply.
+    private var sequence = 0
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
         let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
         guard status.engineState == .up, let name = status.interfaceName, let report = status.network else { return }
-        lock.withLock { latest = (name.rawValue, report) }
+        lock.withLock { latest = (name.rawValue, report); sequence += 1 }
+    }
+    /// The latest up report for `interface` and its sequence number, now.
+    func latest(for interface: String) -> (sequence: Int, report: EngineNetworkReport)? {
+        lock.withLock { latest.flatMap { $0.interface == interface ? (sequence, $0.report) : nil } }
+    }
+    /// The first up report for `interface` that `holds`, waiting until `deadline`.
+    func report(for interface: String, until deadline: ContinuousClock.Instant,
+                where holds: (EngineNetworkReport) -> Bool) -> EngineNetworkReport? {
+        while true {
+            if let value = latest(for: interface), holds(value.report) { return value.report }
+            guard ContinuousClock.now < deadline else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
     /// The latest report for `interface`, waiting until `deadline`.
     func report(for interface: String, until deadline: ContinuousClock.Instant) -> EngineNetworkReport? {
@@ -331,10 +353,17 @@ struct RootRouteSliceCrash {
     let beforeKill: (_ interface: String, _ root: String, _ pid: Int32, _ uid: UInt32) throws -> Void
     let presentBeforeRecovery: () throws -> Bool
     let afterRecovery: (_ root: String) throws -> Void
+    /// M3 D3c: as `RootRouteSliceJourney.fixtureDNS`, for the driver's helper
+    /// and the recovering coordinator; the relay's replies feed the hook.
+    var fixtureDNS = false
+    var observeReply: (@Sendable (Data) throws -> Void)? = nil
+    /// The case's own fixed reason, in place of the route-presence one.
+    var passReasonOverride: String? = nil
     /// Descriptive only: route presence is observed, never attributed. Rows
     /// present before recovery and absent afterwards do not show that the
     /// coordinator deleted them, so no removal is credited to it either way.
     func passReason(_ presentBeforeRecovery: Bool) -> String {
+        if let passReasonOverride { return passReasonOverride }
         let reason = presentBeforeRecovery ? "startup-recovery-cleared-engine-journal-v2-routes-present-before-recovery-absent-afterward"
             : "startup-recovery-cleared-engine-journal-v2-routes-absent-before-recovery"
         return caseName.hasSuffix("-ipv6") ? "ipv6-" + reason : reason
@@ -590,8 +619,19 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
             try multi(RootRouteSliceMultiCases.protectionRepoint, resolvers: [RootRouteSliceMultiEvidence.resolver],
                       rootRouteSliceProtectionRepoint)
         }
+#if ZEOVPN_ROUTE_SLICE
+        // PRD #4 M3 D3c: scoped-DNS readback drift and crash recovery.
+        try run("dns-readback-drift") {
+            try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceDNSReadbackDrift())
+        }
+        try run("dns-crash-recovery") {
+            try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
+                routes: rootRouteSliceDNSCrashRecovery())
+        }
+#endif
         try cleanup()
-        report("route-slice-cases", "pass", "s7-and-m2-cases-and-owned-resource-cleanup")
+        report("route-slice-cases", "pass", "s7-m2-and-m3-dns-cases-and-owned-resource-cleanup")
     } catch {
         let failure = error
         do { try cleanup() }
