@@ -237,6 +237,16 @@ void zeovpn_lane_capture_close(struct zeovpn_lane_capture *capture);
 /* Desktop-only system API query, closed outcome IDs 0...8. */
 int zeovpn_lane_dns_failure_outcome(int error);
 int zeovpn_lane_network_lookup(const char *name, int method);
+/* expect 0: the documentation answers above; 1: the route-slice fixture's
+ * whole result for `name`: the first answer (0) only when every address or
+ * answer record is its one IPv4 answer for that name, any other is 2; a
+ * reply not bound to that name's A/IN question, with authority or additional
+ * records, a foreign pointer or trailing bytes is 8. */
+int zeovpn_lane_network_lookup_expecting(const char *name, int method, int expect);
+int zeovpn_lane_fixture_reply_outcome(const unsigned char *bytes, size_t count, const char *name);
+int zeovpn_lane_fixture_query_outcome(const unsigned char *bytes, size_t count, const char *name);
+struct addrinfo;
+int zeovpn_lane_fixture_addrinfo_outcome(const struct addrinfo *values);
 /* Pure DNS answer classification; no network access. */
 int zeovpn_lane_dns_reply_outcome(const unsigned char *bytes, size_t count);
 /* The same for dns_query's synthesized buffer, which on macOS build 26B131

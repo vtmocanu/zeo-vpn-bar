@@ -100,10 +100,12 @@ func runNetworkSpikeLookupClient() throws {
     let outcome: NetworkSpikeLookupOutcome
     var started: Int64?, ended: Int64?
     guard request.method != .dscacheutil else { throw RootNetworkSpikeFailure.protocolViolation }
+    guard networkSpikeClientAccepts(request, routeSliceBuild: laneRouteSliceBuild) else { throw RootNetworkSpikeFailure.protocolViolation }
     do {
         let mode: Int32 = request.method == .getaddrinfo ? 0 : request.method == .multiResolver ? 1 : 2
+        let expect: Int32 = request.expectsFixtureAnswer ? 1 : 0
         started = Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000)
-        let code = name.withCString { zeovpn_lane_network_lookup($0, mode) }
+        let code = name.withCString { zeovpn_lane_network_lookup_expecting($0, mode, expect) }
         ended = Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000)
         let outcomes: [NetworkSpikeLookupOutcome] = [.firstAnswer, .secondAnswer, .otherAnswer, .noSuchHost,
             .temporaryFailure, .serverFailure, .negativeAnswer, .noAnswer, .otherFailure]
@@ -112,6 +114,12 @@ func runNetworkSpikeLookupClient() throws {
     try LaneMessage(kind: .progress, body: JSONEncoder().encode(NetworkSpikeLookupReply(outcome, startMicroseconds: started,
                                                                                          endMicroseconds: ended))).write(to: 3)
     _ = shutdown(3, SHUT_WR)
+}
+
+/// A route-slice build's client asks only measurement 18's fixed fixture
+/// request; a normal build's never does. dscacheutil is never this role's.
+func networkSpikeClientAccepts(_ request: NetworkSpikeLookupRequest, routeSliceBuild: Bool) -> Bool {
+    request.method != .dscacheutil && request.expectsFixtureAnswer == routeSliceBuild
 }
 
 /// The client closed its channel without a reply. Its standard descriptors go
@@ -151,6 +159,8 @@ final class RootNetworkSpikeLookupSession {
     private var descriptor: Int32
     private let child: LaneChild
     private let method: NetworkSpikeMethod
+    /// The fixture request's name, when it is one.
+    private var fixture: String?
     private var output = Data()
     private var reply = NetworkSpikeLookupReplyBuffer()
     private var endOfOutput = false
@@ -188,7 +198,7 @@ final class RootNetworkSpikeLookupSession {
             _ = try? child.stop(grace: .seconds(1)); Darwin.close(pair[0]); keep = true; throw error
         }
         keep = true
-        descriptor = pair[0]; self.child = child; method = request.method
+        descriptor = pair[0]; self.child = child; method = request.method; fixture = request.expectsFixtureAnswer ? request.hostname : nil
     }
     deinit { abandon() }
 
@@ -197,7 +207,7 @@ final class RootNetworkSpikeLookupSession {
         guard !stopped else { throw RootNetworkSpikeFailure.worker }
         if endOfOutput {
             guard let status = try child.poll() else { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000); return nil }
-            return NetworkSpikeInterpretation.dscacheutil(output: output, success: status.exitStatus == 0)
+            return NetworkSpikeInterpretation.dscacheutil(output: output, success: status.exitStatus == 0, fixture: fixture)
         }
         var input = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
         let ready = Darwin.poll(&input, 1, milliseconds)

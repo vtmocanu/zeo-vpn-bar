@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
+import PrivilegedLaneProtocol
 import PrivilegedLaneSupport
 import VPNCore
 @testable import ZeoVPNHelperCore
@@ -23,12 +24,14 @@ let laneRouteSliceBuild: Bool = {
 enum RouteSliceLaneGate {
     /// Entry roles a route-slice build refuses: every case outside S7. Child
     /// roles that only a parent case launches (the helper driver, the auth and
-    /// live agents, the survivor) and the desktop self-test stay available;
-    /// none of them is a case on its own.
+    /// live agents, the survivor, the lookup client) and the desktop self-test
+    /// stay available; none of them is a case on its own. The lookup client
+    /// there authenticates its root lane parent and accepts only the fixed
+    /// fixture request.
     static let normalOnly: Set<LaneRole> = [
         .rootCases, .live, .liveTemplate, .publicPin, .routeStability, .isolationProbe,
         .networkSpike, .networkSpikePlan, .networkSpikePromptControl, .networkSpikeProgressControl,
-        .networkSpikeVerify, .networkSpikeCleanup, .networkSpikeWorker, .networkSpikeClient,
+        .networkSpikeVerify, .networkSpikeCleanup, .networkSpikeWorker,
     ]
 
     /// The S7 role exists only in a route-slice build; the normal-only roles
@@ -45,8 +48,21 @@ enum RouteSliceLaneGate {
         guard allowed(.routeSliceCases, routeSliceBuild: true), !allowed(.routeSliceCases, routeSliceBuild: false) else {
             throw GuardFailure.executableUnsafe
         }
-        for role in [LaneRole.helperKillDriver, .authAgent, .liveAgent, .selfTest, .survivor] {
+        for role in [LaneRole.helperKillDriver, .authAgent, .liveAgent, .selfTest, .survivor, .networkSpikeClient] {
             guard allowed(role, routeSliceBuild: true), allowed(role, routeSliceBuild: false) else { throw GuardFailure.executableUnsafe }
+        }
+        // The lookup client admitted in both builds takes only its build's requests.
+        let nonce = try NetworkSpikeNonce(hex: "0123456789abcdef")
+        for method in [NetworkSpikeMethod.getaddrinfo, .multiResolver] {
+            let fixture = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .fixture, method: method)
+            let base = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .base, method: method)
+            guard networkSpikeClientAccepts(fixture, routeSliceBuild: true), !networkSpikeClientAccepts(fixture, routeSliceBuild: false),
+                  networkSpikeClientAccepts(base, routeSliceBuild: false), !networkSpikeClientAccepts(base, routeSliceBuild: true)
+            else { throw GuardFailure.executableUnsafe }
+        }
+        for build in [true, false] {
+            let request = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: build ? .fixture : .base, method: .dscacheutil)
+            guard !networkSpikeClientAccepts(request, routeSliceBuild: build) else { throw GuardFailure.executableUnsafe }
         }
         // This binary's own mode decides the entry gate.
         guard allowed(.routeSliceCases, routeSliceBuild: laneRouteSliceBuild) == laneRouteSliceBuild else { throw GuardFailure.executableUnsafe }

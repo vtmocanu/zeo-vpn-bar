@@ -4,10 +4,22 @@ import Darwin
 /// Pure evidence rules. Failure with no visible query cannot establish where
 /// the system resolved it, even when a preceding physical control succeeded.
 public enum NetworkSpikeInterpretation {
-    public static func dscacheutil(output: Data, success: Bool) -> NetworkSpikeLookupOutcome {
+    /// With `fixture` (the request's name), the first answer only for exactly
+    /// one record: its `name` line for that name, with or without the final
+    /// dot, then one `ip_address` line with the fixture's answer, then an
+    /// optional blank line. Any other output is another answer.
+    public static func dscacheutil(output: Data, success: Bool, fixture: String? = nil) -> NetworkSpikeLookupOutcome {
         guard success else { return .otherFailure }
         if output.isEmpty { return .noAnswer }
         let text = String(decoding: output, as: UTF8.self)
+        if let fixture {
+            var lines = text.components(separatedBy: "\n")
+            if lines.last == "" { lines.removeLast() }
+            if lines.last == "" { lines.removeLast() }
+            let names = ["name: " + fixture, "name: " + fixture + "."]
+            return lines.count == 2 && names.contains(lines[0]) && lines[1] == "ip_address: " + NetworkSpikeLookupRequest.fixtureAnswer
+                ? .firstAnswer : .otherAnswer
+        }
         if text.contains("198.51.100.80") || text.contains("2001:db8::80") { return .firstAnswer }
         if text.contains("203.0.113.80") || text.contains("2001:db8::81") { return .secondAnswer }
         return .otherAnswer

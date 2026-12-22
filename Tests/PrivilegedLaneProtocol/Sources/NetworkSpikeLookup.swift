@@ -1,6 +1,8 @@
 import Foundation
 
-public enum NetworkSpikeLookupName: String, Codable, Sendable { case base, nested, unmatched, short }
+/// `fixture` is measurement 18's fixed route-slice name: one fresh label
+/// under the synthetic gateway's pushed domain, answered by it alone.
+public enum NetworkSpikeLookupName: String, Codable, Sendable { case base, nested, unmatched, short, fixture }
 public enum NetworkSpikeLookupOutcome: String, Codable, CaseIterable, Sendable {
     case firstAnswer, secondAnswer, otherAnswer, noSuchHost, temporaryFailure, serverFailure, negativeAnswer, noAnswer, otherFailure, deadline
 }
@@ -11,6 +13,10 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
     public let method: NetworkSpikeMethod
     public init(owner: NetworkSpikeNonce, query: NetworkSpikeNonce, name: NetworkSpikeLookupName, method: NetworkSpikeMethod) throws {
         guard [.getaddrinfo, .dscacheutil, .multiResolver, .bindBypass].contains(method) else { throw NetworkSpikeValidationError.schema }
+        // The fixture name is asked only through the system APIs measurement 18 grades.
+        guard name != .fixture || [.getaddrinfo, .dscacheutil, .multiResolver].contains(method) else {
+            throw NetworkSpikeValidationError.schema
+        }
         self.owner = owner; self.query = query; self.name = name; self.method = method
     }
     public var hostname: String {
@@ -19,11 +25,17 @@ public struct NetworkSpikeLookupRequest: Codable, Sendable {
         case .base: query.label + ".probe." + owner.label + ".a.test"
         case .nested: query.label + ".probe.lab." + owner.label + ".a.test"
         case .unmatched: query.label + ".unmatched.a.test"
+        case .fixture: query.label + "." + NetworkSpikeLookupRequest.fixtureDomain
         }
     }
     /// What every API is asked: absolute, so search-domain expansion cannot
     /// produce another name. The wire question carries the same labels.
     public var queryName: String { hostname + (name == .short ? "" : ".") }
+    /// The route-slice fixture's pushed domain and its one IPv4 answer.
+    public static let fixtureDomain = "a.fixture.test"
+    public static let fixtureAnswer = "203.0.113.65"
+    /// Only the fixture's exact answer counts as the first answer for this request.
+    public var expectsFixtureAnswer: Bool { name == .fixture }
     private enum CodingKeys: String, CodingKey { case owner, query, name, method }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
