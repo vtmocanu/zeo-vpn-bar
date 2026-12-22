@@ -3,6 +3,26 @@ import Foundation
 @testable import PrivilegedLaneProtocol
 import Testing
 
+/// The live tests need a checked build and a host whose export fits
+/// `maximumBytes` with room to spare. The kernel sizes its estimate from its own PCB count, which
+/// can stay far above the sockets in use after a long uptime; the reader then
+/// refuses (`oversize`), as it must, and there is nothing to check live. The
+/// parser and the bound are covered by the synthetic buffers below.
+private let liveExportReadable: Bool = {
+    guard let build = NetworkSpikePCBSnapshot.runningBuild(), NetworkSpikePCBSnapshot.verifiedBuilds.contains(build) else {
+        return false
+    }
+    // Only a successful probe above three quarters of the bound skips: the
+    // estimate moves with the kernel's PCB count while the tests run (a few
+    // percent under the gate's load), so a host just under the bound at this
+    // probe can be over it at the read. A failed probe runs the tests, which
+    // then fail on the read.
+    var size = 0
+    let oversize = sysctlbyname("net.inet.tcp.pcblist_n", nil, &size, nil, 0) == 0
+        && size > NetworkSpikePCBSnapshot.maximumBytes / 4 * 3
+    return !oversize
+}()
+
 /// The PCB export parser over synthetic buffers in the published layout,
 /// one live unprivileged read of the test's own loopback connection, and
 /// the two-step gate.
@@ -72,7 +92,7 @@ struct NetworkSpikePCBListTests {
     }
 
     @Test("Live decoder check on a checked build: a loopback socket bound with IP_BOUND_IF reads bound, an unbound one reads clear",
-          .enabled(if: NetworkSpikePCBSnapshot.runningBuild().map(NetworkSpikePCBSnapshot.verifiedBuilds.contains) ?? false))
+          .enabled(if: liveExportReadable, "a checked build whose export fits the read bound"))
     func liveBindingDecoder() {
         #expect(NetworkSpikePCBSnapshot.bindingDecoderCheck() == true)
     }
@@ -98,7 +118,7 @@ struct NetworkSpikePCBListTests {
     }
 
     @Test("Unprivileged live read on a checked build: the test's own loopback connection appears with its tuple, owner and established state",
-          .enabled(if: NetworkSpikePCBSnapshot.runningBuild().map(NetworkSpikePCBSnapshot.verifiedBuilds.contains) ?? false))
+          .enabled(if: liveExportReadable, "a checked build whose export fits the read bound"))
     func liveOwnSocket() throws {
         let listener = socket(AF_INET, SOCK_STREAM, 0), connector = socket(AF_INET, SOCK_STREAM, 0)
         defer { close(listener); close(connector) }
