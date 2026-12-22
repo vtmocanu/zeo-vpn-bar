@@ -299,6 +299,7 @@ func selfTest() async throws {
     try await control("agent-status-sampler-controls") { try await AgentStatusSampler.selfTest() }
     try await control("status-sample-log-controls") { try RouteSliceStatusSampleLog.selfTest() }
     try await control("relay-exchange-controls") { try RelayExchange.selfTest() }
+    try await control("fixture-receipt-controls") { try FixtureReceiptLog.selfTest() }
     try await control("gateway-setup-controls") { try RootGatewayReady.selfTest() }
     try await control("kernel-interface-controls") { try KernelInterfaceSnapshot.selfTest() }
     try await control("desktop-route-probe-controls") { try desktopRouteProbeControls() }

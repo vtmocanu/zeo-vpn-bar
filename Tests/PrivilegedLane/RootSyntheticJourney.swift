@@ -80,7 +80,8 @@ func rootSyntheticJourney(
 ) throws {
     guard certificateMode == nil || certificate,
           !killTunnel || certificateMode != .wrongPassphrase,
-          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild) else { throw LaneMessageError.malformedHeader }
+          routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild),
+          routes?.receipts == nil || routes?.fixtureDNS == true else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let files = try RootLaneFiles(identity: invoking)
@@ -133,6 +134,7 @@ func rootSyntheticJourney(
         if let certificateMode { gatewaySetup["certificateMode"] = certificateMode.rawValue }
         if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
         if routes?.fixtureDNS == true { gatewaySetup["fixtureDNS"] = true }
+        if routes?.receipts != nil { gatewaySetup["answerDNS"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
@@ -221,6 +223,8 @@ func rootSyntheticJourney(
         }
         guard reader.hasConnected, !reader.hasFailed, reader.terminalProgress == nil else { throw journeyFailure("initial-connect", reader) }
         try waitForFixedProgress(descriptor: gatewayFD, code: "tunnel-established", lifetime: .seconds(15))
+        // From here the receipt log is the gateway channel's only reader.
+        routes?.receipts?.start(gatewayFD)
         let launches = environment.processes.launched
         guard launches.count == 1, let launch = launches.first,
               let process = environment.processes.inspect(launch.pid),
@@ -292,6 +296,9 @@ func rootSyntheticJourney(
         }
         try routes?.afterTeardown(files.path)
         try stopFixture()
+        if let receipts = routes?.receipts {
+            guard receipts.join(), !receipts.snapshot.malformed else { throw RootJourneyFailure.gatewaySetup }
+        }
         try cleanup()
         reader.invalidate()
         if killTunnel { report("runner-sigkill-detach", "pass", "supervisor-reaped-sigkill-interface-disappeared-before-cleanup") }

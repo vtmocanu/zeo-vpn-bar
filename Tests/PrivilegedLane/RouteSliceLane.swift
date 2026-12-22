@@ -107,6 +107,10 @@ struct RootRouteSliceJourney {
     /// M3 D3c: the gateway pushes slot A's DNS, the helper gets the resolver
     /// store and guard table, and the lane writes the activation record.
     var fixtureDNS = false
+    /// Measurement 18 only, beside `fixtureDNS`: the gateway answers slot A's
+    /// DNS inside the tunnel and this log, the channel's only reader once the
+    /// tunnel is up, records its receipts.
+    var receipts: FixtureReceiptLog? = nil
 }
 
 /// The route outcome from the journey's own authenticated `engine.status`

@@ -114,6 +114,9 @@ private final class TunnelGateway: @unchecked Sendable {
         lock.lock(); let result = code; lock.unlock()
         #expect(result == 0)
     }
+    /// The CSTP response went out; the gateway thread now waits, so the
+    /// caller owns the TLS session until `finish`.
+    func waitResponded() throws { try #require(responded.wait(timeout: .now() + 15) == .success) }
     func sendPacket(_ bytes: [UInt8]) throws {
         try #require(responded.wait(timeout: .now() + 15) == .success)
         try bytes.withUnsafeBufferPointer { packet in
@@ -301,6 +304,85 @@ private func stopTunnel(_ runner: TunnelRunnerFixture) throws {
     var family = UInt32(AF_INET).bigEndian
     let prefix = withUnsafeBytes(of: &family) { Array($0) }
     #expect(Array(received.prefix(Int(bytes))) == prefix + packet)
+    try stopTunnel(runner)
+    #expect(try tunnelEvent(runner) == .exited(.engineExited))
+    try runner.finish(); try gateway.finish()
+}
+
+/// The native hook has no context, so the one test that sets it uses these.
+nonisolated(unsafe) private var dataPhaseHookStop: Int32 = -1
+nonisolated(unsafe) private var dataPhaseHookPoint: Int32 = 0
+/// 0 none, 1 make the stop readable, 2 move the clock past the deadline.
+nonisolated(unsafe) private var dataPhaseHookMode = 0
+
+/// Measurement 18's in-tunnel phase at the native boundary: the stop channel
+/// and the deadline are checked before every TLS operation, so neither data
+/// already buffered inside TLS nor a ready socket bypasses them.
+@Test func dataPhaseStopAndDeadlineWinOverBufferedData() throws {
+    let gateway = try TunnelGateway()
+    defer { withExtendedLifetime(gateway) {} }
+    let runner = try TunnelRunnerFixture()
+    defer { withExtendedLifetime(runner) {} }
+    gateway.start(); runner.start()
+    try startTunnel(runner, gateway)
+    #expect(try tunnelEvent(runner) == .tlsConnected)
+    guard case .up = try tunnelEvent(runner) else { Issue.record("expected up"); return }
+    try gateway.waitResponded()
+    var stop: [Int32] = [-1, -1]
+    try #require(pipe(&stop) == 0)
+    defer { close(stop[0]); close(stop[1]) }
+    try #require(fake_gateway_data_phase(gateway.pointer) == 0)
+    // The client sends one IPv4 packet into the tunnel: one CSTP data frame.
+    var family = UInt32(AF_INET).bigEndian
+    let packet: [UInt8] = [0x45, 0, 0, 20, 0, 0, 0, 0, 64, 17, 0, 0, 192, 0, 2, 10, 192, 0, 2, 1]
+    let framed = withUnsafeBytes(of: &family) { Array($0) } + packet
+    #expect(framed.withUnsafeBytes { write(runner.packets, $0.baseAddress, $0.count) } == framed.count)
+    // Read only the first 4 bytes: the rest of the record stays buffered in TLS.
+    var buffer = [UInt8](repeating: 0, count: 64)
+    #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 4, 5_000, stop[0]) == 4)
+    #expect(Array(buffer.prefix(4)) == [0x53, 0x54, 0x46, 1])
+    // A readable stop wins over the buffered bytes, for receive and send alike.
+    var byte: UInt8 = 1
+    #expect(write(stop[1], &byte, 1) == 1)
+    #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 4, 5_000, stop[0]) == -ECANCELED)
+    #expect(fake_gateway_data_send(gateway.pointer, buffer, 4, 5_000, stop[0]) == -ECANCELED)
+    #expect(read(stop[0], &byte, 1) == 1)
+    // A spent deadline wins over them too.
+    #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 4, 0, stop[0]) == -ETIMEDOUT)
+    // With neither, the buffered rest of the frame is delivered.
+    #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 64, 1_000, stop[0]) == Int32(8 + packet.count - 4))
+    // After a wait reports the client ready, stop and deadline are checked
+    // again before the receive; a send that completes late or after the
+    // stop fails. Each case is forced at its boundary by the test hook.
+    dataPhaseHookStop = stop[1]
+    defer { fake_gateway_test_reset(); dataPhaseHookMode = 0 }
+    fake_gateway_test_set_hook { point in
+        guard point == dataPhaseHookPoint else { return }
+        switch dataPhaseHookMode {
+        case 1: var byte: UInt8 = 1; _ = write(dataPhaseHookStop, &byte, 1)
+        case 2: fake_gateway_test_advance_clock(10_000)
+        default: break
+        }
+    }
+    func sendIntoTunnel() { _ = framed.withUnsafeBytes { write(runner.packets, $0.baseAddress, $0.count) } }
+    for mode in [1, 2] {
+        sendIntoTunnel()
+        dataPhaseHookPoint = 1; dataPhaseHookMode = mode
+        #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 64, 5_000, stop[0]) == (mode == 1 ? -ECANCELED : -ETIMEDOUT))
+        if mode == 1 { #expect(read(stop[0], &byte, 1) == 1) }
+        dataPhaseHookMode = 0
+        // Nothing was consumed: the frame is still whole.
+        #expect(fake_gateway_data_recv(gateway.pointer, &buffer, 64, 5_000, stop[0]) == Int32(8 + packet.count))
+    }
+    let keepalive: [UInt8] = [0x53, 0x54, 0x46, 1, 0, 0, 7, 0]
+    for mode in [1, 2] {
+        dataPhaseHookPoint = 2; dataPhaseHookMode = mode
+        #expect(fake_gateway_data_send(gateway.pointer, keepalive, UInt32(keepalive.count), 5_000, stop[0])
+                == (mode == 1 ? -ECANCELED : -ETIMEDOUT))
+        if mode == 1 { #expect(read(stop[0], &byte, 1) == 1) }
+    }
+    dataPhaseHookMode = 0
+    #expect(fake_gateway_data_send(gateway.pointer, keepalive, UInt32(keepalive.count), 5_000, stop[0]) == 0)
     try stopTunnel(runner)
     #expect(try tunnelEvent(runner) == .exited(.engineExited))
     try runner.finish(); try gateway.finish()

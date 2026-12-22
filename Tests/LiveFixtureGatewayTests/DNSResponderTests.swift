@@ -232,3 +232,130 @@ struct LiveDNSSessionTests {
         #expect(harness.stop() == .requested)
     }
 }
+
+/// Measurement 18's synthetic-gateway loop over scripted receives.
+private final class Script {
+    var chunks: [FixtureTunnelDNS.Received]
+    var sent: [[UInt8]] = []
+    var events: [FixtureTunnelDNS.Event] = []
+    var clock: Int64 = 0
+    var sendResult = FixtureTunnelDNS.Sent.sent
+    var eventDelivered = true
+    /// Milliseconds the clock moves during the receive at each index.
+    var delays: [Int: Int64] = [:]
+    private var receives = 0
+    init(_ chunks: [FixtureTunnelDNS.Received]) { self.chunks = chunks }
+
+    func run() -> FixtureTunnelDNS.End {
+        FixtureTunnelDNS.run(slot: slotA, limits: .fixture, now: { self.clock }, receive: { count, _ in
+            self.clock += self.delays[self.receives] ?? 0
+            self.receives += 1
+            // Past the script every receive fails, so a loop that ignores an end cannot spin.
+            guard !self.chunks.isEmpty else { return .failed }
+            let next = self.chunks.removeFirst()
+            if case .bytes(let bytes) = next, bytes.count > count {
+                self.chunks.insert(.bytes(Array(bytes[count...])), at: 0)
+                return .bytes(Array(bytes[..<count]))
+            }
+            return next
+        }, send: { bytes in
+            self.sent.append(bytes)
+            return self.sendResult
+        }, event: { self.events.append($0); return self.eventDelivered })
+    }
+}
+
+private func frame(_ kind: LiveCSTPHeader.Kind, _ payload: [UInt8] = []) -> [UInt8] {
+    LiveCSTPHeader.encode(kind, length: payload.count) + payload
+}
+
+@Suite("Synthetic gateway: in-tunnel DNS answers")
+struct FixtureTunnelDNSTests {
+    @Test("a query split across reads is answered, the reply sent as one data frame, then its receipt")
+    func answers() throws {
+        let bytes = frame(.data, Query().packet())
+        let script = Script([.bytes(Array(bytes[..<3])), .bytes(Array(bytes[3...])), .stopped])
+        #expect(script.run() == .stopped)
+        #expect(script.events == [.answered(nonce: "n0123456789abcdef")])
+        let reply = try #require(script.sent.first)
+        #expect(script.sent.count == 1 && LiveCSTPHeader.parse(Array(reply.prefix(8)), maximumLength: 65_535)?.kind == .data)
+    }
+
+    @Test("stop in the middle of a frame drops it: no reply, no receipt")
+    func stopDuringPartialFrame() {
+        let bytes = frame(.data, Query().packet())
+        let script = Script([.bytes(Array(bytes[..<20])), .stopped])
+        #expect(script.run() == .stopped)
+        #expect(script.sent.isEmpty && script.events.isEmpty)
+    }
+
+    @Test("a failed reply send ends the loop with no receipt")
+    func failedSend() {
+        let script = Script([.bytes(frame(.data, Query().packet()))])
+        script.sendResult = .failed
+        #expect(script.run() == .sendFailed)
+        #expect(script.sent.count == 1 && script.events.isEmpty)
+    }
+
+    @Test("a stop during the reply send is a stop, with no receipt")
+    func stopDuringSend() {
+        let script = Script([.bytes(frame(.data, Query().packet()))])
+        script.sendResult = .stopped
+        #expect(script.run() == .stopped)
+        #expect(script.events.isEmpty)
+        let dpd = Script([.bytes(frame(.dpdRequest))])
+        dpd.sendResult = .stopped
+        #expect(dpd.run() == .stopped)
+    }
+
+    @Test("a receipt the caller cannot deliver ends the loop at once")
+    func receiptUndelivered() {
+        let query = frame(.data, Query().packet())
+        let script = Script([.bytes(query), .bytes(query), .stopped])
+        script.eventDelivered = false
+        #expect(script.run() == .receiptFailed)
+        #expect(script.sent.count == 1 && script.events.count == 1)
+    }
+
+    @Test("bytes that arrive after their deadline are late: idle before a frame, timed out within one")
+    func lateResults() {
+        let bytes = frame(.data, Query().packet())
+        let idle = Script([.bytes(bytes)])
+        idle.delays[0] = FixtureTunnelDNS.Limits.fixture.idleMilliseconds + 1
+        #expect(idle.run() == .idle && idle.sent.isEmpty)
+        let late = Script([.bytes(Array(bytes[..<10])), .bytes(Array(bytes[10...]))])
+        late.delays[1] = FixtureTunnelDNS.Limits.fixture.frameMilliseconds + 1
+        #expect(late.run() == .frameTimedOut && late.sent.isEmpty && late.events.isEmpty)
+    }
+
+    @Test("DPD is answered, keepalives and other traffic are ignored, a disconnect ends the loop")
+    func control() {
+        var other = Query(); other.name = "n0123456789abcdef.b.fixture.test"
+        let script = Script([.bytes(frame(.dpdRequest) + frame(.keepalive) + frame(.data, other.packet()) + frame(.disconnect))])
+        #expect(script.run() == .disconnected)
+        #expect(script.sent == [LiveCSTPHeader.encode(.dpdResponse)] && script.events.isEmpty)
+    }
+
+    @Test("past the answer cap nothing more is answered and exhaustion is reported once")
+    func cap() {
+        let cap = LiveSlotServer.maximumAnswersPerTunnel
+        let query = frame(.data, Query().packet())
+        let script = Script(Array(repeating: FixtureTunnelDNS.Received.bytes(query), count: cap + 3) + [.stopped])
+        #expect(script.run() == .stopped)
+        #expect(script.sent.count == cap)
+        #expect(script.events.filter { $0 == .exhausted }.count == 1 && script.events.count == cap + 1)
+    }
+
+    @Test("a bad header, a frame cut by end of stream or by time, and idleness each end the loop")
+    func ends() {
+        #expect(Script([.bytes([0x53, 0x54, 0x46, 2, 0, 0, 0, 0])]).run() == .invalidFrame)
+        let bytes = frame(.data, Query().packet())
+        #expect(Script([.bytes(Array(bytes[..<10])), .closed]).run() == .invalidFrame)
+        // End of stream right after a complete header that promised a payload.
+        #expect(Script([.bytes(Array(bytes[..<8])), .closed]).run() == .invalidFrame)
+        #expect(Script([.bytes(Array(bytes[..<10])), .timedOut]).run() == .frameTimedOut)
+        #expect(Script([.timedOut]).run() == .idle)
+        #expect(Script([.closed]).run() == .closed)
+        #expect(Script([.failed]).run() == .receiveFailed)
+    }
+}

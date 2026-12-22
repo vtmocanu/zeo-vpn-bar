@@ -72,6 +72,10 @@ struct GatewaySetup: Decodable {
     /// A's fixed scoped DNS (M3 D3c), only beside the include that routes
     /// its server.
     var fixtureDNS: Bool? = nil
+    /// Measurement 18 only: answer the pushed scoped DNS from inside the
+    /// tunnel and report each answered nonce to the lane. Only `true`, only
+    /// beside `fixtureDNS`.
+    var answerDNS: Bool? = nil
     var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
     /// The scoped DNS the D3c cases push: one documentation server and one
     /// `.test` domain, the same tuple as the live fixture's slot A.
@@ -79,13 +83,14 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS"])
+                                             "fixtureDNS", "answerDNS"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
               setup.certificateMode == nil || setup.clientCertificate,
               setup.tunnelAddress == nil || setup.splitIncludes != nil,
-              setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true else {
+              setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
+              setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
         if let includes = setup.splitIncludes {
@@ -106,6 +111,51 @@ struct GatewayReady: Encodable {
     let port: UInt16
     let pin: String
     let identityFile: String?
+}
+
+/// Measurement 18: answers slot A's scoped DNS inside the tunnel until the
+/// lane's stop arrives on descriptor 3 (which also interrupts a partial
+/// frame), the client disconnects, or the connection ends. A receipt goes
+/// to the lane only after its whole reply frame was sent. Any failure ends
+/// the fixture with an error, so no evidence is silently lost.
+func answerTunnelDNS(_ gateway: OpaquePointer, address: String) throws {
+    guard fake_gateway_data_phase(gateway) == 0, let dns = LiveSlotConfiguration.pushedDNS["A"] else { throw FixtureFailure.gateway }
+    let base = LiveSlotConfiguration.slotA
+    let slot = LiveSlotConfiguration(name: base.name, port: base.port, username: base.username, password: base.password,
+        address: address, netmask: base.netmask, splitInclude: base.splitInclude, serverKeyFile: base.serverKeyFile,
+        caKeyFile: base.caKeyFile, dns: dns)
+    let end = FixtureTunnelDNS.run(slot: slot, limits: .fixture,
+        now: { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) },
+        receive: { count, timeout in
+            var buffer = [UInt8](repeating: 0, count: count)
+            let result = fake_gateway_data_recv(gateway, &buffer, UInt32(count), Int32(clamping: timeout), 3)
+            switch result {
+            case let n where n > 0: return .bytes(Array(buffer[..<Int(n)]))
+            case 0: return .closed
+            case -ECANCELED: return .stopped
+            case -ETIMEDOUT: return .timedOut
+            default: return .failed
+            }
+        },
+        send: { bytes in
+            switch fake_gateway_data_send(gateway, bytes, UInt32(bytes.count), 5_000, 3) {
+            case 0: return .sent
+            case -ECANCELED: return .stopped
+            default: return .failed
+            }
+        },
+        event: { event in
+            let receipt: FixtureDNSReceipt
+            switch event {
+            case .answered(let nonce): receipt = .answered(nonce: nonce)
+            case .exhausted: receipt = .exhausted
+            }
+            return (try? LaneMessage(kind: .progress, body: receipt.body).write(to: 3)) != nil
+        })
+    switch end {
+    case .stopped, .disconnected, .closed: return
+    case .idle, .frameTimedOut, .invalidFrame, .receiveFailed, .sendFailed, .receiptFailed: throw FixtureFailure.gateway
+    }
 }
 
 func serve(_ setup: GatewaySetup) throws {
@@ -176,6 +226,11 @@ func serve(_ setup: GatewaySetup) throws {
     """ + FixtureSplitInclude.headers(setup.splitIncludes ?? []) + (setup.fixtureDNS == true ? GatewaySetup.fixtureDNSHeaders : "")
     guard headers.withCString({ fake_gateway_cstp_response(gateway, 200, $0) }) == 0 else { throw FixtureFailure.gateway }
     try LaneMessage(kind: .progress, body: Data("tunnel-established".utf8)).write(to: 3)
+    if setup.answerDNS == true {
+        try answerTunnelDNS(gateway, address: setup.assignedAddress.rawValue)
+        try stop()
+        return
+    }
     if setup.certificateMode == .reconnect {
         let trigger = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(30)))
         guard trigger.kind == .progress, trigger.body == Data("reconnect".utf8) else { throw FixtureFailure.protocolViolation }
@@ -242,8 +297,16 @@ func selfTest() async throws {
           FixtureSplitInclude.firstDocumentation.header == "X-CSTP-Split-Include: 192.0.2.0/255.255.255.0\r\n" else {
         throw FixtureFailure.protocolViolation
     }
+    // In-tunnel answers: only `true`, only beside fixtureDNS.
+    var answering = pushed
+    answering["answerDNS"] = true
+    guard try GatewaySetup.decode(JSONSerialization.data(withJSONObject: answering)).answerDNS == true else {
+        throw FixtureFailure.protocolViolation
+    }
     for refused in [["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
-                    ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]]] as [[String: Any]] {
+                    ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]],
+                    ["answerDNS": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["answerDNS": false, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]]] as [[String: Any]] {
         let configuration = base.merging(refused) { $1 }
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }
         catch FixtureFailure.configuration {}

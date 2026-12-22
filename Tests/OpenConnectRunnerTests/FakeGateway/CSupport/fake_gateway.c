@@ -505,6 +505,107 @@ int fake_gateway_cstp_packet(fake_gateway *g, const unsigned char *packet, unsig
     return result;
 }
 
+/* The in-tunnel phase (measurement 18's fixture DNS answers): the client
+ * socket turns nonblocking, so every wait is a poll that a readable
+ * `stop_fd` interrupts, including in the middle of a TLS record. */
+int fake_gateway_data_phase(fake_gateway *g)
+{
+    if (!g->session || g->client < 0) return -ENOTCONN;
+    int flags = fcntl(g->client, F_GETFL);
+    if (flags < 0 || fcntl(g->client, F_SETFL, flags | O_NONBLOCK) != 0) return -errno;
+    return 0;
+}
+
+/* Test seams for the in-tunnel phase only: a clock offset and a hook
+ * called at two boundaries (1: a wait reported the client ready, just
+ * before the receive; 2: a send's last write returned). */
+static _Atomic int64_t test_clock_offset;
+static void (*_Atomic test_hook)(int point);
+void fake_gateway_test_advance_clock(int64_t milliseconds) { atomic_fetch_add(&test_clock_offset, milliseconds); }
+void fake_gateway_test_reset(void) { atomic_store(&test_clock_offset, 0); atomic_store(&test_hook, NULL); }
+void fake_gateway_test_set_hook(void (*hook)(int point)) { atomic_store(&test_hook, hook); }
+static void test_point(int point) { void (*hook)(int) = atomic_load(&test_hook); if (hook) hook(point); }
+
+static int64_t now_milliseconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 + atomic_load(&test_clock_offset);
+}
+
+/* 0 when the client is ready, -ECANCELED when stop_fd is readable (checked
+ * first), -ETIMEDOUT at the deadline. */
+static int wait_client(fake_gateway *g, short events, int64_t deadline, int stop_fd)
+{
+    for (;;) {
+        struct pollfd fds[2] = { { .fd = stop_fd, .events = POLLIN }, { .fd = g->client, .events = events } };
+        int64_t left = deadline - now_milliseconds();
+        if (left <= 0) return -ETIMEDOUT;
+        int r = poll(fds, 2, left > 1000 ? 1000 : (int)left);
+        if (r < 0) { if (errno == EINTR) continue; return -errno; }
+        if (fds[0].revents) return -ECANCELED;
+        if (fds[1].revents & (events | POLLHUP | POLLERR)) return 0;
+    }
+}
+
+/* Before every TLS operation: the stop channel first, then the deadline,
+ * so neither buffered TLS data nor an instantly ready socket bypasses them. */
+static int stop_or_late(int stop_fd, int64_t deadline)
+{
+    struct pollfd stop = { .fd = stop_fd, .events = POLLIN };
+    int r;
+    do { r = poll(&stop, 1, 0); } while (r < 0 && errno == EINTR);
+    if (r < 0) return -errno;
+    if (r > 0) return -ECANCELED;
+    if (now_milliseconds() >= deadline) return -ETIMEDOUT;
+    return 0;
+}
+
+int fake_gateway_data_recv(fake_gateway *g, unsigned char *buffer, unsigned int capacity, int timeout_ms, int stop_fd)
+{
+    if (!g->session || capacity == 0) return -EINVAL;
+    int64_t deadline = now_milliseconds() + timeout_ms;
+    for (;;) {
+        int check = stop_or_late(stop_fd, deadline);
+        if (check) return check;
+        if (gnutls_record_check_pending(g->session) == 0) {
+            int waited = wait_client(g, POLLIN, deadline, stop_fd);
+            if (waited) return waited;
+            /* The wait took time: check again right before receiving. */
+            test_point(1);
+            check = stop_or_late(stop_fd, deadline);
+            if (check) return check;
+        }
+        ssize_t n = gnutls_record_recv(g->session, buffer, capacity);
+        if (n >= 0) return (int)n;
+        if (n == GNUTLS_E_AGAIN || n == GNUTLS_E_INTERRUPTED) continue;
+        if (n == GNUTLS_E_PREMATURE_TERMINATION) return 0;
+        return -EPROTO;
+    }
+}
+
+int fake_gateway_data_send(fake_gateway *g, const unsigned char *bytes, unsigned int count, int timeout_ms, int stop_fd)
+{
+    if (!g->session) return -EINVAL;
+    int64_t deadline = now_milliseconds() + timeout_ms;
+    while (count) {
+        int check = stop_or_late(stop_fd, deadline);
+        if (check) return check;
+        ssize_t n = gnutls_record_send(g->session, bytes, count);
+        if (n == GNUTLS_E_AGAIN || n == GNUTLS_E_INTERRUPTED) {
+            int waited = wait_client(g, POLLOUT, deadline, stop_fd);
+            if (waited) return waited;
+            continue;
+        }
+        if (n <= 0) return -EPROTO;
+        bytes += n;
+        count -= (unsigned int)n;
+    }
+    /* A send that completed late, or after the stop, earns nothing. */
+    test_point(2);
+    return stop_or_late(stop_fd, deadline);
+}
+
 int fake_gateway_rotate_server_key(fake_gateway *g)
 {
     close_client(g);
