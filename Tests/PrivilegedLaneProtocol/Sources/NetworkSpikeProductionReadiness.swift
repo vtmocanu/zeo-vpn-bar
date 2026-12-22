@@ -50,8 +50,9 @@ public enum NetworkSpikeProductionReadiness {
     }
 
     public struct Facts: Equatable, Sendable {
-        /// The resolver add's return.
-        public let added: Int64
+        /// The resolver add's return, when the lane observed it; it only
+        /// feeds the informational add-to-configured interval.
+        public let added: Int64?
         public let samples: [StatusSample]
         public let probes: [Probe]
         /// A name outside every match domain was seen physically.
@@ -69,7 +70,7 @@ public enum NetworkSpikeProductionReadiness {
         /// The last instant the capture and probes covered.
         public let observedUntil: Int64
 
-        public init(added: Int64, samples: [StatusSample], probes: [Probe], unmatchedControlSeen: Bool, unpublishedControlSeen: Bool,
+        public init(added: Int64?, samples: [StatusSample], probes: [Probe], unmatchedControlSeen: Bool, unpublishedControlSeen: Bool,
                     egressCovered: Bool, clockVerified: Bool, cleanupClean: Bool, observedUntil: Int64) {
             self.added = added; self.samples = samples; self.probes = probes
             self.unmatchedControlSeen = unmatchedControlSeen; self.unpublishedControlSeen = unpublishedControlSeen
@@ -180,7 +181,7 @@ public enum NetworkSpikeProductionReadiness {
         if thirds.contains(false) { shortfalls.append(.thirds) }
         let verdict: Verdict = exposedCase ? .exposed : (shortfalls.isEmpty ? .quiet : .inconclusive)
         return Report(verdict: verdict, shortfalls: shortfalls, lastNotConfigured: lastNot, configuredAt: boundary,
-                      addToConfigured: boundary - facts.added, freshExposed: freshExposed, latePackets: late, packetsAfterBoundary: after,
+                      addToConfigured: facts.added.map { boundary - $0 }, freshExposed: freshExposed, latePackets: late, packetsAfterBoundary: after,
                       unassignedLookups: unassignedLookups, unassignedPackets: unassignedPackets,
                       straddling: straddling, straddlingExposed: straddlingExposed, placedProbes: placed, thirdsCovered: thirds)
     }

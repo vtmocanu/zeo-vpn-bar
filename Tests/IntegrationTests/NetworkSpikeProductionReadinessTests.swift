@@ -43,6 +43,14 @@ struct NetworkSpikeProductionReadinessTests {
         #expect(report.placedProbes == 50 && report.thirdsCovered == [true, true, true])
     }
 
+    @Test("an unobserved add only leaves the informational interval empty")
+    func addUnobserved() {
+        let base = facts()
+        let report = Grade.grade(.init(added: nil, samples: base.samples, probes: base.probes, unmatchedControlSeen: true,
+            unpublishedControlSeen: true, egressCovered: true, clockVerified: true, cleanupClean: true, observedUntil: base.observedUntil))
+        #expect(report.verdict == .quiet && report.addToConfigured == nil && report.configuredAt == boundary)
+    }
+
     @Test("lookups and packets wholly before C are unassigned and grade neither way")
     func unassigned() {
         let early = probe(at: added + 20_000, packets: [.init(time: (added + 30_000)...(added + 30_400), destination: .other)])

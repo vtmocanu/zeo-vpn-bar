@@ -476,6 +476,16 @@ do {
         do { spikeSelection = try NetworkSpikeBatchSelection(arguments: Array(CommandLine.arguments.dropFirst(2))) }
         catch { report("entry", "fail", "invalid-network-spike-selection"); exit(64) }
     }
+#if ZEOVPN_ROUTE_SLICE
+    // Measurement 18's opt-in batch, checked before the role's root guard; refused
+    // until its capture, clock alignment and controls land.
+    var readiness: [NetworkSpikeMethod]?
+    if role == .routeSliceCases && CommandLine.arguments.count == 3 {
+        guard let methods = RouteSliceReadinessEntry.parse(CommandLine.arguments[2]) else { report("entry", "fail", "invalid-arguments"); exit(64) }
+        guard RouteSliceReadinessEntry.enabled else { report("production-readiness", "blocked", "capture-clock-and-controls-pending"); exit(69) }
+        readiness = methods
+    }
+#endif
     try validateRole(role, euid: geteuid())
     if role == .networkSpikePlan {
         guard let spikeSelection else { exit(64) }
@@ -555,12 +565,21 @@ do {
             uidText: environment["SUDO_UID"], gidText: environment["SUDO_GID"], lookup: InvokingIdentity.accountMatches
         )
         try executableIsSafe(for: identity.uid)
-        guard CommandLine.arguments.count == (role == .live ? 4 : 2), let runner = installedProducts?.runner,
+#if ZEOVPN_ROUTE_SLICE
+        let extra = readiness == nil ? 0 : 1
+#else
+        let extra = 0
+#endif
+        guard CommandLine.arguments.count == (role == .live ? 4 : 2) + extra, let runner = installedProducts?.runner,
               let cancellation = rootCancellation?.cancellation else {
             throw GuardFailure.buildProductMissing
         }
         if role == .routeSliceCases {
+#if ZEOVPN_ROUTE_SLICE
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, readiness: readiness)
+#else
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
+#endif
             finishLane(0)
         }
         if role == .rootCases {

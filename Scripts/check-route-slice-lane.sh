@@ -13,7 +13,7 @@ fail() { printf '%s\n' "$1" >&2; exit 1; }
 
 expect_refusal() {
     local binary="$1" role="$2" code="$3" reason="$4" output result=0
-    output="$("$binary" "$role")" || result=$?
+    output="$("$binary" "$role" "${@:5}")" || result=$?
     [[ "$result" != 0 ]] || fail "Accepted $role in $(basename "$(dirname "$(dirname "$binary")")")"
     [[ "$result" == "$code" && "$output" == *"\"reason\":\"$reason\""* ]] \
         || fail "Unexpected refusal of $role: exit $result, $output"
@@ -27,6 +27,9 @@ for role in --root-cases --live --network-spike --network-spike-plan --network-s
 done
 # Its own role still needs root.
 expect_refusal "$slice" --route-slice-cases 77 rootRequired
+# Measurement 18's batch is refused, before the root check, until its capture lands.
+expect_refusal "$slice" --route-slice-cases 69 capture-clock-and-controls-pending production-readiness:getaddrinfo
+expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-readiness:bindBypass
 # The normal lane never runs S7.
 expect_refusal "$normal" --route-slice-cases 64 route-slice-lane-only
 

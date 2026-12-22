@@ -70,6 +70,7 @@ enum RouteSliceLaneGate {
 #if ZEOVPN_ROUTE_SLICE
         try RootDNSDriftWatch.selfTest()
         try RootDNSActivation.selfTest()
+        try RouteSliceReadinessEntry.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
@@ -127,6 +128,13 @@ struct RootRouteSliceJourney {
     /// DNS inside the tunnel and this log, the channel's only reader once the
     /// tunnel is up, records its receipts.
     var receipts: FixtureReceiptLog? = nil
+    /// Measurement 18: runs after the helper is active (and publication
+    /// armed) and the relay serves, before the agent is told to connect.
+    var beforeConnect: (() throws -> Void)? = nil
+    /// Measurement 18: the agent samples `engine.status` every 10 ms once
+    /// connected, and the relay reports each timed exchange here.
+    var statusSampling = false
+    var observeExchange: (@Sendable (RelayExchange) throws -> Void)? = nil
 }
 
 /// The route outcome from the journey's own authenticated `engine.status`
@@ -572,7 +580,9 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
 
 /// The S7 cases run here, one at a time, each through the synthetic journey
 /// with its own store and ownership ledger.
-func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation) throws {
+/// `readiness` selects measurement 18's opt-in cases instead of the S7 set.
+func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation,
+                        readiness: [NetworkSpikeMethod]? = nil) throws {
     guard getuid() == 0, geteuid() == 0, laneRouteSliceBuild else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
@@ -601,6 +611,31 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         try resources.cleanUp(files: files, stopEngines: {}, enginesGone: { true }, sweep: { uid in sweeper.sweep(uid: uid, gid: uid) })
     }
     do {
+#if ZEOVPN_ROUTE_SLICE
+        if let readiness {
+            for method in readiness {
+                try run("production-readiness-" + method.rawValue) {
+                    let (journey, stopProbes, grade) = try rootRouteSliceProductionReadiness(method: method, identity: invoking)
+                    do {
+                        try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                            runner: runner, identity: identity, cancellation: cancellation, routes: journey)
+                    } catch {
+                        // Any exit after the probes started: stop and reap them first.
+                        if !stopProbes() { report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete") }
+                        throw error
+                    }
+                    guard stopProbes() else {
+                        report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete")
+                        throw RouteSliceMultiFailure.setup
+                    }
+                    try grade()
+                }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", "production-readiness-cases-and-owned-resource-cleanup")
+            return
+        }
+#endif
         try run("network-apply-remove") {
             try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                 runner: runner, identity: identity, cancellation: cancellation, routes: rootRouteSliceApplyRemove())

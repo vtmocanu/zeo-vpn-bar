@@ -87,6 +87,17 @@ final class RouteSliceStatusSampleLog: @unchecked Sendable {
         return .success(samples)
     }
 
+    /// The up observation window: exchanges from the first up reply on
+    /// `interface` through those replied by `frozenAt` (the observation's
+    /// end, before disconnect; nil while it is still live). Earlier startup
+    /// replies and later teardown replies are outside it; everything in
+    /// between is kept, so a drop inside the window still refuses.
+    static func observationWindow(_ records: [Record], interface: String, frozenAt: Int64?) -> [Record]? {
+        let kept = frozenAt.map { end in records.filter { $0.repliedAt <= end } } ?? records
+        guard let first = kept.firstIndex(where: { $0.reply?.up == true && $0.reply?.interface == interface }) else { return nil }
+        return Array(kept[first...])
+    }
+
     static func selfTest() throws {
         struct Failed: Error {}
         let lease = LeaseID(rawValue: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
@@ -122,6 +133,18 @@ final class RouteSliceStatusSampleLog: @unchecked Sendable {
         for (records, unreadable, refusal) in refusals {
             guard case .failure(refusal) = grade(records, unreadable: unreadable) else { throw Failed() }
         }
+        // The window drops startup and teardown replies only.
+        let startup = record(-10_000, up: false, interface: "")
+        let teardown = record(50_000, up: false)
+        func windowed(_ records: [Record], frozenAt: Int64?) -> Result<[NetworkSpikeProductionReadiness.StatusSample], Refusal>? {
+            observationWindow(records, interface: "utun9", frozenAt: frozenAt).map { grade($0) }
+        }
+        guard case .success(let kept)? = windowed([startup] + good + [teardown], frozenAt: 40_000), kept.count == good.count,
+              case .failure(.notUp)? = windowed([startup] + good + [teardown], frozenAt: nil),
+              case .failure(.notUp)? = windowed([startup] + good + [record(35_000, up: false), teardown], frozenAt: 40_000),
+              case .failure(.notUp)? = windowed(good + [record(40_000, up: false)], frozenAt: 42_000),
+              windowed([startup], frozenAt: nil) == nil,
+              windowed(good, frozenAt: 1_000) == nil else { throw Failed() }
     }
 }
 #endif

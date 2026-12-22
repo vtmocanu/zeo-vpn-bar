@@ -81,7 +81,8 @@ func rootSyntheticJourney(
     guard certificateMode == nil || certificate,
           !killTunnel || certificateMode != .wrongPassphrase,
           routes == nil || (certificateMode == nil && !killTunnel && laneRouteSliceBuild),
-          routes?.receipts == nil || routes?.fixtureDNS == true else { throw LaneMessageError.malformedHeader }
+          routes?.receipts == nil || routes?.fixtureDNS == true,
+          routes?.statusSampling != true || (!certificate && routes?.observeExchange != nil) else { throw LaneMessageError.malformedHeader }
     try RootPreflight.check()
     let resources = try RootResources()
     let files = try RootLaneFiles(identity: invoking)
@@ -162,13 +163,15 @@ func rootSyntheticJourney(
         }
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
-            pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode)
+            pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode,
+            statusSampling: routes?.statusSampling == true ? true : nil)
         let observeReply: @Sendable (Data) throws -> Void
         if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
         let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper),
-                                    observeReply: observeReply)
+                                    observeReply: observeReply, observeExchange: routes?.observeExchange)
         relay = reader
         reader.start()
+        try routes?.beforeConnect?()
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         if certificateMode == .wrongPassphrase {
