@@ -7,6 +7,7 @@
 #include <net/if_dl.h>
 #include <net/route.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -452,6 +453,44 @@ int zeovpn_lane_echo_control_route_get(unsigned *index) {
     if (fd < 0) return -1;
     int result = -1, code = 0;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    ssize_t written = write(fd, packet, offset);
+    if (written < 0) { code = errno; goto close_fd; }
+    if (written != (ssize_t)offset) { code = EIO; goto close_fd; }
+    result = zeovpn_lane_lan_route_await(fd, h.rtm_pid, h.rtm_seq, 1000, index);
+    code = result ? errno : 0;
+close_fd:
+    close(fd); errno = code; return result;
+}
+
+/* Measurement 18's lookups take their sequence numbers from their own
+ * range, one per lookup, so a concurrent query from this process (which
+ * uses small fixed sequences) never shares a pid and sequence with them. */
+static _Atomic int readiness_sequence = 0x18000000;
+
+int zeovpn_lane_readiness_route_select(int family, const unsigned char *address, unsigned scope, unsigned *index) {
+    if (getuid() != 0 || geteuid() != 0) { errno = EPERM; return -1; }
+    if (!index || !address || scope > USHRT_MAX || (family != AF_INET && family != AF_INET6)) { errno = EINVAL; return -1; }
+    unsigned char packet[256] = {0};
+    struct rt_msghdr h = {0};
+    h.rtm_version = RTM_VERSION; h.rtm_type = RTM_GET;
+    h.rtm_flags = RTF_UP | RTF_HOST | (scope ? RTF_IFSCOPE : 0);
+    h.rtm_index = (unsigned short)scope;
+    h.rtm_addrs = RTA_DST;
+    h.rtm_pid = getpid(); h.rtm_seq = atomic_fetch_add(&readiness_sequence, 1);
+    if (h.rtm_seq < 0x18000000) { errno = EOVERFLOW; return -1; }
+    unsigned char dst[sizeof(struct sockaddr_in6)] = {0};
+    size_t length = family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+    dst[0] = (unsigned char)length; dst[1] = (unsigned char)family;
+    if (family == AF_INET) memcpy(dst + offsetof(struct sockaddr_in, sin_addr), address, 4);
+    else memcpy(dst + offsetof(struct sockaddr_in6, sin6_addr), address, 16);
+    size_t offset = sizeof(h);
+    memcpy(packet + offset, dst, length); offset += padded(length);
+    h.rtm_msglen = (unsigned short)offset; memcpy(packet, &h, sizeof(h));
+    int fd = route_socket();
+    if (fd < 0) return -1;
+    int result = -1, code = 0;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || fcntl(fd, F_SETFL, O_NONBLOCK)) { code = errno; goto close_fd; }
+    /* A missing route is refused by the write itself with ESRCH. */
     ssize_t written = write(fd, packet, offset);
     if (written < 0) { code = errno; goto close_fd; }
     if (written != (ssize_t)offset) { code = EIO; goto close_fd; }

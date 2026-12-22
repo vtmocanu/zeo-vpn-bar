@@ -59,7 +59,20 @@ enum RouteSliceLaneGate {
             guard networkSpikeClientAccepts(fixture, routeSliceBuild: true), !networkSpikeClientAccepts(fixture, routeSliceBuild: false),
                   networkSpikeClientAccepts(base, routeSliceBuild: false), !networkSpikeClientAccepts(base, routeSliceBuild: true)
             else { throw GuardFailure.executableUnsafe }
+            // The unmatched control is the route-slice build's one other
+            // request; the other non-fixture names stay refused there.
+            let unmatched = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .unmatched, method: method)
+            guard networkSpikeClientAccepts(unmatched, routeSliceBuild: true), networkSpikeClientAccepts(unmatched, routeSliceBuild: false)
+            else { throw GuardFailure.executableUnsafe }
+            for name in [NetworkSpikeLookupName.nested, .short] {
+                let other = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: name, method: method)
+                guard !networkSpikeClientAccepts(other, routeSliceBuild: true) else { throw GuardFailure.executableUnsafe }
+            }
         }
+        // The unmatched control runs only through the graded APIs: never a
+        // raw socket in the route-slice build.
+        let bypass = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: .unmatched, method: .bindBypass)
+        guard !networkSpikeClientAccepts(bypass, routeSliceBuild: true) else { throw GuardFailure.executableUnsafe }
         for build in [true, false] {
             let request = try NetworkSpikeLookupRequest(owner: nonce, query: nonce, name: build ? .fixture : .base, method: .dscacheutil)
             guard !networkSpikeClientAccepts(request, routeSliceBuild: build) else { throw GuardFailure.executableUnsafe }

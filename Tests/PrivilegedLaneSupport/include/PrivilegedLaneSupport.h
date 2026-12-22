@@ -186,6 +186,12 @@ int zeovpn_lane_spike_server_route_get(int id, unsigned scope, unsigned *index);
  * route's interface index; ESRCH in errno means the kernel reported no route.
  * Root only. */
 int zeovpn_lane_echo_control_route_get(unsigned *index);
+/* Measurement 18's route check: RTM_GET for any IPv4 (family AF_INET, 4
+ * bytes) or IPv6 (AF_INET6, 16 bytes) destination, unscoped when scope is 0,
+ * else within that interface. Lookup only; it changes no route. On success
+ * *index is the selected route's interface index; ESRCH means no route.
+ * Root only. */
+int zeovpn_lane_readiness_route_select(int family, const unsigned char *address, unsigned scope, unsigned *index);
 enum { ZEOVPN_LANE_COVER_FIXTURES = 4 };
 /* Routes whose prefix contains one fixture server: usable ones on a listed
  * fixture tunnel or elsewhere, each unscoped or RTF_IFSCOPE, plus reject,

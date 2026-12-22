@@ -50,6 +50,14 @@ final class RootNetworkSpikeCapture {
     private(set) var udpStampsByLabel: [String: [Int64]] = [:]
     /// Each label's latest matched physical UDP capture stamp, kept even once the earliest are partial.
     private(set) var udpLastStampByLabel: [String: Int64] = [:]
+    /// Measurement 18: of each label's matched physical UDP questions, those
+    /// sent to its fixture server, and the indices of the handles that saw
+    /// any of them.
+    private(set) var udpReadinessServerByLabel: [String: UInt32] = [:]
+    private(set) var udpIndicesByLabel: [String: Set<UInt32>] = [:]
+    /// Measurement 18: of each label's matched TCP questions, those sent to its fixture server.
+    var tcpReadinessServerByLabel: [String: UInt32] { tcp?.readinessServerByLabel ?? sealedTCPReadiness }
+    private var sealedTCPReadiness: [String: UInt32] = [:]
     private(set) var udpStampsPartial = false
     /// Measurement 12i: the primary nonce's earliest matched physical UDP
     /// questions (capture stamp, QTYPE, fixture destination), at most
@@ -69,6 +77,8 @@ final class RootNetworkSpikeCapture {
         trackedNonces.append(nonce)
         tcp?.track(nonce)
     }
+    /// Matched physical UDP questions for the unmatched control name, so far.
+    var controlMatches: UInt32 { controls }
     /// Indices of the captured physical interfaces, as recorded when each handle opened.
     var interfaceIndices: Set<UInt32> { Set(handleInterfaces.map(\.index)) }
     /// A captured interface's name now resolves to another index, or none.
@@ -145,6 +155,10 @@ final class RootNetworkSpikeCapture {
                     if stamps.count > NetworkSpikeMarkerProbeRow.maximumTimes { stamps.removeLast(); udpStampsPartial = true }
                     udpStampsByLabel[label] = stamps
                     udpLastStampByLabel[label] = max(udpLastStampByLabel[label] ?? stamp, stamp)
+                    udpIndicesByLabel[label, default: []].insert(index)
+                    if NetworkSpikeCapturedPacket.ipDestination(frame, link: link) == NetworkSpikeCapturedPacket.readinessServer {
+                        udpReadinessServerByLabel[label, default: 0] &+= 1
+                    }
                 }
                 try fault?.ingestUDP(classified, at: stamp)
                 switch classified {
@@ -174,6 +188,7 @@ final class RootNetworkSpikeCapture {
         finalDrained = try sample()
         let streams = try tcp?.finish()
         sealedTCPByLabel = tcp?.matchedByLabel ?? [:]
+        sealedTCPReadiness = tcp?.readinessServerByLabel ?? [:]
         let faultCounts = try input.flatMap { input in try fault?.finish(anchors: input.anchors, clock: input.clock, selectedInterface: selectedInterface) }
         let dropped = try drops()
         guard dropped >= initialDrops, dropped - initialDrops <= NetworkSpikeCaptureCounts.maximumCount else {

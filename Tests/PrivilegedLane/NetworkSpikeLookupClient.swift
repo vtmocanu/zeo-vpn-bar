@@ -116,10 +116,15 @@ func runNetworkSpikeLookupClient() throws {
     _ = shutdown(3, SHUT_WR)
 }
 
-/// A route-slice build's client asks only measurement 18's fixed fixture
-/// request; a normal build's never does. dscacheutil is never this role's.
+/// A route-slice build's client asks only measurement 18's fixture request
+/// and its unmatched control; a normal build's never asks the fixture one.
+/// dscacheutil is never this role's.
 func networkSpikeClientAccepts(_ request: NetworkSpikeLookupRequest, routeSliceBuild: Bool) -> Bool {
-    request.method != .dscacheutil && request.expectsFixtureAnswer == routeSliceBuild
+    guard request.method != .dscacheutil else { return false }
+    // Measurement 18's unmatched control: a name outside every match domain,
+    // which no fixture answers, is the route-slice build's one other request.
+    if routeSliceBuild, request.name == .unmatched { return [.getaddrinfo, .multiResolver].contains(request.method) }
+    return request.expectsFixtureAnswer == routeSliceBuild
 }
 
 /// The client closed its channel without a reply. Its standard descriptors go
