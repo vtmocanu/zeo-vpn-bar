@@ -158,6 +158,18 @@ DNS_FIXTURE_STEPS = ["fixture-start", "fixture-dns-activate", "wait-fixture-chec
 # The lookups an unattended DNS fixture run must pass: check A, and check
 # two while B waits and after B's cancel.
 DELIVERY_LOOKUPS = 3
+# Supervised (`--dns-supervised`), check two at once has the person answer
+# B's challenge in the app: A and B with both connected, then A after B's
+# disconnect, in place of its two A lookups (one more in all).
+SUPERVISED_LOOKUPS = 1
+SUPERVISED_WAIT = 300  # seconds for the person to answer B's challenge
+SUPERVISED_RESERVE = 600  # left before the activation or check window ends, for the rest and the teardown
+# The broker's bound on the gap after its wait-fixture-checks step
+# (Session.swift deadlines: fixtureWait).
+FIXTURE_CHECK_WINDOW = 2 * 3600
+# Slot B's challenge answer: a public test value of the fixture gateway
+# (LiveConfiguration.slotB), not a secret.
+FIXTURE_B_ANSWER = "fixture-code"
 DNS_SETTLE = 30  # polls (1 s apart) for a resolver to appear or go
 CANONICAL_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 PROFILE_SETTINGS_KEYS = {"id", "name", "engineProtocol", "gpEntry", "authGroup", "username", "endpoints", "serverPins"}
@@ -498,6 +510,13 @@ class Host:
 
     def monotonic(self):
         return time.monotonic()
+
+    def wall(self):
+        return time.time()
+
+    def tell_person(self, message):
+        """An instruction for the person at the terminal (supervised runs)."""
+        console(message)
 
     def sleep(self, seconds):
         time.sleep(seconds)
@@ -2133,6 +2152,11 @@ class Runner:
         # broker's fixture reported, and the slots whose resolver the checks
         # expect published right now.
         self.dns_mode = bool(getattr(args, "dns_fixture", False))
+        self.supervised = self.dns_mode and bool(getattr(args, "dns_supervised", False))
+        # Monotonic instants: when the activation record expires (from its
+        # expiresAt) and when the broker's fixture-check window ends.
+        self.dns_expires = None
+        self.checks_end = None
         self.dns_ids = None
         self.dns_pins = None
         self.dns_published = frozenset()
@@ -2748,6 +2772,9 @@ class Runner:
         elif token == "fixture-dns-activate":
             self.notes.append(f"fixture DNS record active: run {event.get('runID')!r}, "
                               f"expires at {event.get('expiresAt')!r}")
+            expires = event.get("expiresAt")
+            if type(expires) is int:
+                self.dns_expires = self.host.monotonic() + (expires - self.host.wall())
         elif token == "fixture-stop":
             session = self.session
             session.fixture_running = False
@@ -2769,18 +2796,23 @@ class Runner:
                 self.item("fixture query delivery", "fail", session.receipt_fault)
             elif problems:
                 self.item("fixture query delivery", "fail", "the fixture event stream was not verified")
-            elif len(self.deliveries) != DELIVERY_LOOKUPS or self.lookups != DELIVERY_LOOKUPS:
+            elif len(self.deliveries) != self.required_lookups() or self.lookups != self.required_lookups():
                 self.item("fixture query delivery", "fail",
-                          f"{len(self.deliveries)} of {DELIVERY_LOOKUPS} required lookups passed "
+                          f"{len(self.deliveries)} of {self.required_lookups()} required lookups passed "
                           f"({self.lookups} started)")
             else:
                 self.item("fixture query delivery", "pass",
                           "; ".join(self.deliveries) + "; no receipt for a nonce never asked or from another slot "
                           "(ordinary DNS fallback not excluded)")
 
+    def required_lookups(self):
+        return DELIVERY_LOOKUPS + (SUPERVISED_LOOKUPS if self.supervised else 0)
+
     def dns_fixture_phase(self):
         """The unattended checks against the broker's fixture, with the DNS
-        evidence: only A connects; B only waits for its challenge."""
+        evidence: only A connects; B only waits for its challenge. In a
+        supervised run, check two at once has the person answer B's
+        challenge in the app instead."""
         console("== Fixture phase (the broker's fixture, scoped DNS)")
         self.run_checks(self.dns_ids, self.dns_pins)
 
@@ -3466,6 +3498,8 @@ class Runner:
                 + ("; no resolver published (B publication: not exercised, D3)" if self.dns_mode else ""))
 
     def check_two(self, ids):
+        if self.supervised:
+            return self.check_two_supervised()
         self.start_tracked("A", "connected")
         tool, token = self.start_tracked("B", "challenge")
         self.expect_states({"A": {"connected"}, "B": {"waitingForChallenge"}}, "status with both")
@@ -3484,6 +3518,92 @@ class Runner:
             return ("A connected and published " + published + " while B waited; B's cancel left A's resolver and "
                     "guard; both ended by their tokens, clean")
         return "A connected while B waited; both ended by their tokens, clean"
+
+    def supervised_deadline(self):
+        """When B's wait for the person ends: SUPERVISED_WAIT from now, cut
+        short so SUPERVISED_RESERVE is left before the activation record
+        expires and before the broker's fixture-check window ends."""
+        if self.dns_expires is None or self.checks_end is None:
+            raise CheckFailed("supervised B connect: the activation expiry or the check window is unknown")
+        deadline = min(self.host.monotonic() + SUPERVISED_WAIT, self.dns_expires - SUPERVISED_RESERVE,
+                       self.checks_end - SUPERVISED_RESERVE)
+        if deadline - self.host.monotonic() < 1:
+            raise CheckFailed("supervised B connect: no time left before the activation or the check window ends")
+        return deadline
+
+    def await_answered(self, tool, token, deadline):
+        """B's own tracked connect once the person answers: its reached
+        result for this token with B connected, then exit 0, both before the
+        deadline. State lines are progress only. A failed result, the stream
+        ending or the deadline fails the check; the teardown ends B only by
+        its token. A result for another attempt means the runner no longer
+        knows who holds B: exit 9 at once, nothing more sent to the app."""
+        profile_id = self.check_ids["B"]
+        while True:
+            line = tool.next_line(deadline)
+            if line == "timeout" or self.host.monotonic() >= deadline:
+                raise CheckFailed("supervised B connect: B was not connected before the deadline")
+            if line is None:
+                raise CheckFailed("supervised B connect: its connect ended without a result"
+                                  + (f" ({tool.problem})" if tool.problem else ""))
+            value = parse_line(line)
+            event = value.get("event") if value else None
+            if event == "state" and isinstance(value.get("state"), dict):
+                continue
+            if event != "result":
+                raise CheckFailed("supervised B connect: its connect printed an unexpected line")
+            if value.get("attempt") != token:
+                self.app_uncertain = "a result for an attempt that was not this run's"
+                raise Stop(EXIT_STOP, "supervised B connect: a result for another attempt on fixture profile B",
+                           keep="fixture-ownership")
+            problem = result_problem(value.get("result"), "reached", "connected", profile_id)
+            if problem:
+                raise CheckFailed(f"supervised B connect: {problem}")
+            left = deadline - self.host.monotonic()
+            code = tool.wait_exit(min(CHECK_TOOL_EXIT, left)) if left > 0 else None
+            if self.host.monotonic() >= deadline:
+                raise CheckFailed("supervised B connect: its connect did not exit before the deadline")
+            if code != 0:
+                raise CheckFailed(f"supervised B connect: exit {code} after reaching connected")
+            return
+
+    def check_two_supervised(self):
+        """check two at once with a person: A connects and resolves alone in
+        check A; here B waits, the person answers its challenge in the app,
+        and B's own tracked connect reaches connected. Both resolvers and
+        guards side by side with two leases, a lookup through each, then B's
+        disconnect leaves A's exactly and A still resolves."""
+        self.start_tracked("A", "connected")
+        deadline = self.supervised_deadline()
+        tool, token = self.start_tracked("B", "challenge")
+        self.expect_states({"A": {"connected"}, "B": {"waitingForChallenge"}}, "status with both")
+        self.dns_published = frozenset({"A"})
+        self.expect_network({"A"}, "network with A connected and B waiting")
+        self.expect_dns("resolvers with A connected and B waiting")
+        left = deadline - self.host.monotonic()
+        if left < 1:
+            raise CheckFailed("supervised B connect: no time left before the activation or the check window ends")
+        self.host.tell_person(f"   >> In the app, answer the challenge of fixture profile B ({self.check_ids['B']}) "
+                              f"with {FIXTURE_B_ANSWER} (within {int(left)} s)")
+        self.await_answered(tool, token, deadline)
+        self.expect_states({"A": {"connected"}, "B": {"connected"}}, "status with both connected")
+        self.dns_published = frozenset({"A", "B"})
+        self.expect_network({"A", "B"}, "network with both connected")
+        both = self.expect_dns("resolvers with both connected")
+        delivered = [self.expect_delivery(slot, "with both connected") for slot in ("A", "B")]
+        self.end_owned("B", cancelled=False)
+        self.expect_idle("B", "status after B disconnected")
+        self.expect_states({"A": {"connected"}}, "status with A connected after B disconnected")
+        self.dns_published = frozenset({"A"})
+        self.expect_network({"A"}, "network with A connected after B disconnected")
+        self.expect_dns("resolvers with A connected after B disconnected")
+        after = self.expect_delivery("A", "after B disconnected")
+        self.end_owned("A", cancelled=False)
+        self.expect_idle("A", "status of A after both ended")
+        self.all_ended("network after both ended")
+        return (f"B connected by its token after the answer in the app; both published ({both}) with their guards "
+                f"and two leases; delivered {'; '.join(delivered)}; B's disconnect left A's resolver and guard, then "
+                f"delivered {after}; both ended by their tokens, clean")
 
     def check_quit(self, ids):
         tool, token = self.start_tracked("B", "challenge")
@@ -3613,6 +3733,9 @@ class Runner:
         original = self.record_original_state()
         self.remove_helper_and_quit(original)
         console(describe_manifest(self.args.sha, self.manifest))
+        if self.supervised:
+            console(f"Supervised: stay at this Mac; one check asks you to answer fixture profile B's challenge in "
+                    f"the app (up to {SUPERVISED_WAIT} s).\n")
         self.reset_sudo("before the launch")
         cleared = False
         # From the moment sudo may launch, the ticket is unknown until a reset
@@ -3664,6 +3787,8 @@ class Runner:
                                           f"{self.graded_observation} -> {self.helper_at_f}", keep="helper-state-changed")
                 self.notes.append(f"at F: {self.helper_at_f}")
             elif token == "wait-fixture-checks":
+                # The broker returns at once; its window bounds the gap after.
+                self.checks_end = self.host.monotonic() + FIXTURE_CHECK_WINDOW
                 if self.dns_mode:
                     self.dns_fixture_phase()
                 else:
@@ -3746,7 +3871,7 @@ def write_summary(run_dir, args, items, stop, code, recovery, notes=()):
 # MARK: Entry
 
 
-def parse_arguments(argv, environ):
+def parse_arguments(argv, environ, terminal=None):
     parser = argparse.ArgumentParser(description="Unattended live test session (PRD #20)")
     parser.add_argument("--sha", default=environ.get("ZEOVPN_LIVE_SHA"))
     parser.add_argument("--app-run", default=environ.get("ZEOVPN_LIVE_RUN"),
@@ -3757,6 +3882,9 @@ def parse_arguments(argv, environ):
     parser.add_argument("--dns-fixture", action="store_true",
                         help="the scoped-DNS fixture case: the broker runs the fixture and publishes its resolvers "
                              "(needs --phases all and a route-slice live app)")
+    parser.add_argument("--dns-supervised", action="store_true",
+                        help="with --dns-fixture: check two at once waits for you to answer fixture profile B's "
+                             "challenge in the app (needs a terminal)")
     args = parser.parse_args(argv)
     dns_env = environ.get("ZEOVPN_LIVE_DNS_FIXTURE")
     if dns_env not in (None, "", "0", "1"):
@@ -3780,6 +3908,10 @@ def parse_arguments(argv, environ):
         parser.error("--dns-fixture needs --phases all")
     if args.dns_fixture and args.real_gateways:
         parser.error("--dns-fixture and --real-gateways cannot share a run")
+    if args.dns_supervised and not args.dns_fixture:
+        parser.error("--dns-supervised needs --dns-fixture")
+    if args.dns_supervised and not (sys.stdin.isatty() and sys.stdout.isatty() if terminal is None else terminal):
+        parser.error("--dns-supervised needs a terminal: a person answers in the app while it runs")
     return args
 
 

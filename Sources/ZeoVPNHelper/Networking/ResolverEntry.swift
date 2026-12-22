@@ -7,8 +7,11 @@ import VPNCore
 /// dynamic-store `DNS` entity. Nothing here writes the store; the publisher
 /// comes only after the resolver's confinement is measured (S9m).
 struct ResolverEntry: Equatable, Sendable {
-    /// One constant order for every helper entry: at most one route-slice
-    /// engine runs, so no tie between helper entries arises.
+    /// One constant order for every helper entry. Two route-slice engines
+    /// can publish at once (one per fixture activation entry); their
+    /// entries tie only on a shared or nested domain, which the activation
+    /// record does not refuse, and the fixture's two slots never share one
+    /// (a.fixture.test, b.fixture.test).
     static let matchOrder = 100_000
 
     let servers: [IPAddressLiteral]

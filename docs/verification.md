@@ -803,6 +803,42 @@ Around the broker's fixture steps the runner checks:
   and the fixture stop's count must equal the last one seen; a lost fixture
   is exit 9 (`fixture-lost`).
 
+#### Supervised two-profile run
+
+`--dns-supervised` (only with `--dns-fixture`, and only from a terminal)
+changes one check, `check two at once`: instead of cancelling B, it waits
+for a person to answer B's challenge. That is the one step that needs a
+person: the challenge can only be answered in the app, never from the
+command line. Check A, check B (cancelled) and the guarded quit are
+unchanged.
+
+```sh
+Scripts/run-live-session --phases all --dns-fixture --dns-supervised
+```
+
+- A connects; B's tracked connect waits for its challenge, with A's
+  resolver published alone. The runner then prints one instruction: answer
+  fixture profile B's challenge in the app with `fixture-code` (the
+  fixture's public test value). Nothing is typed in the terminal.
+- One deadline covers the wait through B's exit: 5 minutes, cut short so
+  10 minutes remain before the activation record expires and before the
+  broker's 2-hour fixture-check window ends. It is checked again before
+  the prompt; with under a second left, the check fails and the person is
+  never asked. A result read, or an exit, at or after the deadline does not
+  count.
+- Only B's own tracked connect counts: its reached result for its own
+  attempt token with B connected, then exit 0. A cancel in the app fails
+  the check. A result for another attempt is exit 9 at once, and nothing
+  more is sent to the app.
+- With both connected: exactly A's and B's resolvers in the ordinary
+  section (nothing scoped), both `/31` guards on `lo0`, two helper leases,
+  then a fresh name through each, answered with its slot's documentation
+  address and received by that slot's fixture.
+- Disconnecting B leaves A's resolver and guard exactly, and A still
+  resolves a fresh name; then A disconnects and nothing is left. The run
+  needs four lookups in all: A alone in check A, A and B with both
+  connected, and A after B's disconnect.
+
 ### Results
 
 | Exit | Meaning |

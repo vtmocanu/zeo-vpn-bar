@@ -524,6 +524,48 @@ class FakeApp:
         self.waiting[profile_id] = process
         return process
 
+    FOREIGN = "ffffffff-0000-4000-8000-000000000000"
+
+    def person(self, action):
+        """What the person does in the app with B's waiting attempt:
+        "answers" (connected), "cancels" (failed, userCancelled), "replaces"
+        (cancels, then connects B by another attempt), "foreign result" (the
+        stream reports B reached by another attempt), "answers late" (after
+        the deadline), "never exits" (reached, but the tool keeps running) or
+        "ignores"."""
+        profile_id = ID_B
+        process = self.waiting.get(profile_id)
+        if action == "ignores" or process is None:
+            return
+        token = self.current[profile_id]
+        if action == "answers late":
+            self.host.clock_offset += runner.SUPERVISED_WAIT + 1
+            action = "answers"
+        if action == "never exits":
+            self.waiting.pop(profile_id)
+            self.set(profile_id, "connected")
+            process.line({"attempt": token, "event": "result", "result": self.result("reached", profile_id, token)})
+            return
+        if action == "foreign result":
+            self.waiting.pop(profile_id)
+            self.current[profile_id] = self.FOREIGN
+            self.set(profile_id, "connected")
+            process.line({"attempt": self.FOREIGN, "event": "result",
+                          "result": self.result("reached", profile_id, self.FOREIGN)})
+            process.exit(0)
+            return
+        if action == "answers":
+            self.waiting.pop(profile_id)
+            self.set(profile_id, "connected")
+            process.line({"attempt": token, "event": "state", "state": self.event(profile_id, token)})
+            process.line({"attempt": token, "event": "result", "result": self.result("reached", profile_id, token)})
+            process.exit(0)
+            return
+        self.cancel(profile_id)
+        if action == "replaces":
+            self.current[profile_id] = self.FOREIGN
+            self.set(profile_id, "connected")
+
     def add_real(self, profile_id=ID_R):
         self.profiles[profile_id] = {"name": "Private Gateway", "state": "disconnected", "cleanup": None,
                                      "failureCause": None}
@@ -600,7 +642,7 @@ class FakeApp:
                 # A published resolver: its server's /31 guard on the
                 # loopback and the server's host route on the slot's utun.
                 values = runner.FIXTURE_DNS[slot]
-                if "no guard" not in self.faults:
+                if "no guard" not in self.faults and not (slot == "B" and "no guard B" in self.faults):
                     lines.append(f"{values['partner']}/31      link#1             UCS    lo0")
                 lines.append(f"{values['server']}         link#50            UHS    {interface}")
         return "\n".join(lines).encode()
@@ -615,6 +657,8 @@ class FakeApp:
         published = set(self.connected) if self.host.dns else set()
         if "dns missing" in self.faults:
             published = set()
+        if "dns no B" in self.faults:
+            published.discard("B")
         if "dns lingers" in self.faults and self.count:
             published.add("A")
         if "dns after revoke" in self.faults and "after the withdrawal" in name:
@@ -691,6 +735,10 @@ class FakeHost(runner.Host):
         self.app = FakeApp(self)
         self.leases = 0
         self.dns = False  # the scoped-DNS fixture case: connected slots publish and lease
+        # The wall clock: three hours before the stub activation expires.
+        self.wall_now = 1_800_000_600 - 3 * 3600
+        self.told = []  # supervised instructions shown to the person
+        self.person_action = "answers"
         self.run_envs = {}
         self.private_names = set()
         # profile show answers by slot: (status, settings dict or raw bytes)
@@ -959,6 +1007,13 @@ class FakeHost(runner.Host):
     def monotonic(self):
         return time.monotonic() + self.clock_offset
 
+    def wall(self):
+        return self.wall_now + self.clock_offset
+
+    def tell_person(self, message):
+        self.told.append(message)
+        self.app.person(self.person_action)
+
 
 def make_app(path, executable=b"app-binary"):
     (path / "Contents/MacOS").mkdir(parents=True)
@@ -971,7 +1026,7 @@ def make_app(path, executable=b"app-binary"):
 class Fixture:
     """A temp repo with built products, a live app, an installed app and a run directory."""
 
-    def __init__(self, scenario="pass", phases="root,helper", dns=False):
+    def __init__(self, scenario="pass", phases="root,helper", dns=False, supervised=False):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.repo = root / "repo"
@@ -991,7 +1046,8 @@ class Fixture:
         self.state_dir.chmod(0o700)
         self.write_state({"profileA": ID_A, "profileB": ID_B})
         self.host.dns = dns
-        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases=phases, real_gateways=False, dns_fixture=dns)
+        args = SimpleNamespace(sha=SHA, app_run="app1", run="r1", phases=phases, real_gateways=False, dns_fixture=dns,
+                               dns_supervised=supervised)
         self.runner = runner.Runner(args, self.host, self.run_dir, repo=self.repo)
 
     def execute(self):
@@ -1019,8 +1075,8 @@ class Fixture:
 
 
 class FixtureCase(unittest.TestCase):
-    def fixture(self, scenario="pass", phases="root,helper", dns=False):
-        fixture = Fixture(scenario, phases, dns)
+    def fixture(self, scenario="pass", phases="root,helper", dns=False, supervised=False):
+        fixture = Fixture(scenario, phases, dns, supervised)
         self.addCleanup(fixture.close)
         return fixture
 
@@ -4157,6 +4213,204 @@ class DNSFixtureTests(CheckTests):
         self.assertEqual(self.ended(fixture), "abort keep-evidence lease-mismatch")
         self.assertEqual(fixture.runner.owned, {})
 
+
+class SupervisedDNSTests(FixtureCase):
+    CHECKS = CheckTests.CHECKS
+    TWO = "check two at once"
+
+    def setUp(self):
+        CheckTests.setUp(self)
+        self.addCleanup(setattr, runner, "DNS_SETTLE", runner.DNS_SETTLE)
+        runner.DNS_SETTLE = 3
+
+    def run_supervised(self, *faults, person="answers", setup=None, supervised=True):
+        fixture = self.fixture("pass", phases="all", dns=True, supervised=supervised)
+        fixture.host.app.faults.update(faults)
+        fixture.host.person_action = person
+        if setup is not None:
+            setup(fixture)
+        code = fixture.execute()
+        return fixture, code, fixture.items()
+
+    def b_disconnects(self, fixture):
+        """Every disconnect of B, in order (check B's cancel is the first)."""
+        return [n for n in fixture.host.calls if n.startswith("disconnect --attempt B")]
+
+    def assert_two_failed(self, fixture, code, items, fragment, exit_code=runner.EXIT_FAIL):
+        self.assertEqual(code, exit_code, fixture.output)
+        self.assertEqual(items[self.TWO][0], "fail", items)
+        self.assertIn(fragment, items[self.TWO][1])
+        self.assertEqual(items[self.CHECKS[3]][0], "skipped")
+
+    def test_arguments(self):
+        parse = runner.parse_arguments
+        base = ["--sha", SHA, "--app-run", "a", "--run", "r", "--phases", "all"]
+        self.assertTrue(parse(base + ["--dns-fixture", "--dns-supervised"], {}, terminal=True).dns_supervised)
+        self.assertFalse(parse(base + ["--dns-fixture"], {}, terminal=False).dns_supervised)
+        for argv, terminal in ((base + ["--dns-supervised"], True),
+                               (base + ["--dns-fixture", "--dns-supervised"], False)):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse(argv, {}, terminal=terminal)
+
+    def test_a_passing_supervised_session(self):
+        fixture, code, items = self.run_supervised()
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        for name in self.CHECKS + ["fixture teardown", "check leases", "fixture stop"]:
+            self.assertEqual(items[name][0], "pass", (name, items[name]))
+        detail = items[self.TWO][1]
+        self.assertIn("A's resolver [domain: a.fixture.test", detail)
+        self.assertIn("B's resolver [domain: b.fixture.test; nameserver[0]: 198.51.100.53", detail)
+        self.assertRegex(detail, r"n[0-9a-f]{16}\.b\.fixture\.test -> 203\.0\.113\.66, 1 receipt\(s\) from B")
+        self.assertIn("B's cancel", items[self.CHECKS[1]][1] + " B's cancel")  # check B unchanged
+        self.assertIn("cancelled by its token", items[self.CHECKS[1]][1])
+        self.assertIn("guarded quit accepted", items[self.CHECKS[3]][1])
+        # A alone, A and B both connected, A after B's disconnect: four.
+        delivery = items["fixture query delivery"]
+        self.assertEqual(delivery[0], "pass", delivery)
+        self.assertEqual((delivery[1].count("-> 203.0.113.65"), delivery[1].count("-> 203.0.113.66")), (3, 1))
+        self.assertEqual(sorted(fixture.runner.session.expected_nonces.values()), ["A", "A", "A", "B"])
+        self.assertEqual(len(fixture.host.told), 1)
+        self.assertIn(runner.FIXTURE_B_ANSWER, fixture.host.told[0])
+        self.assertIn(ID_B, fixture.host.told[0])
+        self.assertIn("Supervised: stay at this Mac", fixture.output)
+        self.assertEqual(fixture.runner.owned, {})
+
+    def test_without_the_flag_nothing_changes(self):
+        fixture, code, items = self.run_supervised(supervised=False)
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        self.assertIn("B's cancel left A's resolver", items[self.TWO][1])
+        self.assertEqual(fixture.host.told, [])
+        self.assertNotIn("Supervised", fixture.output)
+        self.assertEqual(sorted(fixture.runner.session.expected_nonces.values()), ["A", "A", "A"])
+
+    def test_a_cancel_in_the_app_fails_the_check_and_the_teardown_is_clean(self):
+        fixture, code, items = self.run_supervised(person="cancels")
+        self.assert_two_failed(fixture, code, items, "supervised B connect: ")
+        self.assertEqual(items["fixture teardown"][0], "fail")  # A was still connected
+        self.assertEqual(items["check leases"][0], "pass")
+        self.assertEqual(fixture.runner.owned, {})
+
+    def test_no_answer_ends_at_the_deadline_and_the_teardown_cancels_b_by_its_token(self):
+        self.addCleanup(setattr, runner, "SUPERVISED_WAIT", runner.SUPERVISED_WAIT)
+        runner.SUPERVISED_WAIT = 1.5
+        fixture, code, items = self.run_supervised(person="ignores")
+        self.assert_two_failed(fixture, code, items, "B was not connected before the deadline")
+        self.assertIn("within 1 s", fixture.host.told[0])
+        self.assertIn("B was still active", items["fixture teardown"][1])
+        self.assertEqual(self.b_disconnects(fixture), ["disconnect --attempt B"] * 2)
+        self.assertEqual(fixture.runner.owned, {})
+
+    def test_an_answer_at_or_after_the_deadline_does_not_count(self):
+        fixture, code, items = self.run_supervised(person="answers late")
+        self.assert_two_failed(fixture, code, items, "B was not connected before the deadline")
+
+    def test_an_exit_after_the_deadline_does_not_count(self):
+        self.addCleanup(setattr, runner, "SUPERVISED_WAIT", runner.SUPERVISED_WAIT)
+        runner.SUPERVISED_WAIT = 1.5
+        fixture, code, items = self.run_supervised(person="never exits")
+        self.assert_two_failed(fixture, code, items, "did not exit before the deadline")
+
+    def test_a_replacing_attempt_is_exit_9_and_left_untouched(self):
+        fixture, code, items = self.run_supervised(person="replaces")
+        self.assert_two_failed(fixture, code, items, "supervised B connect: ", runner.EXIT_STOP)
+        self.assertIn("not this run's", fixture.output)
+        self.assertEqual(fixture.host.app.current[ID_B], FakeApp.FOREIGN)
+        self.assertEqual(fixture.host.app.profiles[ID_B]["state"], "connected")
+
+    def test_a_result_for_another_attempt_stops_at_once(self):
+        fixture, code, items = self.run_supervised(person="foreign result")
+        self.assertEqual(code, runner.EXIT_STOP, fixture.output)
+        self.assertIn("a result for another attempt on fixture profile B", fixture.output)
+        # Nothing more is sent to the app: no disconnect of B by any token.
+        self.assertEqual(self.b_disconnects(fixture), ["disconnect --attempt B"])
+        self.assertNotIn("disconnect --attempt A on stop", fixture.host.calls)
+        self.assertEqual(fixture.host.app.current[ID_B], FakeApp.FOREIGN)
+        self.assertEqual(fixture.host.app.profiles[ID_B]["state"], "connected")
+
+    def test_the_activation_expiry_shortens_the_wait(self):
+        def near(fixture):
+            fixture.host.wall_now = 1_800_000_600 - runner.SUPERVISED_RESERVE - 100
+        fixture, code, items = self.run_supervised(setup=near)
+        self.assertEqual(code, runner.EXIT_PASS, fixture.output)
+        left = int(fixture.host.told[0].split("within ")[1].split(" s")[0])
+        self.assertTrue(80 <= left <= 100, left)
+
+    def test_no_time_left_before_the_expiry_fails_before_b_starts(self):
+        def late(fixture):
+            fixture.host.wall_now = 1_800_000_600 - runner.SUPERVISED_RESERVE
+        fixture, code, items = self.run_supervised(setup=late)
+        self.assert_two_failed(fixture, code, items, "no time left")
+        self.assertEqual(fixture.host.told, [])
+        # B still as check B's cancel left it: never started again.
+        self.assertEqual(fixture.host.app.profiles[ID_B]["state"], "failed")
+        self.assertNotIn(ID_B, fixture.host.app.current)
+
+    def awaiting(self, clock, exit_code=0, exit_at=None):
+        """A runner and B's stub tool: one reached result line for the
+        token, read at clock[0]; wait_exit records its bound and moves the
+        clock to exit_at."""
+        checker = runner.Runner.__new__(runner.Runner)
+        checker.check_ids = {"B": ID_B}
+        token = "00000001-0000-4000-8000-000000000000"
+        reached = json.dumps({"attempt": token, "event": "result",
+                              "result": {"outcome": "reached", "state": {"id": ID_B, "state": "connected"}}})
+        bounds = []
+
+        class Host:
+            def monotonic(self):
+                return clock[0]
+
+        class Tool:
+            problem = None
+
+            def next_line(self, deadline):
+                return reached
+
+            def wait_exit(self, seconds):
+                bounds.append(seconds)
+                if exit_at is not None:
+                    clock[0] = exit_at
+                return exit_code
+        checker.host = Host()
+        return checker, Tool(), token, bounds
+
+    def test_a_result_read_at_the_deadline_does_not_count(self):
+        checker, tool, token, _ = self.awaiting([100.0])
+        with self.assertRaises(runner.CheckFailed) as failed:
+            checker.await_answered(tool, token, 100.0)
+        self.assertIn("not connected before the deadline", str(failed.exception))
+
+    def test_the_exit_wait_is_capped_to_the_time_left_and_a_late_exit_does_not_count(self):
+        checker, tool, token, bounds = self.awaiting([99.5])
+        checker.await_answered(tool, token, 100.0)
+        self.assertEqual(bounds, [0.5])
+        checker, tool, token, bounds = self.awaiting([99.5], exit_at=100.0)
+        with self.assertRaises(runner.CheckFailed) as failed:
+            checker.await_answered(tool, token, 100.0)
+        self.assertIn("did not exit before the deadline", str(failed.exception))
+
+    def test_the_check_window_also_bounds_the_wait(self):
+        checker = runner.Runner.__new__(runner.Runner)
+
+        class Host:
+            def monotonic(self):
+                return 1000.0
+        checker.host = Host()
+        checker.dns_expires = 1000.0 + 3 * 3600
+        checker.checks_end = 1000.0 + runner.SUPERVISED_RESERVE + 50
+        self.assertEqual(checker.supervised_deadline(), 1050.0)
+        checker.dns_expires = None
+        with self.assertRaises(runner.CheckFailed):
+            checker.supervised_deadline()
+
+    def test_a_missing_b_resolver_or_guard_with_both_connected_fails(self):
+        for fault, fragment in (("dns no B", "0 resolver blocks name slot B"),
+                                ("no guard B", "B's routes are")):
+            with self.subTest(fault=fault):
+                fixture, code, items = self.run_supervised(fault)
+                self.assertEqual(items[self.TWO][0], "fail", items)
+                self.assertIn(fragment, items[self.TWO][1])
+                self.assertIn("with both connected", items[self.TWO][1])
 
 PER_TEST_GUARD = 60
 
