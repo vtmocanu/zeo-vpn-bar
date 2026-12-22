@@ -49,21 +49,70 @@ public struct EngineNetworkReport: Equatable, Sendable {
         case takeoverFailed
     }
 
-    /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F03).
-    /// D2b produces only `publicationHeld`; the others are the resolver
-    /// lifecycle's labels, reserved for its later steps. Neither DNS
+    /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F04).
+    /// `publicationHeld` and `notApplied` come from the connect apply and the
+    /// metadata; the others are the resolver lifecycle's labels. Neither DNS
     /// protection label exists on the wire.
     public enum DNSState: String, CaseIterable, Sendable {
         /// The connect route apply succeeded, the gateway pushed a server and
         /// at least one accepted domain, and publication is disabled. No
         /// claim that any server is eligible.
         case publicationHeld
+        /// The connect route apply succeeded and the gateway pushed DNS, but
+        /// nothing can be published: no server, or every domain skipped.
+        case notApplied
         case configured
         case failed
         case failedCleanupPending
         case cleanupPending
     }
 
+    /// Why the DNS plan left a pushed server out (`RouteSliceDNSPlan`).
+    public enum DNSServerSkipReason: String, CaseIterable, Sendable {
+        case familyUnavailable, linkLocal, specialPurpose, systemResolver, excluded, localNetwork
+        case gateway, helperHost, protected, routedElsewhere, noUsableRoute, overCap
+    }
+
+    /// Why a pushed domain is not a match domain. `tooMany` and
+    /// `serversUnreachable` keep the mapping total; the status's skips come
+    /// from the metadata alone (at most `maximumDNSDomains`), which gives
+    /// neither.
+    public enum DNSDomainSkipReason: String, CaseIterable, Sendable {
+        case specialPurpose, requiresVPNWideDNS, tooMany, serversUnreachable
+    }
+
+    public struct SkippedDNSServer: Equatable, Sendable {
+        public let server: IPAddressLiteral
+        public let reason: DNSServerSkipReason
+        public init(server: IPAddressLiteral, reason: DNSServerSkipReason) { self.server = server; self.reason = reason }
+    }
+
+    public struct SkippedDNSDomain: Equatable, Sendable {
+        public let domain: DNSDomain
+        public let reason: DNSDomainSkipReason
+        public init(domain: DNSDomain, reason: DNSDomainSkipReason) { self.domain = domain; self.reason = reason }
+    }
+
+    /// The DNS plan a resolver lifecycle published or last attempted: its
+    /// servers, how many match domains, and the pushed servers it left out.
+    public struct DNSPlan: Equatable, Sendable {
+        public let servers: [IPAddressLiteral]
+        public let matchDomainCount: Int
+        public let skippedServers: [SkippedDNSServer]
+
+        public init(servers: [IPAddressLiteral], matchDomainCount: Int, skippedServers: [SkippedDNSServer]) throws {
+            let skipped = skippedServers.map(\.server)
+            guard (1...EngineNetworkMetadata.maximumDNSServers).contains(servers.count),
+                  servers.count + skipped.count <= EngineNetworkMetadata.maximumDNSServers,
+                  Set(servers + skipped).count == servers.count + skipped.count,
+                  (1...EngineNetworkReport.maximumDNSDomains).contains(matchDomainCount)
+            else { throw EngineResultError.inconsistentStatus }
+            self.servers = servers; self.matchDomainCount = matchDomainCount; self.skippedServers = skippedServers
+        }
+    }
+
+    /// Every domain the metadata can carry: its split domains and the default.
+    public static let maximumDNSDomains = EngineNetworkMetadata.maximumSplitDNSDomains + 1
     public static let maximumSkipped = 32
     public static let maximumCount = 1_024
     /// Exact, never clamped. Every skipped prefix is an include or a fragment
@@ -88,16 +137,23 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public let failure: Failure?
     /// Nil when the attempt has no scoped DNS state to report.
     public let dns: DNSState?
+    /// Required with `configured`; the last attempted plan, or nil, with
+    /// the failure and cleanup states; never with `publicationHeld` or
+    /// `notApplied`, which made no plan.
+    public let dnsPlan: DNSPlan?
+    /// Every pushed domain that is not a match domain, in pushed order.
+    public let dnsSkippedDomains: [SkippedDNSDomain]
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
-                failure: Failure?, dns: DNSState? = nil) throws {
+                failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = []) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
               (0...Int(Self.maximumSkippedOverflow)).contains(skippedOverflow),
               skippedOverflow == 0 || skipped.count == Self.maximumSkipped,
-              skipped.allSatisfy(\.isConsistent)
+              skipped.allSatisfy(\.isConsistent),
+              Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)
@@ -105,5 +161,18 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsServersNotApplied = UInt16(dnsServersNotApplied); self.dnsDomainsNotApplied = UInt16(dnsDomainsNotApplied)
         self.failure = failure
         self.dns = dns
+        self.dnsPlan = dnsPlan
+        self.dnsSkippedDomains = dnsSkippedDomains
+    }
+
+    static func dnsConsistent(_ state: DNSState?, plan: DNSPlan?, skippedDomains: [SkippedDNSDomain]) -> Bool {
+        let domains = skippedDomains.map(\.domain)
+        guard Set(domains).count == domains.count, (plan?.matchDomainCount ?? 0) + domains.count <= maximumDNSDomains else { return false }
+        switch state {
+        case nil: return plan == nil && skippedDomains.isEmpty
+        case .configured: return plan != nil
+        case .publicationHeld, .notApplied: return plan == nil
+        case .failed, .failedCleanupPending, .cleanupPending: return true
+        }
     }
 }

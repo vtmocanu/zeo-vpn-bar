@@ -272,7 +272,9 @@ struct NetworkSectionSingleLeaseTests {
         #expect(journaled == legacy.protections.map { var r = $0; r.phase = .applied; return r })
         let expected = try EngineNetworkReport(
             installedRouteCount: 2, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1, skipped: [],
-            skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 0, failure: nil)
+            skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 0, failure: nil,
+            // A pushed server with no domain: nothing to publish (M3 D5).
+            dns: .notApplied)
         #expect(sliceStatus(fixture, lease)?.network == expected)
         let table = fixture.supervisor.network.snapshot
         #expect(table.leases.map(\.leaseID) == [lease.leaseID] && table.leases.first?.order == 0)

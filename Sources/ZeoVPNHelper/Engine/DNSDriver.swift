@@ -235,6 +235,8 @@ final class DNSDriver: @unchecked Sendable {
     let tunnelIndex: UInt32
     /// The guards planned at DNS start: what other leases' plans must avoid.
     let plannedGuards: [GuardRoute]
+    /// The plan this driver publishes, as the status reports it (M3 D5).
+    let reportedPlan: EngineNetworkReport.DNSPlan?
     /// Owned by the driver's thread while it runs, then by the claimant.
     let lifecycle: ResolverLifecycle
     let reader: ResolverRenderingReader
@@ -260,9 +262,9 @@ final class DNSDriver: @unchecked Sendable {
     var onEvidence: (@Sendable () -> Void)?
 
     init(lifecycle: ResolverLifecycle, authorization: DNSAuthorization, tunnelIndex: UInt32, plannedGuards: [GuardRoute],
-         reader: ResolverRenderingReader, dependencies: Dependencies) {
+         reportedPlan: EngineNetworkReport.DNSPlan? = nil, reader: ResolverRenderingReader, dependencies: Dependencies) {
         self.lifecycle = lifecycle; self.authorization = authorization; self.tunnelIndex = tunnelIndex
-        self.plannedGuards = plannedGuards
+        self.plannedGuards = plannedGuards; self.reportedPlan = reportedPlan
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
         let start = dependencies.now()

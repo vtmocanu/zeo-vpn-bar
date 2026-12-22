@@ -11,8 +11,11 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// "Routes applied: …" while up; "Last attempt applied: …" once ended.
     let applied: String
     let skipped: [String]
+    /// Only when the helper sent no DNS state: the metadata counts alone.
     let dnsNotApplied: String?
     let dnsState: String?
+    /// Pushed servers and domains the helper left out, with its reasons.
+    let dnsSkipped: [String]
     let failure: String?
 
     /// `profileNames` maps profile IDs to the store's display names; an owner
@@ -26,23 +29,62 @@ struct RouteReportDisplay: Equatable, Sendable {
         if report.skippedOverflow > 0 { skipped.append("and \(report.skippedOverflow) more skipped") }
         self.skipped = skipped
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
-        dnsNotApplied = servers + domains == 0 ? nil
+        dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
-                + " (this build applies routes only)"
-        dnsState = report.dns.map(Self.dnsState)
+        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, ended: ended) }
+        dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { $0.server.rawValue + ": " + Self.reason($0.reason) }
+            + report.dnsSkippedDomains.map { Self.domainText($0.domain) + ": " + Self.reason($0.reason) }
         // Neutral: the failure may follow a successful apply (a reconnect).
         failure = report.failure.map { "Route plan failed: " + Self.failure($0) }
     }
 
     static let maximumProfileNameCharacters = 64
 
-    static func dnsState(_ state: EngineNetworkReport.DNSState) -> String {
-        switch state {
+    /// Only a live `configured` calls its plan configured; once the attempt
+    /// ended it is what was last seen. The failure and cleanup states show
+    /// their plan as the last attempt.
+    static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil, ended: Bool = false) -> String {
+        let label = switch state {
         case .publicationHeld: "DNS held: pushed DNS is not published in this build"
-        case .configured: "DNS configured"
+        case .notApplied: "DNS not applied"
+        case .configured: ended ? "DNS last seen configured" : "DNS configured"
         case .failed: "DNS failed"
         case .failedCleanupPending: "DNS failed · cleanup pending"
         case .cleanupPending: "DNS cleanup pending"
+        }
+        guard let plan else { return label }
+        let summary = plan.servers.map(\.rawValue).joined(separator: ", ") + " · " + plural(plan.matchDomainCount, "domain")
+        return label + (state == .configured ? ": " : " · last attempt: ") + summary
+    }
+
+    /// Canonical already; sanitized and capped like any helper-sent text.
+    static func domainText(_ domain: DNSDomain) -> String {
+        String(DisplayText.sanitize(domain.rawValue).prefix(253))
+    }
+
+    static func reason(_ reason: EngineNetworkReport.DNSServerSkipReason) -> String {
+        switch reason {
+        case .familyUnavailable: "no tunnel address of this family"
+        case .linkLocal: "link-local address"
+        case .specialPurpose: "special-purpose address"
+        case .systemResolver: "already a system resolver"
+        case .excluded: "excluded by the gateway"
+        case .localNetwork: "on a local network"
+        case .gateway: "the gateway's own address"
+        case .helperHost: "another tunnel's address"
+        case .protected: "kept on the physical network"
+        case .routedElsewhere: "another route already holds it"
+        case .noUsableRoute: "not routed through this tunnel"
+        case .overCap: "over the route limit"
+        }
+    }
+
+    static func reason(_ reason: EngineNetworkReport.DNSDomainSkipReason) -> String {
+        switch reason {
+        case .specialPurpose: "special-purpose name"
+        case .requiresVPNWideDNS: "needs VPN-wide DNS"
+        case .tooMany: "over the domain limit"
+        case .serversUnreachable: "no usable server"
         }
     }
 

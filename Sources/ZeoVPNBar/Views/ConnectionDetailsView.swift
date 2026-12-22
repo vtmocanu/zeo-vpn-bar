@@ -26,7 +26,7 @@ struct ConnectionDetailsView: View {
                 #if ZEOVPN_ROUTE_SLICE
                 if details.network != nil {
                     Text("Received route policy and DNS").font(.subheadline)
-                    Text("Routes are applied as reported above. DNS is recorded only and does not configure name resolution.")
+                    Text("As the gateway sent them. What applies is reported above.")
                         .font(.caption)
                 } else {
                     receivedHeading
@@ -61,7 +61,7 @@ struct ConnectionDetailsView: View {
 }
 
 #if ZEOVPN_ROUTE_SLICE
-/// The helper's route report: counts, skipped prefixes, DNS not applied, failure.
+/// The helper's route report: counts, skipped prefixes, DNS state and skips, failure.
 struct RouteReportView: View {
     let report: RouteReportDisplay
 
@@ -75,6 +75,7 @@ struct RouteReportView: View {
             }
             if let dns = report.dnsNotApplied { Text(verbatim: dns).font(.caption) }
             if let state = report.dnsState { Text(verbatim: state).font(.caption) }
+            ForEach(Array(report.dnsSkipped.enumerated()), id: \.offset) { _, line in Text(verbatim: line).font(.caption) }
         }
     }
 }

@@ -348,13 +348,71 @@ struct RouteSliceApplyTests {
         #expect(EngineSupervisor.networkReport(nil, failure: .deadline, metadata: pushed, retained: 0)?.dns == nil)
         // Pending: no report at all.
         #expect(EngineSupervisor.networkReport(nil, failure: nil, metadata: pushed, retained: 0) == nil)
-        // Missing DNS metadata: no server, no domain, or only refused domains.
-        let special = try routedMetadata(split: ["local"])
-        #expect(RouteSliceDNSPlan.domains(special).0.isEmpty)
-        for metadata in [try routedMetadata(dns: [], split: ["corp.test"]), try routedMetadata(), special] {
+        // M3 D5: pushed DNS with nothing eligible (no server, no domain, or
+        // only refused domains) is not applied, with the helper's reasons.
+        let special = try routedMetadata(split: ["local", "corp", "corp.test"])
+        let skipped = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: special, retained: 0))
+        #expect(skipped.dns == .publicationHeld && skipped.dnsPlan == nil)
+        #expect(skipped.dnsSkippedDomains == [.init(domain: DNSDomain(rawValue: "local")!, reason: .specialPurpose),
+                                              .init(domain: DNSDomain(rawValue: "corp")!, reason: .requiresVPNWideDNS)])
+        let onlySkipped = try routedMetadata(split: ["local", "corp"])
+        #expect(RouteSliceDNSPlan.domains(onlySkipped).0.isEmpty)
+        for metadata in [try routedMetadata(dns: [], split: ["corp.test"]), try routedMetadata(), onlySkipped] {
             let report = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0))
-            #expect(report.dns == nil)
+            #expect(report.dns == .notApplied && report.dnsPlan == nil)
         }
+        let allSkipped = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: onlySkipped, retained: 0))
+        #expect(allSkipped.dnsSkippedDomains.map(\.reason) == [.specialPurpose, .requiresVPNWideDNS])
+        // Nothing pushed at all: no DNS state.
+        #expect(EngineSupervisor.networkReport(report, failure: nil, metadata: try routedMetadata(dns: []), retained: 0)?.dns == nil)
+        // A failed apply carries no DNS state and so no skips.
+        #expect(EngineSupervisor.networkReport(report, failure: .deadline, metadata: special, retained: 0)?.dnsSkippedDomains == [])
+    }
+
+    @Test("M3 D5: a driver's plan shows with configured, failure and cleanup labels, never with held; a readiness-pending driver shows nothing")
+    func driverPlan() throws {
+        let routes = RouteSlicePlan.Plan(outcome: .planned, tunnelRoutes: [gatewayNet], protections: [], reusedHostRoutes: [],
+                                         skipped: [], dnsServersNotApplied: 0, dnsDomainsNotApplied: 0)
+        let report = RouteSliceApplier.Report(plan: routes, installed: [gatewayNet], foreignRoutes: [])
+        let metadata = try routedMetadata(dns: ["198.51.100.53", "192.0.2.1"], split: ["corp.test", "local"])
+        let dnsPlan = RouteSliceDNSPlan.Plan(
+            servers: [IPAddressLiteral(rawValue: "198.51.100.53")!], serverRoutes: [], matchDomains: [DNSDomain(rawValue: "corp.test")!],
+            skippedServers: [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .routedElsewhere)], skippedDomains: [])
+        let shown = try #require(EngineSupervisor.reportedPlan(dnsPlan))
+        #expect(shown.servers.map(\.rawValue) == ["198.51.100.53"] && shown.matchDomainCount == 1
+            && shown.skippedServers == [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .routedElsewhere)])
+        for (label, state) in [(ResolverLifecycle.Label.dnsConfigured, EngineNetworkReport.DNSState.configured), (.dnsFailed, .failed),
+                               (.dnsFailedCleanupPending, .failedCleanupPending), (.cleanupPending, .cleanupPending)] {
+            let wire = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0,
+                                                                   dnsLabel: label, dnsPlan: shown))
+            #expect(wire.dns == state && wire.dnsPlan == shown)
+            #expect(wire.dnsSkippedDomains == [.init(domain: DNSDomain(rawValue: "local")!, reason: .specialPurpose)])
+        }
+        // A failure before any driver: the label alone.
+        #expect(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0, dnsLabel: .dnsFailed)?.dnsPlan == nil)
+        // Still proving readiness: no state, no plan, no skips.
+        let pending = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0,
+                                                                  dnsLabel: ResolverLifecycle.Label.none, dnsPlan: shown))
+        #expect(pending.dns == nil && pending.dnsPlan == nil && pending.dnsSkippedDomains.isEmpty)
+        // Held never carries a plan, even if one is passed.
+        let held = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0, dnsPlan: shown))
+        #expect(held.dns == .publicationHeld && held.dnsPlan == nil)
+    }
+
+    @Test("M3 D5: every server and domain reason maps to a distinct wire token; a maximal metadata plan fits the wire bounds")
+    func reportedPlanBounds() throws {
+        let serverReasons: [RouteSliceDNSPlan.ServerReason] = [.familyUnavailable, .linkLocal, .specialPurpose, .systemResolver, .excluded,
+                                                               .localNetwork, .gateway, .helperHost, .protected, .routedElsewhere,
+                                                               .noUsableRoute, .overCap]
+        #expect(Set(serverReasons.map(EngineSupervisor.wireServerReason)).count == EngineNetworkReport.DNSServerSkipReason.allCases.count)
+        let domainReasons: [RouteSliceDNSPlan.DomainReason] = [.specialPurpose, .requiresVPNWideDNS, .tooMany, .serversUnreachable]
+        #expect(Set(domainReasons.map(EngineSupervisor.wireDomainReason)).count == EngineNetworkReport.DNSDomainSkipReason.allCases.count)
+        // Every metadata domain accepted, every server usable: within bounds.
+        let domains = (0..<EngineNetworkMetadata.maximumSplitDNSDomains).map { DNSDomain(rawValue: "d\($0).corp.test")! }
+            + [DNSDomain(rawValue: "corp.test")!]
+        let servers = ["198.51.100.53", "198.51.100.54", "198.51.100.55"].map { IPAddressLiteral(rawValue: $0)! }
+        let maximal = RouteSliceDNSPlan.Plan(servers: servers, serverRoutes: [], matchDomains: domains, skippedServers: [], skippedDomains: [])
+        #expect(EngineSupervisor.reportedPlan(maximal)?.matchDomainCount == EngineNetworkReport.maximumDNSDomains)
     }
 
     @Test("a reconnect that changes route policy ends the engine; a DNS-only change keeps it up")
@@ -545,6 +603,9 @@ struct RouteSliceScopedDNSTests {
         try rig.activate()
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        // M3 D5: the status names the published plan.
+        let plan = rig.status(lease)?.network?.dnsPlan
+        #expect(plan?.servers.map(\.rawValue) == ["198.51.100.53"] && plan?.matchDomainCount == 1 && plan?.skippedServers == [])
         #expect(rig.store.keys.count == 1 && rig.table.rows.count == 1)
         let journaled = try rig.fixture.journalEngine(lease)?.network
         #expect(journaled?.resolvers?.count == 1 && journaled?.guards?.count == 1)

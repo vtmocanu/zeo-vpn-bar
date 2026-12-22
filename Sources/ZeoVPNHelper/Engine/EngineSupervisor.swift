@@ -158,11 +158,12 @@ final class EngineSupervisor: @unchecked Sendable {
             if routeSliceSession, engine.routeSlice, let ledger {
                 let retained = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).count
                 let facts = engine.networkFacts
+                let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID)
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
-                                                      dnsLabel: dnsDriver(leaseID: leaseID, attemptID: attemptID)?.label
-                                                          ?? (engine.dnsFailedAtStart ? .dnsFailed : nil)),
+                                                      dnsLabel: driver?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
+                                                      dnsPlan: driver?.reportedPlan),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -1032,14 +1033,26 @@ final class EngineSupervisor: @unchecked Sendable {
     static func networkReport(_ report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?,
                               metadata: EngineNetworkMetadata?, retained: Int, owners: [LeaseID: ProfileID] = [:],
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
-                              dnsLabel: ResolverLifecycle.Label? = nil) -> EngineNetworkReport? {
+                              dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
-        // M3 D2b: publication is disabled, so pushed DNS on a successful
-        // connect apply is held. Derived from the apply outcome and the
-        // metadata alone, so takeovers and rebuilds keep it.
-        let held = report != nil && failure == nil && !metadata.dnsServers.isEmpty
-            && !RouteSliceDNSPlan.domains(metadata).0.isEmpty
+        let (accepted, skippedDomains) = RouteSliceDNSPlan.domains(metadata)
+        let dnsState: EngineNetworkReport.DNSState?
+        if let dnsLabel {
+            // A driver still proving readiness shows nothing.
+            dnsState = Self.dnsState(dnsLabel)
+        } else if report != nil, failure == nil, !metadata.dnsServers.isEmpty || !accepted.isEmpty || !skippedDomains.isEmpty {
+            // M3 D2b/D5: from the apply outcome and the metadata alone, so
+            // takeovers and rebuilds keep it. Held: something could be
+            // published; not applied: no server, or every domain skipped.
+            dnsState = !metadata.dnsServers.isEmpty && !accepted.isEmpty ? .publicationHeld : .notApplied
+        } else {
+            dnsState = nil
+        }
+        let shownPlan: EngineNetworkReport.DNSPlan? = switch dnsState {
+        case .configured?, .failed?, .failedCleanupPending?, .cleanupPending?: dnsPlan
+        case .publicationHeld?, .notApplied?, nil: nil
+        }
         var all: [EngineNetworkReport.Skipped] = []
         if let report {
             all = report.plan.skipped.map { .init(prefix: $0.prefix, reason: wireReason($0.reason)) }
@@ -1070,7 +1083,42 @@ final class EngineSupervisor: @unchecked Sendable {
             skipped: shown, skippedOverflow: all.count - shown.count,
             dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains,
             failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil),
-            dns: dnsLabel.map(dnsState) ?? (held ? .publicationHeld : nil))
+            dns: dnsState, dnsPlan: shownPlan,
+            dnsSkippedDomains: dnsState == nil ? [] : skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) })
+    }
+
+    /// M3 D5: the published plan as the status reports it. Nil only if it
+    /// breaks the wire bounds, which metadata bounds rule out (tested).
+    static func reportedPlan(_ plan: RouteSliceDNSPlan.Plan) -> EngineNetworkReport.DNSPlan? {
+        try? EngineNetworkReport.DNSPlan(
+            servers: plan.servers, matchDomainCount: plan.matchDomains.count,
+            skippedServers: plan.skippedServers.map { .init(server: $0.server, reason: wireServerReason($0.reason)) })
+    }
+
+    static func wireServerReason(_ reason: RouteSliceDNSPlan.ServerReason) -> EngineNetworkReport.DNSServerSkipReason {
+        switch reason {
+        case .familyUnavailable: .familyUnavailable
+        case .linkLocal: .linkLocal
+        case .specialPurpose: .specialPurpose
+        case .systemResolver: .systemResolver
+        case .excluded: .excluded
+        case .localNetwork: .localNetwork
+        case .gateway: .gateway
+        case .helperHost: .helperHost
+        case .protected: .protected
+        case .routedElsewhere: .routedElsewhere
+        case .noUsableRoute: .noUsableRoute
+        case .overCap: .overCap
+        }
+    }
+
+    static func wireDomainReason(_ reason: RouteSliceDNSPlan.DomainReason) -> EngineNetworkReport.DNSDomainSkipReason {
+        switch reason {
+        case .specialPurpose: .specialPurpose
+        case .requiresVPNWideDNS: .requiresVPNWideDNS
+        case .tooMany: .tooMany
+        case .serversUnreachable: .serversUnreachable
+        }
     }
 
     /// M3 D2c-2: a DNS driver's lifecycle label on the wire. Nothing is
@@ -1430,7 +1478,7 @@ final class EngineSupervisor: @unchecked Sendable {
         let network = self.network, timeout = environment.networkApplyTimeout, makeSession = environment.resolverStore
         let driver = DNSDriver(
             lifecycle: lifecycle, authorization: authorization, tunnelIndex: tunnelIndex, plannedGuards: guards,
-            reader: environment.renderingReader(),
+            reportedPlan: Self.reportedPlan(plan), reader: environment.renderingReader(),
             dependencies: .init(
                 now: now, wallNow: wall, readActivation: { ledger.fixtureActivation(now: wall(), probe: probe) },
                 routes: environment.routes, guardTable: environment.guardTable,

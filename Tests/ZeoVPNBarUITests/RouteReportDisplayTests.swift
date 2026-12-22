@@ -16,6 +16,13 @@ private func report(retained: Int = 0, skipped: [EngineNetworkReport.Skipped] = 
                             failure: failure)
 }
 
+private func dnsReport(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil,
+                       skippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []) throws -> EngineNetworkReport {
+    try EngineNetworkReport(installedRouteCount: 2, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                            skipped: [], skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1, failure: nil,
+                            dns: state, dnsPlan: plan, dnsSkippedDomains: skippedDomains)
+}
+
 @Suite("Route slice: route report text")
 struct RouteReportDisplayTests {
     @Test("every skip reason and failure token has specific, distinct text")
@@ -37,24 +44,53 @@ struct RouteReportDisplayTests {
         #expect(RouteReportDisplay(full, ended: true).applied.hasPrefix("Last attempt applied: "))
         #expect(live.skipped.count == 33 && live.skipped.first == "198.51.100.0/32: overlaps a local network")
         #expect(live.skipped.last == "and 2016 more skipped")
-        #expect(live.dnsNotApplied == "DNS not applied: 1 server, 2 domains (this build applies routes only)")
+        #expect(live.dnsNotApplied == "DNS not applied: 1 server, 2 domains")
         // Neutral wording: the failure may follow a successful apply.
         #expect(live.failure == "Route plan failed: the network or the gateway's route policy changed")
         let quiet = RouteReportDisplay(try report(), ended: false)
         #expect(quiet.skipped.isEmpty && quiet.dnsNotApplied == nil && quiet.failure == nil)
     }
 
-    @Test("every DNS state has distinct text; held reads as held, and no state means no line")
+    @Test("every DNS state has distinct text; held reads as held, no state means no line, and the counts show only without a state")
     func dnsStates() throws {
-        let texts = EngineNetworkReport.DNSState.allCases.map(RouteReportDisplay.dnsState)
+        let texts = EngineNetworkReport.DNSState.allCases.map { RouteReportDisplay.dnsState($0) }
         #expect(texts.allSatisfy { !$0.isEmpty } && Set(texts).count == texts.count)
-        let held = try EngineNetworkReport(installedRouteCount: 2, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 0,
-                                           skipped: [], skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1,
-                                           failure: nil, dns: .publicationHeld)
+        let held = try dnsReport(.publicationHeld)
         let display = RouteReportDisplay(held, ended: false)
         #expect(display.dnsState == "DNS held: pushed DNS is not published in this build")
-        #expect(display.dnsNotApplied == "DNS not applied: 1 server, 1 domain (this build applies routes only)")
+        // Richer details replace the counts.
+        #expect(display.dnsNotApplied == nil && display.dnsSkipped.isEmpty)
         #expect(RouteReportDisplay(try report(), ended: false).dnsState == nil)
+        #expect(RouteReportDisplay(try report(servers: 1, domains: 1), ended: false).dnsNotApplied == "DNS not applied: 1 server, 1 domain")
+    }
+
+    @Test("only configured calls its plan configured; failure and cleanup show the last attempt; skipped servers and domains list their reasons")
+    func dnsDetails() throws {
+        let plan = try EngineNetworkReport.DNSPlan(servers: [IPAddressLiteral(rawValue: "198.51.100.53")!, IPAddressLiteral(rawValue: "2001:db8::53")!],
+                                                   matchDomainCount: 1,
+                                                   skippedServers: [.init(server: IPAddressLiteral(rawValue: "192.0.2.1")!, reason: .noUsableRoute)])
+        let skips = [EngineNetworkReport.SkippedDNSDomain(domain: DNSDomain(rawValue: "home.arpa")!, reason: .specialPurpose),
+                     .init(domain: DNSDomain(rawValue: "corp")!, reason: .requiresVPNWideDNS)]
+        let configured = RouteReportDisplay(try dnsReport(.configured, plan: plan, skippedDomains: skips), ended: false)
+        #expect(configured.dnsState == "DNS configured: 198.51.100.53, 2001:db8::53 · 1 domain")
+        #expect(configured.dnsSkipped == ["192.0.2.1: not routed through this tunnel", "home.arpa: special-purpose name", "corp: needs VPN-wide DNS"])
+        #expect(RouteReportDisplay(try dnsReport(.failed, plan: plan), ended: true).dnsState
+            == "DNS failed · last attempt: 198.51.100.53, 2001:db8::53 · 1 domain")
+        #expect(RouteReportDisplay(try dnsReport(.cleanupPending, plan: plan), ended: true).dnsState
+            == "DNS cleanup pending · last attempt: 198.51.100.53, 2001:db8::53 · 1 domain")
+        // An ended attempt's cached report is history, never a live claim.
+        let endedConfigured = RouteReportDisplay(try dnsReport(.configured, plan: plan), ended: true)
+        #expect(endedConfigured.dnsState == "DNS last seen configured: 198.51.100.53, 2001:db8::53 · 1 domain")
+        let summary = EndedNetworkSummary(attemptID: AttemptID(), report: try dnsReport(.configured, plan: plan), cleanupConfirmed: true)
+        #expect(EndedRouteDisplay(summary).report?.dnsState?.hasPrefix("DNS last seen configured: ") == true)
+        // A failure before any plan has only its label.
+        #expect(RouteReportDisplay(try dnsReport(.failed), ended: false).dnsState == "DNS failed")
+        let none = RouteReportDisplay(try dnsReport(.notApplied, skippedDomains: skips), ended: false)
+        #expect(none.dnsState == "DNS not applied" && none.dnsSkipped == ["home.arpa: special-purpose name", "corp: needs VPN-wide DNS"])
+        let servers = EngineNetworkReport.DNSServerSkipReason.allCases.map(RouteReportDisplay.reason)
+        #expect(servers.allSatisfy { !$0.isEmpty } && Set(servers).count == servers.count)
+        let domains = EngineNetworkReport.DNSDomainSkipReason.allCases.map(RouteReportDisplay.reason)
+        #expect(domains.allSatisfy { !$0.isEmpty } && Set(domains).count == domains.count)
     }
 
     @Test("an owner skip names the owner from the app's profile store, sanitized and capped; an unknown owner reads as another profile")

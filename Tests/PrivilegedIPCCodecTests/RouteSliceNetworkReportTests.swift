@@ -17,6 +17,30 @@ private func report(skipped: Int = 2, overflow: Int = 0, failure: EngineNetworkR
         skippedOverflow: overflow, dnsServersNotApplied: 3, dnsDomainsNotApplied: 2, failure: failure)
 }
 
+private func nodes(_ value: JSONValue) -> Int {
+    switch value {
+    case .object(let members): 1 + members.values.reduce(0) { $0 + nodes($1) }
+    case .array(let elements): 1 + elements.reduce(0) { $0 + nodes($1) }
+    default: 1
+    }
+}
+
+private func dnsPlan() throws -> EngineNetworkReport.DNSPlan {
+    try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53"), address("2001:db8::53")], matchDomainCount: 3,
+                                    skippedServers: [.init(server: address("192.0.2.1"), reason: .gateway)])
+}
+
+private func skippedDomain(_ text: String, _ reason: EngineNetworkReport.DNSDomainSkipReason) -> EngineNetworkReport.SkippedDNSDomain {
+    .init(domain: DNSDomain(rawValue: text)!, reason: reason)
+}
+
+private func dnsReport(_ state: EngineNetworkReport.DNSState?, plan: EngineNetworkReport.DNSPlan? = nil,
+                       skippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []) throws -> EngineNetworkReport {
+    try EngineNetworkReport(installedRouteCount: 3, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1,
+                            skipped: [], skippedOverflow: 0, dnsServersNotApplied: 3, dnsDomainsNotApplied: 2, failure: nil,
+                            dns: state, dnsPlan: plan, dnsSkippedDomains: skippedDomains)
+}
+
 private let ownerProfile = ProfileID(rawValue: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")!
 
 private func status(_ network: EngineNetworkReport?) throws -> EngineStatusResult {
@@ -89,29 +113,119 @@ struct RouteSliceNetworkReportTests {
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
     }
 
-    @Test("dns is null or exactly {state} with a known token; every state round-trips with its golden bytes")
+    @Test("dns is null or exactly {state, plan, skippedDomains}; every state round-trips, with a plan where it is allowed")
     func dnsMember() throws {
         let base = try report(skipped: 0)
         for state in [nil] + EngineNetworkReport.DNSState.allCases.map(Optional.some) {
-            let network = try EngineNetworkReport(installedRouteCount: 3, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1,
-                                                  skipped: [], skippedOverflow: 0, dnsServersNotApplied: 3, dnsDomainsNotApplied: 2,
-                                                  failure: nil, dns: state)
-            let payload = EngineNetworkReportCodec.payload(network)
-            #expect(EngineNetworkReportCodec.decode(payload) == network)
-            let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
-            #expect(bytes.hasPrefix(state.map { #"{"dns":{"state":"\#($0.rawValue)"},"# } ?? #"{"dns":null,"#))
+            let plans: [EngineNetworkReport.DNSPlan?] = switch state {
+            case .configured?: [try dnsPlan()]
+            case .failed?, .failedCleanupPending?, .cleanupPending?: [nil, try dnsPlan()]
+            case .publicationHeld?, .notApplied?, nil: [nil]
+            }
+            for plan in plans {
+                let skips = state == nil ? [] : [skippedDomain("home.arpa", .specialPurpose)]
+                let network = try dnsReport(state, plan: plan, skippedDomains: skips)
+                let payload = EngineNetworkReportCodec.payload(network)
+                #expect(EngineNetworkReportCodec.decode(payload) == network)
+                let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
+                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"plan":"# } ?? #"{"dns":null,"#))
+            }
         }
-        #expect(base.dns == nil)
+        #expect(base.dns == nil && base.dnsPlan == nil && base.dnsSkippedDomains.isEmpty)
         guard case .object(var members) = EngineNetworkReportCodec.payload(base) else { Issue.record("not an object"); return }
+        let held: [String: JSONValue] = ["state": .string("publicationHeld"), "plan": .null, "skippedDomains": .array([])]
+        func with(_ key: String, _ value: JSONValue?) -> JSONValue { var copy = held; copy[key] = value; return .object(copy) }
         let refused: [JSONValue?] = [
-            .object(["state": .string("dnsProtected")]), .object(["state": .string("newLookupsProtected")]),
-            .object(["state": .string("publicationHeld"), "extra": .null]), .object([:]), .object(["state": .null]),
-            .string("publicationHeld"), .array([]),
+            with("state", .string("dnsProtected")), with("state", .string("newLookupsProtected")), with("state", .null),
+            with("extra", .null), with("plan", nil), with("skippedDomains", nil), with("skippedDomains", .null),
+            .object(["state": .string("publicationHeld")]), // the 0x7F03 shape
+            .object([:]), .string("publicationHeld"), .array([]),
             nil, // the 0x7F02 key set: no dns member at all
         ]
         for value in refused {
             members["dns"] = value
             #expect(EngineNetworkReportCodec.decode(.object(members)) == nil, "\(String(describing: value))")
+        }
+        members["dns"] = .object(held)
+        #expect(EngineNetworkReportCodec.decode(.object(members))?.dns == .publicationHeld)
+    }
+
+    @Test("golden bytes: a configured plan with a skipped server and two skipped domains")
+    func dnsGolden() throws {
+        let plan = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 2,
+                                                   skippedServers: [.init(server: address("192.0.2.1"), reason: .noUsableRoute)])
+        let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
+                                                                               skippedDomain("corp", .requiresVPNWideDNS)])
+        let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
+        #expect(bytes.hasPrefix(#"{"dns":{"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
+            + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
+            + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
+            + #""state":"configured"},"#))
+    }
+
+    @Test("the model refuses a plan where the state made none, a configured state without one, duplicates, overlap and over-bound counts")
+    func dnsConsistency() throws {
+        let plan = try dnsPlan()
+        for state: EngineNetworkReport.DNSState in [.publicationHeld, .notApplied] {
+            #expect(throws: (any Error).self) { try dnsReport(state, plan: plan) }
+        }
+        #expect(throws: (any Error).self) { try dnsReport(.configured, plan: nil) }
+        #expect(throws: (any Error).self) { try dnsReport(nil, plan: plan) }
+        #expect(throws: (any Error).self) { try dnsReport(nil, skippedDomains: [skippedDomain("corp", .requiresVPNWideDNS)]) }
+        let twice = [skippedDomain("corp", .requiresVPNWideDNS), skippedDomain("corp", .specialPurpose)]
+        #expect(throws: (any Error).self) { try dnsReport(.notApplied, skippedDomains: twice) }
+        // At most the metadata's 32 split domains plus its default domain.
+        #expect(EngineNetworkReport.maximumDNSDomains == 33 && EngineNetworkMetadata.maximumSplitDNSDomains == 32)
+        let all = (0..<33).map { skippedDomain("d\($0).home.arpa", .specialPurpose) }
+        #expect(try dnsReport(.notApplied, skippedDomains: all).dnsSkippedDomains.count == 33)
+        #expect(throws: (any Error).self) { try dnsReport(.notApplied, skippedDomains: all + [skippedDomain("x.home.arpa", .specialPurpose)]) }
+        let thirtyTwo = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 32, skippedServers: [])
+        #expect(try dnsReport(.configured, plan: thirtyTwo, skippedDomains: [skippedDomain("corp", .requiresVPNWideDNS)]).dns == .configured)
+        #expect(throws: (any Error).self) { try dnsReport(.configured, plan: thirtyTwo, skippedDomains: Array(all.prefix(2))) }
+        // Plan bounds: 1...3 unique servers, disjoint skips, 1...33 domains.
+        let one = address("198.51.100.53"), two = address("198.51.100.54"), three = address("192.0.2.53"), four = address("192.0.2.54")
+        let bad: [() throws -> EngineNetworkReport.DNSPlan] = [
+            { try .init(servers: [], matchDomainCount: 1, skippedServers: []) },
+            { try .init(servers: [one, two, three, four], matchDomainCount: 1, skippedServers: []) },
+            { try .init(servers: [one, one], matchDomainCount: 1, skippedServers: []) },
+            { try .init(servers: [one], matchDomainCount: 1, skippedServers: [.init(server: one, reason: .gateway)]) },
+            { try .init(servers: [one, two], matchDomainCount: 1, skippedServers: [.init(server: three, reason: .gateway),
+                                                                                   .init(server: four, reason: .gateway)]) },
+            { try .init(servers: [one], matchDomainCount: 0, skippedServers: []) },
+            { try .init(servers: [one], matchDomainCount: 34, skippedServers: []) },
+        ]
+        for make in bad { #expect(throws: (any Error).self) { try make() } }
+        #expect(try EngineNetworkReport.DNSPlan(servers: [one], matchDomainCount: 33,
+                                                skippedServers: [.init(server: two, reason: .gateway), .init(server: three, reason: .linkLocal)])
+            .skippedServers.count == 2)
+    }
+
+    @Test("the decoder refuses unknown reasons, non-canonical literals and domains, wrong key sets and plan bounds")
+    func dnsDecoderStrictness() throws {
+        let network = try dnsReport(.configured, plan: try dnsPlan(), skippedDomains: [skippedDomain("corp", .requiresVPNWideDNS)])
+        guard case .object(var members) = EngineNetworkReportCodec.payload(network), case .object(let dns)? = members["dns"],
+              case .object(let plan)? = dns["plan"] else { Issue.record("shape"); return }
+        func planWith(_ key: String, _ value: JSONValue?) -> JSONValue {
+            var copy = plan; copy[key] = value; var outer = dns; outer["plan"] = .object(copy); return .object(outer)
+        }
+        func dnsWith(_ key: String, _ value: JSONValue?) -> JSONValue { var copy = dns; copy[key] = value; return .object(copy) }
+        let server = { (text: String, reason: String) -> JSONValue in .object(["server": .string(text), "reason": .string(reason)]) }
+        let domain = { (text: String, reason: String) -> JSONValue in .object(["domain": .string(text), "reason": .string(reason)]) }
+        let refused: [JSONValue] = [
+            planWith("servers", .array([.string("198.051.100.53")])), planWith("servers", .array([.string("2001:DB8::1")])),
+            planWith("servers", .array([])), planWith("servers", .array((1...4).map { .string("198.51.100.\($0)") })),
+            planWith("skippedServers", .array([server("192.0.2.1", "unknown")])),
+            planWith("skippedServers", .array([.object(["server": .string("192.0.2.1"), "reason": .string("gateway"), "extra": .null])])),
+            planWith("matchDomainCount", .number("0")), planWith("matchDomainCount", .number("34")), planWith("matchDomainCount", .string("1")),
+            planWith("extra", .null), planWith("skippedServers", nil),
+            dnsWith("skippedDomains", .array([domain("corp", "unknown")])), dnsWith("skippedDomains", .array([domain("CORP", "specialPurpose")])),
+            dnsWith("skippedDomains", .array([domain("corp.", "specialPurpose")])),
+            dnsWith("skippedDomains", .array((0..<34).map { domain("d\($0).home.arpa", "specialPurpose") })),
+            dnsWith("plan", .null), // configured without a plan
+        ]
+        for value in refused {
+            members["dns"] = value
+            #expect(EngineNetworkReportCodec.decode(.object(members)) == nil, "\(value)")
         }
     }
 
@@ -166,13 +280,22 @@ struct RouteSliceNetworkReportTests {
         let network = try EngineNetworkReport(
             installedRouteCount: 1_024, protectionRouteCount: 1_024, reusedHostRouteCount: 1_024, retainedProtectionCount: 1_024,
             skipped: owned, skippedOverflow: Int(EngineNetworkReport.maximumSkippedOverflow), dnsServersNotApplied: 1_024,
-            dnsDomainsNotApplied: 1_024, failure: .takeoverFailed, dns: .failedCleanupPending)
+            dnsDomainsNotApplied: 1_024, failure: .takeoverFailed, dns: .failedCleanupPending,
+            // M3 D5: a last-attempt plan with the longest server literals and
+            // every other metadata domain skipped, each at the maximal length.
+            dnsPlan: try EngineNetworkReport.DNSPlan(
+                servers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1")], matchDomainCount: 1,
+                skippedServers: [.init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), reason: .routedElsewhere),
+                                 .init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), reason: .noUsableRoute)]),
+            dnsSkippedDomains: domains.map { .init(domain: $0, reason: .requiresVPNWideDNS) })
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics, network: network)
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion
         let frame = WireEnvelopeCodec.encodeResponseFrame(requestID: RequestID(), protocolVersion: slice, operation: .engineStatus,
                                                           body: .success(PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)))
         #expect(frame.count <= PrivilegedIPCWireContract.maximumFrameBytes)
+        let payload = PayloadEncoders.engineStatusResultPayload(result, routeSlice: true)
+        #expect(nodes(payload) < PrivilegedIPCWireContract.maximumTotalNodes)
         let decoded = try WireEnvelopeCodec.decodeResponseFrame(frame)
         guard case .success(let value) = decoded.body else { Issue.record("not success"); return }
         #expect(try ResultPayloadDecoders.decodeEngineStatus(value, routeSlice: true) == result)
