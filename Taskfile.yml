@@ -143,7 +143,7 @@ tasks:
     desc: Build with the opt-in route slice compiled in and run its suites plus the journal and coordinator suites it changes
     cmds:
       - task: test:engine-driver
-      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests'
+      - swift test --scratch-path .build/route-slice -Xswiftc -DZEOVPN_ROUTE_SLICE --filter 'ZeoVPNHelperCoreTests|HelperClientTests|PrivilegedIPCCodecTests|VPNRuntimeTests|OpenConnectEngineTests|ZeoVPNBarUITests|AppControlTests|OpenConnectEndToEndTests'
 
   build:live-xpc:
     desc: Build modules and tests with the live XPC lane compiled in

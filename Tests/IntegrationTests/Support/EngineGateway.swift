@@ -16,6 +16,15 @@ enum EngineJourneyBudget {
 /// One TLS owner thread serves real auth, then a real CSTP tunnel. Gateway
 /// fixture assertions measure submitted credentials and the tunnel cookie.
 final class EngineGateway: @unchecked Sendable {
+    /// A route-slice helper applies pushed includes: one documentation
+    /// network, so the journeys see a pushed route appear and go.
+    #if ZEOVPN_ROUTE_SLICE
+    static let routeSliceInclude = "198.51.100.0/24"
+    static let routeSliceHeaders = "\nX-CSTP-Split-Include: 198.51.100.0/255.255.255.0\r"
+    #else
+    static let routeSliceHeaders = ""
+    #endif
+
     let endpoint: VPNEndpoint
     let pin: ServerPin
     private let pointer: OpaquePointer
@@ -149,7 +158,7 @@ final class EngineGateway: @unchecked Sendable {
             X-CSTP-Keepalive: 60\r
             X-CSTP-DPD: 60\r
             X-CSTP-DNS: 192.0.2.53\r
-            X-CSTP-Default-Domain: example.com\r
+            X-CSTP-Default-Domain: example.com\r\(Self.routeSliceHeaders)
 
             """
             if scenario == .password && code == 0 { code = headers.withCString { fake_gateway_cstp_response(self.pointer, tunnelStatus, $0) } }

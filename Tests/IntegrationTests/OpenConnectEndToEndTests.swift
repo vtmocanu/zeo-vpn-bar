@@ -59,6 +59,13 @@ struct OpenConnectEndToEndTests {
             #expect(gateway.sawCookie)
             #expect(world.sandbox.wire.exchanges.contains { $0.operation == .engineStart })
             #expect(world.sandbox.wire.exchanges.contains { $0.operation == .engineStatus })
+            #if ZEOVPN_ROUTE_SLICE
+            // The pushed include is applied on the tunnel's own interface.
+            let routes = try #require(world.routes)
+            let tunnelIndex = try #require(IntegrationInterfacePresence.index(of: interface.name.rawValue))
+            #expect(routes.rows.contains { $0.prefix.rawValue == EngineGateway.routeSliceInclude
+                && $0.interfaceIndex == tunnelIndex })
+            #endif
             await world.coordinator.disconnect(profileID: world.profileID)
             try #require(await eventually {
                 await world.coordinator.state(of: world.profileID) == .disconnected
@@ -68,6 +75,11 @@ struct OpenConnectEndToEndTests {
             #expect(world.processes.unknownPIDPolls.isEmpty)
             #expect(!world.sandbox.coordinator.isQuarantined(34_000))
             #expect(world.sandbox.health.activeLeaseCount == 0)
+            #if ZEOVPN_ROUTE_SLICE
+            // Tunnel routes go with their interface (NetworkOwnership); the
+            // release proved the interface absent before reporting done.
+            #expect(routes.rows.isEmpty, "Routes left after teardown: \(routes.rows)")
+            #endif
             try gateway.finish()
             try SentinelScanner.check(try await logs.finish(), absent: [
                 Data(EngineGateway.password.utf8), Data(EngineGateway.cookie.utf8),
