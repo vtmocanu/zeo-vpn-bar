@@ -26,6 +26,8 @@ struct RootRouteSliceMember {
 
 enum RouteSliceMultiFailure: String, Error {
     case setup, connect, interface, disconnect, report, journal, routes, foreignChanged, baseline, inconclusive
+    /// Measurement 18: a graded case proved exposure (its own record says so).
+    case exposed
 }
 
 /// The live parts of one connected member. Owned by the journey's resources.

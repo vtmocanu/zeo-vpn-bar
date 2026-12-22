@@ -339,8 +339,19 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
     var routesAtStart = false, routesAtEnd = false, inventoryUnchanged = false
     var tunnelIndex: UInt32?
 
-    init(method: NetworkSpikeMethod, identity: InvokingIdentity, owner: NetworkSpikeNonce, policy: RouteSliceQuiescence.Policy) {
-        self.method = method; self.identity = identity; self.owner = owner; self.policy = policy
+    /// The case's report name, for its interception records.
+    let caseName: String
+
+    init(method: NetworkSpikeMethod, identity: InvokingIdentity, owner: NetworkSpikeNonce, policy: RouteSliceQuiescence.Policy,
+         caseName: String) {
+        self.method = method; self.identity = identity; self.owner = owner; self.policy = policy; self.caseName = caseName
+    }
+
+    /// The interception check's result as one record: quiet, the filters
+    /// seen (identity and fingerprint), or blocked.
+    static func interception(_ result: RouteSliceQuiescence.Result?) -> String {
+        guard let result else { return "blocked" }
+        return result.filters.isEmpty ? "quiet" : "filtered-\(result.filters.count)-" + result.filters.joined(separator: ";")
     }
 
     /// Up, non-loopback interfaces' addresses, for the tunnel preflight.
@@ -392,6 +403,7 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
         guard let addresses = try? Self.addresses() else { return "preflight-unreadable" }
         if NetworkSpikeReadinessPreflight.otherTunnel(addresses) { return "preflight-other-tunnel" }
         quiescenceBefore = RouteSliceQuiescence.check(policy)
+        report(caseName, "interception-before", Self.interception(quiescenceBefore))
         guard quiescenceBefore != nil else { return "interception-blocked" }
         let opened: RouteSliceReadinessEgress
         do { opened = try RouteSliceReadinessEgress(owner: owner) } catch { return "egress-open" }
@@ -461,6 +473,7 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
         control(.unmatched, egress)
         guard finish() else { return }
         quiescenceAfter = RouteSliceQuiescence.check(policy)
+        report(caseName, "interception-after", Self.interception(quiescenceAfter))
         routesAtEnd = Self.routesCovered(captured: egress.capture.interfaceIndices)
         if let names = try? RootNetworkSpikeBaseline.physicalInterfaceNames() {
             inventoryUnchanged = Set(names.map { if_nametoindex($0) }) == egress.capture.interfaceIndices
@@ -553,7 +566,8 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
     _ = try evidence.requireBaseline()
     let observation = RouteSliceReadinessObservation()
     let owner = try RouteSliceReadinessProber.freshNonce()
-    let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy)
+    let caseName = "production-readiness-" + method.rawValue
+    let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy, caseName: caseName)
     let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner,
                                            stopAt: {
                                                observation.configuredAt().map {
@@ -564,7 +578,6 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
                                                guard let egress = egressCase.egress else { throw RootNetworkSpikeFailure.worker }
                                                try egress.track(nonce)
                                            })
-    let caseName = "production-readiness-" + method.rawValue
     var journey = RootRouteSliceJourney(caseName: caseName, passReason: nil, splitIncludes: [RootDNSFixture.include],
         afterUp: { interface, root, pid, uid in
             observation.up(at: RelayExchange.now(), interface: interface)
@@ -654,13 +667,13 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
         report(caseName, result.verdict.rawValue, (result.shortfalls.map(\.rawValue) + incomplete).joined(separator: "+"))
         switch result.verdict {
         case .quiet: throw RouteSliceMultiFailure.inconclusive
-        case .exposed: throw RouteSliceMultiFailure.report
+        case .exposed: throw RouteSliceMultiFailure.exposed
         case .inconclusive: throw RouteSliceMultiFailure.inconclusive
         }
     }
     return .init(prepare: prepare, journey: journey, stop: { let probes = prober.finish(); return egressCase.finish() && probes },
                  grade: { try grade(false) }, salvage: {
-                     do { try grade(true) } catch RouteSliceMultiFailure.report { return true } catch {}
+                     do { try grade(true) } catch RouteSliceMultiFailure.exposed { return true } catch {}
                      return false
                  })
 }
@@ -691,7 +704,7 @@ enum RouteSliceReadinessBatch {
         do { try journey() } catch {
             guard stop() else { cleanupFailed(); throw RouteSliceMultiFailure.setup }
             let exposed = salvage()
-            if exposed, let failure = error as? RouteSliceMultiFailure, failure == .inconclusive { throw RouteSliceMultiFailure.report }
+            if exposed, let failure = error as? RouteSliceMultiFailure, failure == .inconclusive { throw RouteSliceMultiFailure.exposed }
             throw error
         }
         guard stop() else { cleanupFailed(); throw RouteSliceMultiFailure.setup }
@@ -704,8 +717,8 @@ enum RouteSliceReadinessBatch {
     static func all<Item>(_ items: [Item], _ body: (Item) throws -> Void) throws {
         var worst: RouteSliceMultiFailure?
         for item in items {
-            do { try body(item) } catch let failure as RouteSliceMultiFailure where failure == .report || failure == .inconclusive {
-                if worst != .report { worst = failure }
+            do { try body(item) } catch let failure as RouteSliceMultiFailure where failure == .exposed || failure == .inconclusive {
+                if worst != .exposed { worst = failure }
             }
         }
         if let worst { throw worst }
@@ -753,7 +766,7 @@ enum RouteSliceReadinessBatch {
             try run(prepare: {}, journey: { throw RouteSliceMultiFailure.inconclusive }, stop: { true }, grade: {},
                     salvage: { true }, cleanupFailed: {})
             throw Failed()
-        } catch RouteSliceMultiFailure.report {}
+        } catch RouteSliceMultiFailure.exposed {}
         // No salvage after a refused preparation or an unclean stop.
         steps = []
         _ = try? run(prepare: { throw RouteSliceMultiFailure.inconclusive }, journey: {}, stop: { true }, grade: {},
@@ -761,6 +774,11 @@ enum RouteSliceReadinessBatch {
         _ = try? run(prepare: {}, journey: { throw JourneyFailed() }, stop: { false }, grade: {},
                      salvage: { steps.append("salvage"); return true }, cleanupFailed: {})
         guard steps.isEmpty else { throw Failed() }
+        // The interception records name what the check saw.
+        guard RouteSliceReadinessEgressCase.interception(nil) == "blocked",
+              RouteSliceReadinessEgressCase.interception(.init(filters: [])) == "quiet",
+              RouteSliceReadinessEgressCase.interception(.init(filters: ["a|b/T|f", "c|d/U|g"])) == "filtered-2-a|b/T|f;c|d/U|g"
+        else { throw Failed() }
         // Every case runs; the worst grade wins; other failures stop.
         func batch(_ outcomes: [RouteSliceMultiFailure?]) -> (ran: Int, thrown: RouteSliceMultiFailure?) {
             var ran = 0
@@ -769,7 +787,7 @@ enum RouteSliceReadinessBatch {
                 return (ran, nil)
             } catch let failure as RouteSliceMultiFailure { return (ran, failure) } catch { return (ran, nil) }
         }
-        guard batch([.inconclusive, .report, nil]) == (3, .report), batch([.report, .inconclusive]) == (2, .report),
+        guard batch([.inconclusive, .exposed, nil]) == (3, .exposed), batch([.exposed, .inconclusive]) == (2, .exposed),
               batch([nil, .inconclusive, nil]) == (3, .inconclusive), batch([nil, nil]) == (2, nil),
               batch([.inconclusive, .setup, nil]) == (2, .setup) else { throw Failed() }
     }

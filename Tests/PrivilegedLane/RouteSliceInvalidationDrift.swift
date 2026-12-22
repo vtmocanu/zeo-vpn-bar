@@ -62,7 +62,8 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
     let observation = RouteSliceReadinessObservation()
     let fault = RouteSliceDriftFault()
     let owner = try RouteSliceReadinessProber.freshNonce()
-    let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy)
+    let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy,
+                                                   caseName: "invalidation-drift-" + method.rawValue)
     let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner, stopAt: { fault.stopAt() },
                                            register: { nonce in
                                                guard let egress = egressCase.egress else { throw RootNetworkSpikeFailure.worker }

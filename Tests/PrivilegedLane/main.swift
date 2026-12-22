@@ -626,6 +626,10 @@ do {
     report("root-cases", "fail", "interrupted-owned-resource-cleanup-complete"); finishLane(130)
 } catch let failure as GuardFailure {
     report("entry", "fail", failure.rawValue); finishLane(77)
+} catch RouteSliceMultiFailure.exposed {
+    // Measurement 18: a case proved exposure, and the owned-resource cleanup
+    // after it completed (a failed cleanup throws its own error instead).
+    report("route-slice-cases", "exposed", "case-exposed-owned-resource-cleanup-complete"); finishLane(70)
 } catch let failure where routeSliceCaseEnding(failure) == .inconclusive {
     // The case already recorded `inconclusive` and its cleanup completed.
     report("route-slice-cases", "inconclusive", "case-inconclusive-owned-resource-cleanup-complete")

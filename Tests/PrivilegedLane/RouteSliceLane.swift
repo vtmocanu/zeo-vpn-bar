@@ -624,7 +624,10 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
         if cancellation.isRequested { throw RootRunFailure.interrupted }
         do { try operation() }
         catch {
-            if routeSliceCaseEnding(error) == .failed { report(name, "fail", "route-slice-case-failed") }
+            // An exposed grade already has its own record; it is not a harness failure.
+            if routeSliceCaseEnding(error) == .failed, (error as? RouteSliceMultiFailure) != .exposed {
+                report(name, "fail", "route-slice-case-failed")
+            }
             throw error
         }
         if cancellation.isRequested { throw RootRunFailure.interrupted }
