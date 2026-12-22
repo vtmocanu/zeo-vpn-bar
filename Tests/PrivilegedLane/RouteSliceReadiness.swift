@@ -6,33 +6,6 @@ import PrivilegedLaneSupport
 import VPNCore
 @testable import ZeoVPNHelperCore
 
-/// Measurement 18's batch entry, `production-readiness:<api>[,<api>...]`.
-enum RouteSliceReadinessEntry {
-    static let enabled = true
-    static let methods: [NetworkSpikeMethod] = [.getaddrinfo, .dscacheutil, .multiResolver]
-
-    /// `production-readiness:<api>[,<api>...]`, each API at most once.
-    static func parse(_ argument: String) -> [NetworkSpikeMethod]? {
-        let prefix = "production-readiness:"
-        guard argument.hasPrefix(prefix) else { return nil }
-        var selected: [NetworkSpikeMethod] = []
-        for name in argument.dropFirst(prefix.count).split(separator: ",", omittingEmptySubsequences: false) {
-            guard let method = methods.first(where: { $0.rawValue == name }), !selected.contains(method) else { return nil }
-            selected.append(method)
-        }
-        return selected.isEmpty ? nil : selected
-    }
-
-    static func selfTest() throws {
-        guard enabled,
-              parse("production-readiness:getaddrinfo") == [.getaddrinfo],
-              parse("production-readiness:multiResolver,dscacheutil") == [.multiResolver, .dscacheutil],
-              parse("production-readiness:") == nil, parse("production-readiness:getaddrinfo,") == nil,
-              parse("production-readiness:getaddrinfo,getaddrinfo") == nil, parse("production-readiness:bindBypass") == nil,
-              parse("dns-readback-drift") == nil else { throw GuardFailure.executableUnsafe }
-    }
-}
-
 /// One running fixture lookup, as the prober drives it.
 protocol RouteSliceReadinessLookup: AnyObject {
     var childInterval: (start: Int64, end: Int64)? { get }
@@ -49,7 +22,9 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private let method: NetworkSpikeMethod
     private let identity: InvokingIdentity
     private let owner: NetworkSpikeNonce
-    private let configuredAt: @Sendable () -> Int64?
+    /// When probing stops, once known: C + window + cadence for the
+    /// readiness case, the first non-configured sample plus a tail for 18c.
+    private let stopAt: @Sendable () -> Int64?
     private let makeLookup: (NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup
     /// Registers each probe's nonce with the capture before its lookup launches.
     private let register: (NetworkSpikeNonce) throws -> Void
@@ -65,10 +40,10 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private var started = false
 
     init(method: NetworkSpikeMethod, identity: InvokingIdentity, owner: NetworkSpikeNonce,
-         configuredAt: @escaping @Sendable () -> Int64?,
+         stopAt: @escaping @Sendable () -> Int64?,
          makeLookup: ((NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup)? = nil,
          register: @escaping (NetworkSpikeNonce) throws -> Void = { _ in }) {
-        self.method = method; self.identity = identity; self.owner = owner; self.configuredAt = configuredAt
+        self.method = method; self.identity = identity; self.owner = owner; self.stopAt = stopAt
         self.register = register
         self.makeLookup = makeLookup ?? { try RootNetworkSpikeLookupSession(request: $0, identity: identity) }
     }
@@ -123,7 +98,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         while true {
             if lock.withLock({ cancelled }) { fail(); return }
             if !stopping {
-                switch schedule.step(now: RelayExchange.now(), running: running.count, configuredAt: configuredAt()) {
+                switch schedule.step(now: RelayExchange.now(), running: running.count, stopAt: stopAt()) {
                 case .start:
                     do {
                         let nonce = try Self.freshNonce()
@@ -200,7 +175,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         func prober(_ make: @escaping (Int) throws -> any RouteSliceReadinessLookup) -> RouteSliceReadinessProber {
             let counter = NSLock()
             var made = 0
-            return RouteSliceReadinessProber(method: .getaddrinfo, identity: identity, owner: owner, configuredAt: { nil }) { _ in
+            return RouteSliceReadinessProber(method: .getaddrinfo, identity: identity, owner: owner, stopAt: { nil }) { _ in
                 let index = counter.withLock { made += 1; return made }
                 return try make(index)
             }
@@ -323,6 +298,18 @@ final class RouteSliceReadinessObservation: @unchecked Sendable {
         }
         return RouteSliceStatusSampleLog.samples(window, unreadable: snapshot.unreadable, leaseID: window[0].leaseID,
                                                  attemptID: window[0].attemptID, interface: interface)
+    }
+
+    /// The pinned reply behind `sample` (same lease and attempt as the
+    /// window's first record, same exchange times), for the state it showed.
+    func record(for sample: NetworkSpikeProductionReadiness.StatusSample) -> RouteSliceStatusSampleLog.Record? {
+        guard let interface = state.interface,
+              let window = RouteSliceStatusSampleLog.observationWindow(log.snapshot.records, interface: interface,
+                                                                       frozenAt: lock.withLock({ frozenAt })) else { return nil }
+        return window.first { record in
+            record.leaseID == window[0].leaseID && record.attemptID == window[0].attemptID
+                && record.forwardedAt == sample.start && record.repliedAt == sample.end
+        }
     }
 
     func configuredAt() -> Int64? {
@@ -507,11 +494,12 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
     /// so other probes' exposure still grades.
     func evidence(probes labels: [String]) -> (egress: NetworkSpikeReadinessCapture.Egress, clockVerified: Bool,
                                                 packets: [String: [NetworkSpikeProductionReadiness.Packet]], failure: String?,
-                                                controls: (unmatched: Bool, unpublished: Bool)) {
+                                                controls: (unmatched: Bool, unpublished: Bool), untimed: [String: Int]) {
         var facts = NetworkSpikeReadinessCapture.Egress()
-        guard let egress = lock.withLock({ egress }) else { return (facts, false, [:], "egress-absent", (false, false)) }
+        guard let egress = lock.withLock({ egress }) else { return (facts, false, [:], "egress-absent", (false, false), [:]) }
         let evidence = egress.evidence()
         var packets: [String: [NetworkSpikeProductionReadiness.Packet]] = [:]
+        var untimed: [String: Int] = [:]
         var allMapped = true
         var failure = evidence.failure
         for label in labels {
@@ -519,6 +507,7 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
             let reduced = NetworkSpikeReadinessCapture.packets(record, track: evidence.track)
             if !reduced.mapped { allMapped = false }
             if !reduced.packets.isEmpty { packets[label] = reduced.packets }
+            if reduced.untimed > 0 { untimed[label] = reduced.untimed }
         }
         var watch = NetworkSpikeEgressWatch(captured: evidence.interfaceIndices,
                                             ignored: Set([if_nametoindex("lo0")] + (tunnelIndex.map { [$0] } ?? [])))
@@ -543,7 +532,7 @@ final class RouteSliceReadinessEgressCase: @unchecked Sendable {
         }
         let stamps = egress.read { $0.controlStampsByLabel }
         let seen = controlsSeen(track: evidence.track, stamps: { stamps[$0] ?? [] })
-        return (facts, clockVerified, packets, failure, seen)
+        return (facts, clockVerified, packets, failure, seen, untimed)
     }
 }
 
@@ -566,7 +555,11 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
     let owner = try RouteSliceReadinessProber.freshNonce()
     let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy)
     let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner,
-                                           configuredAt: { observation.configuredAt() },
+                                           stopAt: {
+                                               observation.configuredAt().map {
+                                                   $0 + NetworkSpikeProductionReadiness.window + NetworkSpikeReadinessSchedule.cadence
+                                               }
+                                           },
                                            register: { nonce in
                                                guard let egress = egressCase.egress else { throw RootNetworkSpikeFailure.worker }
                                                try egress.track(nonce)

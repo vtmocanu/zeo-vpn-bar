@@ -88,6 +88,7 @@ enum RouteSliceLaneGate {
         try RouteSliceQuiescence.selfTest()
         try RouteSliceReadinessBatch.selfTest()
         try RouteSliceReadinessEgress.selfTest()
+        try RouteSliceDriftFault.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
@@ -603,7 +604,7 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
 /// with its own store and ownership ledger.
 /// `readiness` selects measurement 18's opt-in cases instead of the S7 set.
 func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation,
-                        readiness: [NetworkSpikeMethod]? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
+                        readiness: RouteSliceReadinessEntry.Selection? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
     guard getuid() == 0, geteuid() == 0, laneRouteSliceBuild else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
@@ -634,18 +635,21 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
     do {
 #if ZEOVPN_ROUTE_SLICE
         if let readiness {
-            try RouteSliceReadinessBatch.all(readiness) { method in
-                try run("production-readiness-" + method.rawValue) {
-                    let readinessCase = try rootRouteSliceProductionReadiness(method: method, identity: invoking, policy: policy)
+            try RouteSliceReadinessBatch.all(readiness.methods) { method in
+                let name = readiness.kind.rawValue + "-" + method.rawValue
+                try run(name) {
+                    let readinessCase = readiness.kind == .readiness
+                        ? try rootRouteSliceProductionReadiness(method: method, identity: invoking, policy: policy)
+                        : try rootRouteSliceInvalidationDrift(method: method, identity: invoking, policy: policy)
                     try RouteSliceReadinessBatch.run(prepare: readinessCase.prepare, journey: {
                         try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
                             runner: runner, identity: identity, cancellation: cancellation, routes: readinessCase.journey)
                     }, stop: readinessCase.stop, grade: readinessCase.grade, salvage: readinessCase.salvage,
-                    cleanupFailed: { report("production-readiness-" + method.rawValue, "fail", "lookup-cleanup-incomplete") })
+                    cleanupFailed: { report(name, "fail", "lookup-cleanup-incomplete") })
                 }
             }
             try cleanup()
-            report("route-slice-cases", "pass", "production-readiness-cases-and-owned-resource-cleanup")
+            report("route-slice-cases", "pass", readiness.kind.rawValue + "-cases-and-owned-resource-cleanup")
             return
         }
 #endif

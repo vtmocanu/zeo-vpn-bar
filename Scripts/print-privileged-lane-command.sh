@@ -16,15 +16,15 @@ elif [[ ($# == 1 || $# == 2) && "$1" == --route-slice-cases ]]; then
     role=--route-slice-cases
     if [[ $# == 2 ]]; then
         readiness="$2"
-        [[ "$readiness" =~ ^production-readiness:(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ ]] \
-            || { echo 'Measurement 18 takes production-readiness:<getaddrinfo|dscacheutil|multiResolver>[,...].' >&2; exit 64; }
+        [[ "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ ]] \
+            || { echo 'Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...].' >&2; exit 64; }
     fi
 elif [[ $# -ge 1 && "$1" == --network-spike ]]; then
     role=--network-spike
     shift
     spike_args=("$@")
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,...]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,...]]' >&2
     exit 64
 fi
 

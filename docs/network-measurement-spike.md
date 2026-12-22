@@ -2880,6 +2880,37 @@ schedule; it sets no requirement. The broader invalidation contract
 monitor health, and invalidation never reopening the disclosed interval)
 remains pending design.
 
+As built, this is a separate opt-in batch, `invalidation-drift:<api>[,...]`,
+one case per API, so its fault cannot touch a readiness case's evidence or
+share its capture budget. Each case runs the readiness case's preflight,
+interception check, egress sampler and controls, connects, and waits for C.
+It then applies D3c's exact-key checks and removes only the publication's
+key, bracketing the removal as F. Fixture lookups run every 250 ms from
+just after F until the first non-configured sample plus 1 s, or 35 s.
+
+- *Latency.* A configured sample must end by the start of F on the pinned
+  lease and attempt. The change lies after the last configured sample
+  starts and by the first non-configured sample's end; the report gives
+  that bracket from F. A first non-configured sample overlapping F is
+  reported as such, with no latency. Only replies completed within 35 s
+  of F's start count. A status hole above 50 ms between F and the change,
+  no configured sample before F, or refused status samples leave it
+  unknown; no change is reported as unobserved only when the samples
+  reach the 35 s cutoff.
+- *Questions.* Each matched physical question from these lookups is placed
+  against the interval from F's start to the first non-configured sample's
+  end (or the 35 s deadline): wholly inside, crossing a boundary, wholly
+  after, wholly before, or untimed (no verified clock, or a latency the
+  samples could not place). Untimed questions keep their actual count, UDP
+  and TCP alike. Any such question gets its own `drift-exposed` line with
+  these counts, whatever the status samples showed.
+- *Result.* The case reports `observed` with the latency, the first
+  non-configured DNS state from the same reply the latency used, the
+  probe count and any
+  incomplete evidence. Neither line sets the exit status; a lookup child
+  not reaped, a failed sampler stop, or D3c's teardown checks (no residue,
+  engine-free journal, protected routes as found) still fail the run.
+
 **What it can show.** Five quiet cases per API would be candidate evidence
 on the production path, scoped to this host and its macOS build. It would
 not accept production readiness, enable real-profile publication, or

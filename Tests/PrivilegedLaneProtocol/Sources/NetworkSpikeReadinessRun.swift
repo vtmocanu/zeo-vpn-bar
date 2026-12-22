@@ -42,17 +42,23 @@ public struct NetworkSpikeReadinessSchedule: Equatable, Sendable {
 
     public init() {}
 
-    /// The next action at `now`. Once it returns `stop`, it always does.
+    /// The next action at `now`, probing until C + window + one cadence.
+    /// Once it returns `stop`, it always does.
     public mutating func step(now: Int64, running: Int, configuredAt: Int64?) -> Step {
+        let (end, overflow) = (configuredAt ?? 0).addingReportingOverflow(NetworkSpikeProductionReadiness.window + Self.cadence)
+        return step(now: now, running: running, stopAt: configuredAt == nil ? nil : (overflow ? .max : end))
+    }
+
+    /// The next action at `now`, probing until `stopAt` once it is known
+    /// (measurement 18c: the first non-configured sample plus a tail).
+    public mutating func step(now: Int64, running: Int, stopAt: Int64?) -> Step {
         if let stopped { return stopped }
         let began = self.began ?? now
         self.began = began
         // The cap is checked first: a late tick past both ends is capped.
         if let lastStart, now < lastStart { return finish(capped: true) }
         if now - began >= Self.cap { return finish(capped: true) }
-        if let configuredAt, now >= configuredAt + NetworkSpikeProductionReadiness.window + Self.cadence {
-            return finish(capped: false)
-        }
+        if let stopAt, now >= stopAt { return finish(capped: false) }
         guard running < Self.maximumRunning, lastStart.map({ now - $0 >= Self.cadence }) ?? true else { return .wait }
         lastStart = now
         started += 1

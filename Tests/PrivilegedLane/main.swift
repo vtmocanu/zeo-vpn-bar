@@ -478,14 +478,14 @@ do {
     }
 #if ZEOVPN_ROUTE_SLICE
     // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
-    var readiness: [NetworkSpikeMethod]?
+    var readiness: RouteSliceReadinessEntry.Selection?
     // The private quiescence policy arrives on standard input from the
     // unprivileged launcher (`--quiescence-policy-stdin`); without it the
     // policy is empty and any active content filter blocks. The launcher
     // first validates the same bytes without root (`--quiescence-policy-check`).
     var policyOnStdin = false
     if role == .routeSliceCases && (CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4) {
-        guard let methods = RouteSliceReadinessEntry.parse(CommandLine.arguments[2]) else { report("entry", "fail", "invalid-arguments"); exit(64) }
+        guard let selection = RouteSliceReadinessEntry.parse(CommandLine.arguments[2]) else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {
             case "--quiescence-policy-stdin": policyOnStdin = true
@@ -496,7 +496,7 @@ do {
             default: report("entry", "fail", "invalid-arguments"); exit(64)
             }
         }
-        readiness = methods
+        readiness = selection
     }
 #endif
     try validateRole(role, euid: geteuid())

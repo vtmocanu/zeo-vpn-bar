@@ -35,6 +35,14 @@ struct NetworkSpikeReadinessRunTests {
         #expect(capped.step(now: 5, running: 0, configuredAt: nil) == .start)
         #expect(capped.step(now: 5 + Schedule.cap - 1, running: 0, configuredAt: nil) == .start)
         #expect(capped.step(now: 5 + Schedule.cap, running: 0, configuredAt: nil) == .stop(capped: true))
+        // An explicit stop instant ends probing uncapped, and stays ended.
+        var drift = Schedule()
+        #expect(drift.step(now: 0, running: 0, stopAt: nil) == .start)
+        #expect(drift.step(now: Schedule.cadence, running: 0, stopAt: Schedule.cadence + 1) == .start)
+        #expect(drift.step(now: Schedule.cadence + 1, running: 0, stopAt: Schedule.cadence + 1) == .stop(capped: false))
+        #expect(drift.step(now: Schedule.cadence + 2, running: 0, stopAt: nil) == .stop(capped: false))
+        var huge = Schedule()
+        #expect(huge.step(now: 0, running: 0, configuredAt: .max) == .start)
         // A clock that runs backwards stops the case capped.
         var backwards = Schedule()
         #expect(backwards.step(now: 1_000_000, running: 0, configuredAt: nil) == .start)

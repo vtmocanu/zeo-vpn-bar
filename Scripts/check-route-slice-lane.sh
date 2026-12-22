@@ -31,6 +31,9 @@ expect_refusal "$slice" --route-slice-cases 77 rootRequired
 expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo
 expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo --quiescence-policy-stdin
 expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-readiness:bindBypass
+# Measurement 18c's drift batch: the same argument and root checks.
+expect_refusal "$slice" --route-slice-cases 77 rootRequired invalidation-drift:dscacheutil --quiescence-policy-stdin
+expect_refusal "$slice" --route-slice-cases 64 invalid-arguments invalidation-drift:getaddrinfo,getaddrinfo
 expect_refusal "$slice" --route-slice-cases 64 invalid-arguments production-readiness:getaddrinfo --quiescence-policy
 # The policy check runs without root and validates exactly its standard input.
 printf '%s' '{"filters":[],"agents":[]}' | "$slice" --route-slice-cases production-readiness:getaddrinfo --quiescence-policy-check >/dev/null \
@@ -90,6 +93,9 @@ runner="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Help
     [[ "$(run_snapshot)" == 0 ]] || fail 'An oversized policy snapshot passed.'
     rm -f "$home/.config/zeo-vpn-bar/session-quiescence.json"
     [[ "$(run_snapshot)" == 0 ]] || fail 'A missing policy passed.'
+    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases invalidation-drift:getaddrinfo)"
+    [[ "$printed" == *'sudo "$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases invalidation-drift:getaddrinfo --quiescence-policy-stdin'* ]] \
+        || fail "The measurement 18c printer did not stage the drift batch: $printed"
     "$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases production-readiness:bindBypass >/dev/null 2>&1 \
         && fail 'The printer accepted an unknown measurement 18 API.'
     printed="$("$root/Scripts/print-privileged-lane-command.sh")"
