@@ -35,6 +35,16 @@ enum RouteSliceReadinessEntry {
     }
 }
 
+/// One running fixture lookup, as the prober drives it.
+protocol RouteSliceReadinessLookup: AnyObject {
+    var childInterval: (start: Int64, end: Int64)? { get }
+    func poll(milliseconds: Int32) throws -> NetworkSpikeLookupOutcome?
+    /// Confirms termination and reaping, or throws.
+    func stop() throws
+    func abandon()
+}
+extension RootNetworkSpikeLookupSession: RouteSliceReadinessLookup {}
+
 /// One case's fixture lookups: a thread that follows the schedule, runs each
 /// probe as the invoking user and records its nonce, start and outcome.
 final class RouteSliceReadinessProber: @unchecked Sendable {
@@ -42,6 +52,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private let identity: InvokingIdentity
     private let owner: NetworkSpikeNonce
     private let configuredAt: @Sendable () -> Int64?
+    private let makeLookup: (NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup
     private let lock = NSLock()
     private var lookups: [NetworkSpikeReadinessEvidence.Lookup] = []
     private var capped: Bool?
@@ -54,8 +65,10 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private var started = false
 
     init(method: NetworkSpikeMethod, identity: InvokingIdentity, owner: NetworkSpikeNonce,
-         configuredAt: @escaping @Sendable () -> Int64?) {
+         configuredAt: @escaping @Sendable () -> Int64?,
+         makeLookup: ((NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup)? = nil) {
         self.method = method; self.identity = identity; self.owner = owner; self.configuredAt = configuredAt
+        self.makeLookup = makeLookup ?? { try RootNetworkSpikeLookupSession(request: $0, identity: identity) }
     }
 
     func start() {
@@ -88,7 +101,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
 
     private struct Running {
         let nonce: NetworkSpikeNonce
-        let session: RootNetworkSpikeLookupSession
+        let session: any RouteSliceReadinessLookup
         let spawnedAt: Int64
     }
 
@@ -114,9 +127,11 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
                         let nonce = try Self.freshNonce()
                         let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .fixture, method: method)
                         let spawnedAt = RelayExchange.now()
-                        running.append(.init(nonce: nonce, session: try RootNetworkSpikeLookupSession(request: request, identity: identity),
-                                             spawnedAt: spawnedAt))
-                    } catch { fail(); return }
+                        running.append(.init(nonce: nonce, session: try makeLookup(request), spawnedAt: spawnedAt))
+                    } catch {
+                        if error is LookupChildUnreaped { lock.withLock { unreaped = true } }
+                        fail(); return
+                    }
                 case .wait: break
                 case .stop(let wasCapped):
                     lock.withLock { capped = wasCapped }
@@ -161,6 +176,64 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
             throw RootNetworkSpikeFailure.worker
         }
         return interval.start...interval.start
+    }
+
+    /// Cleanup on cancellation and failure, with fake lookups: every running
+    /// lookup is stopped, and an unconfirmed reap makes `finish` false.
+    static func selfTest() throws {
+        struct Failed: Error {}
+        final class Fake: RouteSliceReadinessLookup, @unchecked Sendable {
+            let lock = NSLock()
+            var stopped = false, abandoned = false, polled = false
+            let stopFails: Bool
+            init(stopFails: Bool = false) { self.stopFails = stopFails }
+            var childInterval: (start: Int64, end: Int64)? { nil }
+            func poll(milliseconds: Int32) throws -> NetworkSpikeLookupOutcome? { lock.withLock { polled = true }; return nil }
+            func stop() throws { if stopFails { throw Failed() }; lock.withLock { stopped = true } }
+            func abandon() { lock.withLock { abandoned = true } }
+        }
+        let identity = InvokingIdentity(uid: 501, gid: 20)
+        let owner = try freshNonce()
+        func prober(_ make: @escaping (Int) throws -> any RouteSliceReadinessLookup) -> RouteSliceReadinessProber {
+            let counter = NSLock()
+            var made = 0
+            return RouteSliceReadinessProber(method: .getaddrinfo, identity: identity, owner: owner, configuredAt: { nil }) { _ in
+                let index = counter.withLock { made += 1; return made }
+                return try make(index)
+            }
+        }
+        func waitFor(_ condition: () -> Bool) throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !condition() { guard ContinuousClock.now < deadline else { throw Failed() }; Thread.sleep(forTimeInterval: 0.005) }
+        }
+        // Cancelled with a lookup still running: it is stopped and reaped.
+        let running = Fake()
+        let cancelled = prober { _ in running }
+        cancelled.start()
+        try waitFor { running.lock.withLock { running.polled } }
+        guard running.lock.withLock({ !running.stopped }), cancelled.finish(), running.lock.withLock({ running.stopped }), cancelled.result.failed else { throw Failed() }
+        // A creation failure after one lookup started stops that lookup.
+        let first = Fake()
+        let refused = prober { index in if index == 1 { return first }; throw Failed() }
+        refused.start()
+        try waitFor { first.lock.withLock { first.stopped } }
+        guard refused.finish(), refused.result.failed else { throw Failed() }
+        // A creation failure whose child was not reaped makes cleanup incomplete.
+        let attempted = NSLock()
+        var tried = false
+        let unreaped = prober { _ in attempted.withLock { tried = true }; throw LookupChildUnreaped() }
+        unreaped.start()
+        // Only after the creation ran: an earlier finish would cancel before it.
+        try waitFor { attempted.withLock { tried } }
+        guard !unreaped.finish(), unreaped.result.failed else { throw Failed() }
+        // A running lookup whose stop fails is abandoned and reported.
+        let stuck = Fake(stopFails: true)
+        let failing = prober { _ in stuck }
+        failing.start()
+        try waitFor { stuck.lock.withLock { stuck.polled } }
+        guard !failing.finish(), stuck.lock.withLock({ stuck.abandoned }), failing.result.failed else { throw Failed() }
+        // A prober never started is clean.
+        guard prober({ _ in Fake() }).finish() else { throw Failed() }
     }
 
     static func freshNonce() throws -> NetworkSpikeNonce {

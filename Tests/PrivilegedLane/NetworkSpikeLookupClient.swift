@@ -151,6 +151,9 @@ func networkSpikeLookupClientReply(from descriptor: Int32, child: LaneChild) thr
     catch LaneMessageError.truncated { throw networkSpikeLookupClientDeparture(child) }
 }
 
+/// A lookup client whose setup failed and whose reaping could not be confirmed.
+struct LookupChildUnreaped: Error {}
+
 /// One spawned lookup client, polled without blocking so a caller can keep
 /// sampling the capture while it runs. `stop` confirms termination and
 /// reaping or throws; `abandon` is best-effort cleanup for failure paths.
@@ -195,7 +198,10 @@ final class RootNetworkSpikeLookupSession {
                 try networkSpikeLookupClientSetup(LaneMessage(kind: .setup, body: JSONEncoder().encode(request)), to: pair[0], child: child)
             }
         } catch {
-            _ = try? child.stop(grace: .seconds(1)); Darwin.close(pair[0]); keep = true; throw error
+            Darwin.close(pair[0]); keep = true
+            // A child that cannot be confirmed reaped is reported as such, not as the setup failure.
+            do { _ = try child.stop(grace: .seconds(1)) } catch { throw LookupChildUnreaped() }
+            throw error
         }
         keep = true
         descriptor = pair[0]; self.child = child; method = request.method; fixture = request.expectsFixtureAnswer ? request.hostname : nil

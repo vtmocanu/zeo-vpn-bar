@@ -71,6 +71,7 @@ enum RouteSliceLaneGate {
         try RootDNSDriftWatch.selfTest()
         try RootDNSActivation.selfTest()
         try RouteSliceReadinessEntry.selfTest()
+        try RouteSliceReadinessProber.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
