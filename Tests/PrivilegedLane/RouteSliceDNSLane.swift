@@ -413,6 +413,7 @@ func rootRouteSliceDNSReadbackDrift() throws -> RootRouteSliceJourney {
         splitIncludes: [RootDNSFixture.include],
         afterUp: { interface, root, pid, uid in
             guard recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) != nil else {
+                report("dns-step", "observed", recorder.diagnosis(for: interface))
                 throw rootDNSFailure(.notConfigured)
             }
             let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
@@ -470,6 +471,7 @@ func rootRouteSliceDNSCrashRecovery() throws -> RootRouteSliceCrash {
     var crash = RootRouteSliceCrash(caseName: "dns-crash-recovery", splitIncludes: [RootDNSFixture.include],
         beforeKill: { interface, root, pid, uid in
             guard recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) != nil else {
+                report("dns-step", "observed", recorder.diagnosis(for: interface))
                 throw rootDNSFailure(.notConfigured)
             }
             let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)

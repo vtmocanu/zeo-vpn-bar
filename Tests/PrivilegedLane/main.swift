@@ -122,6 +122,7 @@ extension LaneReportableFailure where Self: RawRepresentable, Self.RawValue == S
     var laneLabel: String { "\(Self.self).\(rawValue)" }
 }
 extension GuardFailure: LaneReportableFailure {}
+extension RootDNSFailure: LaneReportableFailure {}
 extension RootJourneyFailure: LaneReportableFailure {}
 extension RootResourceFailure: LaneReportableFailure {}
 extension RootProbeFailure: LaneReportableFailure {}

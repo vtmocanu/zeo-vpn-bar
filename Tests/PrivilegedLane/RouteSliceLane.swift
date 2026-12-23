@@ -87,6 +87,7 @@ enum RouteSliceLaneGate {
         try RouteSliceReadinessProber.selfTest()
         try RouteSliceQuiescence.selfTest()
         try RouteSliceReadinessBatch.selfTest()
+        try RouteSliceStatusRecorder.selfTest()
         try RouteSliceReadinessEgress.selfTest()
         try RouteSliceDriftFault.selfTest()
 #endif
@@ -167,12 +168,87 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
     private var latest: (interface: String, report: EngineNetworkReport)?
     /// How many up reports were recorded: a later one is a fresh reply.
     private var sequence = 0
+    /// For the diagnosis only: successful status replies of any state, and
+    /// per interface the latest up reply (its network report, if any) and
+    /// when it came, so another interface's reply never hides it.
+    private var statusReplies = 0
+    private var upByInterface: [String: (report: EngineNetworkReport?, at: ContinuousClock.Instant)] = [:]
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
         let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
-        guard status.engineState == .up, let name = status.interfaceName, let report = status.network else { return }
-        lock.withLock { latest = (name.rawValue, report); sequence += 1 }
+        record(up: status.engineState == .up, interface: status.interfaceName?.rawValue, report: status.network)
+    }
+    /// One decoded status reply.
+    func record(up: Bool, interface: String?, report: EngineNetworkReport?, at now: ContinuousClock.Instant = .now) {
+        lock.withLock {
+            statusReplies += 1
+            guard up, let interface else { return }
+            upByInterface[interface] = (report, now)
+            if let report { latest = (interface, report); sequence += 1 }
+        }
+    }
+    /// What the replies showed, for a DNS case that never saw `configured`:
+    /// no up reply naming `interface`, its latest up reply carrying no
+    /// network report or no DNS state, or a DNS state other than
+    /// `configured`; with the reply counts, the reply's age, and the
+    /// report's DNS state, network failure, plan presence, not-applied
+    /// counts and skip reasons. Domains, servers and addresses are never
+    /// included.
+    func diagnosis(for interface: String, now: ContinuousClock.Instant = .now) -> String {
+        lock.withLock {
+            let counts = "status-replies-\(statusReplies)-up-interfaces-\(upByInterface.count)"
+            guard let reply = upByInterface[interface] else { return "no-matching-status-reply-" + counts }
+            let age = "-age-ms-\(Self.milliseconds(now - reply.at))"
+            guard let report = reply.report else { return "reply-without-dns-state-" + counts + age + "-network-report-absent" }
+            let kind = report.dns == nil ? "reply-without-dns-state-" : "dns-state-not-configured-"
+            return kind + counts + age + "-" + Self.render(report)
+        }
+    }
+    /// Every diagnosis kind, the per-interface reply, durations in whole
+    /// milliseconds, and the stage label.
+    static func selfTest() throws {
+        func report(_ dns: EngineNetworkReport.DNSState?) throws -> EngineNetworkReport {
+            try EngineNetworkReport(installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                    skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0,
+                                    failure: nil, dns: dns)
+        }
+        let start = ContinuousClock.now
+        let recorder = RouteSliceStatusRecorder()
+        guard recorder.diagnosis(for: "utun9") == "no-matching-status-reply-status-replies-0-up-interfaces-0" else { throw LaneMessageError.ioFailure }
+        // A matching up reply without a network report, then another
+        // interface's report and a reply that is not up: still the matching
+        // reply, without DNS state.
+        recorder.record(up: true, interface: "utun9", report: nil, at: start)
+        recorder.record(up: true, interface: "utun8", report: try report(.notApplied), at: start)
+        recorder.record(up: false, interface: nil, report: nil, at: start)
+        guard recorder.diagnosis(for: "utun9", now: start + .milliseconds(250))
+                == "reply-without-dns-state-status-replies-3-up-interfaces-2-age-ms-250-network-report-absent",
+              recorder.latest(for: "utun9") == nil
+        else { throw LaneMessageError.ioFailure }
+        recorder.record(up: true, interface: "utun9", report: try report(nil), at: start)
+        guard recorder.diagnosis(for: "utun9", now: start)
+                .hasPrefix("reply-without-dns-state-status-replies-4-up-interfaces-2-age-ms-0-dns-none-network-failure-none")
+        else { throw LaneMessageError.ioFailure }
+        // A matching report with a DNS state, then another interface's
+        // report: the matching one still answers.
+        recorder.record(up: true, interface: "utun9", report: try report(.notApplied), at: start)
+        recorder.record(up: true, interface: "utun8", report: try report(nil), at: start)
+        guard recorder.diagnosis(for: "utun9", now: start)
+                == "dns-state-not-configured-status-replies-6-up-interfaces-2-age-ms-0-dns-notApplied-network-failure-none-plan-none"
+                   + "-servers-not-applied-0-domains-not-applied-0-skipped-domains-none",
+              milliseconds(.milliseconds(1_234)) == 1_234, milliseconds(.seconds(61)) == 61_000,
+              RootDNSFailure.notConfigured.laneLabel == "RootDNSFailure.notConfigured"
+        else { throw LaneMessageError.ioFailure }
+    }
+    static func milliseconds(_ duration: Duration) -> Int64 {
+        duration.components.seconds * 1_000 + duration.components.attoseconds / 1_000_000_000_000_000
+    }
+    static func render(_ report: EngineNetworkReport) -> String {
+        let reasons = report.dnsSkippedDomains.map(\.reason.rawValue).joined(separator: "+")
+        return "dns-\(report.dns?.rawValue ?? "none")-network-failure-\(report.failure?.rawValue ?? "none")"
+            + "-plan-\(report.dnsPlan == nil ? "none" : "present")-servers-not-applied-\(report.dnsServersNotApplied)"
+            + "-domains-not-applied-\(report.dnsDomainsNotApplied)-skipped-domains-\(reasons.isEmpty ? "none" : reasons)"
     }
     /// The latest up report for `interface` and its sequence number, now.
     func latest(for interface: String) -> (sequence: Int, report: EngineNetworkReport)? {
