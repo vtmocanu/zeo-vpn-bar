@@ -298,6 +298,10 @@ struct DNSDriverTests {
         let rig = try Rig()
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsConfigured })
+        // M3 D3c: the snapshot pairs the label with its diagnosis.
+        let snapshot = rig.driver.snapshot
+        #expect(snapshot.label == .dnsConfigured && snapshot.diagnosis?.failure == nil && snapshot.diagnosis?.added == true)
+        #expect(snapshot.diagnosis?.lastPoll == .passed && (snapshot.diagnosis?.gradedPolls ?? 0) >= 2)
         rig.driver.control.requestStop()
         #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         #expect(rig.driver.cleanUp())
@@ -334,6 +338,8 @@ struct DNSDriverTests {
         #expect(rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now }) == .teardown)
         #expect(rig.driver.lifecycle.acceptedPolls == 0)
         #expect(rig.driver.lifecycle.state == .dnsFailed(.activationRevoked))
+        // M3 D3c: the dropped evidence is an ungraded poll.
+        #expect(rig.driver.snapshot.diagnosis?.ungradedPolls == 1 && rig.driver.snapshot.diagnosis?.failure == .activationRevoked)
     }
 
     @Test("evidence whose last authorization read ends at the deadline is never graded")
@@ -350,6 +356,10 @@ struct DNSDriverTests {
         rig.start()
         #expect(rig.await { rig.driver.label == .dnsFailed })
         #expect(rig.driver.lifecycle.acceptedPolls == 0)
+        // M3 D3c: collected but never graded, then withdrawn at the deadline.
+        let diagnosis = rig.driver.snapshot.diagnosis
+        #expect(diagnosis?.failure == .notReady && diagnosis?.gradedPolls == 0 && diagnosis?.lastPoll == EngineNetworkReport.DNSDiagnosis.LastPoll.none)
+        #expect(diagnosis?.ungradedPolls == 1 && diagnosis?.evidenceMisses == 0 && diagnosis?.added == true)
         rig.driver.control.requestStop()
         _ = rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now })
     }
@@ -444,6 +454,11 @@ struct DNSDriverTests {
         #expect(rig.await { rig.driver.label == .dnsFailed })
         #expect(try rig.store.session().helperKeys().isEmpty)
         #expect(rig.table.rows.isEmpty && rig.journal.record == nil)
+        // M3 D3c: the polls saw the entry never rendered.
+        let diagnosis = rig.driver.snapshot.diagnosis
+        #expect(diagnosis?.failure == .notReady && diagnosis?.added == true && (diagnosis?.gradedPolls ?? 0) >= 1)
+        guard case .failed(let reasons)? = diagnosis?.lastPoll else { Issue.record("expected a failed last poll"); return }
+        #expect(reasons.contains(.notRendered))
         rig.driver.control.requestStop()
         _ = rig.driver.control.awaitExit(until: .now + .seconds(5), now: { .now })
     }
@@ -543,6 +558,19 @@ struct DNSDriverTests {
         rig.clock.advance(.seconds(16))
         #expect(rig.await { rig.driver.label == .dnsFailedCleanupPending })
         #expect(rig.session.removes == 0 && rig.store.keys == [key] && rig.table.rows.count == 2)
+        stop(rig)
+    }
+
+    @Test("configd restart before readiness: the poll that finds the session dead is an evidence miss, with no failure yet")
+    func storeLostEvidenceMiss() throws {
+        let rig = try Rig(render: false)
+        rig.start()
+        #expect(rig.await { rig.driver.lifecycle.acceptedPolls >= 1 })
+        rig.store.restartConfigd()
+        #expect(rig.await { if case .storeLost(.publication) = rig.driver.lifecycle.state { true } else { false } })
+        #expect(rig.await { rig.driver.snapshot.label == .dnsFailed })
+        let diagnosis = rig.driver.snapshot.diagnosis
+        #expect(diagnosis?.evidenceMisses == 1 && diagnosis?.failure == nil && diagnosis?.added == true)
         stop(rig)
     }
 

@@ -520,6 +520,88 @@ struct ResolverLifecycleTests {
         #expect(h.session.removes == 1 && h.table.rows.isEmpty && h.journal.record == nil)
     }
 
+    // MARK: Diagnosis (M3 D3c)
+
+    @Test("the diagnosis records the add, each graded poll's result and the failure; a configured publication has no failure")
+    func diagnosisReadiness() throws {
+        let h = try published()
+        #expect(h.lifecycle.added && h.lifecycle.lastPollReasons == nil && h.lifecycle.firstFailure == nil)
+        try poll(h, 0, configured: false)
+        #expect(h.lifecycle.lastPollReasons == [.keyMissing] && h.lifecycle.acceptedPolls == 1)
+        try poll(h, 100)
+        #expect(h.lifecycle.lastPollReasons == [])
+        try poll(h, 220)
+        #expect(h.lifecycle.label == .dnsConfigured && h.lifecycle.lastPollReasons == [] && h.lifecycle.firstFailure == nil)
+        // A refused poll grades nothing and changes nothing.
+        #expect(try poll(h, 400, configured: false) == .invalidInput && h.lifecycle.lastPollReasons == [])
+    }
+
+    @Test("a missed deadline keeps notReady and the last failed poll's reasons, through a cleanup left pending and teardown")
+    func diagnosisNotReady() throws {
+        let h = try published()
+        try poll(h, 0, configured: false)
+        h.session.ignoreRemove = true
+        _ = h.lifecycle.deadlineReached(now: h.clock.at(10_000))
+        _ = h.lifecycle.cleanupCheck(now: h.clock.at(12_500))
+        #expect(h.lifecycle.cleanupCheck(now: h.clock.at(15_000)) == .advanced(.dnsFailedCleanupPending(.resolver(.presentEqual))))
+        #expect(h.lifecycle.firstFailure == .notReady && h.lifecycle.lastPollReasons == [.keyMissing] && h.lifecycle.added)
+        h.session.ignoreRemove = false
+        _ = h.lifecycle.teardown()
+        #expect(h.lifecycle.firstFailure == .notReady)
+    }
+
+    @Test("a failure before the add has no add and no graded poll; a revocation left pending keeps its reason")
+    func diagnosisBeforeAdd() throws {
+        let h = harness()
+        h.table.add(GuardTableDouble.row(guardB))
+        _ = h.lifecycle.prepare(plan: plan, guards: [guardA, guardB])
+        #expect(h.lifecycle.firstFailure == .foreignGuard && !h.lifecycle.added && h.lifecycle.lastPollReasons == nil)
+        let revoked = try configured()
+        revoked.session.ignoreRemove = true
+        _ = revoked.lifecycle.revoke(now: revoked.clock.at(3_000))
+        _ = revoked.lifecycle.cleanupCheck(now: revoked.clock.at(5_500))
+        _ = revoked.lifecycle.cleanupCheck(now: revoked.clock.at(8_000))
+        #expect(revoked.lifecycle.label == .dnsFailedCleanupPending && revoked.lifecycle.firstFailure == .activationRevoked)
+        #expect(revoked.lifecycle.lastPollReasons == [])
+    }
+
+    @Test("an add that returned before its commit failed counts as added; one that failed itself does not")
+    func diagnosisAddedAtTheAdd() throws {
+        let committed = try prepared()
+        committed.journal.failAt = committed.journal.history.count + 1
+        #expect(committed.lifecycle.publish() == .advanced(.dnsFailedCleanupPending(.resolver(.commitFailed))))
+        #expect(committed.lifecycle.added && committed.lifecycle.firstFailure == .publishFailed)
+        let failed = try prepared()
+        failed.session.inner.failNext = .unavailable
+        _ = failed.lifecycle.publish()
+        #expect(!failed.lifecycle.added && failed.lifecycle.firstFailure == .publishFailed)
+    }
+
+    @Test("the cause is kept from the start of the withdrawal: a later revocation or teardown never replaces it")
+    func diagnosisLatchedAtWithdrawal() throws {
+        let h = try published()
+        h.session.ignoreRemove = true
+        #expect(h.lifecycle.deadlineReached(now: h.clock.at(10_000)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)))
+        #expect(h.lifecycle.firstFailure == .notReady)
+        #expect(h.lifecycle.revoke(now: h.clock.at(11_000)) == .advanced(.withdrawing(startedAt: h.clock.at(10_000), checksDone: 1)))
+        h.session.ignoreRemove = false
+        _ = h.lifecycle.teardown()
+        #expect(h.lifecycle.firstFailure == .notReady)
+
+        let drifted = try configured()
+        drifted.session.ignoreRemove = true
+        drifted.store.foreignUpdate(fixedKey, to: .unreadable)
+        _ = drifted.lifecycle.readbackLost(now: drifted.clock.at(3_000))
+        #expect(drifted.lifecycle.firstFailure == .readbackLost)
+        _ = drifted.lifecycle.revoke(now: drifted.clock.at(3_100))
+        #expect(drifted.lifecycle.firstFailure == .readbackLost)
+
+        let revoked = try configured()
+        revoked.session.ignoreRemove = true
+        _ = revoked.lifecycle.revoke(now: revoked.clock.at(3_000))
+        #expect(revoked.lifecycle.firstFailure == .activationRevoked)
+    }
+
     // MARK: Teardown
 
     @Test("teardown removes the entry first, then the guards")

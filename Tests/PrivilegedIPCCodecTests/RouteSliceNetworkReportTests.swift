@@ -35,10 +35,18 @@ private func skippedDomain(_ text: String, _ reason: EngineNetworkReport.DNSDoma
 }
 
 private func dnsReport(_ state: EngineNetworkReport.DNSState?, plan: EngineNetworkReport.DNSPlan? = nil,
-                       skippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []) throws -> EngineNetworkReport {
+                       skippedDomains: [EngineNetworkReport.SkippedDNSDomain] = [],
+                       diagnosis: EngineNetworkReport.DNSDiagnosis? = nil) throws -> EngineNetworkReport {
     try EngineNetworkReport(installedRouteCount: 3, protectionRouteCount: 1, reusedHostRouteCount: 0, retainedProtectionCount: 1,
                             skipped: [], skippedOverflow: 0, dnsServersNotApplied: 3, dnsDomainsNotApplied: 2, failure: nil,
-                            dns: state, dnsPlan: plan, dnsSkippedDomains: skippedDomains)
+                            dns: state, dnsPlan: plan, dnsSkippedDomains: skippedDomains, dnsDiagnosis: diagnosis)
+}
+
+private func diagnosis(_ failure: EngineNetworkReport.DNSDiagnosis.Failure? = .notReady, added: Bool = true, graded: Int = 9,
+                       misses: Int = 2, ungraded: Int = 1,
+                       lastPoll: EngineNetworkReport.DNSDiagnosis.LastPoll = .failed([.keyMissing, .notRendered]))
+    throws -> EngineNetworkReport.DNSDiagnosis {
+    try .init(failure: failure, added: added, gradedPolls: graded, evidenceMisses: misses, ungradedPolls: ungraded, lastPoll: lastPoll)
 }
 
 private let ownerProfile = ProfileID(rawValue: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")!
@@ -113,7 +121,7 @@ struct RouteSliceNetworkReportTests {
         #expect(network.skipped.map(\.owner) == [ownerProfile, nil, nil])
     }
 
-    @Test("dns is null or exactly {state, plan, skippedDomains}; every state round-trips, with a plan where it is allowed")
+    @Test("dns is null or exactly {state, plan, skippedDomains, diagnosis}; every state round-trips, with a plan where it is allowed")
     func dnsMember() throws {
         let base = try report(skipped: 0)
         for state in [nil] + EngineNetworkReport.DNSState.allCases.map(Optional.some) {
@@ -128,16 +136,18 @@ struct RouteSliceNetworkReportTests {
                 let payload = EngineNetworkReportCodec.payload(network)
                 #expect(EngineNetworkReportCodec.decode(payload) == network)
                 let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
-                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"plan":"# } ?? #"{"dns":null,"#))
+                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"diagnosis":null,"plan":"# } ?? #"{"dns":null,"#))
             }
         }
         #expect(base.dns == nil && base.dnsPlan == nil && base.dnsSkippedDomains.isEmpty)
         guard case .object(var members) = EngineNetworkReportCodec.payload(base) else { Issue.record("not an object"); return }
-        let held: [String: JSONValue] = ["state": .string("publicationHeld"), "plan": .null, "skippedDomains": .array([])]
+        let held: [String: JSONValue] = ["state": .string("publicationHeld"), "plan": .null, "skippedDomains": .array([]),
+                                         "diagnosis": .null]
         func with(_ key: String, _ value: JSONValue?) -> JSONValue { var copy = held; copy[key] = value; return .object(copy) }
         let refused: [JSONValue?] = [
             with("state", .string("dnsProtected")), with("state", .string("newLookupsProtected")), with("state", .null),
             with("extra", .null), with("plan", nil), with("skippedDomains", nil), with("skippedDomains", .null),
+            with("diagnosis", nil), // the 0x7F04 shape
             .object(["state": .string("publicationHeld")]), // the 0x7F03 shape
             .object([:]), .string("publicationHeld"), .array([]),
             nil, // the 0x7F02 key set: no dns member at all
@@ -157,7 +167,7 @@ struct RouteSliceNetworkReportTests {
         let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
                                                                                skippedDomain("corp", .requiresVPNWideDNS)])
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes.hasPrefix(#"{"dns":{"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
+        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
             + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
             + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
             + #""state":"configured"},"#))
@@ -229,6 +239,86 @@ struct RouteSliceNetworkReportTests {
         }
     }
 
+    @Test("diagnosis golden bytes: the failure, the add, the counts and the last poll's reasons; a passed poll is an empty list, none is null")
+    func diagnosisGolden() throws {
+        let network = try dnsReport(.failed, diagnosis: try diagnosis())
+        guard case .object(let members) = EngineNetworkReportCodec.payload(network), let dns = members["dns"],
+              case .object(let inner) = dns, let value = inner["diagnosis"] else { Issue.record("shape"); return }
+        #expect(String(decoding: CanonicalJSONWriter.data(from: value), as: UTF8.self)
+            == #"{"added":true,"evidenceMisses":2,"failure":"notReady","gradedPolls":9,"lastPollReasons":["keyMissing","notRendered"],"#
+               + #""ungradedPolls":1}"#)
+        for item in [try diagnosis(), try diagnosis(nil, lastPoll: .passed),
+                     try diagnosis(.foreignGuard, added: false, graded: 0, misses: 0, ungraded: 0, lastPoll: .none)] {
+            for state: EngineNetworkReport.DNSState in [.failed, .failedCleanupPending, .cleanupPending] {
+                let report = try dnsReport(state, diagnosis: item)
+                #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(report)) == report)
+            }
+        }
+        let passed = try dnsReport(.cleanupPending, diagnosis: try diagnosis(nil, lastPoll: .passed))
+        let unpolled = try dnsReport(.failed, diagnosis: try diagnosis(.foreignGuard, added: false, graded: 0, misses: 0, ungraded: 0,
+                                                                         lastPoll: .none))
+        #expect(String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(passed)), as: UTF8.self)
+            .contains(#""failure":null,"gradedPolls":9,"lastPollReasons":[],"#))
+        #expect(String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(unpolled)), as: UTF8.self)
+            .contains(#""lastPollReasons":null,"#))
+        let configured = try dnsReport(.configured, plan: try dnsPlan(), diagnosis: try diagnosis(nil, lastPoll: .passed))
+        #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(configured)) == configured)
+    }
+
+    @Test("the model refuses a diagnosis beside an apply-derived or absent state, a configured one that failed or did not pass, and inconsistent polls")
+    func diagnosisConsistency() throws {
+        let item = try diagnosis()
+        for state: EngineNetworkReport.DNSState? in [nil, .publicationHeld, .notApplied] {
+            #expect(throws: (any Error).self) { try dnsReport(state, diagnosis: item) }
+        }
+        let plan = try dnsPlan()
+        #expect(throws: (any Error).self) { try dnsReport(.configured, plan: plan, diagnosis: try diagnosis(.notReady, lastPoll: .passed)) }
+        #expect(throws: (any Error).self) { try dnsReport(.configured, plan: plan, diagnosis: try diagnosis(nil)) }
+        #expect(throws: (any Error).self) {
+            try dnsReport(.configured, plan: plan, diagnosis: try diagnosis(nil, added: false, graded: 0, ungraded: 0, lastPoll: .none))
+        }
+        let bad: [() throws -> EngineNetworkReport.DNSDiagnosis] = [
+            { try diagnosis(graded: 0) }, // polls graded but none recorded
+            { try diagnosis(graded: 3, lastPoll: .none) },
+            { try diagnosis(lastPoll: .failed([])) },
+            { try diagnosis(lastPoll: .failed([.notRendered, .keyMissing])) }, // out of wire order
+            { try diagnosis(lastPoll: .failed([.keyMissing, .keyMissing])) },
+            { try diagnosis(added: false) }, // graded without an add
+            { try diagnosis(added: false, graded: 0, ungraded: 1, lastPoll: .none) },
+            { try diagnosis(graded: 1_025) }, { try diagnosis(misses: 1_025) }, { try diagnosis(ungraded: -1) },
+        ]
+        for make in bad { #expect(throws: (any Error).self) { try make() } }
+        // Evidence is collected only after the add, so even misses need one.
+        #expect(throws: (any Error).self) { try diagnosis(nil, added: false, graded: 0, misses: 4, ungraded: 0, lastPoll: .none) }
+        #expect(try diagnosis(nil, added: true, graded: 0, misses: 4, ungraded: 0, lastPoll: .none).evidenceMisses == 4)
+    }
+
+    @Test("the decoder refuses unknown diagnosis tokens, wrong key sets, non-boolean adds, over-long or unordered reasons")
+    func diagnosisDecoderStrictness() throws {
+        let network = try dnsReport(.failed, diagnosis: try diagnosis())
+        guard case .object(var members) = EngineNetworkReportCodec.payload(network), case .object(let dns)? = members["dns"],
+              case .object(let item)? = dns["diagnosis"] else { Issue.record("shape"); return }
+        func with(_ key: String, _ value: JSONValue?) -> JSONValue {
+            var copy = item; copy[key] = value; var outer = dns; outer["diagnosis"] = .object(copy); return .object(outer)
+        }
+        let all = EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases.map { JSONValue.string($0.rawValue) }
+        let refused: [JSONValue] = [
+            with("failure", .string("exploded")), with("failure", nil), with("added", .string("true")), with("added", .null),
+            with("gradedPolls", .number("1025")), with("evidenceMisses", .string("1")), with("ungradedPolls", nil),
+            with("lastPollReasons", .array([.string("whatever")])), with("lastPollReasons", .string("keyMissing")),
+            with("lastPollReasons", .array([.string("notRendered"), .string("keyMissing")])),
+            with("lastPollReasons", .array(all + [all[0]])), with("lastPollReasons", nil), with("extra", .null),
+            with("gradedPolls", .number("0")), // reasons without a graded poll
+        ]
+        for value in refused {
+            members["dns"] = value
+            #expect(EngineNetworkReportCodec.decode(.object(members)) == nil, "\(value)")
+        }
+        members["dns"] = with("lastPollReasons", .array(all))
+        #expect(EngineNetworkReportCodec.decode(.object(members))?.dnsDiagnosis?.lastPoll
+                == .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases))
+    }
+
     @Test("owner strictness: an owner skip needs exactly a canonical owner; no other reason may carry one")
     func ownerStrictness() throws {
         // The model refuses an owner skip built without its owner.
@@ -287,7 +377,10 @@ struct RouteSliceNetworkReportTests {
                 servers: [address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff1")], matchDomainCount: 1,
                 skippedServers: [.init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff2"), reason: .routedElsewhere),
                                  .init(server: address("2001:db8:ffff:ffff:ffff:ffff:ffff:fff3"), reason: .noUsableRoute)]),
-            dnsSkippedDomains: domains.map { .init(domain: $0, reason: .requiresVPNWideDNS) })
+            dnsSkippedDomains: domains.map { .init(domain: $0, reason: .requiresVPNWideDNS) },
+            // M3 D3c: the longest diagnosis, every reason and count at its bound.
+            dnsDiagnosis: try diagnosis(.activationRevoked, graded: 1_024, misses: 1_024, ungraded: 1_024,
+                                        lastPoll: .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases)))
         let result = try EngineStatusResult(engineState: .exited, interfaceName: TunnelInterfaceName(rawValue: "utun1023"), metadata: metadata,
                                             exitReason: .engineExited, diagnostics: diagnostics, network: network)
         let slice = PrivilegedIPCWireContract.routeSliceProtocolVersion

@@ -159,11 +159,12 @@ final class EngineSupervisor: @unchecked Sendable {
                 let retained = ledger.protectionRoutes(leaseID: leaseID, attemptID: attemptID).count
                 let facts = engine.networkFacts
                 let driver = dnsDriver(leaseID: leaseID, attemptID: attemptID)
+                let snapshot = driver?.snapshot
                 guard let report = Self.networkReport(facts.report, failure: facts.failure, metadata: facts.metadata, retained: retained,
                                                       owners: facts.owners, takeoverFailed: facts.takeoverFailed,
                                                       takeoverFailedPrefixes: facts.takeoverFailedPrefixes,
-                                                      dnsLabel: driver?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
-                                                      dnsPlan: driver?.reportedPlan),
+                                                      dnsLabel: snapshot?.label ?? (engine.dnsFailedAtStart ? .dnsFailed : nil),
+                                                      dnsPlan: driver?.reportedPlan, dnsDiagnosis: snapshot?.diagnosis),
                       let withReport = try? EngineStatusResult(engineState: status.engineState, interfaceName: status.interfaceName,
                                                                metadata: status.metadata, exitReason: status.exitReason,
                                                                diagnostics: status.diagnostics, network: report)
@@ -1033,7 +1034,8 @@ final class EngineSupervisor: @unchecked Sendable {
     static func networkReport(_ report: RouteSliceApplier.Report?, failure: RouteSliceApplier.Failure?,
                               metadata: EngineNetworkMetadata?, retained: Int, owners: [LeaseID: ProfileID] = [:],
                               takeoverFailed: Bool = false, takeoverFailedPrefixes: Set<IPPrefix> = [],
-                              dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil) -> EngineNetworkReport? {
+                              dnsLabel: ResolverLifecycle.Label? = nil, dnsPlan: EngineNetworkReport.DNSPlan? = nil,
+                              dnsDiagnosis: EngineNetworkReport.DNSDiagnosis? = nil) -> EngineNetworkReport? {
         guard let metadata, report != nil || failure != nil else { return nil }
         let dns = RouteSlicePlan.dnsNotApplied(metadata)
         let (accepted, skippedDomains) = RouteSliceDNSPlan.domains(metadata)
@@ -1084,7 +1086,10 @@ final class EngineSupervisor: @unchecked Sendable {
             dnsServersNotApplied: dns.servers, dnsDomainsNotApplied: dns.domains,
             failure: failure.map(wireFailure) ?? (takeoverFailed ? .takeoverFailed : nil),
             dns: dnsState, dnsPlan: shownPlan,
-            dnsSkippedDomains: dnsState == nil ? [] : skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) })
+            dnsSkippedDomains: dnsState == nil ? [] : skippedDomains.map { .init(domain: $0.domain, reason: wireDomainReason($0.reason)) },
+            // Only beside a lifecycle state: the apply-derived states and a
+            // driver still proving readiness carry none.
+            dnsDiagnosis: dnsLabel.flatMap(Self.dnsState) == nil ? nil : dnsDiagnosis)
     }
 
     /// M3 D5: the published plan as the status reports it. Nil only if it

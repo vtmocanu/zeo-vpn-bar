@@ -243,6 +243,11 @@ final class DNSDriver: @unchecked Sendable {
     private let dependencies: Dependencies
     private let labelLock = NSLock()
     private var labelValue: ResolverLifecycle.Label
+    private var diagnosisValue: EngineNetworkReport.DNSDiagnosis?
+    /// Polls whose evidence could not be collected; the driver's thread only.
+    private var evidenceMisses = 0
+    /// Polls whose collected evidence was not graded; the driver's thread only.
+    private var ungradedPolls = 0
     private var nextPoll: ContinuousClock.Instant
     /// The authorization's expiry on the monotonic clock, fixed at binding.
     var expiryInstant: ContinuousClock.Instant { authorization.expiryInstant }
@@ -274,6 +279,12 @@ final class DNSDriver: @unchecked Sendable {
 
     /// The lifecycle's status label, as of the last completed step.
     var label: ResolverLifecycle.Label { labelLock.withLock { labelValue } }
+
+    /// The label and its diagnosis from the same completed step, so a status
+    /// never mixes observations of different steps (M3 D3c).
+    var snapshot: (label: ResolverLifecycle.Label, diagnosis: EngineNetworkReport.DNSDiagnosis?) {
+        labelLock.withLock { (labelValue, diagnosisValue) }
+    }
 
     /// The driver's thread body. `cleaned` runs only when the driver itself
     /// claimed the cleanup (teardown fenced it), after that cleanup.
@@ -320,8 +331,54 @@ final class DNSDriver: @unchecked Sendable {
 
     private func publishLabel() {
         let label = lifecycle.label
-        labelLock.withLock { labelValue = label }
+        let diagnosis = label == .none ? nil : diagnosis()
+        labelLock.withLock { labelValue = label; diagnosisValue = diagnosis }
         onLabel?(label)
+    }
+
+    /// The lifecycle's diagnosis on the wire; counts clamp at the wire bound.
+    private func diagnosis() -> EngineNetworkReport.DNSDiagnosis? {
+        let lastPoll: EngineNetworkReport.DNSDiagnosis.LastPoll
+        switch lifecycle.lastPollReasons {
+        case nil: lastPoll = .none
+        case let reasons? where reasons.isEmpty: lastPoll = .passed
+        case let reasons?:
+            let wire = Set(reasons.map(Self.wireReason))
+            lastPoll = .failed(EngineNetworkReport.DNSDiagnosis.ReadinessReason.allCases.filter(wire.contains))
+        }
+        let bound = { (count: Int) in min(count, EngineNetworkReport.maximumCount) }
+        return try? EngineNetworkReport.DNSDiagnosis(
+            failure: lifecycle.firstFailure.map(Self.wireFailure), added: lifecycle.added,
+            gradedPolls: bound(lifecycle.acceptedPolls), evidenceMisses: bound(evidenceMisses),
+            ungradedPolls: bound(ungradedPolls), lastPoll: lastPoll)
+    }
+
+    static func wireFailure(_ failure: ResolverLifecycle.Failure) -> EngineNetworkReport.DNSDiagnosis.Failure {
+        switch failure {
+        case .foreignGuard: .foreignGuard
+        case .guardUnobservable: .guardUnobservable
+        case .guardNotInstalled: .guardNotInstalled
+        case .commitFailed: .commitFailed
+        case .publishFailed: .publishFailed
+        case .notReady: .notReady
+        case .guardChanged: .guardChanged
+        case .storeLost: .storeLost
+        case .activationRevoked: .activationRevoked
+        case .interrupted: .interrupted
+        case .readbackLost: .readbackLost
+        }
+    }
+
+    static func wireReason(_ reason: DNSConfiguredCheckpoint.Reason) -> EngineNetworkReport.DNSDiagnosis.ReadinessReason {
+        switch reason {
+        case .keyMissing: .keyMissing
+        case .keyChanged: .keyChanged
+        case .notRendered: .notRendered
+        case .serverRouteElsewhere: .serverRouteElsewhere
+        case .guardMissing: .guardMissing
+        case .guardChanged: .guardChanged
+        case .unreadable: .unreadable
+        }
     }
 
     /// The next instant a step is due; nil sleeps until a stop or a
@@ -411,18 +468,27 @@ final class DNSDriver: @unchecked Sendable {
             // No readiness evidence while a reconnect is under way.
             let epoch = control.epoch
             guard !epoch.reconnecting else { return }
-            guard let evidence = collect(until: readinessDeadline) else { return }
+            guard let evidence = collect(until: readinessDeadline) else {
+                evidenceMisses += 1
+                return
+            }
             onEvidence?()
-            guard authorized() else { return revoke() }
+            guard authorized() else {
+                // Collected, then dropped for the revocation: never graded.
+                ungradedPolls += 1
+                return revoke()
+            }
             // Timed inside the section, after the last authorization read and
             // any wait for the section: evidence that ends at or past the
             // deadline, or that a reconnect overtook, is never graded.
             let expiry = expiryInstant
+            let graded = lifecycle.acceptedPolls
             mutate(evidenceFrom: epoch.generation) {
                 let end = now()
                 guard end < readinessDeadline, end < expiry else { return }
                 _ = lifecycle.poll(evidence, start: start, end: end)
             }
+            if lifecycle.acceptedPolls == graded { ungradedPolls += 1 }
         case .configured:
             guard start >= nextRevalidation || start >= expiryInstant else { return }
             nextRevalidation = start.advanced(by: Self.revalidationInterval)

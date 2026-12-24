@@ -397,6 +397,17 @@ struct RouteSliceApplyTests {
         // Held never carries a plan, even if one is passed.
         let held = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0, dnsPlan: shown))
         #expect(held.dns == .publicationHeld && held.dnsPlan == nil)
+        // M3 D3c: the diagnosis rides with a lifecycle state only.
+        let diagnosis = try EngineNetworkReport.DNSDiagnosis(failure: .notReady, added: true, gradedPolls: 4, evidenceMisses: 1,
+                                                             ungradedPolls: 0, lastPoll: .failed([.notRendered]))
+        let failed = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0,
+                                                                 dnsLabel: .dnsFailed, dnsPlan: shown, dnsDiagnosis: diagnosis))
+        #expect(failed.dns == .failed && failed.dnsDiagnosis == diagnosis)
+        for label in [ResolverLifecycle.Label.none, nil] {
+            let quiet = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: metadata, retained: 0,
+                                                                    dnsLabel: label, dnsPlan: shown, dnsDiagnosis: diagnosis))
+            #expect(quiet.dnsDiagnosis == nil)
+        }
     }
 
     @Test("M3 D5: every server and domain reason maps to a distinct wire token; a maximal metadata plan fits the wire bounds")

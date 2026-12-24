@@ -189,6 +189,14 @@ final class ResolverLifecycle {
     /// Polls whose evidence was accepted for grading (M3 D2c-2), so a
     /// driver's refusal of late or unauthorized evidence is observable.
     private(set) var acceptedPolls = 0
+    /// The first failure, kept through cleanup (M3 D3c diagnostics). Nil
+    /// until one is known; a store loss is attributed when it resolves.
+    private(set) var firstFailure: Failure?
+    /// The resolver add returned success, even if its readback or commit
+    /// then failed.
+    private(set) var added = false
+    /// The last graded poll's result: nil before any; empty when it passed.
+    private(set) var lastPollReasons: Set<DNSConfiguredCheckpoint.Reason>?
 
     init(attempt: AttemptID, tunnelIndex: UInt32, session: ResolverStoreSession, guardTable: ResolverGuardTable,
          commit: @escaping Commit, now: @escaping () -> ContinuousClock.Instant,
@@ -287,7 +295,7 @@ final class ResolverLifecycle {
     private func rollBack(_ failure: Failure, held: Hold?) -> Step {
         let released = releaseGuards()
         guard record != nil else { return finish(.dnsFailed(failure)) }
-        return finish(.dnsFailedCleanupPending(held ?? released ?? .commitFailed))
+        return failPending(failure, held ?? released ?? .commitFailed)
     }
 
     private func releaseGuards() -> Hold? {
@@ -354,7 +362,7 @@ final class ResolverLifecycle {
                 guard proceed() else { interrupted = true; return false }
                 return true
             },
-            onAdded: { addedAt = now() })
+            onAdded: { addedAt = now(); self.added = true })
         switch outcome {
         case .published(let handle):
             guard let addedAt else { preconditionFailure("a publication always follows a returned add") }
@@ -369,7 +377,7 @@ final class ResolverLifecycle {
             // Nothing of ours is recorded at the key: the guards go.
             return rollBack(.publishFailed, held: nil)
         case .held(_?, let hold):
-            return finish(.dnsFailedCleanupPending(.resolver(hold)))
+            return failPending(.publishFailed, .resolver(hold))
         }
     }
 
@@ -386,8 +394,18 @@ final class ResolverLifecycle {
         defer { lastPollStart = start }
         acceptedPolls += 1
 
-        let configured = DNSConfiguredCheckpoint.evaluate(evidence) == .configured
-        guard configured else { run = nil; return .advanced(state) }
+        let result = DNSConfiguredCheckpoint.evaluate(evidence)
+        guard case .notConfigured(let reasons) = result else {
+            lastPollReasons = []
+            return gradePass(start: start, end: end, addedAt: addedAt)
+        }
+        lastPollReasons = reasons
+        run = nil
+        return .advanced(state)
+    }
+
+    private func gradePass(start: ContinuousClock.Instant, end: ContinuousClock.Instant,
+                           addedAt: ContinuousClock.Instant) -> Step {
         if let current = run, start - current.lastStart <= Self.maximumGap {
             // A pass after the deadline is never readiness.
             if start >= current.anchorEnd + Self.separation, end <= addedAt + Self.deadline {
@@ -408,6 +426,7 @@ final class ResolverLifecycle {
     /// and runs its first cleanup check.
     func deadlineReached(now instant: ContinuousClock.Instant) -> Step {
         guard case .published(let addedAt) = state, instant >= addedAt + Self.deadline else { return .invalidInput }
+        latch(.notReady)
         state = .withdrawing(startedAt: instant, checksDone: 0)
         return cleanupCheck()
     }
@@ -426,10 +445,10 @@ final class ResolverLifecycle {
         switch ResolverOwnership.remove(publication, session: session, commit: commitResolver) {
         case .pruned:
             self.publication = nil
-            if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
+            if let hold = releaseGuards() { return failPending(withdrawalReason, hold) }
             return finish(.dnsFailed(withdrawalReason))
         case .held(_, let hold):
-            if done + 1 == Self.cleanupChecks.count { return finish(.dnsFailedCleanupPending(.resolver(hold))) }
+            if done + 1 == Self.cleanupChecks.count { return failPending(withdrawalReason, .resolver(hold)) }
             return finish(.withdrawing(startedAt: startedAt, checksDone: done + 1))
         case .published:
             preconditionFailure("removal never publishes")
@@ -455,6 +474,7 @@ final class ResolverLifecycle {
         guard case .configured = state, let publication else { return .invalidInput }
         publication.revokeDeletion()
         readbackDrift = true
+        latch(.readbackLost)
         state = .withdrawing(startedAt: instant, checksDone: 0)
         return cleanupCheck()
     }
@@ -468,6 +488,7 @@ final class ResolverLifecycle {
         case .published, .configured:
             revoked = true
             run = nil
+            latch(.activationRevoked)
             state = .withdrawing(startedAt: instant, checksDone: 0)
             return cleanupCheck()
         case .guardsReady:
@@ -475,7 +496,7 @@ final class ResolverLifecycle {
             return rollBack(.activationRevoked, held: nil)
         case .republishReady:
             revoked = true
-            if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
+            if let hold = releaseGuards() { return failPending(.activationRevoked, hold) }
             return finish(.dnsFailed(.activationRevoked))
         case .storeLost(.publication):
             revoked = true
@@ -577,6 +598,7 @@ final class ResolverLifecycle {
     func storeRestarted(session replacement: ResolverStoreSession, revalidation: Revalidation) -> Step {
         guard case .storeLost(let origin) = state else { return .invalidInput }
         session = replacement
+        let cleanupFailure: Failure = origin == .withdrawal ? withdrawalReason : revoked ? .activationRevoked : .storeLost
         if let resolver = record?.resolver {
             switch ResolverOwnership.recover(resolver, session: session, commit: commitResolver) {
             case .pruned: break
@@ -584,7 +606,7 @@ final class ResolverLifecycle {
                 // Nothing is known yet: a later replacement session retries.
                 return .advanced(state)
             case .held(_, let hold):
-                return finish(origin == .teardown ? .teardownPending(.resolver(hold)) : .dnsFailedCleanupPending(.resolver(hold)))
+                return origin == .teardown ? finish(.teardownPending(.resolver(hold))) : failPending(cleanupFailure, .resolver(hold))
             case .published:
                 preconditionFailure("recovery never publishes")
             }
@@ -594,8 +616,8 @@ final class ResolverLifecycle {
             if let hold = releaseGuards() { return finish(.teardownPending(hold)) }
             return finish(.tornDown)
         case .withdrawal, .dnsCleanup:
-            if let hold = releaseGuards() { return finish(.dnsFailedCleanupPending(hold)) }
-            return finish(.dnsFailed(origin == .withdrawal ? withdrawalReason : revoked ? .activationRevoked : .storeLost))
+            if let hold = releaseGuards() { return failPending(cleanupFailure, hold) }
+            return finish(.dnsFailed(cleanupFailure))
         case .publication:
             guard revalidation.attemptCurrent, revalidation.routesIntact else { return finish(.dnsFailed(.storeLost)) }
             let rows = try? guardTable.readRoutes()
@@ -652,9 +674,22 @@ final class ResolverLifecycle {
 
     // MARK: Records
 
+    /// Keeps the first known cause: a later revocation, store loss or
+    /// teardown never replaces it.
+    private func latch(_ failure: Failure) {
+        firstFailure = firstFailure ?? failure
+    }
+
     private func finish(_ next: State) -> Step {
+        if case .dnsFailed(let failure) = next { latch(failure) }
         state = next
         return .advanced(next)
+    }
+
+    /// DNS cleanup is left pending: the failure that led there is kept first.
+    private func failPending(_ failure: Failure, _ hold: Hold) -> Step {
+        latch(failure)
+        return finish(.dnsFailedCleanupPending(hold))
     }
 
     private func store(_ next: ResolverLifecycleRecord) throws {

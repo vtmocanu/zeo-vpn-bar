@@ -111,6 +111,64 @@ public struct EngineNetworkReport: Equatable, Sendable {
         }
     }
 
+    /// Why a resolver lifecycle's DNS failed and what its readiness polls
+    /// saw, from one snapshot of the driver (`network.dns.diagnosis`,
+    /// protocol 0x7F05). Closed reasons and bounded counts only: no address,
+    /// domain, stored value or OS error text.
+    public struct DNSDiagnosis: Equatable, Sendable {
+        /// The lifecycle's first failure, kept through its cleanup.
+        public enum Failure: String, CaseIterable, Sendable {
+            case foreignGuard, guardUnobservable, guardNotInstalled, commitFailed, publishFailed, notReady, guardChanged
+            case storeLost, activationRevoked, interrupted, readbackLost
+        }
+
+        /// Why one graded readiness poll did not find the publication configured.
+        public enum ReadinessReason: String, CaseIterable, Sendable {
+            case keyMissing, keyChanged, notRendered, serverRouteElsewhere, guardMissing, guardChanged, unreadable
+        }
+
+        /// The last graded poll: none yet, passed, or failed with its
+        /// reasons (non-empty, unique, in `ReadinessReason.allCases` order).
+        public enum LastPoll: Equatable, Sendable {
+            case none
+            case passed
+            case failed([ReadinessReason])
+        }
+
+        /// Nil while the lifecycle has not failed, or when it failed in a
+        /// way this snapshot could not attribute yet (a store loss).
+        public let failure: Failure?
+        /// The resolver add returned success: without it nothing was polled.
+        public let added: Bool
+        /// Polls graded against the checkpoint, clamped at `maximumCount`.
+        public let gradedPolls: UInt16
+        /// Polls whose evidence could not be collected, clamped likewise.
+        public let evidenceMisses: UInt16
+        /// Polls whose evidence was collected but not graded (late, refused
+        /// or overtaken), clamped likewise.
+        public let ungradedPolls: UInt16
+        public let lastPoll: LastPoll
+
+        public init(failure: Failure?, added: Bool, gradedPolls: Int, evidenceMisses: Int, ungradedPolls: Int,
+                    lastPoll: LastPoll) throws {
+            let counts = [gradedPolls, evidenceMisses, ungradedPolls]
+            guard counts.allSatisfy({ (0...EngineNetworkReport.maximumCount).contains($0) }),
+                  (gradedPolls == 0) == (lastPoll == .none),
+                  // Evidence is collected only after the add.
+                  added || (gradedPolls == 0 && ungradedPolls == 0 && evidenceMisses == 0)
+            else { throw EngineResultError.inconsistentStatus }
+            if case .failed(let reasons) = lastPoll {
+                let order = ReadinessReason.allCases
+                let ranks = reasons.compactMap { order.firstIndex(of: $0) }
+                guard !reasons.isEmpty, ranks == ranks.sorted(), Set(ranks).count == ranks.count
+                else { throw EngineResultError.inconsistentStatus }
+            }
+            self.failure = failure; self.added = added
+            self.gradedPolls = UInt16(gradedPolls); self.evidenceMisses = UInt16(evidenceMisses)
+            self.ungradedPolls = UInt16(ungradedPolls); self.lastPoll = lastPoll
+        }
+    }
+
     /// Every domain the metadata can carry: its split domains and the default.
     public static let maximumDNSDomains = EngineNetworkMetadata.maximumSplitDNSDomains + 1
     public static let maximumSkipped = 32
@@ -143,17 +201,23 @@ public struct EngineNetworkReport: Equatable, Sendable {
     public let dnsPlan: DNSPlan?
     /// Every pushed domain that is not a match domain, in pushed order.
     public let dnsSkippedDomains: [SkippedDNSDomain]
+    /// Only with a resolver lifecycle's states (`configured` and the
+    /// failure and cleanup states); with `configured` it carries no failure
+    /// and its last poll passed.
+    public let dnsDiagnosis: DNSDiagnosis?
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
-                failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = []) throws {
+                failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
+                dnsDiagnosis: DNSDiagnosis? = nil) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
               (0...Int(Self.maximumSkippedOverflow)).contains(skippedOverflow),
               skippedOverflow == 0 || skipped.count == Self.maximumSkipped,
               skipped.allSatisfy(\.isConsistent),
-              Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains)
+              Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
+              Self.diagnosisConsistent(dns, dnsDiagnosis)
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)
@@ -163,6 +227,16 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dns = dns
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains
+        self.dnsDiagnosis = dnsDiagnosis
+    }
+
+    static func diagnosisConsistent(_ state: DNSState?, _ diagnosis: DNSDiagnosis?) -> Bool {
+        guard let diagnosis else { return true }
+        switch state {
+        case nil, .publicationHeld?, .notApplied?: return false
+        case .configured?: return diagnosis.failure == nil && diagnosis.added && diagnosis.lastPoll == .passed
+        case .failed?, .failedCleanupPending?, .cleanupPending?: return true
+        }
     }
 
     static func dnsConsistent(_ state: DNSState?, plan: DNSPlan?, skippedDomains: [SkippedDNSDomain]) -> Bool {

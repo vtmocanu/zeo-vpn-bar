@@ -236,9 +236,20 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
         recorder.record(up: true, interface: "utun8", report: try report(nil), at: start)
         guard recorder.diagnosis(for: "utun9", now: start)
                 == "dns-state-not-configured-status-replies-6-up-interfaces-2-age-ms-0-dns-notApplied-network-failure-none-plan-none"
-                   + "-servers-not-applied-0-domains-not-applied-0-skipped-domains-none",
+                   + "-servers-not-applied-0-domains-not-applied-0-skipped-domains-none-diagnosis-none",
               milliseconds(.milliseconds(1_234)) == 1_234, milliseconds(.seconds(61)) == 61_000,
               RootDNSFailure.notConfigured.laneLabel == "RootDNSFailure.notConfigured"
+        else { throw LaneMessageError.ioFailure }
+        // A failed readiness: the failure, the add, every count and the
+        // last poll's reasons in wire order.
+        let failed = try EngineNetworkReport.DNSDiagnosis(failure: .notReady, added: true, gradedPolls: 9, evidenceMisses: 2,
+                                                          ungradedPolls: 1, lastPoll: .failed([.notRendered, .serverRouteElsewhere]))
+        let unpolled = try EngineNetworkReport.DNSDiagnosis(failure: .foreignGuard, added: false, gradedPolls: 0, evidenceMisses: 0,
+                                                            ungradedPolls: 0, lastPoll: .none)
+        guard render(failed) == "failure-notReady-added-yes-graded-9-evidence-misses-2-ungraded-1-last-poll-notRendered+serverRouteElsewhere",
+              render(unpolled) == "failure-foreignGuard-added-no-graded-0-evidence-misses-0-ungraded-0-last-poll-none",
+              render(try EngineNetworkReport.DNSDiagnosis(failure: nil, added: true, gradedPolls: 3, evidenceMisses: 0, ungradedPolls: 0,
+                                                          lastPoll: .passed)).hasSuffix("-last-poll-passed")
         else { throw LaneMessageError.ioFailure }
     }
     static func milliseconds(_ duration: Duration) -> Int64 {
@@ -249,6 +260,20 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
         return "dns-\(report.dns?.rawValue ?? "none")-network-failure-\(report.failure?.rawValue ?? "none")"
             + "-plan-\(report.dnsPlan == nil ? "none" : "present")-servers-not-applied-\(report.dnsServersNotApplied)"
             + "-domains-not-applied-\(report.dnsDomainsNotApplied)-skipped-domains-\(reasons.isEmpty ? "none" : reasons)"
+            + "-diagnosis-" + render(report.dnsDiagnosis)
+    }
+    /// The DNS diagnosis (M3 D3c): the first failure, whether the add
+    /// happened, the poll counts and the last graded poll's reasons.
+    static func render(_ diagnosis: EngineNetworkReport.DNSDiagnosis?) -> String {
+        guard let diagnosis else { return "none" }
+        let last = switch diagnosis.lastPoll {
+        case .none: "none"
+        case .passed: "passed"
+        case .failed(let reasons): reasons.map(\.rawValue).joined(separator: "+")
+        }
+        return "failure-\(diagnosis.failure?.rawValue ?? "none")-added-\(diagnosis.added ? "yes" : "no")"
+            + "-graded-\(diagnosis.gradedPolls)-evidence-misses-\(diagnosis.evidenceMisses)-ungraded-\(diagnosis.ungradedPolls)"
+            + "-last-poll-\(last)"
     }
     /// The latest up report for `interface` and its sequence number, now.
     func latest(for interface: String) -> (sequence: Int, report: EngineNetworkReport)? {
