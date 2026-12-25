@@ -82,6 +82,7 @@ enum RouteSliceLaneGate {
         try journalControls()
 #if ZEOVPN_ROUTE_SLICE
         try RootDNSDriftWatch.selfTest()
+        try RootDNSSnapshotSeries.selfTest()
         try RootDNSActivation.selfTest()
         try RouteSliceReadinessEntry.selfTest()
         try RouteSliceReadinessProber.selfTest()

@@ -307,6 +307,19 @@ own helper store, owned by the root lane process.
   restart); right after it there is no key, guard, include row or rendered
   resolver, and the journal is engine-free v2.
 
+When DNS is not reported configured within 60 seconds, either case fails and
+writes `dns-step` `observed` records: what the status replies said, how many
+journal reads showed no publication (and how many were unreadable or did not
+match the attempt), then up to four read-only looks taken while the helper held
+the publication. A look's time counts from when the lane first read the
+published journal record; the helper added the key before that, by an
+unmeasured amount. Each look is pinned to the attempt by a journal read before
+it and one after it (`journal-after-held` when nothing changed), and says
+whether the stored value matched, how the resolver was rendered, the interface
+selected for the fixture server, and whether the journaled guard matched. A
+last `after-timeout` look shows only what cleanup left. The records hold
+labels, counts and times, never another resolver's domain or address.
+
 Missed readiness, hard-add rollback, store-session loss and a crash with the
 key still present are covered by offline tests only.
 

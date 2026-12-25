@@ -241,12 +241,26 @@ final class RootDNSEvidence {
         try Self.requireNoRendering()
     }
 
+    /// One read of the journal for the attempt's publication.
+    enum JournalLook: Equatable {
+        case unreadable
+        /// Readable, with no published resolver record.
+        case none
+        /// Readable, but what it holds is not this attempt's one publication.
+        case mismatched
+        case published(RootDNSPublication)
+    }
+
     /// The run's one publication from the v6 journal: one lease whose engine
     /// is this runner and utun, one published resolver with the expected
     /// entry's digest, and one applied guard for the server's `/31`.
-    static func publication(_ root: String, interface: String, pid: Int32, uid: UInt32) throws -> RootDNSPublication {
-        let (written, snapshot) = try RootRouteSliceEvidence.journal(root)
+    static func journalLook(_ root: String, interface: String, pid: Int32, uid: UInt32) -> JournalLook {
+        guard let (written, snapshot) = try? RootRouteSliceEvidence.journal(root) else { return .unreadable }
+        return journalLook(written: written, snapshot, interface: interface, pid: pid, uid: uid)
+    }
+    static func journalLook(written: Int, _ snapshot: LeaseJournalSnapshot, interface: String, pid: Int32, uid: UInt32) -> JournalLook {
         let engines = snapshot.leases.compactMap(\.engine)
+        guard engines.contains(where: { $0.network?.resolvers?.contains { $0.phase == .published } ?? false }) else { return .none }
         guard written == 6, snapshot.leases.count == 1, engines.count == 1, let engine = engines.first,
               "utun\(engine.interfaceUnit)" == interface, engine.processID == pid, engine.engineUID == uid,
               snapshot.quarantinedIdentities.isEmpty,
@@ -254,10 +268,16 @@ final class RootDNSEvidence {
               resolver.phase == .published, ResolverKey(token: resolver.token) != nil, resolver.digest == expectedEntry.digest,
               let guards = engine.network?.guards, guards.count == 1, let record = guards.first, record.phase == .applied,
               let prefix = IPPrefix(rawValue: record.prefix), prefix == guardPrefix,
-              let route = GuardRoute(prefix: prefix, loopbackIndex: record.loopbackIndex) else {
+              let route = GuardRoute(prefix: prefix, loopbackIndex: record.loopbackIndex) else { return .mismatched }
+        return .published(RootDNSPublication(token: resolver.token, digest: resolver.digest, guardRoute: route))
+    }
+
+    /// The same, required.
+    static func publication(_ root: String, interface: String, pid: Int32, uid: UInt32) throws -> RootDNSPublication {
+        guard case .published(let publication) = journalLook(root, interface: interface, pid: pid, uid: uid) else {
             throw rootDNSFailure(.publication)
         }
-        return RootDNSPublication(token: resolver.token, digest: resolver.digest, guardRoute: route)
+        return publication
     }
 
     /// While up after the drift: the same engine, and no resolver or guard
@@ -294,6 +314,341 @@ final class RootDNSEvidence {
             throw rootDNSFailure(.baseline)
         }
         return RootRouteSliceEvidence.protected(routes)
+    }
+}
+
+/// One read-only look at the case's publication: whether the journaled key
+/// reads back, how the system rendered it, which interface the kernel
+/// selects for each fixture server, and each expected guard. Closed labels,
+/// counts and ages only: another resolver's domain, server, interface name
+/// or stored value never appears, since a host's own configuration may be
+/// private.
+struct RootDNSSnapshot: Equatable {
+    enum Readback: String { case matching, different, absent, unreadable }
+    enum Selected: String { case tunnel, loopback, other, none, unreadable }
+
+    /// The rendering of the fixture's domain and server.
+    enum Rendering: Equatable {
+        case unreadable(String)
+        case read(Blocks)
+    }
+    struct Blocks: Equatable {
+        /// Ordinary and scoped-query blocks for the fixture domain.
+        var ordinary = 0, scoped = 0
+        /// Ordinary blocks naming the fixture server under another domain or none.
+        var serverElsewhere = 0
+        /// How the one ordinary block prints; nil unless there is exactly one.
+        var shape: Shape?
+    }
+    struct Shape: Equatable {
+        enum Port: String { case absent = "none", standard = "53", other }
+        let serversExact: Bool
+        let port: Port
+        let interface: Selected
+    }
+
+    let readback: Readback
+    let rendering: Rendering
+    /// In the expected entry's server order.
+    let selected: [Selected]
+    /// In the expected guards' order; nil when the table could not be read.
+    let guards: [ProtectionRouteObservation?]
+    /// How long the rendering read took: the helper's polls run the same read.
+    let renderingTook: Duration
+
+    static func classify(_ index: UInt32?, tunnel: UInt32, loopback: UInt32) -> Selected {
+        guard let index, index != 0 else { return .none }
+        if tunnel != 0, index == tunnel { return .tunnel }
+        return loopback != 0 && index == loopback ? .loopback : .other
+    }
+
+    static func blocks(_ dump: ResolverDump, expected: ResolverEntry, tunnel: UInt32, loopback: UInt32) -> Blocks {
+        let domains = Set(expected.matchDomains.map(\.rawValue))
+        let servers = expected.servers.map { $0.family == .ipv4 ? ResolverDump.Nameserver.ipv4($0.rawValue) : .ipv6($0.rawValue) }
+        func named(_ resolver: ResolverDump.Resolver) -> Bool {
+            guard var domain = resolver.domain?.lowercased() else { return false }
+            if domain.hasSuffix(".") { domain.removeLast() }
+            return domains.contains(domain)
+        }
+        let ordinary = dump.resolvers.filter { $0.section == .ordinary }
+        let matching = ordinary.filter(named)
+        var blocks = Blocks(ordinary: matching.count, scoped: dump.resolvers.filter { $0.section == .scoped && named($0) }.count,
+                            serverElsewhere: ordinary.filter { !named($0) && $0.nameservers.contains(where: servers.contains) }.count)
+        if matching.count == 1, let block = matching.first {
+            blocks.shape = Shape(serversExact: block.nameservers == servers,
+                                 port: block.port == nil ? .absent : block.port == 53 ? .standard : .other,
+                                 interface: classify(block.interface?.index, tunnel: tunnel, loopback: loopback))
+        }
+        return blocks
+    }
+
+    /// A fixed label for a failed rendering read, never the dump's text.
+    static func label(_ failure: ResolverRenderingReader.Failure) -> String {
+        switch failure {
+        case .spawnFailed: "spawnFailed"
+        case .timedOut: "timedOut"
+        case .oversized: "oversized"
+        case .exited: "exited"
+        case .childPending: "childPending"
+        case .unreadable(let reason):
+            switch reason {
+            case .empty: "parse-empty"
+            case .oversized: "parse-oversized"
+            case .invalidUTF8: "parse-invalidUTF8"
+            case .truncated: "parse-truncated"
+            case .unknownSection: "parse-unknownSection"
+            case .unknownKey: "parse-unknownKey"
+            case .malformed: "parse-malformed"
+            case .repeated: "parse-repeated"
+            case .numbering: "parse-numbering"
+            case .inconsistentScope: "parse-inconsistentScope"
+            }
+        }
+    }
+
+    var rendered: String {
+        let rendering = switch self.rendering {
+        case .unreadable(let label): "unreadable-" + label
+        case .read(let blocks):
+            "ordinary-\(blocks.ordinary)-scoped-\(blocks.scoped)-server-elsewhere-\(blocks.serverElsewhere)"
+                + (blocks.shape.map { "-servers-\($0.serversExact ? "exact" : "different")-port-\($0.port.rawValue)-if-index-\($0.interface.rawValue)" } ?? "")
+        }
+        let guards = self.guards.map { observation in
+            switch observation {
+            case .matching?: "matching"
+            case .absent?: "absent"
+            case .foreign?: "foreign"
+            case nil: "unreadable"
+            }
+        }
+        return "readback-\(readback.rawValue)-rendering-\(rendering)-rendering-ms-\(RouteSliceStatusRecorder.milliseconds(renderingTook))"
+            + "-server-interface-\(selected.map(\.rawValue).joined(separator: "+"))-guard-\(guards.joined(separator: "+"))"
+    }
+}
+
+/// Snapshots of one publication while the helper holds it, before its
+/// readiness deadline withdraws it (M3 D3c). The first is taken when the
+/// lane first reads the attempt's published record in the journal, the rest
+/// at fixed ages from then: at most `ages.count` in all. The helper added
+/// the key before it committed that record, so the key is older than an age
+/// says, by an unmeasured amount. Each snapshot is pinned to the attempt's
+/// publication by a journal read before it and one after it.
+struct RootDNSSnapshotSeries {
+    /// Counted from the first journal sighting, while the lifecycle's 10 s
+    /// readiness deadline counts from the add: a late look may miss the
+    /// publication, and its `journal-after` says whether it did.
+    static let ages: [Duration] = [.zero, .milliseconds(1_500), .seconds(4), .seconds(8)]
+
+    private(set) var publication: RootDNSPublication?
+    private var firstSeen: ContinuousClock.Instant?
+    private var taken = 0
+    private var reads = (none: 0, unreadable: 0, mismatched: 0)
+    private var looks: [String] = []
+
+    /// The journal reads that showed no publication of the attempt, then
+    /// every snapshot.
+    var lines: [String] {
+        ["publication-\(publication == nil ? "never-seen" : "seen")-journal-reads-without-\(reads.none)"
+            + "-unreadable-\(reads.unreadable)-mismatched-\(reads.mismatched)"] + looks
+    }
+
+    /// The publication to look at now, if a snapshot is due.
+    mutating func due(_ journal: RootDNSEvidence.JournalLook, at now: ContinuousClock.Instant)
+        -> (publication: RootDNSPublication, age: Duration)? {
+        let current: RootDNSPublication
+        switch journal {
+        case .none: reads.none += 1; return nil
+        case .unreadable: reads.unreadable += 1; return nil
+        case .mismatched: reads.mismatched += 1; return nil
+        case .published(let found): current = found
+        }
+        if publication == nil { publication = current; firstSeen = now }
+        guard let firstSeen, current == publication, taken < Self.ages.count else { return nil }
+        let age = firstSeen.duration(to: now)
+        guard age >= Self.ages[taken] else { return nil }
+        // An age that passed while an earlier look ran is skipped, not bunched.
+        while taken < Self.ages.count, age >= Self.ages[taken] { taken += 1 }
+        return (current, age)
+    }
+
+    /// `after` is the journal read once the snapshot ended.
+    mutating func add(_ snapshot: RootDNSSnapshot, age: Duration, after: RootDNSEvidence.JournalLook) {
+        let held = switch after {
+        case .published(let current): current == publication ? "held" : "replaced"
+        case .none: "withdrawn"
+        case .mismatched: "mismatched"
+        case .unreadable: "unreadable"
+        }
+        looks.append("in-publication-since-first-seen-ms-\(RouteSliceStatusRecorder.milliseconds(age))-journal-after-\(held)-" + snapshot.rendered)
+    }
+
+    /// Offline controls for the lane self-test.
+    static func selfTest() throws {
+        func require(_ holds: Bool) throws { guard holds else { throw GuardFailure.executableUnsafe } }
+        let entry = RootDNSEvidence.expectedEntry
+        func dump(_ blocks: [String], scoped: String? = nil) throws -> ResolverDump {
+            let primary = "  nameserver[0] : 198.51.100.1\n  flags    : Request A records\n  reach    : 0x00000002 (Reachable)\n"
+            let text = "DNS configuration\n\n" + ([primary] + blocks).enumerated().map { "resolver #\($0.offset + 1)\n" + $0.element }
+                .joined(separator: "\n") + (scoped.map { "\nDNS configuration (for scoped queries)\n\nresolver #1\n" + $0 } ?? "")
+            guard case .success(let dump) = ResolverDump.parse(Array(text.utf8)) else { throw GuardFailure.executableUnsafe }
+            return dump
+        }
+        func block(_ domain: String, _ server: String, extra: String = "", flags: String = "Supplemental") -> String {
+            "  domain   : \(domain)\n  nameserver[0] : \(server)\n" + extra
+                + "  flags    : \(flags), Request A records\n  reach    : 0x00000002 (Reachable)\n"
+        }
+        func read(_ dump: ResolverDump) -> RootDNSSnapshot.Blocks { RootDNSSnapshot.blocks(dump, expected: entry, tunnel: 21, loopback: 1) }
+        let ours = block(RootDNSFixture.domain, RootDNSFixture.server)
+        try require(read(try dump([ours])) == .init(ordinary: 1, shape: .init(serversExact: true, port: .absent, interface: .none)))
+        try require(read(try dump([])) == .init())
+        try require(read(try dump([ours, ours])) == .init(ordinary: 2))
+        try require(read(try dump([block("other.test", RootDNSFixture.server)])) == .init(serverElsewhere: 1))
+        try require(read(try dump([block(RootDNSFixture.domain + ".", "198.51.100.9",
+                                         extra: "  if_index : 21 (utun9)\n  port     : 5353\n")]))
+                    == .init(ordinary: 1, shape: .init(serversExact: false, port: .other, interface: .tunnel)))
+        try require(read(try dump([], scoped: block(RootDNSFixture.domain, RootDNSFixture.server, extra: "  if_index : 4 (en0)\n", flags: "Scoped")))
+                    == .init(scoped: 1))
+        try require(RootDNSSnapshot.classify(nil, tunnel: 21, loopback: 1) == .none && RootDNSSnapshot.classify(0, tunnel: 0, loopback: 0) == .none
+                    && RootDNSSnapshot.classify(1, tunnel: 21, loopback: 1) == .loopback && RootDNSSnapshot.classify(4, tunnel: 21, loopback: 1) == .other)
+        // A foreign block's names never reach the rendered line.
+        let snapshot = RootDNSSnapshot(readback: .matching, rendering: .read(read(try dump([ours, block("private.example", "198.51.100.77")]))),
+                                       selected: [.other], guards: [.matching, nil], renderingTook: .milliseconds(12))
+        try require(snapshot.rendered == "readback-matching-rendering-ordinary-1-scoped-0-server-elsewhere-0-servers-exact-port-none-if-index-none"
+                    + "-rendering-ms-12-server-interface-other-guard-matching+unreadable")
+        let failed = RootDNSSnapshot(readback: .absent, rendering: .unreadable(RootDNSSnapshot.label(.unreadable(.unknownKey))),
+                                     selected: [.unreadable], guards: [.absent], renderingTook: .zero)
+        try require(failed.rendered
+                    == "readback-absent-rendering-unreadable-parse-unknownKey-rendering-ms-0-server-interface-unreadable-guard-absent")
+
+        // The schedule: nothing before the record, one look per age, none
+        // for another publication or once the record is gone, never more
+        // than the bound; and what the journal read after a look said.
+        let route = GuardRoute(prefix: RootDNSEvidence.guardPrefix, loopbackIndex: 1)!
+        let ours1 = RootDNSPublication(token: String(repeating: "a", count: 32), digest: entry.digest, guardRoute: route)
+        let other = RootDNSPublication(token: String(repeating: "b", count: 32), digest: entry.digest, guardRoute: route)
+        let t0 = ContinuousClock.now
+        func at(_ milliseconds: Int) -> ContinuousClock.Instant { t0.advanced(by: .milliseconds(milliseconds)) }
+        var series = RootDNSSnapshotSeries()
+        try require(series.due(.none, at: at(0)) == nil && series.due(.unreadable, at: at(10)) == nil
+                    && series.due(.unreadable, at: at(20)) == nil && series.due(.mismatched, at: at(30)) == nil)
+        try require(series.lines == ["publication-never-seen-journal-reads-without-1-unreadable-2-mismatched-1"])
+        try require(series.due(.published(ours1), at: at(50))?.age == .zero)
+        for (after, label) in [(RootDNSEvidence.JournalLook.published(ours1), "held"), (.published(other), "replaced"), (.none, "withdrawn"),
+                               (.mismatched, "mismatched"), (.unreadable, "unreadable")] {
+            series.add(snapshot, age: .zero, after: after)
+            try require(series.lines.last == "in-publication-since-first-seen-ms-0-journal-after-\(label)-" + snapshot.rendered)
+        }
+        try require(series.lines.first == "publication-seen-journal-reads-without-1-unreadable-2-mismatched-1")
+        try require(series.due(.published(ours1), at: at(1_549)) == nil)
+        try require(series.due(.published(ours1), at: at(1_550))?.age == .milliseconds(1_500))
+        try require(series.due(.published(other), at: at(4_100)) == nil && series.due(.none, at: at(4_100)) == nil)
+        // A late look takes one snapshot for every age it passed.
+        try require(series.due(.published(ours1), at: at(9_000)) != nil && series.due(.published(ours1), at: at(9_001)) == nil)
+        try require(ages.first == .zero && ages.allSatisfy { $0 < ResolverLifecycle.deadline })
+        try journalControls(entry)
+    }
+
+    /// The journal read is this attempt's publication only when the engine,
+    /// token, digest and guard all match.
+    private static func journalControls(_ entry: ResolverEntry) throws {
+        typealias Snapshot = LeaseJournalSnapshot
+        func require(_ holds: Bool) throws { guard holds else { throw GuardFailure.executableUnsafe } }
+        guard let attempt = AttemptID(rawValue: "0000feed-0000-4000-8000-000000000001"),
+              let lease = LeaseID(rawValue: "0000feed-0000-4000-8000-000000000002"),
+              let profile = ProfileID(rawValue: "0000feed-0000-4000-8000-000000000003"),
+              let operation = OperationID(rawValue: "0000feed-0000-4000-8000-000000000004") else { throw GuardFailure.executableUnsafe }
+        let token = String(repeating: "a", count: 32)
+        func look(written: Int = 6, unit: Int = 260, pid: Int32 = 77, uid: UInt32 = 34_000, token: String = token, digest: String? = nil,
+                  phase: ResolverRecord.Phase = .published, guardPrefix: String = RootDNSFixture.guardPrefix, guardIndex: UInt32 = 3,
+                  guardPhase: GuardRecord.Phase = .applied, network: Bool = true, leases: Int = 1) -> RootDNSEvidence.JournalLook {
+            let records = Snapshot.Network(protectionRoutes: [],
+                                           resolvers: [.init(token: token, digest: digest ?? entry.digest, phase: phase)],
+                                           guards: [.init(prefix: guardPrefix, loopbackIndex: guardIndex, phase: guardPhase)])
+            let engine = Snapshot.Engine(attemptID: attempt, interfaceUnit: unit, engineUID: uid, engineGID: 20, processID: pid,
+                                         network: network ? records : nil)
+            let one = Snapshot.Lease(leaseID: lease, profileID: profile, createOperationID: operation, phase: .active, engine: engine)
+            let snapshot = Snapshot(schemaVersion: Snapshot.currentSchemaVersion, mode: .active,
+                                    leases: Array(repeating: one, count: leases), tombstones: [])
+            return RootDNSEvidence.journalLook(written: written, snapshot, interface: "utun260", pid: 77, uid: 34_000)
+        }
+        // The guard's own journaled loopback index is what is compared later.
+        let expected = RootDNSPublication(token: token, digest: entry.digest,
+                                          guardRoute: GuardRoute(prefix: RootDNSEvidence.guardPrefix, loopbackIndex: 3)!)
+        try require(look() == .published(expected))
+        try require(look(network: false) == .none && look(phase: .intent) == .none && look(phase: .removing) == .none && look(leases: 0) == .none)
+        for mismatch in [look(written: 5), look(unit: 261), look(pid: 78), look(uid: 34_001), look(token: "A"), look(digest: "0"),
+                         look(guardPrefix: "192.0.2.54/31"), look(guardIndex: 0), look(guardPhase: .intent), look(leases: 2)] {
+            try require(mismatch == .mismatched)
+        }
+    }
+}
+
+extension RootDNSEvidence {
+    /// Reads only; a source that cannot be read becomes its own label.
+    func snapshot(_ publication: RootDNSPublication, interface: String, reader: ResolverRenderingReader) -> RootDNSSnapshot {
+        let expected = Self.expectedEntry
+        let tunnel = if_nametoindex(interface), loopback = if_nametoindex("lo0")
+        let readback: RootDNSSnapshot.Readback
+        if let value = SCDynamicStoreCopyValue(store, publication.key as CFString) {
+            readback = (value as? [String: Any]).flatMap(ResolverEntry.init(storeValue:)) == expected ? .matching : .different
+        } else {
+            readback = SCError() == kSCStatusNoKey ? .absent : .unreadable
+        }
+        let started = ContinuousClock.now
+        let read = reader.read(until: started.advanced(by: .seconds(1)))
+        let took = started.duration(to: .now)
+        let rendering: RootDNSSnapshot.Rendering = switch read {
+        case .success(let dump): .read(RootDNSSnapshot.blocks(dump, expected: expected, tunnel: tunnel, loopback: loopback))
+        case .failure(let failure): .unreadable(RootDNSSnapshot.label(failure))
+        }
+        let table = POSIXRouteTable()
+        let selected = expected.servers.map { server -> RootDNSSnapshot.Selected in
+            guard let prefix = IPPrefix(rawValue: "\(server.rawValue)/\(server.family == .ipv4 ? 32 : 128)") else { return .unreadable }
+            do { return RootDNSSnapshot.classify(try table.get(prefix, scope: nil)?.interfaceIndex, tunnel: tunnel, loopback: loopback) }
+            catch { return .unreadable }
+        }
+        let rows = try? table.routes(of: .ipv4)
+        let observation = GuardRouteMatcher.observe(publication.guardRoute, in: rows)
+        return RootDNSSnapshot(readback: readback, rendering: rendering, selected: selected, guards: [observation], renderingTook: took)
+    }
+
+    /// Waits up to 60 s for `configured`, looking at the publication while
+    /// the helper holds it. On a timeout, reports what the status replies
+    /// said, every look, and one more after the timeout, which shows only
+    /// what cleanup left. One reader serves every look, so a rendering child
+    /// killed at its deadline stays owned until reaped; the case fails if
+    /// one is still pending at the end, however the wait ended.
+    func awaitConfigured(_ recorder: RouteSliceStatusRecorder, root: String, interface: String, pid: Int32, uid: UInt32) throws {
+        let reader = ResolverRenderingReader.production()
+        let configured = lookUntilConfigured(recorder, reader: reader, root: root, interface: interface, pid: pid, uid: uid)
+        let limit = ContinuousClock.now.advanced(by: .seconds(5))
+        while !reader.reapPending(), ContinuousClock.now < limit { usleep(5_000) }
+        if reader.hasPendingChild { report("dns-step", "observed", "rendering-child-not-reaped") }
+        guard configured else { throw rootDNSFailure(.notConfigured) }
+        guard !reader.hasPendingChild else { throw rootDNSFailure(.residue) }
+    }
+
+    private func lookUntilConfigured(_ recorder: RouteSliceStatusRecorder, reader: ResolverRenderingReader, root: String,
+                                     interface: String, pid: Int32, uid: UInt32) -> Bool {
+        func journal() -> JournalLook { Self.journalLook(root, interface: interface, pid: pid, uid: uid) }
+        var series = RootDNSSnapshotSeries()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+        while recorder.latest(for: interface)?.report.dns != .configured {
+            guard ContinuousClock.now < deadline else {
+                report("dns-step", "observed", recorder.diagnosis(for: interface))
+                for line in series.lines { report("dns-step", "observed", line) }
+                if let publication = series.publication {
+                    report("dns-step", "observed", "after-timeout-" + snapshot(publication, interface: interface, reader: reader).rendered)
+                }
+                return false
+            }
+            if let due = series.due(journal(), at: .now) {
+                let look = snapshot(due.publication, interface: interface, reader: reader)
+                series.add(look, age: due.age, after: journal())
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return true
     }
 }
 
@@ -412,10 +767,7 @@ func rootRouteSliceDNSReadbackDrift() throws -> RootRouteSliceJourney {
         passReason: "readback-drift-failed-engine-up-tunnel-kept-guard-and-records-released-no-readd-two-intervals-clean-teardown",
         splitIncludes: [RootDNSFixture.include],
         afterUp: { interface, root, pid, uid in
-            guard recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) != nil else {
-                report("dns-step", "observed", recorder.diagnosis(for: interface))
-                throw rootDNSFailure(.notConfigured)
-            }
+            try evidence.awaitConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
             let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
             try evidence.requireOnlyKey(publication)
             guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
@@ -470,10 +822,7 @@ func rootRouteSliceDNSCrashRecovery() throws -> RootRouteSliceCrash {
     let state = RootDNSCaseState()
     var crash = RootRouteSliceCrash(caseName: "dns-crash-recovery", splitIncludes: [RootDNSFixture.include],
         beforeKill: { interface, root, pid, uid in
-            guard recorder.report(for: interface, until: .now.advanced(by: .seconds(60)), where: { $0.dns == .configured }) != nil else {
-                report("dns-step", "observed", recorder.diagnosis(for: interface))
-                throw rootDNSFailure(.notConfigured)
-            }
+            try evidence.awaitConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
             let publication = try RootDNSEvidence.publication(root, interface: interface, pid: pid, uid: uid)
             try evidence.requireOnlyKey(publication)
             guard try RootDNSEvidence.guardObservation(publication.guardRoute) == .matching else { throw rootDNSFailure(.guardMismatch) }
