@@ -125,3 +125,49 @@ func garbageReplyIsMalformedResponse() async throws {
         _ = try await client.negotiate()
     }
 }
+
+/// A helper that answers negotiation by selecting `selected`, whatever was offered.
+private func selectingHelper(_ selected: UInt16, requests: RequestCounter) -> InProcessTransport.Responder {
+    { request in
+        requests.increment()
+        guard case .decoded(let frame) = WireEnvelopeCodec.decodeRequestFrame(request) else {
+            return (nil, PrivilegedIPCTransportErrorCode.invalidFrame.error)
+        }
+        let versions = try! SupportedProtocolVersions([selected])
+        let result = try! NegotiateResult(selectedProtocolVersion: selected, supportedProtocolVersions: versions)
+        return (FakeHelper.encode(frame, version: 0, operation: .negotiate,
+                                  result: PayloadEncoders.negotiateResultPayload(result)), nil)
+    }
+}
+
+private final class RequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
+@Test
+func unofferedSelectedVersionIsRefused() async throws {
+    // An older route-slice helper answering its own slice version to a client
+    // that never offered it.
+    let requests = RequestCounter()
+    let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F04, requests: requests)),
+                                            supportedProtocolVersions: [1, 0x7F05])
+    await #expect(throws: PrivilegedHelperClientError.malformedResponse) {
+        _ = try await client.negotiate()
+    }
+    #expect(await client.selectedProtocolVersion == 0)
+    #expect(requests.count == 1)
+}
+
+@Test
+func offeredSelectedVersionIsKept() async throws {
+    let requests = RequestCounter()
+    let client = try PrivilegedHelperClient(transport: InProcessTransport(responder: selectingHelper(0x7F05, requests: requests)),
+                                            supportedProtocolVersions: [1, 0x7F05])
+    let negotiated = try await client.negotiate()
+    #expect(negotiated.selectedProtocolVersion == 0x7F05)
+    #expect(await client.selectedProtocolVersion == 0x7F05)
+    #expect(requests.count == 1)
+}

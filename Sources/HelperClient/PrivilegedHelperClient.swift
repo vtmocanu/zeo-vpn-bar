@@ -46,6 +46,11 @@ public actor PrivilegedHelperClient {
             } catch {
                 throw PrivilegedHelperClientError.malformedResponse
             }
+            // A helper from another build may select a version this client
+            // never offered; speaking it would be a protocol never agreed to.
+            guard clientVersions.values.contains(negotiated.selectedProtocolVersion) else {
+                throw PrivilegedHelperClientError.malformedResponse
+            }
             negotiatedVersion = negotiated.selectedProtocolVersion
             return negotiated
         }
