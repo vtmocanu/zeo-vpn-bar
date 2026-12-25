@@ -184,7 +184,7 @@ if [[ "${1:-}" == '--check-route-slice-marker' ]]; then
 fi
 if [[ "${1:-}" == '--check-live-code' ]]; then
     [[ "$#" -eq 2 ]] || fail 'usage: --check-live-code EXECUTABLE'
-    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_code "$2" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource
     printf '%s\n' 'Live app code presence verified for both architectures.'
     exit 0
 fi
@@ -318,7 +318,7 @@ verify_effective_entitlements "$runner"
 verify_effective_entitlements "$cli"
 if [[ -n "$live_log" ]]; then
     verify_live_build_log "$live_log" "$live_mode"
-    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource
+    verify_live_code "$app/Contents/MacOS/ZeoVPNBar" app SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource
     verify_live_code "$helper" helper LeaseCoordinator LiveHelperListener
 fi
 # Outside a route-slice live run, live_mode is normal and the marker is refused.

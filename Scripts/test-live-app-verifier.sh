@@ -90,7 +90,7 @@ write_code() {
     local omitted="${1:-}" extra="${2:-}" marker
     {
         printf '__attribute__((used)) static const char markers[] = "'
-        for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener; do
+        for marker in SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener; do
             [[ "$marker" == "$omitted" ]] || printf '%s ' "$marker"
         done
         printf '%s";\nint main(void) { return 0; }\n' "$extra"
@@ -99,7 +99,7 @@ write_code() {
 write_code
 xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/live" "$temp_dir/toy.c"
 "$verifier" --check-live-code "$temp_dir/live" >/dev/null
-for marker in SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource; do
+for marker in SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource; do
     write_code "$marker"
     xcrun clang -arch arm64 -arch x86_64 -o "$temp_dir/missing" "$temp_dir/toy.c"
     expect_failure "live app arm64 slice omits $marker" "$verifier" --check-live-code "$temp_dir/missing"

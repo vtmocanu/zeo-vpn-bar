@@ -137,7 +137,7 @@ printf '%s\n' 'TeamIdentifier=ABCDE12345' 'CodeDirectory flags=0x10000(runtime)'
 STUB
 cat >"$temporary/dispatch-tools/strings" <<'STUB'
 #!/bin/bash
-printf '%s\n' SystemKeychainBackend LiveXPCTransport LazyLiveTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener
+printf '%s\n' SystemKeychainBackend LiveXPCTransport ReopeningTransport LiveHelperStatusSource LeaseCoordinator LiveHelperListener
 STUB
 chmod +x "$temporary/dispatch-tools/"*
 export PATH="$temporary/dispatch-tools:$PATH"

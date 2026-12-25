@@ -15,7 +15,7 @@
 
 ## Current state (pointers)
 
-- `ZEOVPN_LIVE_XPC` gates `LiveXPCTransport`, `HelperRegistration` and `LazyLiveTransport` (`Sources/ZeoVPNBar/Composition/AppComposition.swift:87`). No build configuration defines it; `task build:live-xpc` compiles it as a type check only.
+- `ZEOVPN_LIVE_XPC` gates `LiveXPCTransport` and `HelperRegistration`, and the live transport in `Sources/ZeoVPNBar/Composition/AppComposition.swift`. No build configuration defines it; `task build:live-xpc` compiles it as a type check only.
 - `Configurations/Integration.xcconfig`: Release + `LocalSigning.xcconfig`, `CODE_SIGN_IDENTITY = Apple Development`, hardened runtime, `ZEO_SIGNED_INTEGRATION`. App Integration overrides the Manual base with Automatic signing for its Xcode-managed private-Keychain profile; helper signing remains Manual and runner entitlements remain absent. The local UUID asserts expected frozen profile bytes, not Xcode profile selection. Production builds do not enable provisioning updates. See `docs/signed-verification.md`; default Integration is the non-daemon fixture, and the explicit live task supplies live-XPC flags.
 - Helper: `Resources/io.github.vtmocanu.zeo-vpn-bar.helper.plist`, `Sources/ZeoVPNHelper/**`, `Sources/ZeoVPNHelperLaunch/**`. Peer trust: `Sources/PrivilegedIPC/CodeSigningRequirements.swift` (`anchor apple generic and certificate leaf[subject.OU] = <team>`). Runner trust signed path: `Sources/RunnerTrust/RunnerVerifier.swift` (Team ID plus per-architecture code-directory hashes).
 - Bundle and signing checks: `Scripts/verify-integration-build-settings.sh`, `Scripts/validate-signing-configuration.sh`, `Scripts/verify-signed-artifacts.sh`, `Scripts/verify-app-bundle.sh`.
