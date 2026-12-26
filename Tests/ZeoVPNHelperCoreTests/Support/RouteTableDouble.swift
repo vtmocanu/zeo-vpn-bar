@@ -3,8 +3,8 @@ import VPNCore
 @testable import ZeoVPNHelperCore
 
 /// An in-memory routing table. Writes are keyed like the kernel (prefix plus
-/// scope) so collisions behave the same; it does not model kernel route
-/// selection. `get` returns only what a test scripted in `selections`.
+/// scope) so collisions behave the same. `get` returns only what a test
+/// scripted in `selections`, unless `longestPrefixWith` is set.
 /// Requests are recorded in order; failures can be injected per operation.
 final class RouteTableDouble: RouteTable, @unchecked Sendable {
     enum Operation: Hashable { case add(RouteRequest), change(RouteRequest), delete(RouteRequest), get(IPPrefix, UInt32?), routes }
@@ -12,9 +12,15 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     private(set) var rows: [KernelRoute] = []
     private(set) var operations: [Operation] = []
     var failures: [Operation: RouteTableError] = [:]
+    /// Adds that write their row and then fail, as when a reply is lost.
+    var writtenThenTimedOut: Set<RouteRequest> = []
     struct Selection: Hashable { let prefix: IPPrefix; let scope: UInt32? }
     /// The route a GET for (prefix, scope) selects; absent means none.
     var selections: [Selection: KernelRoute] = [:]
+    /// When set, an unscoped GET with no entry in `selections` selects the
+    /// longest matching unscoped row, as the kernel does, over this table's
+    /// rows and the ones given here (for example the guards').
+    var longestPrefixWith: (@Sendable () -> [KernelRoute])?
     /// Runs inside every add, before it takes effect, outside the lock: a
     /// test can block, stop or race the caller there.
     var onAdd: (@Sendable (RouteRequest) -> Void)?
@@ -44,7 +50,11 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     func get(_ prefix: IPPrefix, scope: UInt32?) throws -> KernelRoute? {
         try record(.get(prefix, scope))
         lock.withLock { onGet }?(prefix)
-        return lock.withLock { selections[Selection(prefix: prefix, scope: scope)] }
+        let (chosen, others) = lock.withLock { (selections[Selection(prefix: prefix, scope: scope)], longestPrefixWith) }
+        guard chosen == nil, scope == nil, let others else { return chosen }
+        return (lock.withLock { rows } + others())
+            .filter { !$0.isScoped && $0.isUp && RoutePrefixArithmetic.contains($0.prefix, address: prefix.address) }
+            .max { $0.prefix.length < $1.prefix.length }
     }
 
     func add(_ request: RouteRequest) throws {
@@ -54,6 +64,7 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
             let k = key(request.prefix, scoped: request.scoped, index: request.interfaceIndex)
             guard !rows.contains(where: { key($0.prefix, scoped: $0.isScoped, index: $0.interfaceIndex) == k }) else { throw RouteTableError.exists }
             rows.append(Self.row(for: request))
+            if writtenThenTimedOut.contains(request) { throw RouteTableError.timedOut }
         }
     }
 
@@ -80,6 +91,10 @@ final class RouteTableDouble: RouteTable, @unchecked Sendable {
     func replace(_ row: KernelRoute, with replacement: KernelRoute) {
         lock.withLock { if let index = rows.firstIndex(of: row) { rows[index] = replacement } }
     }
+
+    /// Another writer's row appearing, or one going away.
+    func place(_ row: KernelRoute) { lock.withLock { rows.append(row) } }
+    func drop(_ row: KernelRoute) { lock.withLock { rows.removeAll { $0 == row } } }
 
     /// The kernel's purge when an interface goes away: every row on it.
     func purge(interfaceIndex: UInt32) {

@@ -684,9 +684,10 @@ final class FakeInterfacePresence: InterfacePresenceObserver, @unchecked Sendabl
         return 1_000 + unit
     }
     /// Every fake tunnel is interface index 9 (or its distinct index),
-    /// unless it is unreadable.
+    /// unless it is unreadable. The loopback is 1, never a tunnel's index.
     func index(of name: String) -> UInt32? {
-        lock.withLock { unreadable.contains(name) ? nil : distinct ? Self.distinctIndex(name) : 9 }
+        if name == "lo0" { return 1 }
+        return lock.withLock { unreadable.contains(name) ? nil : distinct ? Self.distinctIndex(name) : 9 }
     }
 }
 

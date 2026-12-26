@@ -337,7 +337,8 @@ enum RouteReleasePlan {
                         installs: installs, takeovers: takeovers, ownership: view)
         }
         for lease in input.remaining {
-            let before = view.tunnelRoutes.filter { $0.owner == lease.leaseID }.map(\.route)
+            let owned = view.tunnelRoutes.filter { $0.owner == lease.leaseID }
+            let before = owned.map(\.route)
             let planInput = RouteSlicePlan.Input(
                 leaseID: lease.leaseID, metadata: lease.metadata, tunnelIndex: lease.tunnelIndex,
                 helperTunnelInterfaces: input.helperTunnelInterfaces, helperTunnelHosts: input.helperTunnelHosts,
@@ -354,7 +355,7 @@ enum RouteReleasePlan {
                 continue
             }
             let planned = Set(plan.tunnelRoutes)
-            let missing = before.filter { !planned.contains($0) }.map(\.prefix)
+            let missing = owned.filter { !$0.dnsServer && !planned.contains($0.route) }.map(\.route.prefix)
             guard missing.isEmpty else {
                 takeovers.append(.init(leaseID: lease.leaseID, outcome: .refused(.wouldRemove(missing)), assumes: assumes))
                 continue

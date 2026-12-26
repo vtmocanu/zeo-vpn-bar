@@ -9,7 +9,9 @@ import VPNCore
 /// A server is usable only when this lease's tunnel would carry its queries:
 /// either the most specific covering route is one of the lease's installed
 /// tunnel routes, or nothing more specific than a default route covers it, in
-/// which case the plan adds a tunnel host route for it. A server that is
+/// which case the plan adds a tunnel host route for it. A server only a
+/// broader tunnel route covers also gets its own host route (a pinned one):
+/// its guard is more specific than that route. A server that is
 /// excluded, on a local network, special, a system resolver, the pinned
 /// gateway, a helper tunnel host, protected, or covered by a more specific
 /// foreign route is never usable, and no route is added to override that.
@@ -79,6 +81,9 @@ enum RouteSliceDNSPlan {
         let servers: [IPAddressLiteral]
         /// Tunnel host routes for usable servers no tunnel route covers.
         let serverRoutes: [RouteRequest]
+        /// Tunnel host routes for usable servers a broader installed tunnel
+        /// route already carries.
+        var pinnedRoutes: [RouteRequest] = []
         /// Pushed split domains, then the default domain, deduplicated.
         let matchDomains: [DNSDomain]
         let skippedServers: [SkippedServer]
@@ -148,7 +153,7 @@ enum RouteSliceDNSPlan {
         var budget: ProtectedRouteModel.OperationBudget
         do { budget = try .init(limit: RouteSlicePlan.operationLimit) } catch { throw .invalidInput }
         let protected = Set(input.protectedAddresses), hosts = Set(input.helperTunnelHosts)
-        var servers: [IPAddressLiteral] = [], serverRoutes: [RouteRequest] = []
+        var servers: [IPAddressLiteral] = [], serverRoutes: [RouteRequest] = [], pinnedRoutes: [RouteRequest] = []
         var capacity = input.remainingRouteCapacity
         for server in local.candidates {
             if server == metadata.gatewayAddress { skipped.append(.init(server: server, reason: .gateway)); continue }
@@ -156,7 +161,17 @@ enum RouteSliceDNSPlan {
             if protected.contains(server) { skipped.append(.init(server: server, reason: .protected)); continue }
             let selected: ProtectedRouteModel.Route?
             do { selected = try ProtectedRouteModel.lookup(server, routes: foreign + ours, budget: &budget) } catch { throw .limitExceeded }
-            if let selected, ourIDs.contains(selected.id) { servers.append(server); continue }
+            guard let host = IPPrefix(rawValue: "\(server.rawValue)/\(server.bitWidth)") else { throw .invalidInput }
+            let hostRoute = RouteRequest(prefix: host, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false)
+            if let selected, ourIDs.contains(selected.id) {
+                if selected.prefix.length < server.bitWidth {
+                    guard capacity > 0 else { skipped.append(.init(server: server, reason: .overCap)); continue }
+                    capacity -= 1
+                    pinnedRoutes.append(hostRoute)
+                }
+                servers.append(server)
+                continue
+            }
             // Not ours: a tunnel route covering it lost to, or tied with, a
             // foreign row; or no tunnel route covers it.
             if ours.contains(where: { $0.prefix.address.family == server.family && RoutePrefixArithmetic.contains($0.prefix, address: server) }) {
@@ -174,15 +189,14 @@ enum RouteSliceDNSPlan {
             guard fallback.prefix.length == 0 else { skipped.append(.init(server: server, reason: .routedElsewhere)); continue }
             guard capacity > 0 else { skipped.append(.init(server: server, reason: .overCap)); continue }
             capacity -= 1
-            guard let host = IPPrefix(rawValue: "\(server.rawValue)/\(server.bitWidth)") else { throw .invalidInput }
-            serverRoutes.append(RouteRequest(prefix: host, gateway: .link(index: input.tunnelIndex), interfaceIndex: input.tunnelIndex, scoped: false))
+            serverRoutes.append(hostRoute)
             servers.append(server)
         }
         if servers.isEmpty {
             skippedDomains += matchDomains.map { .init(domain: $0, reason: .serversUnreachable) }
             matchDomains = []
         }
-        return Plan(servers: servers, serverRoutes: serverRoutes, matchDomains: matchDomains,
+        return Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains,
                     skippedServers: skipped, skippedDomains: skippedDomains)
     }
 

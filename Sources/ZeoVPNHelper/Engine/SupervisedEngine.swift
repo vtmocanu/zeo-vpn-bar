@@ -108,6 +108,7 @@ final class SupervisedEngine: @unchecked Sendable {
             if !takeover.failed, let plan = takeover.plan {
                 networkReportValue = .init(plan: plan, installed: installed, foreignRoutes: takeover.foreign,
                                            installedProtectionCount: protections)
+                networkReportValue?.dnsServerRoutes = current.dnsServerRoutes
                 networkOwnersValue = owners
                 takeoverFailedValue = false
                 takeoverFailedPrefixesValue = []
@@ -115,6 +116,7 @@ final class SupervisedEngine: @unchecked Sendable {
                 let foreign = current.foreignRoutes + takeover.foreign.filter { !current.foreignRoutes.contains($0) }
                 networkReportValue = .init(plan: current.plan, installed: installed, foreignRoutes: foreign,
                                            installedProtectionCount: protections)
+                networkReportValue?.dnsServerRoutes = current.dnsServerRoutes
                 networkOwnersValue.merge(owners) { kept, _ in kept }
                 takeoverFailedValue = true
                 for skip in current.plan.crossLease?.skipped ?? [] where skip.reason == .ownedByOtherProfile(released) {
@@ -139,7 +141,12 @@ final class SupervisedEngine: @unchecked Sendable {
         lock.withLock { networkReportValue = report; dnsFailedAtStartValue = true }
     }
 
-    /// The attempt ended because its DNS add failed and was rolled back.
+    /// The attempt stays up, but its scoped DNS could not start and was
+    /// rolled back.
+    func recordDNSFailedAtStart() { lock.withLock { dnsFailedAtStartValue = true } }
+
+    /// DNS failed before any driver existed: the attempt ended with it, or
+    /// stayed up without scoped DNS.
     var dnsFailedAtStart: Bool { lock.withLock { dnsFailedAtStartValue } }
     private var dnsFailedAtStartValue = false
 

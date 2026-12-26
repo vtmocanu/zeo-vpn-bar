@@ -61,6 +61,9 @@ struct RouteSliceApplier {
         /// Protection routes this attempt's writes installed, under any
         /// holder (the connect plan's, then each takeover's).
         let installedProtectionCount: Int
+        /// Host routes for the attempt's DNS servers, added after the split
+        /// routes (`DNSServerRoutes`). Never part of `plan`.
+        var dnsServerRoutes: [RouteRequest] = []
 
         init(plan: RouteSlicePlan.Plan, installed: [RouteRequest], foreignRoutes: [RouteRequest], installedProtectionCount: Int? = nil) {
             self.plan = plan

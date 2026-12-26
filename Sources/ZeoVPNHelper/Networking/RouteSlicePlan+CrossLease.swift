@@ -26,6 +26,10 @@ extension RouteSlicePlan {
     struct OwnedTunnelRoute: Equatable, Sendable {
         let owner: LeaseID
         let route: RouteRequest
+        /// A host route for one of the lease's DNS servers
+        /// (`DNSServerRoutes`): it holds its key and counts toward the caps,
+        /// but no pushed include asked for it, so no split-route plan names it.
+        var dnsServer = false
     }
 
     /// One installed protection: the journal record under its holder's engine
@@ -298,6 +302,9 @@ extension RouteSlicePlan {
         var ledger = CapLedger(
             me: me, leases: context.leases, others: others, covering: covering, existing: ownership.protections,
             targets: first.protections.filter { !$0.reusesForeignHost }.map(\.address), resolvers: facts.resolvers)
+        // This lease's DNS server routes are kept whatever is planned here.
+        let dnsRoutes = ownership.tunnelRoutes.filter { $0.owner == me && $0.dnsServer }.count
+        ledger.reserve(dnsRoutes)
         try charge(ledger.setupCost)
         let order = survivors.filter { owners[$0]?.owner == me } + survivors.filter { owners[$0]?.owner != me }
         var admitted: Set<IPPrefix> = []
@@ -342,11 +349,11 @@ extension RouteSlicePlan {
                 throw held.count > LeaseJournalSnapshot.maximumProtectionRoutesPerEngine ? .tooManyProtections : .invalidInput
             }
         }
-        let routeCount = capped.count + referenced
+        let routeCount = capped.count + referenced + dnsRoutes
         // The admission walk already proved this; a lease whose references
         // alone exceed the cap admits nothing.
         guard capped.isEmpty || routeCount <= cap else { throw .invalidInput }
-        let helperRouteCount = others.count + capped.count + ownership.protections.count + newProtections.count
+        let helperRouteCount = others.count + capped.count + dnsRoutes + ownership.protections.count + newProtections.count
         if helperRouteCount > maximumHelperRoutes { throw .limitExceeded }
 
         var unprotectedOthers: [OwnedTunnelRoute] = []
@@ -467,6 +474,12 @@ private struct CapLedger {
         self.counts = counts
         let newlyNeeded = targets.filter { $0.needed && !$0.existing }.count
         helperRoutes = others.count + existing.count + newlyNeeded
+    }
+
+    /// Counts routes this lease holds outside its split-route plan.
+    mutating func reserve(_ routes: Int) {
+        counts[me, default: 0] += routes
+        helperRoutes += routes
     }
 
     /// Admits one more route of this lease if every lease whose count grows

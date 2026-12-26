@@ -580,12 +580,7 @@ final class DNSDriver: @unchecked Sendable {
     /// Every server's unscoped lookup selects the attempt's tunnel.
     private func serversSelectTunnel() -> Bool {
         guard let entry = lifecycle.entry else { return false }
-        return entry.servers.allSatisfy { server in
-            let bits = server.family == .ipv4 ? 32 : 128
-            guard let prefix = IPPrefix(rawValue: "\(server.rawValue)/\(bits)"),
-                  let route = try? dependencies.routes.get(prefix, scope: nil) else { return false }
-            return route.interfaceIndex == tunnelIndex
-        }
+        return entry.servers.allSatisfy { DNSServerRoutes.selectsTunnel($0, tunnelIndex: tunnelIndex, table: dependencies.routes) }
     }
 
     /// One poll's evidence; nil when the store session was lost (the

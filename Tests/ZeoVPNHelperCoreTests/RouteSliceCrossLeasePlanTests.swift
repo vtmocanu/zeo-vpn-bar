@@ -341,6 +341,38 @@ struct RouteSliceCrossLeasePlanTests {
         #expect(planB.protections.isEmpty)
     }
 
+    @Test("a lease's DNS server route is charged to its cap and the helper count, and is never planned as an include")
+    func dnsServerRouteCounts() throws {
+        var net = F.Network()
+        net.admit(b, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"]))
+        let host = link("203.0.113.53/32", b)
+        let free = try net.plan(b, cap: 2)
+        #expect(free.tunnelRoutes.count == 2 && free.crossLease?.routeCount == 2 && free.crossLease?.helperRouteCount == 2)
+        net.view.tunnelRoutes.append(.init(owner: b.id, route: host, dnsServer: true))
+        let capped = try net.plan(b, cap: 2)
+        #expect(capped.tunnelRoutes.count == 1 && !capped.tunnelRoutes.contains(host))
+        #expect(capped.skipped.map(\.reason) == [.overCap])
+        #expect(capped.crossLease?.routeCount == 2 && capped.crossLease?.helperRouteCount == 2)
+    }
+
+    @Test("a release keeps a remaining lease's DNS server route and still plans its takeover; the same row unmarked is refused",
+          arguments: [true, false])
+    func takeoverBesideDNSServerRoute(marked: Bool) throws {
+        var net = F.Network()
+        try net.connect(a, Push(v4: ["198.51.100.0/24"]))
+        try net.connect(b, Push(v4: ["198.51.100.0/24", "203.0.113.0/24"]))
+        let host = link("203.0.113.53/32", b)
+        net.view.tunnelRoutes.append(.init(owner: b.id, route: host, dnsServer: marked))
+        let plan = try RouteReleasePlan.make(try net.releaseInput(a))
+        let takeover = try #require(plan.takeovers.first { $0.leaseID == b.id })
+        switch takeover.outcome {
+        case .added(let added): #expect(marked && !added.plan.tunnelRoutes.contains(host)
+                                        && added.plan.tunnelRoutes.contains(link("198.51.100.0/24", b)))
+        case .refused(let refusal): #expect(!marked && refusal == .wouldRemove([host.prefix]))
+        default: Issue.record("unexpected outcome \(takeover.outcome)")
+        }
+    }
+
     @Test("the helper-wide bound refuses a new lease and skips the excess of a takeover", arguments: [false, true])
     func helperWideBound(ipv6Routes: Bool) throws {
         let owners = (2...5).map { F.Lease.number($0) }

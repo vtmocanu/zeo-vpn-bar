@@ -47,11 +47,24 @@ private func foreignRoute(_ text: String, flags: Int32 = RTF_UP | RTF_STATIC) ->
 
 @Suite("Route slice: DNS plan and resolver value")
 struct RouteSliceDNSPlanTests {
-    @Test("a server inside an installed tunnel route is usable with no extra route; the default domain is a match domain")
+    @Test("a server inside a broader installed tunnel route is usable with its own host route; the default domain is a match domain")
     func coveredServer() throws {
         let plan = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"], domains: [], defaultDomain: "a.test")))
         #expect(plan.servers == [address("198.51.100.53")] && plan.serverRoutes.isEmpty)
+        #expect(plan.pinnedRoutes == [tunnelRoute("198.51.100.53/32")])
         #expect(plan.matchDomains == [domain("a.test")] && plan.publishes)
+    }
+
+    @Test("a server with an installed host route needs no second one; a pinned route is charged to the cap")
+    func pinnedRoutes() throws {
+        let exact = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"]),
+                                                     tunnel: [tunnelRoute("198.51.100.0/24"), tunnelRoute("198.51.100.53/32")], capacity: 0))
+        #expect(exact.servers == [address("198.51.100.53")] && exact.pinnedRoutes.isEmpty && exact.serverRoutes.isEmpty)
+        let capped = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53", "198.51.100.77"]), capacity: 1))
+        #expect(capped.servers == [address("198.51.100.53")] && capped.pinnedRoutes == [tunnelRoute("198.51.100.53/32")])
+        #expect(capped.skippedServers == [.init(server: address("198.51.100.77"), reason: .overCap)])
+        let tied = try RouteSliceDNSPlan.make(input(try metadata(servers: ["198.51.100.53"]), kernel: [defaultV4, foreignRoute("198.51.100.0/24")]))
+        #expect(tied.pinnedRoutes.isEmpty && tied.skippedServers == [.init(server: address("198.51.100.53"), reason: .routedElsewhere)])
     }
 
     @Test("a server no tunnel route covers gets a tunnel host route over a default route, charged to the cap")

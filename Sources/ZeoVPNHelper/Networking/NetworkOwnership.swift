@@ -95,6 +95,7 @@ final class NetworkOwnership: @unchecked Sendable {
             leases.append(.init(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, metadata: metadata, order: nextOrder))
             nextOrder += 1
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
+            view.tunnelRoutes += report.dnsServerRoutes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
             guard let cross = report.plan.crossLease else { return }
             adopt(repointed: cross.repoints, planned: true)
             adopt(shared: cross.sharedProtections, new: cross.newProtections)
@@ -113,6 +114,7 @@ final class NetworkOwnership: @unchecked Sendable {
             let entry = Connecting(leaseID: leaseID, attemptID: attemptID, tunnelIndex: tunnelIndex, gateway: gateway)
             if let index = connecting.firstIndex(where: { $0.leaseID == leaseID }) { connecting[index] = entry } else { connecting.append(entry) }
             view.tunnelRoutes += report.installed.map { .init(owner: leaseID, route: $0) }
+            view.tunnelRoutes += report.dnsServerRoutes.map { .init(owner: leaseID, route: $0, dnsServer: true) }
             guard let cross = report.plan.crossLease else { return }
             adopt(repointed: cross.repoints, planned: true)
             adopt(shared: cross.sharedProtections, new: cross.newProtections)
@@ -810,9 +812,10 @@ extension NetworkOwnership.Table {
     /// published, the rest is left as written, and the caller stops.
     private mutating func apply(_ plan: RouteSlicePlan.Plan, for lease: NetworkOwnership.Lease, replanned: Bool,
                                 facts: NetworkOwnership.ReleaseFacts) -> Applied {
-        let installed = Set(view.tunnelRoutes.filter { $0.owner == lease.leaseID }.map(\.route))
+        let owned = view.tunnelRoutes.filter { $0.owner == lease.leaseID }
+        let installed = Set(owned.map(\.route))
         let cross = plan.crossLease
-        guard installed.isSubset(of: Set(plan.tunnelRoutes)), cross?.repoints.isEmpty ?? true else {
+        guard Set(owned.filter { !$0.dnsServer }.map(\.route)).isSubset(of: Set(plan.tunnelRoutes)), cross?.repoints.isEmpty ?? true else {
             return (.refused(lease.leaseID), nil, .notRun(lease.leaseID))
         }
         let additions = plan.tunnelRoutes.filter { !installed.contains($0) }
