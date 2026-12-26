@@ -494,6 +494,18 @@ do {
                 guard geteuid() != 0 else { report("quiescence-policy", "fail", "desktopRequired"); exit(77) }
                 guard RouteSliceQuiescence.readPolicy(from: 0) != nil else { report("quiescence-policy", "fail", "quiescence-policy-unreadable"); exit(65) }
                 report("quiescence-policy", "pass", "valid"); exit(0)
+            case "--quiescence-preview":
+                // The same check as the desktop user, its reasons printed for
+                // the person: other users' port 53 sockets need root, so a
+                // clean preview is no pass.
+                guard geteuid() != 0 else { report("quiescence-preview", "fail", "desktopRequired"); exit(77) }
+                guard let policy = RouteSliceQuiescence.readPolicy(from: 0) else {
+                    report("quiescence-preview", "fail", "quiescence-policy-unreadable"); exit(65)
+                }
+                let reasons = RouteSliceQuiescence.preview(policy)
+                for reason in reasons { print("blocks: \(reason)") }
+                report("quiescence-preview", reasons.isEmpty ? "pass" : "fail", reasons.isEmpty ? "nothing-seen-sockets-not-read" : "blocked")
+                exit(reasons.isEmpty ? 0 : 1)
             default: report("entry", "fail", "invalid-arguments"); exit(64)
             }
         }

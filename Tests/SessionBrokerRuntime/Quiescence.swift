@@ -135,12 +135,42 @@ public protocol QuiescenceSources: Sendable {
     /// Whether the bundle's signature is valid and satisfies exactly this
     /// bundle ID and team ID.
     func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool
-    /// Every live process's pid and executable path; nil if the list cannot
-    /// be read, or if any live process's path cannot.
-    func processes() -> [(pid: pid_t, path: String)]?
+    /// Every live process; nil if the list or any one of them cannot be read.
+    func processes() -> [RunningProcess]?
+    /// The session manager's record for a VPN or app proxy configuration.
+    func networkSession(_ id: String) throws -> NetworkSessionRecord
     /// Every process with a TCP or UDP socket bound to local port 53; nil if
     /// any process's sockets cannot be read.
     func port53Owners() -> [(pid: pid_t, path: String)]?
+    /// Tunnel interfaces holding an address other than a link-local one;
+    /// nil when the interfaces cannot be read.
+    func addressedTunnelInterfaces() -> [String]?
+}
+
+public struct RunningProcess: Equatable, Sendable {
+    public let pid: pid_t
+    /// Nil when its executable was deleted or replaced while it runs.
+    public let path: String?
+    /// The signing identity the kernel holds; empty when unsigned, nil when unreadable.
+    public let identity: String?
+    /// Without a path only: the kernel's name for it, cut to 15 bytes.
+    public let command: String?
+
+    public init(pid: pid_t, path: String?, identity: String? = "", command: String? = nil) {
+        self.pid = pid
+        self.path = path
+        self.identity = identity
+        self.command = command
+    }
+
+    var label: String { "\(pid) \(path ?? command ?? "(unnamed)")" }
+
+    /// Whether it may be a program with this name; a cut name may match more.
+    func mayBeNamed(_ name: String) -> Bool {
+        if let path { return (path as NSString).lastPathComponent == name }
+        guard let command else { return true }
+        return command == name || (command.utf8.count >= 15 && name.hasPrefix(command))
+    }
 }
 
 public struct QuiescenceFailure: Error, CustomStringConvertible, Sendable {
@@ -171,6 +201,7 @@ public struct SystemQuiescence: QuiescenceChecking {
             store = NetworkExtensionStore.classify(try sources.networkExtensionStore(), allowlist: policy.filters)
         } catch {
             store.blockers.append("network extension store unreadable: \(error)")
+            store.readable = false
         }
         blockers += store.blockers
 
@@ -189,6 +220,12 @@ public struct SystemQuiescence: QuiescenceChecking {
         for row in rows where row.isInUse {
             let identity = FilterIdentity(bundle: row.bundle, team: row.team)
             if allowedProviders.contains(identity) && row.isRunning { continue }
+            // Installed and switched on is not in use: an extension sees
+            // traffic only through an enabled configuration. The store lists
+            // them all; each enabled filter or proxy blocks there, and each
+            // enabled tunnel must be proven idle below. Without a readable
+            // store nothing shows it idle.
+            if row.isRunning && store.readable { continue }
             blockers.append("network system extension \(row.bundle) (team \(row.team)) is \(row.state.joined(separator: " "))")
         }
 
@@ -210,21 +247,19 @@ public struct SystemQuiescence: QuiescenceChecking {
             }
         }
 
-        // Enabled packet tunnels block. Their service state is still read and
-        // recorded: it becomes the pass condition once utun and route
-        // attribution is established.
+        let running = sources.processes()
         if !store.tunnels.isEmpty {
-            blockers += tunnelBlockers(store.tunnels)
+            blockers += tunnelBlockers(store.tunnels, rows: rows, processes: running)
         }
 
         // Agent processes, apart from the verified filter's own.
         let names = QuiescencePolicy.genericAgentNames.union(policy.agentNames)
-        if let processes = sources.processes() {
+        if let processes = running {
             for process in processes {
-                let name = (process.path as NSString).lastPathComponent
-                guard names.contains(name) else { continue }
-                if verifiedBundles.contains(where: { process.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) { continue }
-                blockers.append("agent process \(process.pid) \(process.path)")
+                guard names.contains(where: process.mayBeNamed) else { continue }
+                if let path = process.path,
+                   verifiedBundles.contains(where: { path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) { continue }
+                blockers.append("agent process \(process.label)")
             }
         } else {
             blockers.append("process list unreadable")
@@ -267,34 +302,66 @@ public struct SystemQuiescence: QuiescenceChecking {
         return .success(path)
     }
 
-    func tunnelBlockers(_ tunnels: [TunnelCandidate]) -> [String] {
+    /// Why each enabled tunnel is not proven idle. All of these must hold:
+    /// - the session manager has a record for it, reading disconnected;
+    /// - no process runs its provider: neither by the signing identity the
+    ///   kernel holds (a system extension's is its bundle ID) nor by path;
+    /// - a packet tunnel: no tunnel interface on the host holds a routable
+    ///   address, so no packet tunnel is up, whoever owns it;
+    /// - an app-layer proxy, which needs no interface: its provider is an
+    ///   installed system extension, so the process evidence covers it;
+    /// - if the service list names it, that reads disconnected too. A
+    ///   missing entry says nothing: the list does not cover every kind.
+    func tunnelBlockers(_ tunnels: [TunnelCandidate], rows: [SystemExtensionRow], processes: [RunningProcess]?) -> [String] {
         let states: [String: String]
         do {
             guard let parsed = NetworkServiceStatus.parseList(try sources.networkServiceList()) else {
-                return ["network service list not understood; \(tunnels.count) enabled packet tunnel(s) unverified"]
+                return ["network service list not understood; \(tunnels.count) enabled tunnel(s) unverified"]
             }
             states = parsed
         } catch {
             return ["network service list unreadable: \(error)"]
         }
         var blockers: [String] = []
-        for tunnel in tunnels {
-            let label = "enabled packet tunnel \(tunnel.configuration) (\(tunnel.provider))"
-            guard let state = states[tunnel.configuration] else {
-                blockers.append("\(label): no service state")
-                continue
+        if tunnels.contains(where: { $0.kind == .packetTunnel }) {
+            if let interfaces = sources.addressedTunnelInterfaces() {
+                blockers += interfaces.map { "tunnel interface \($0) holds an address" }
+            } else {
+                blockers.append("tunnel interfaces unreadable")
             }
+        }
+        for process in processes ?? [] where process.identity == nil {
+            blockers.append("process \(process.label): signing identity unreadable")
+        }
+        for tunnel in tunnels {
+            let label = "enabled \(tunnel.kind.rawValue) \(tunnel.configuration) (\(tunnel.provider))"
+            do {
+                if !(try sources.networkSession(tunnel.configuration)).isDisconnected {
+                    blockers.append("\(label): its session does not read disconnected")
+                }
+            } catch {
+                blockers.append("\(label): session unreadable: \(error)")
+            }
+            if let processes {
+                // A system extension's bundle is named by its bundle ID.
+                let component = "/" + tunnel.provider + ".systemextension/"
+                for process in processes where process.identity == tunnel.provider || process.path?.contains(component) == true {
+                    blockers.append("\(label): its provider runs as \(process.pid)")
+                }
+            } else {
+                blockers.append("\(label): process list unreadable")
+            }
+            if tunnel.kind == .appProxy, !rows.contains(where: { $0.bundle == tunnel.provider }) {
+                blockers.append("\(label): its provider is not an installed system extension")
+            }
+            guard let state = states[tunnel.configuration] else { continue }
             guard state == "Disconnected" else {
                 blockers.append("\(label): \(state)")
                 continue
             }
             do {
                 switch NetworkServiceStatus.isDisconnected(status: try sources.networkServiceStatus(tunnel.configuration)) {
-                case true?:
-                    // Recorded, not a pass: until utun and route attribution
-                    // is established, an enabled tunnel must be disabled.
-                    blockers.append("\(label): reported disconnected, but enabled VPN configurations must be disabled "
-                        + "before a session (utun and route attribution not yet established)")
+                case true?: break
                 case false?: blockers.append("\(label): status shows it in use")
                 case nil: blockers.append("\(label): status not understood")
                 }
@@ -312,7 +379,11 @@ public struct SystemQuiescence: QuiescenceChecking {
 public struct SystemQuiescenceSources: QuiescenceSources {
     static let systemExtensionsRoot = "/Library/SystemExtensions"
 
-    public init() {}
+    /// Reading other users' sockets needs root. Without it (the desktop
+    /// user's preview, which decides nothing) they are not looked at.
+    let readsSockets: Bool
+
+    public init(readsSockets: Bool = true) { self.readsSockets = readsSockets }
 
     public func networkExtensionStore() throws -> [UInt8] {
         try Self.readRootFile(NetworkExtensionStore.path, limit: BinaryPlist.maximumBytes)
@@ -368,12 +439,17 @@ public struct SystemQuiescenceSources: QuiescenceSources {
         }
     }
 
-    public func processes() -> [(pid: pid_t, path: String)]? {
+    public func processes() -> [RunningProcess]? {
         guard let pids = SystemProcessScanner.allPIDs() else { return nil }
-        var result: [(pid: pid_t, path: String)] = []
+        var result: [RunningProcess] = []
         for pid in pids where pid > 0 {
-            switch Self.path(of: pid) {
-            case .path(let path): result.append((pid, path))
+            var identity = ProcessFacts.signingIdentity(pid)
+            // An exit during the reads is no unreadable identity.
+            if identity == nil, ProcessPath.read(pid) == .gone { identity = "" }
+            switch ProcessPath.read(pid) {
+            case .path(let path): result.append(RunningProcess(pid: pid, path: path, identity: identity))
+            case .replaced:
+                result.append(RunningProcess(pid: pid, path: nil, identity: identity, command: ProcessFacts.commandName(pid)))
             case .gone: continue
             case .unreadable: return nil
             }
@@ -381,16 +457,47 @@ public struct SystemQuiescenceSources: QuiescenceSources {
         return result
     }
 
+    public func networkSession(_ id: String) throws -> NetworkSessionRecord { try NetworkSessions.record(id) }
+
+    public func addressedTunnelInterfaces() -> [String]? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return nil }
+        defer { freeifaddrs(list) }
+        var names: Set<String> = []
+        var cursor = list
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            let name = String(cString: entry.pointee.ifa_name)
+            guard Self.isTunnelName(name), let address = entry.pointee.ifa_addr else { continue }
+            switch Int32(address.pointee.sa_family) {
+            case AF_INET: names.insert(name)
+            case AF_INET6:
+                let bytes = UnsafeRawPointer(address).loadUnaligned(as: sockaddr_in6.self).sin6_addr.__u6_addr.__u6_addr8
+                // Link-local: macOS keeps idle utuns with only such an address.
+                if !(bytes.0 == 0xFE && bytes.1 & 0xC0 == 0x80) { names.insert(name) }
+            default: continue
+            }
+        }
+        return names.sorted()
+    }
+
+    static func isTunnelName(_ name: String) -> Bool {
+        ["utun", "ppp", "ipsec", "tun", "tap"].contains { prefix in
+            name.hasPrefix(prefix) && name.count > prefix.count && name.dropFirst(prefix.count).allSatisfy { $0.isASCII && $0.isNumber }
+        }
+    }
+
     public func port53Owners() -> [(pid: pid_t, path: String)]? {
+        guard readsSockets else { return [] }
         guard let pids = SystemProcessScanner.allPIDs() else { return nil }
         var owners: [(pid: pid_t, path: String)] = []
         for pid in pids where pid > 0 {
             switch HostSockets.holdsPort53(pid) {
             case .some(true):
-                switch Self.path(of: pid) {
+                switch ProcessPath.read(pid) {
                 case .path(let path): owners.append((pid, path))
                 case .gone: continue
-                case .unreadable: owners.append((pid, "(path unreadable)"))
+                case .replaced, .unreadable: owners.append((pid, "(path unreadable)"))
                 }
             case .some(false): continue
             case .none: return nil
@@ -400,20 +507,6 @@ public struct SystemQuiescenceSources: QuiescenceSources {
     }
 
     // MARK: Helpers
-
-    enum ProcessPath { case path(String), gone, unreadable }
-
-    static func path(of pid: pid_t) -> ProcessPath {
-        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = buffer.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
-        if let count = IOCount.checked(Int(length), offered: buffer.count), count > 0 {
-            return .path(String(decoding: buffer[..<count], as: UTF8.self))
-        }
-        switch LaneRun.processState(pid) {
-        case .gone, .zombie: return .gone
-        case .running, .unknown: return .unreadable
-        }
-    }
 
     static func tool(_ path: String, _ arguments: [String]) throws -> String {
         let output = try ToolCommand.run(path, arguments, timeout: .seconds(30), maximumBytes: 1 << 20)

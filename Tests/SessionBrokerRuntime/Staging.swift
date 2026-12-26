@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 import SessionBrokerCore
 
 /// Where the broker stages and who must own it. Production is root:wheel under
@@ -12,20 +13,79 @@ public struct StagingPolicy: Sendable {
     public let ancestors: [String]
     public let owner: uid_t
     public let group: gid_t
+    /// Reads the signing identifier of the program at a path, one for each
+    /// architecture; nil unless every one has one.
+    let signingIdentifiers: @Sendable (String) -> [String]?
 
-    public init(parent: String, ancestors: [String], owner: uid_t, group: gid_t) {
+    init(parent: String, ancestors: [String], owner: uid_t, group: gid_t, signingIdentifiers: @escaping @Sendable (String) -> [String]?) {
         self.parent = parent
         self.ancestors = ancestors
         self.owner = owner
         self.group = group
+        self.signingIdentifiers = signingIdentifiers
     }
 
     public static let production = StagingPolicy(
         parent: "/Library/Application Support/io.github.vtmocanu.zeo-vpn-bar.m9",
         ancestors: ["/", "/Library", "/Library/Application Support"],
         owner: 0,
-        group: 0
+        group: 0,
+        signingIdentifiers: StagedIdentity.read
     )
+}
+
+/// The signing identifier each staged program must carry. A running copy whose
+/// file is gone is recognized by nothing else (`SystemProcessScanner`), so
+/// staging refuses a program signed under any other.
+enum StagedIdentity {
+    /// The file's name or, as the linker signs a build, `name-<hash>`.
+    static func matches(_ identifier: String, name: String) -> Bool {
+        identifier == name || identifier.hasPrefix(name + "-")
+    }
+
+    /// The identifier of each architecture in a program; nil unless all are signed.
+    static func read(_ path: String) -> [String]? {
+        guard let architectures = architectures(path) else { return nil }
+        var identifiers: [String] = []
+        for (type, subtype) in architectures {
+            let attributes = [kSecCodeAttributeArchitecture: type, kSecCodeAttributeSubarchitecture: subtype] as CFDictionary
+            var code: SecStaticCode?
+            var information: CFDictionary?
+            guard SecStaticCodeCreateWithPathAndAttributes(URL(fileURLWithPath: path) as CFURL, [], attributes, &code) == errSecSuccess,
+                  let code, SecCodeCopySigningInformation(code, [], &information) == errSecSuccess,
+                  let identifier = (information as? [String: Any])?[kSecCodeInfoIdentifier as String] as? String else { return nil }
+            identifiers.append(identifier)
+        }
+        return identifiers
+    }
+
+    /// The CPU type and subtype of each architecture, from the file's header.
+    static func architectures(_ path: String) -> [(Int32, Int32)]? {
+        guard let file = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 4_096) else { return nil }
+        let bytes = [UInt8](header)
+        func word(_ offset: Int, littleEndian: Bool) -> Int32? {
+            guard offset + 4 <= bytes.count else { return nil }
+            let value = bytes[offset..<(offset + 4)].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            return Int32(bitPattern: littleEndian ? value.byteSwapped : value)
+        }
+        switch word(0, littleEndian: false).map(UInt32.init(bitPattern:)) {
+        case 0xCFFA_EDFE: // One 64-bit architecture, little-endian.
+            guard let type = word(4, littleEndian: true), let subtype = word(8, littleEndian: true) else { return nil }
+            return [(type, subtype)]
+        case 0xCAFE_BABE: // Universal: a count, then 20 bytes for each.
+            guard let count = word(4, littleEndian: false), (1...16).contains(count) else { return nil }
+            var result: [(Int32, Int32)] = []
+            for index in 0..<Int(count) {
+                guard let type = word(8 + index * 20, littleEndian: false),
+                      let subtype = word(12 + index * 20, littleEndian: false) else { return nil }
+                result.append((type, subtype))
+            }
+            return result
+        default: return nil
+        }
+    }
 }
 
 public enum StagingFailure: Error, Equatable, Sendable {
@@ -396,6 +456,10 @@ public final class SessionStaging {
         guard names == expectedEntries else { throw StagingFailure.unexpectedEntries(names) }
         for (file, entry) in manifest.files {
             try FileCopy.verify(in: descriptor, name: file.rawValue, entry: entry, mode: 0o555, policy: parent.policy)
+            let identifiers = parent.policy.signingIdentifiers(path + "/" + file.rawValue) ?? []
+            guard !identifiers.isEmpty, identifiers.allSatisfy({ StagedIdentity.matches($0, name: file.rawValue) }) else {
+                throw StagingFailure.verify(file.rawValue, "signing identifier \(identifiers.isEmpty ? "missing" : identifiers.joined(separator: ", "))")
+            }
         }
         let staged = try FileCopy.readSmall(in: descriptor, name: Self.manifestName, limit: Self.maximumManifestFile, policy: parent.policy)
         guard staged == manifestBytes else { throw StagingFailure.manifestFile("staged copy differs") }

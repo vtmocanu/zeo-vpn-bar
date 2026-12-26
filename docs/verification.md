@@ -675,16 +675,18 @@ the password.
 - For the checks (`ZEOVPN_SESSION_PHASES=all`), run the
   [fixture setup](#one-time-setup) once, so both fixture profiles exist with
   their passwords saved.
-- Turn off every VPN configuration and stop any other VPN, proxy or filter
-  agent. Before the password, the runner refuses a running `openconnect` or
-  `openvpn`, a checkout that is not the reviewed commit, leftover app staging
-  from an earlier run, less than 2 GiB free, a locked screen, or no
-  foreground terminal. After the password, the broker's quiescence check
-  runs before any root lane and fails closed: an active network extension,
-  DNS or app proxy, VPN configuration, unknown content filter, a known agent
-  process, or anything listening on local port 53 stops the session. A
-  firewall filter you trust can be allowlisted in
-  `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600 or 0644):
+- Disconnect every VPN and turn off any proxy or firewall filter. Before the
+  password, the runner refuses a running `openconnect` or `openvpn`, a
+  checkout that is not the reviewed commit, leftover app staging from an
+  earlier run, less than 2 GiB free, a locked screen, or no foreground
+  terminal. After the password, the broker's quiescence check runs before any
+  root lane and fails closed: an enabled content filter or DNS proxy, an
+  enabled VPN or app proxy that is on demand or not proven idle, a tunnel
+  interface with an address, a known agent process, or anything listening on
+  local port 53 stops the session. An installed network extension with no
+  enabled configuration does not. A firewall filter you trust can be
+  allowlisted in `~/.config/zeo-vpn-bar/session-quiescence.json` (mode 0600
+  or 0644):
   `{"filters": [{"bundle": "<bundle ID>", "team": "<team ID>"}], "agents": []}`.
   The check repeats before the app baseline and with the final snapshot.
 - The runner keeps the Mac awake while it runs.

@@ -65,6 +65,14 @@ enum RouteSliceQuiescence {
         }
     }
 
+    /// What would block now, as far as the desktop user can read it.
+    static func preview(_ policy: Policy) -> [String] {
+        switch SystemQuiescence(policy: QuiescencePolicy(policy.value), sources: SystemQuiescenceSources(readsSockets: false)).check(.root) {
+        case .quiet, .filtered: return []
+        case .blocked(let reasons): return reasons
+        }
+    }
+
     /// Quiescent across the case: both checks passed with the same filters.
     static func held(before: Result?, after: Result?) -> Bool {
         guard let before, let after else { return false }

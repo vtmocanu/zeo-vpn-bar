@@ -12,7 +12,11 @@ final class StagingFixture {
     let root: URL
     let build: URL
     var parentPath: String { root.appendingPathComponent("m9").path }
-    var policy: StagingPolicy { StagingPolicy(parent: parentPath, ancestors: [root.path], owner: getuid(), group: getgid()) }
+    /// The products are not programs: by default each counts as signed under its own name.
+    var signingIdentifiers: @Sendable (String) -> [String]? = { [($0 as NSString).lastPathComponent] }
+    var policy: StagingPolicy {
+        StagingPolicy(parent: parentPath, ancestors: [root.path], owner: getuid(), group: getgid(), signingIdentifiers: signingIdentifiers)
+    }
     private(set) var entries: [String: (String, Int, String)] = [:]
 
     init() throws {
@@ -234,7 +238,8 @@ final class StagingFixture {
         #expect(chmod(fixture.root.path, 0o775) == 0)
         #expect(throws: StagingFailure.unsafeAncestor(fixture.root.path)) { _ = try StagingParent(policy: fixture.policy) }
         #expect(chmod(fixture.root.path, 0o755) == 0)
-        let wrongOwner = StagingPolicy(parent: fixture.parentPath, ancestors: [], owner: getuid() + 1, group: getgid())
+        let wrongOwner = StagingPolicy(parent: fixture.parentPath, ancestors: [], owner: getuid() + 1, group: getgid(),
+                                       signingIdentifiers: fixture.signingIdentifiers)
         #expect(throws: StagingFailure.self) { _ = try StagingParent(policy: wrongOwner) }
     }
 
@@ -378,5 +383,48 @@ final class StagingFixture {
             // Nothing was removed by name.
             #expect(try parent.state(of: name) == .present)
         }
+    }
+}
+
+@Suite struct StagedIdentityTests {
+    /// With its reviewed digest, but signed under another identifier: once
+    /// its file is gone nothing would recognize a running copy.
+    @Test(arguments: SessionFile.allCases) func aProgramSignedUnderAnotherIdentifierIsNotStaged(file: SessionFile) throws {
+        let name = file.rawValue
+        // A universal program needs the right one for each architecture.
+        for identifiers in [["com.example.other"], [name + "x"], ["x-" + name], [name, "com.example.other"], [], nil] {
+            let fixture = try StagingFixture()
+            fixture.signingIdentifiers = { path in
+                let staged = (path as NSString).lastPathComponent
+                return staged == name ? identifiers : [staged]
+            }
+            let found = identifiers.flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") } ?? "missing"
+            #expect(throws: StagingFailure.verify(name, "signing identifier \(found)")) { try fixture.stage() }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.parentPath) == [])
+        }
+        let hashed = try StagingFixture()
+        hashed.signingIdentifiers = { let name = ($0 as NSString).lastPathComponent; return [name, name + "-5555494456ed4291"] }
+        _ = try hashed.stage()
+    }
+
+    @Test func theIdentifierOfEachArchitectureIsRead() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("identity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func run(_ tool: String, _ arguments: [String]) throws {
+            try #require(try ToolCommand.run(tool, arguments, timeout: .seconds(30)).status == .exited(0))
+        }
+        let intel = directory.path + "/intel", arm = directory.path + "/arm", both = directory.path + "/both"
+        for (path, architecture, identifier) in [(intel, "x86_64", "com.example.one"), (arm, "arm64e", "com.example.two")] {
+            try run("/usr/bin/lipo", ["/bin/sleep", "-thin", architecture, "-output", path])
+            try run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, path])
+        }
+        try run("/usr/bin/lipo", ["-create", intel, arm, "-output", both])
+        #expect(StagedIdentity.read(intel) == ["com.example.one"])
+        #expect(StagedIdentity.read(arm) == ["com.example.two"])
+        #expect(StagedIdentity.read(both)?.sorted() == ["com.example.one", "com.example.two"])
+        // A file that is no program, and no file.
+        #expect(StagedIdentity.read("/etc/hosts") == nil)
+        #expect(StagedIdentity.read(directory.path + "/none") == nil)
     }
 }

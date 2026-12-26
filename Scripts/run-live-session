@@ -2387,12 +2387,18 @@ class Runner:
         console("== Helper removal and app quit")
         host = self.host
         if original["appRunning"]:
-            remove = host.zeovpn("helper remove", ["helper", "remove", "--json"], timeout=300)
-            if remove.status == 5:
-                raise Stop(EXIT_STOP, "a profile has an attempt: disconnect it and rerun")
+            # A helper that is already gone is not removed again: the app
+            # refuses that, with the same exit as for a profile in use.
+            ending = "not needed, no helper installed"
+            if original["helper"] != "notInstalled":
+                remove = host.zeovpn("helper remove", ["helper", "remove", "--json"], timeout=300)
+                if remove.status == 5:
+                    raise Stop(EXIT_STOP, "the app refused to remove its helper (a profile may have an attempt): "
+                                          "disconnect every profile and rerun")
+                ending = f"exit {remove.status}"
             reached, state = await_state(host, helper_removed_state)
             if not reached:
-                raise Stop(EXIT_STOP, f"helper removal unverified (exit {remove.status}): {state}")
+                raise Stop(EXIT_STOP, f"helper removal unverified ({ending}): {state}")
             quit_call = host.zeovpn("quit", ["quit", "--json"], timeout=60)
             reached, state = await_state(host, app_quit_state)
             if not reached:

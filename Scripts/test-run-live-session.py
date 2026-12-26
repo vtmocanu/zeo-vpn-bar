@@ -929,6 +929,9 @@ class FakeHost(runner.Host):
                       + self.app.status_profiles()}
             return runner.Call(name, 0, json.dumps(status).encode(), b"", False, None)
         if args[:2] == ["helper", "remove"]:
+            # As the app answers when there is nothing to remove, or a profile is in use.
+            if getattr(self, "refuse_remove", False) or self.helper == "notInstalled":
+                return runner.Call(name, 5, b"{}", b"", False, None)
             if not self.remove_noop:
                 self.helper = "notInstalled"
         elif args[:1] == ["quit"]:
@@ -1601,6 +1604,20 @@ class BrokerProtocolTests(FixtureCase):
 
 
 class WholeRunTests(FixtureCase):
+    def test_a_helper_already_gone_is_not_removed_again(self):
+        fixture = self.fixture()
+        fixture.host.helper = "notInstalled"
+        self.assertEqual(fixture.execute(), runner.EXIT_PASS, fixture.output)
+        self.assertNotIn("helper remove", fixture.host.calls)
+        self.assertIn("quit", fixture.host.calls)
+
+    def test_a_refused_helper_removal_stops_the_session(self):
+        fixture = self.fixture()
+        fixture.host.refuse_remove = True
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("the app refused to remove its helper", fixture.output)
+        self.assertEqual(fixture.installed(), b"old-build")
+
     def test_a_passing_session(self):
         fixture = self.fixture()
         code = fixture.execute()
