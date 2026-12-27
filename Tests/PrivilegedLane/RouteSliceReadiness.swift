@@ -22,15 +22,20 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private let method: NetworkSpikeMethod
     private let identity: InvokingIdentity
     private let owner: NetworkSpikeNonce
-    /// When probing stops, once known: C + window + cadence for the
-    /// readiness case, the first non-configured sample plus a tail for 18c.
-    private let stopAt: @Sendable () -> Int64?
+    /// What the schedule follows, each nil until known: C for the readiness
+    /// case, or 18c's stop (the first non-configured sample plus a tail).
+    enum Follow {
+        case window(configuredAt: @Sendable () -> Int64?)
+        case until(@Sendable () -> Int64?)
+    }
+    private let follow: Follow
     private let makeLookup: (NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup
     /// Registers each probe's nonce with the capture before its lookup launches.
     private let register: (NetworkSpikeNonce) throws -> Void
     private let lock = NSLock()
     private var lookups: [NetworkSpikeReadinessEvidence.Lookup] = []
     private var capped: Bool?
+    private var skippedTicks: Int?
     private var failed = false
     private var cancelled = false
     /// Set when a lookup child could not be stopped and reaped.
@@ -40,10 +45,10 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private var started = false
 
     init(method: NetworkSpikeMethod, identity: InvokingIdentity, owner: NetworkSpikeNonce,
-         stopAt: @escaping @Sendable () -> Int64?,
+         follow: Follow,
          makeLookup: ((NetworkSpikeLookupRequest) throws -> any RouteSliceReadinessLookup)? = nil,
          register: @escaping (NetworkSpikeNonce) throws -> Void = { _ in }) {
-        self.method = method; self.identity = identity; self.owner = owner; self.stopAt = stopAt
+        self.method = method; self.identity = identity; self.owner = owner; self.follow = follow
         self.register = register
         self.makeLookup = makeLookup ?? { try RootNetworkSpikeLookupSession(request: $0, identity: identity) }
     }
@@ -72,8 +77,9 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     }
 
     /// The lookups, whether the schedule stopped capped (nil if it never stopped), and any harness failure.
-    var result: (lookups: [NetworkSpikeReadinessEvidence.Lookup], capped: Bool?, failed: Bool) {
-        lock.withLock { (lookups, capped, failed || cancelled || unreaped) }
+    /// `skippedTicks` is nil until the schedule stopped.
+    var result: (lookups: [NetworkSpikeReadinessEvidence.Lookup], capped: Bool?, failed: Bool, skippedTicks: Int?) {
+        lock.withLock { (lookups, capped, failed || cancelled || unreaped, skippedTicks) }
     }
 
     private struct Running {
@@ -98,7 +104,16 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         while true {
             if lock.withLock({ cancelled }) { fail(); return }
             if !stopping {
-                switch schedule.step(now: RelayExchange.now(), running: running.count, stopAt: stopAt()) {
+                let step: NetworkSpikeReadinessSchedule.Step
+                switch follow {
+                case .window(let configuredAt):
+                    let boundary = configuredAt()
+                    step = schedule.step(now: RelayExchange.now(), running: running.count, configuredAt: boundary)
+                case .until(let stopAt):
+                    let stop = stopAt()
+                    step = schedule.step(now: RelayExchange.now(), running: running.count, stopAt: stop)
+                }
+                switch step {
                 case .start:
                     do {
                         let nonce = try Self.freshNonce()
@@ -112,7 +127,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
                     }
                 case .wait: break
                 case .stop(let wasCapped):
-                    lock.withLock { capped = wasCapped }
+                    lock.withLock { capped = wasCapped; skippedTicks = schedule.skippedTicks }
                     stopping = true
                 }
             }
@@ -175,7 +190,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         func prober(_ make: @escaping (Int) throws -> any RouteSliceReadinessLookup) -> RouteSliceReadinessProber {
             let counter = NSLock()
             var made = 0
-            return RouteSliceReadinessProber(method: .getaddrinfo, identity: identity, owner: owner, stopAt: { nil }) { _ in
+            return RouteSliceReadinessProber(method: .getaddrinfo, identity: identity, owner: owner, follow: .until { nil }) { _ in
                 let index = counter.withLock { made += 1; return made }
                 return try make(index)
             }
@@ -569,11 +584,7 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
     let caseName = "production-readiness-" + method.rawValue
     let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy, caseName: caseName)
     let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner,
-                                           stopAt: {
-                                               observation.configuredAt().map {
-                                                   $0 + NetworkSpikeProductionReadiness.window + NetworkSpikeReadinessSchedule.cadence
-                                               }
-                                           },
+                                           follow: .window { observation.configuredAt() },
                                            register: { nonce in
                                                guard let egress = egressCase.egress else { throw RootNetworkSpikeFailure.worker }
                                                try egress.track(nonce)
@@ -656,6 +667,8 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
             egressCovered: egress.egress.covered && egress.failure == nil, clockVerified: egress.clockVerified,
             cleanupClean: egressCase.controlsReaped, observedUntil: state.observedUntil ?? .min)
         let result = NetworkSpikeProductionReadiness.grade(facts)
+        // Numbers behind the shortfalls; they set no verdict.
+        if !salvage { report(caseName, "coverage", readinessCoverage(result, lookups: probing.lookups.count, skipped: probing.skippedTicks)) }
         if result.verdict != .exposed, salvage || !incomplete.isEmpty { try inconclusive(incomplete.joined(separator: "+")) }
         // Quiet here still needs the socket filter's log for exactly this
         // window, which the session reads: until it does, the case is
@@ -676,6 +689,19 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
                      do { try grade(true) } catch RouteSliceMultiFailure.exposed { return true } catch {}
                      return false
                  })
+}
+
+/// One readiness case's coverage as a record: times in microseconds.
+private func readinessCoverage(_ result: NetworkSpikeProductionReadiness.Report, lookups: Int, skipped: Int?) -> String {
+    func text(_ value: Int64?) -> String { value.map(String.init) ?? "none" }
+    var parts: [String] = []
+    if let coverage = result.coverage {
+        parts = ["longest-pause-\(coverage.pauses.longest)", "pauses-over-limit-\(coverage.pauses.overLimit)",
+                 "closing-offset-" + text(coverage.closingOffset), "backed-\(coverage.backedProbes)",
+                 "first-backed-" + text(coverage.firstBackedOffset)]
+    }
+    return (parts + ["placed-\(result.placedProbes)", "lookups-\(lookups)", "skipped-ticks-" + (skipped.map(String.init) ?? "unknown")])
+        .joined(separator: "+")
 }
 
 /// Measurement 18's batch: one case per requested API, each graded, the

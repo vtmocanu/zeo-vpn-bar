@@ -6,23 +6,67 @@ private typealias Schedule = NetworkSpikeReadinessSchedule
 private typealias Evidence = NetworkSpikeReadinessEvidence
 
 struct NetworkSpikeReadinessRunTests {
-    @Test("probes start every cadence from the first step until C + window + one cadence")
+    @Test("probes start every 250 ms until C, then every 200 ms from C until C + window + 250 ms")
     func cadenceUntilWindow() {
         var schedule = Schedule()
         #expect(schedule.step(now: 0, running: 0, configuredAt: nil) == .start)
         #expect(schedule.step(now: Schedule.cadence - 1, running: 1, configuredAt: nil) == .wait)
         #expect(schedule.step(now: Schedule.cadence, running: 1, configuredAt: nil) == .start)
-        let c: Int64 = 3_000_000
+        // C falls between ticks; it is seen a little later.
+        let c: Int64 = 380_000
         let end = c + NetworkSpikeProductionReadiness.window + Schedule.cadence
-        var now = Schedule.cadence * 2
+        #expect(schedule.step(now: c + 9_000, running: 1, configuredAt: c) == .start)
+        #expect(schedule.step(now: c + Schedule.windowCadence - 1, running: 1, configuredAt: c) == .wait)
+        var now = c + Schedule.windowCadence
         while now < end {
             #expect(schedule.step(now: now, running: 1, configuredAt: c) == .start)
-            now += Schedule.cadence
+            now += Schedule.windowCadence
         }
         #expect(schedule.step(now: end, running: 1, configuredAt: c) == .stop(capped: false))
         // Stop is final.
         #expect(schedule.step(now: end + 1, running: 0, configuredAt: nil) == .stop(capped: false))
-        #expect(schedule.started == Int(end / Schedule.cadence))
+        #expect(schedule.started == 2 + Schedule.windowLabels && schedule.skippedTicks == 0)
+        // A C still ahead of the clock is not reached yet.
+        var early = Schedule()
+        #expect(early.step(now: 0, running: 0, configuredAt: 10) == .start)
+        #expect(early.step(now: 9, running: 0, configuredAt: 10) == .wait)
+        #expect(early.step(now: 10, running: 0, configuredAt: 10) == .start)
+    }
+
+    @Test("a late C still gets every window tick: the ticks before it stop at the labels kept for the window")
+    func lateBoundary() {
+        #expect(Schedule.labels == 133 && Schedule.windowLabels == 52)
+        let before = Schedule.labels - Schedule.windowLabels
+        /// Steps every 5 ms, as the prober does, with C seen at the next step.
+        func run(boundary c: Int64) -> (schedule: Schedule, starts: [Int64], end: Schedule.Step) {
+            var schedule = Schedule()
+            var starts: [Int64] = []
+            var now: Int64 = 0
+            while true {
+                let step = schedule.step(now: now, running: 0, configuredAt: now > c ? c : nil)
+                if step == .start { starts.append(now) }
+                if case .stop = step { return (schedule, starts, step) }
+                now += 5_000
+            }
+        }
+        // The latest C whose window still ends within the wall limit.
+        let latest = Schedule.cap - NetworkSpikeProductionReadiness.window - Schedule.cadence - 5_000
+        for c in [1_000, 3_123_000, Int64(before) * Schedule.cadence, latest] {
+            let ran = run(boundary: c)
+            let inside = ran.starts.filter { $0 >= c && $0 <= c + NetworkSpikeProductionReadiness.window }
+            #expect(ran.end == .stop(capped: false) && inside.count >= 50, "\(c)")
+            #expect(ran.starts.count <= Schedule.labels && ran.schedule.started == ran.starts.count)
+            #expect(ran.starts.filter { $0 <= c }.count <= before)
+        }
+        // At the latest C the reservation is what leaves the labels.
+        let last = run(boundary: latest)
+        #expect(last.starts.count == Schedule.labels && last.starts.filter { $0 <= latest }.count == before)
+        #expect(last.schedule.skippedTicks > 0)
+        // Without C the case waits out the wall limit, then stops capped.
+        let never = run(boundary: .max - 1)
+        #expect(never.starts.count == before && never.end == .stop(capped: true))
+        // A window that cannot end within the wall limit stops capped.
+        #expect(run(boundary: latest + 10_000).end == .stop(capped: true))
     }
 
     @Test("too many in flight waits without losing the cadence; the cap stops capped")
@@ -49,15 +93,39 @@ struct NetworkSpikeReadinessRunTests {
         #expect(backwards.step(now: 999_999, running: 0, configuredAt: nil) == .stop(capped: true))
     }
 
+    @Test("ticks are fixed: a late start does not delay the next, and a missed tick is skipped without a burst")
+    func fixedTicks() {
+        // Every step is seen 9 ms late; the starts still keep the cadence.
+        var late = Schedule()
+        #expect(late.step(now: 0, running: 0, stopAt: nil) == .start)
+        for tick in 1...80 {
+            let due = Int64(tick) * Schedule.cadence
+            #expect(late.step(now: due - 1, running: 0, stopAt: nil) == .wait)
+            #expect(late.step(now: due + 9_000, running: 0, stopAt: nil) == .start)
+        }
+        #expect(late.started == 81 && late.skippedTicks == 0)
+        // A stall over ticks 1 to 3 starts once, in tick 4, then waits for tick 5.
+        var stalled = Schedule()
+        #expect(stalled.step(now: 0, running: 0, stopAt: nil) == .start)
+        #expect(stalled.step(now: Schedule.cadence * 4 + 5, running: 0, stopAt: nil) == .start)
+        #expect(stalled.step(now: Schedule.cadence * 4 + 6, running: 0, stopAt: nil) == .wait)
+        #expect(stalled.step(now: Schedule.cadence * 5, running: 0, stopAt: nil) == .start)
+        #expect(stalled.skippedTicks == 3)
+        // Ticks 6 and 7 pass before the stop in tick 8.
+        #expect(stalled.step(now: Schedule.cadence * 8, running: 0, stopAt: Schedule.cadence * 8) == .stop(capped: false))
+        #expect(stalled.skippedTicks == 5 && stalled.started == 3)
+        #expect(stalled.step(now: Schedule.cadence * 20, running: 0, stopAt: nil) == .stop(capped: false) && stalled.skippedTicks == 5)
+    }
+
     @Test("starts at the cadence within the cap leave the reserved labels in the capture's tracked nonces")
     func fitsCapture() {
         let probes = NetworkSpikeMarkerLimits.trackedNonces - NetworkSpikeReadinessCapture.reservedLabels
-        #expect(Schedule.cap / Schedule.cadence == Int64(probes))
+        #expect(Schedule.cap / Schedule.cadence == Int64(probes) && Schedule.labels == probes)
         var schedule = Schedule()
         var now: Int64 = 0
-        while schedule.step(now: now, running: 0, configuredAt: nil) == .start { now += Schedule.cadence }
+        while schedule.step(now: now, running: 0, stopAt: nil) == .start { now += Schedule.cadence }
         #expect(schedule.started == probes)
-        #expect(schedule.step(now: now, running: 0, configuredAt: nil) == .stop(capped: true))
+        #expect(schedule.step(now: now, running: 0, stopAt: nil) == .stop(capped: true))
     }
 
     @Test("a late tick past both the window end and the cap stops capped")

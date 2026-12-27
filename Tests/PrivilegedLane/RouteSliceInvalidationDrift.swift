@@ -64,7 +64,7 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
     let owner = try RouteSliceReadinessProber.freshNonce()
     let egressCase = RouteSliceReadinessEgressCase(method: method, identity: identity, owner: owner, policy: policy,
                                                    caseName: "invalidation-drift-" + method.rawValue)
-    let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner, stopAt: { fault.stopAt() },
+    let prober = RouteSliceReadinessProber(method: method, identity: identity, owner: owner, follow: .until { fault.stopAt() },
                                            register: { nonce in
                                                guard let egress = egressCase.egress else { throw RootNetworkSpikeFailure.worker }
                                                try egress.track(nonce)
@@ -164,6 +164,12 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
         let state = observed.changed.flatMap { observation.record(for: $0) }
             .map { "first-" + ($0.reply?.dns.map { "\($0)" } ?? "refused") } ?? "first-none"
         report(caseName, "observed", ([latency, state, "probes-\(probing.lookups.count)"] + incomplete).joined(separator: "+"))
+        // The pauses in the samples from the fault on, for diagnosis only.
+        if let samples {
+            let pauses = NetworkSpikeProductionReadiness.Pauses(samples.filter { $0.end >= removed.lowerBound })
+            report(caseName, "coverage", "longest-pause-\(pauses.longest)+pauses-over-limit-\(pauses.overLimit)+skipped-ticks-"
+                   + (probing.skippedTicks.map(String.init) ?? "unknown"))
+        }
         let packets = observed.packets
         if packets.total > 0 {
             report(caseName, "drift-exposed", "probes-\(observed.exposedProbes)+inside-\(packets.inside)+crossing-\(packets.crossing)"

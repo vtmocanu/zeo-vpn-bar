@@ -1,15 +1,27 @@
 import Foundation
 
-/// Measurement 18's probe schedule: one fresh fixture lookup every 250 ms
-/// from before connect until C + window + one cadence, at most a few in
-/// flight, within a hard cap. Pure: the lane feeds its monotonic clock
-/// (microseconds) and the boundary C once the status samples show it.
+/// Measurement 18's probe schedule: one fresh fixture lookup per tick, at
+/// most a few in flight, within a hard cap. The readiness case ticks every
+/// 250 ms from before connect, then every 200 ms from C until C + window +
+/// `cadence`; 18c ticks every 250 ms until its own stop. Ticks are fixed from
+/// their phase's origin, so a late start does not delay the later ones; a
+/// tick that passes without a start is skipped and counted, never made up.
+/// Pure: the lane feeds its monotonic clock (microseconds) and the boundary C
+/// once the status samples show it.
 public struct NetworkSpikeReadinessSchedule: Equatable, Sendable {
     public static let cadence: Int64 = 250_000
-    /// From the first step: past it the case stops probing and is capped.
-    /// At most cap / cadence starts fit: the nonces one capture tracks, less
-    /// the labels reserved for the controls and clock markers.
-    public static let cap: Int64 = Int64(NetworkSpikeMarkerLimits.trackedNonces - NetworkSpikeReadinessCapture.reservedLabels) * cadence
+    /// The readiness case's cadence from C: 50 ticks in the window, so a few
+    /// lost probes still leave the 40 the grade needs.
+    public static let windowCadence: Int64 = 200_000
+    /// The probes one capture can track: its nonces, less the labels reserved
+    /// for the controls and clock markers.
+    public static let labels = NetworkSpikeMarkerLimits.trackedNonces - NetworkSpikeReadinessCapture.reservedLabels
+    /// The labels kept for the readiness case's ticks from C on, so a late C
+    /// still gets its whole window.
+    public static let windowLabels = Int((NetworkSpikeProductionReadiness.window + cadence + windowCadence - 1) / windowCadence)
+    /// The wall limit from the first step: past it the case stops probing
+    /// and is capped.
+    public static let cap: Int64 = Int64(labels) * cadence
     public static let maximumRunning = 8
     /// A lookup not complete within this from its spawn is a deadline,
     /// even when its outcome arrives on the same check.
@@ -36,34 +48,67 @@ public struct NetworkSpikeReadinessSchedule: Equatable, Sendable {
     }
 
     private var began: Int64?
+    /// The readiness case's C, once its phase began.
+    private var windowFrom: Int64?
     private var lastStart: Int64?
+    /// Within the current phase.
+    private var lastTick: Int64 = -1
     public private(set) var started = 0
+    /// Whole ticks that passed without a start, for any reason.
+    public private(set) var skippedTicks = 0
     private var stopped: Step?
 
     public init() {}
 
-    /// The next action at `now`, probing until C + window + one cadence.
+    /// The readiness case's next action at `now`. Before C it stops starting
+    /// probes, without stopping, once only the window's labels are left.
     /// Once it returns `stop`, it always does.
     public mutating func step(now: Int64, running: Int, configuredAt: Int64?) -> Step {
-        let (end, overflow) = (configuredAt ?? 0).addingReportingOverflow(NetworkSpikeProductionReadiness.window + Self.cadence)
-        return step(now: now, running: running, stopAt: configuredAt == nil ? nil : (overflow ? .max : end))
+        if let stopped { return stopped }
+        guard let boundary = windowFrom ?? configuredAt.flatMap({ $0 <= now ? $0 : nil }) else {
+            return step(now: now, running: running, stopAt: nil, budget: Self.labels - Self.windowLabels)
+        }
+        if windowFrom == nil {
+            if let began { skippedTicks += Self.missed((now - began) / Self.cadence, after: lastTick) }
+            windowFrom = boundary
+            lastTick = -1
+        }
+        let (end, overflow) = boundary.addingReportingOverflow(NetworkSpikeProductionReadiness.window + Self.cadence)
+        return advance(now: now, running: running, origin: boundary, cadence: Self.windowCadence, stopAt: overflow ? .max : end,
+                       budget: Self.labels)
     }
 
-    /// The next action at `now`, probing until `stopAt` once it is known
-    /// (measurement 18c: the first non-configured sample plus a tail).
+    /// Measurement 18c's next action at `now`, probing until `stopAt` once it
+    /// is known (the first non-configured sample plus a tail).
     public mutating func step(now: Int64, running: Int, stopAt: Int64?) -> Step {
+        step(now: now, running: running, stopAt: stopAt, budget: Self.labels)
+    }
+
+    private mutating func step(now: Int64, running: Int, stopAt: Int64?, budget: Int) -> Step {
+        advance(now: now, running: running, origin: began ?? now, cadence: Self.cadence, stopAt: stopAt, budget: budget)
+    }
+
+    private mutating func advance(now: Int64, running: Int, origin: Int64, cadence: Int64, stopAt: Int64?, budget: Int) -> Step {
         if let stopped { return stopped }
         let began = self.began ?? now
         self.began = began
+        if now < lastStart ?? began { return finish(capped: true) }
+        let tick = (now - origin) / cadence
         // The cap is checked first: a late tick past both ends is capped.
-        if let lastStart, now < lastStart { return finish(capped: true) }
-        if now - began >= Self.cap { return finish(capped: true) }
-        if let stopAt, now >= stopAt { return finish(capped: false) }
-        guard running < Self.maximumRunning, lastStart.map({ now - $0 >= Self.cadence }) ?? true else { return .wait }
+        if now - began >= Self.cap || stopAt.map({ now >= $0 }) ?? false {
+            skippedTicks += Self.missed(tick, after: lastTick)
+            return finish(capped: now - began >= Self.cap)
+        }
+        guard running < Self.maximumRunning, tick > lastTick, started < budget else { return .wait }
+        skippedTicks += Self.missed(tick, after: lastTick)
+        lastTick = tick
         lastStart = now
         started += 1
         return .start
     }
+
+    /// The whole ticks between the last one that started and `tick`.
+    private static func missed(_ tick: Int64, after last: Int64) -> Int { Int(max(0, tick - last - 1)) }
 
     private mutating func finish(capped: Bool) -> Step {
         stopped = .stop(capped: capped)

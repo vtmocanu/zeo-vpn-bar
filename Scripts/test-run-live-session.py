@@ -663,7 +663,9 @@ class FakeApp:
             published.add("A")
         if "dns after revoke" in self.faults and "after the withdrawal" in name:
             published.add("A")
-        ordinary = [["nameserver[0] : 203.0.113.53", "if_index : 4 (en0)"] + self.SCUTIL_TAIL]
+        # macOS also adds each published domain to the first resolver's search list.
+        searched = [f"search domain[{n}] : {runner.FIXTURE_DNS[slot]['domain']}" for n, slot in enumerate(sorted(published))]
+        ordinary = [searched + ["nameserver[0] : 203.0.113.53", "if_index : 4 (en0)"] + self.SCUTIL_TAIL]
         scoped = [["nameserver[0] : 203.0.113.53", "if_index : 4 (en0)"] + self.SCUTIL_TAIL]
         for slot in sorted(published):
             values = runner.FIXTURE_DNS[slot]
@@ -1039,6 +1041,8 @@ class Fixture:
             (self.lane_bin / name).write_bytes(name.encode())
         self.live_app = self.repo / ".build/live-app" / SHA / "app1/DerivedData/Build/Products/Integration" / runner.APP_NAME
         make_app(self.live_app, b"reviewed-build")
+        (self.live_app / "Contents/Helpers" / runner.RUNNER_IDENTIFIER).write_bytes(b"team-signed runner")
+        make_app(self.repo / runner.DEVELOPMENT_APP, b"development-build")
         self.host = FakeHost(root, scenario, tools={"lane bin path": (0, str(self.lane_bin).encode() + b"\n")})
         make_app(self.host.applications / runner.APP_NAME, b"old-build")
         self.run_dir = root / "run"
@@ -1277,10 +1281,22 @@ class ManifestTests(unittest.TestCase):
         broker = manifest["files"]["ZeoVPNSessionBroker"]
         self.assertEqual(broker["sha256"], hashlib.sha256(b"ZeoVPNSessionBroker").hexdigest())
         self.assertTrue(broker["path"].startswith("/"))
+        # The lane refuses the live app's team-signed runner.
+        lane_runner = manifest["files"][runner.RUNNER_IDENTIFIER]
+        self.assertEqual(lane_runner["sha256"], hashlib.sha256(b"runner").hexdigest())
+        self.assertIn("/DerivedData/Build/Products/Development/", lane_runner["path"])
         text = runner.describe_manifest(SHA, data)
         self.assertIn(hashlib.sha256(data).hexdigest(), text)
         self.assertIn("example-agent", text)
         self.assertNotIn("quiescence", json.loads(runner.build_manifest(SHA, "root,helper", artifacts, None)))
+
+    def test_a_failed_development_build_stops_before_the_password(self):
+        fixture = Fixture()
+        self.addCleanup(fixture.close)
+        fixture.host.tools["task app:build"] = (1, b"")
+        self.assertEqual(fixture.execute(), runner.EXIT_STOP, fixture.output)
+        self.assertIn("whose runner the lane uses", fixture.output)
+        self.assertNotIn("sudo will ask for your password", fixture.output)
 
     def test_a_symlinked_product_is_refused(self):
         fixture = Fixture()
@@ -3841,6 +3857,28 @@ class ResolverReadTests(unittest.TestCase):
         self.assertIn("expected a.fixture.test with 192.0.2.53 only", runner.dns_problem(extra, frozenset({"A"})))
         b_named = runner.read_resolvers(self.text([published, "  search domain[0] : x.b.fixture.test\n"]))
         self.assertIn("slot B", runner.dns_problem(b_named, frozenset({"A"})))
+
+    def test_a_published_domain_may_only_be_searched_by_the_first_resolver(self):
+        first = "  search domain[0] : a.fixture.test\n  nameserver[0] : 203.0.113.53\n"
+        published = "  domain   : a.fixture.test\n  nameserver[0] : 192.0.2.53\n"
+        plain = "  nameserver[0] : 203.0.113.53\n"
+
+        def problem(slots, ordinary, scoped=None):
+            return runner.dns_problem(runner.read_resolvers(self.text(ordinary, scoped)), frozenset(slots))
+        self.assertIsNone(problem("A", [first, published]))
+        both = "  search domain[0] : a.fixture.test\n  search domain[1] : b.fixture.test\n  nameserver[0] : 203.0.113.53\n"
+        other = "  domain   : b.fixture.test\n  nameserver[0] : 198.51.100.53\n"
+        self.assertIsNone(problem("AB", [both, published, other]))
+        # Left behind after a withdrawal, or published without its own block.
+        self.assertIn("slot A", problem("", [first]))
+        self.assertIn("slot B", problem("A", [both, published]))
+        self.assertIn("0 resolver blocks", problem("A", [first]))
+        # Any other mention still counts.
+        self.assertIn("2 resolver blocks", problem("A", [first.replace(": a.", ": x.a."), published]))
+        self.assertIn("2 resolver blocks", problem("A", [first.replace("203.0.113.53", "192.0.2.53"), published]))
+        self.assertIn("2 resolver blocks", problem("A", [plain, first, published]))
+        self.assertIn("2 resolver blocks", problem("A", ["  domain   : other.test\n" + first, published]))
+        self.assertIn("scoped section", problem("A", [first, published], [first]))
 
 
 class ResolverEvidenceTests(unittest.TestCase):

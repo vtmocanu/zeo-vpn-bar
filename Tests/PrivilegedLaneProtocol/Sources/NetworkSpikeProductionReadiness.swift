@@ -94,6 +94,32 @@ public enum NetworkSpikeProductionReadiness {
         case statusGap
     }
 
+    /// The pauses between consecutive samples: each reply to the next request.
+    public struct Pauses: Equatable, Sendable {
+        /// The largest, 0 for fewer than two samples.
+        public let longest: Int64
+        /// How many exceed `maximumStatusGap`.
+        public let overLimit: Int
+        public init(_ samples: some Sequence<StatusSample>) {
+            let all = zip(samples, samples.dropFirst()).map { $1.start - $0.end }
+            longest = all.max() ?? 0
+            overLimit = all.filter { $0 > NetworkSpikeProductionReadiness.maximumStatusGap }.count
+        }
+    }
+
+    /// What the evidence covered, for diagnosis only: no verdict reads it.
+    public struct Coverage: Equatable, Sendable {
+        /// Over the samples from C through the closing one.
+        public let pauses: Pauses
+        /// The closing sample's end after the window's end; nil without one.
+        public let closingOffset: Int64?
+        /// Successful, receipt-backed lookups that may have started at or after C.
+        public let backedProbes: Int
+        /// From C to the latest possible start of the earliest probe wholly
+        /// after C that succeeded with a receipt, however late.
+        public let firstBackedOffset: Int64?
+    }
+
     public struct Report: Equatable, Sendable {
         public let verdict: Verdict
         /// Every reason the case is not quiet (empty when quiet).
@@ -118,6 +144,8 @@ public enum NetworkSpikeProductionReadiness {
         /// Successful, receipt-backed probes whose start lies wholly in [C, C + window].
         public let placedProbes: Int
         public let thirdsCovered: [Bool]
+        /// Nil when there was no boundary to measure from.
+        public let coverage: Coverage?
     }
 
     public static func grade(_ facts: Facts) -> Report {
@@ -132,16 +160,20 @@ public enum NetworkSpikeProductionReadiness {
         let lastNot = facts.samples[..<first].last?.start
         let windowEnd = boundary + window
         // Readiness must hold, observed without holes, for the whole window.
-        let held = facts.samples[first...].prefix { $0.start <= windowEnd }
+        // The closing sample is the first to end at or past the window's end:
+        // it usually starts after it, in the ordinary pause between samples,
+        // so the pause before it is bounded like every other, and it must
+        // still show configured. Without one the tail was not observed.
+        let after = facts.samples[first...]
+        let closing = after.firstIndex { $0.end >= windowEnd }
+        let held = closing.map { after[...$0] } ?? after
+        let pauses = Pauses(held)
         if held.contains(where: { !$0.configured }) { shortfalls.append(.readinessLost) }
-        if (held.last?.end ?? boundary) < windowEnd
-            || zip(held, held.dropFirst()).contains(where: { $1.start - $0.end > maximumStatusGap }) {
-            shortfalls.append(.statusGap)
-        }
+        if closing == nil || pauses.overLimit > 0 { shortfalls.append(.statusGap) }
 
         var freshExposed = 0, straddling = 0, straddlingExposed = 0, unassignedLookups = 0, unassignedPackets = 0
-        var after = 0, untimed = 0, placed = 0
         var late: [Destination: Int] = [:]
+        var packetsAfter = 0, untimed = 0, placed = 0
         var thirds = [false, false, false]
         var firstPlaced: Int64?
         for probe in facts.probes {
@@ -150,7 +182,7 @@ public enum NetworkSpikeProductionReadiness {
                 // Without a verified clock no packet time places anything.
                 guard facts.clockVerified, let time = packet.time else { untimed += 1; continue }
                 if time.upperBound >= boundary { late[packet.destination, default: 0] += 1 }
-                if time.lowerBound >= boundary { after += 1 } else if time.upperBound < boundary { unassignedPackets += 1 }
+                if time.lowerBound >= boundary { packetsAfter += 1 } else if time.upperBound < boundary { unassignedPackets += 1 }
             }
             if probe.start.lowerBound >= boundary {
                 if exposed { freshExposed += 1 }
@@ -171,7 +203,7 @@ public enum NetworkSpikeProductionReadiness {
                 if exposed { straddlingExposed += 1 }
             }
         }
-        let exposedCase = freshExposed > 0 || after > 0
+        let exposedCase = freshExposed > 0 || packetsAfter > 0
         if !(facts.unmatchedControlSeen && facts.unpublishedControlSeen) { shortfalls.append(.controls) }
         if !facts.egressCovered { shortfalls.append(.egress) }
         if !facts.clockVerified { shortfalls.append(.clock) }
@@ -183,16 +215,22 @@ public enum NetworkSpikeProductionReadiness {
         if firstPlaced == nil { shortfalls.append(.lateFirstProbe) }
         if placed < minimumPlacedProbes { shortfalls.append(.fewProbes) }
         if thirds.contains(false) { shortfalls.append(.thirds) }
+        let backed = facts.probes.filter { $0.succeeded && $0.receipt && $0.start.upperBound >= boundary }
+        let coverage = Coverage(pauses: pauses, closingOffset: closing.map { facts.samples[$0].end - windowEnd },
+                                backedProbes: backed.count,
+                                firstBackedOffset: backed.filter { $0.start.lowerBound >= boundary }
+                                    .map { $0.start.upperBound - boundary }.min())
         let verdict: Verdict = exposedCase ? .exposed : (shortfalls.isEmpty ? .quiet : .inconclusive)
         return Report(verdict: verdict, shortfalls: shortfalls, lastNotConfigured: lastNot, configuredAt: boundary,
-                      addToConfigured: facts.added.map { boundary - $0 }, freshExposed: freshExposed, latePackets: late, packetsAfterBoundary: after,
+                      addToConfigured: facts.added.map { boundary - $0 }, freshExposed: freshExposed, latePackets: late, packetsAfterBoundary: packetsAfter,
                       unassignedLookups: unassignedLookups, unassignedPackets: unassignedPackets,
-                      straddling: straddling, straddlingExposed: straddlingExposed, placedProbes: placed, thirdsCovered: thirds)
+                      straddling: straddling, straddlingExposed: straddlingExposed, placedProbes: placed, thirdsCovered: thirds,
+                      coverage: coverage)
     }
 
     private static func empty(_ shortfalls: [Shortfall]) -> Report {
         Report(verdict: .inconclusive, shortfalls: shortfalls, lastNotConfigured: nil, configuredAt: nil, addToConfigured: nil, freshExposed: 0, latePackets: [:],
                packetsAfterBoundary: 0, unassignedLookups: 0, unassignedPackets: 0, straddling: 0, straddlingExposed: 0,
-               placedProbes: 0, thirdsCovered: [false, false, false])
+               placedProbes: 0, thirdsCovered: [false, false, false], coverage: nil)
     }
 }

@@ -2831,7 +2831,10 @@ cannot be quiet, and is inconclusive, if any of these occurs:
 
 **Evidence.** Each probe asks a fresh nonce name under the fixture's match
 domain, through `getaddrinfo`, `dscacheutil` (with measurement 17's bounded
-starts) or `multiResolver`, on measurement 17's 250 ms cadence. BPF on the
+starts) or `multiResolver`, on measurement 17's 250 ms cadence until C, then
+every 200 ms from C, which gives 50 ticks for the 40 probes the grade needs.
+Ticks are fixed, so a late start does not delay later ones; a tick that passes
+without a start is skipped and counted, never made up. BPF on the
 listed egress interfaces counts UDP and TCP port-53 questions whose name
 carries a probe's nonce, to any destination, on IPv4 and IPv6.
 Each case first runs two controls before publication:
@@ -2859,6 +2862,11 @@ DoH) is out of scope.
     after C.
   - A full 10 s window from C, with at least 40 successful placed probes
     spread across all three thirds.
+  - Configured status samples through that window with no pause above 50 ms,
+    ending with the first sample that ends at or after the window's end. That
+    closing sample may start after the window; it must follow the previous
+    one within the same limit and still show configured. A `coverage` record
+    gives the pauses and probe counts; it sets no verdict.
   - A matching fixture receipt for every probe counted toward quiet.
   - Valid controls, egress capture complete and monitored for the whole
     case, every packet's mapping bounded within 1 ms with no clock
@@ -2948,7 +2956,9 @@ joins the pending combined user session.
   deliberately query the host resolver, so their questions leave the
   physical interface.
 - *Capacity.* One capture tracks 160 names: 27 are kept for the controls
-  and markers, so the schedule stops at 133 probes.
+  and markers, which leaves 133 probes. The readiness case keeps 52 of them
+  for the ticks from C on, so a late C still gets its whole window. Its wall
+  limit stays 33.25 s from the first probe.
 - *Destinations.* Each matched question is classed by destination: the
   batch's fixture server, the older spike fixture servers, other, or
   unknown when a name went to more than one. The class is reported; any

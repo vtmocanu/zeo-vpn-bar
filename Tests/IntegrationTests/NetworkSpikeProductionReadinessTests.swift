@@ -86,6 +86,50 @@ struct NetworkSpikeProductionReadinessTests {
         #expect(Grade.grade(facts(samples: short)).shortfalls == [.statusGap])
     }
 
+    @Test("the window's end may fall in an ordinary pause: the first sample past it closes the window under the same limit")
+    func closingEdge() {
+        let end = boundary + Grade.window
+        /// C at `boundary`, then a sample every 10 ms, the last one ending
+        /// 5 ms before the window does; then one starting `pause` later.
+        func closed(pause: Int64?, configured: Bool = true) -> Grade.Report {
+            var all = [Grade.StatusSample(start: boundary - 8_000, end: boundary, configured: true)]
+            all += stride(from: boundary + 7_000, to: end - 5_000, by: 10_000).map { .init(start: $0, end: $0 + 8_000, configured: true) }
+            #expect(all.last?.end == end - 5_000)
+            if let pause { all.append(.init(start: end - 5_000 + pause, end: end - 4_000 + pause, configured: configured)) }
+            return Grade.grade(facts(samples: all))
+        }
+        let ordinary = closed(pause: 12_000)
+        #expect(ordinary.verdict == .quiet && ordinary.shortfalls.isEmpty)
+        #expect(ordinary.coverage?.closingOffset == 8_000 && ordinary.coverage?.pauses.overLimit == 0)
+        #expect(closed(pause: Grade.maximumStatusGap).shortfalls.isEmpty)
+        let late = closed(pause: Grade.maximumStatusGap + 1)
+        #expect(late.shortfalls == [.statusGap] && late.coverage?.pauses == .init([
+            Grade.StatusSample(start: 0, end: 0, configured: true),
+            Grade.StatusSample(start: Grade.maximumStatusGap + 1, end: Grade.maximumStatusGap + 1, configured: true),
+        ]))
+        // No sample past the end: the tail is unobserved, however short.
+        let missing = closed(pause: nil)
+        #expect(missing.shortfalls == [.statusGap] && missing.coverage?.closingOffset == nil && missing.coverage?.pauses.overLimit == 0)
+        #expect(closed(pause: 12_000, configured: false).shortfalls == [.readinessLost])
+        // Nothing after the closing sample is part of the window.
+        let more = samples(until: end + 5_000_000).map { Grade.StatusSample(start: $0.start, end: $0.end, configured: $0.configured && $0.start < end + 100_000) }
+        #expect(Grade.grade(facts(samples: more)).verdict == .quiet)
+    }
+
+    @Test("coverage reports the pauses and the backed probes without setting the verdict")
+    func coverage() {
+        let quiet = Grade.grade(facts()).coverage
+        #expect(quiet?.pauses.longest == 2_000 && quiet?.pauses.overLimit == 0 && quiet?.closingOffset == 0)
+        #expect(quiet?.backedProbes == 50 && quiet?.firstBackedOffset == 101_000)
+        let holed = samples().filter { !(3_000_000..<3_100_000).contains($0.start) }
+        let gap = Grade.grade(facts(samples: holed)).coverage?.pauses
+        #expect(gap?.longest == 102_000 && gap?.overLimit == 1)
+        let unbacked = quietProbes().map { Grade.Probe(start: $0.start, succeeded: true, receipt: false, packets: []) }
+        let none = Grade.grade(facts(probes: unbacked)).coverage
+        #expect(none?.backedProbes == 0 && none?.firstBackedOffset == nil)
+        #expect(Grade.grade(facts(samples: samples(configuredFrom: .max))).coverage == nil)
+    }
+
     @Test("a packet wholly after C is exposure whatever its probe; one only reaching C blocks quiet as a late packet")
     func latePackets() {
         let straddler = probe(at: boundary - 5_000, width: 10_000,

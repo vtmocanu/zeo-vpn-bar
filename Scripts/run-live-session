@@ -665,6 +665,9 @@ def digest_file(path):
         os.close(fd)
 
 
+DEVELOPMENT_APP = Path("DerivedData/Build/Products/Development") / APP_NAME
+
+
 class Artifacts:
     def __init__(self, sha, app_run, lane_bin, repo=REPO):
         self.repo = repo
@@ -674,7 +677,9 @@ class Artifacts:
         self.fixture = lane_bin / "ZeoVPNPrivilegedGatewayFixture"
         self.app_output = repo / ".build/live-app" / sha / app_run
         self.app = self.app_output / "DerivedData/Build/Products/Integration" / APP_NAME
-        self.runner = self.app / "Contents/Helpers" / RUNNER_IDENTIFIER
+        # The lane pins the ad hoc runner of the Development app and refuses
+        # the live app's team-signed one, which only the installed app uses.
+        self.runner = repo / DEVELOPMENT_APP / "Contents/Helpers" / RUNNER_IDENTIFIER
 
     def files(self):
         return {
@@ -1947,6 +1952,7 @@ def fixture_network(host, name):
     return utuns, {slot: frozenset(pairs) for slot, pairs in routed.items()}
 
 
+SEARCH_LINE_RE = re.compile(r"\Asearch domain\[[0-9]+\]: ")
 SCUTIL_SECTIONS = ["DNS configuration", "DNS configuration (for scoped queries)"]
 
 
@@ -2055,15 +2061,22 @@ def dns_problem(resolvers, published):
     no interface (no `if_index`), as the helper's own readiness check reads
     it; nothing in the scoped section names either. Naming is containment in
     the lowercased lines, so any mention, in any case or with a trailing
-    dot, counts against absence."""
-    def names(block, slot):
+    dot, counts against absence. One mention is expected: macOS adds a
+    published match domain to the search list of the ordinary section's
+    first resolver, so exactly that domain as a `search domain` there does
+    not count for a published slot."""
+    def names(block, slot, searched=False):
         values = FIXTURE_DNS[slot]
-        return any(values["domain"] in line.lower() or values["server"] in line for line in block["lines"])
+        return any((values["domain"] in line.lower() or values["server"] in line)
+                   and not (searched and SEARCH_LINE_RE.match(line)
+                            and dns_domain(line.split(": ", 1)[1]) == values["domain"])
+                   for line in block["lines"])
 
     ordinary, scoped = (resolvers[name] for name in SCUTIL_SECTIONS)
     for slot in sorted(FIXTURE_DNS):
         values = FIXTURE_DNS[slot]
-        found = [block for block in ordinary if names(block, slot)]
+        found = [block for index, block in enumerate(ordinary)
+                 if names(block, slot, searched=index == 0 and slot in published and block["domain"] is None)]
         if any(names(block, slot) for block in scoped):
             return f"the scoped section names slot {slot}'s domain or server"
         if slot not in published:
@@ -2327,6 +2340,9 @@ class Runner:
         build = host.run("task privileged:build", ["task", "--dir", str(self.repo), "privileged:build"], 3600)
         if not build.ok:
             raise Stop(EXIT_STOP, "building the broker and lanes failed")
+        app = host.run("task app:build", ["task", "--dir", str(self.repo), "app:build"], 3600)
+        if not app.ok:
+            raise Stop(EXIT_STOP, "building the Development app, whose runner the lane uses, failed")
         bin_path = host.run("lane bin path", ["swift", "build", "--package-path", str(self.repo), "--scratch-path",
                                               str(self.repo / ".build/privileged-lane"), "--show-bin-path"], 300)
         lane_bin = bin_path.stdout.decode(errors="replace").strip() if bin_path.ok else ""
