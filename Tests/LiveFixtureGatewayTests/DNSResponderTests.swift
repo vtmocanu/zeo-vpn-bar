@@ -142,9 +142,16 @@ struct LiveDNSResponderTests {
             other.name = name
             cases.append((name, other.packet(), .name))
         }
+        for type: UInt16 in [2, 6, 16, 64, 65, 255] {
+            other = Query()
+            other.type = type
+            cases.append(("type \(type)", other.packet(), .type))
+        }
+        // An AAAA question for any other name is still ignored.
         other = Query()
         other.type = 28
-        cases.append(("AAAA", other.packet(), .type))
+        other.name = "n0123456789abcdef.b.fixture.test"
+        cases.append(("another domain's AAAA", other.packet(), .name))
         other = Query()
         other.flags = 0x8100
         cases.append(("a response", other.packet(), .question))
@@ -153,34 +160,73 @@ struct LiveDNSResponderTests {
         }
     }
 
+    @Test func anAAAAQuestionGetsAnAuthoritativeEmptyAnswerWithTheDomainsSOA() {
+        var query = Query()
+        query.type = 28
+        guard case .empty(let reply) = LiveDNSResponder.answer(query.packet(), client: clientA, dns: dnsA) else {
+            Issue.record("not an empty answer"); return
+        }
+        #expect(Int(word(reply, 2)) == reply.count && sum16(Array(reply[..<20])) == 0)
+        #expect(Array(reply[12..<16]) == [192, 0, 2, 53] && Array(reply[16..<20]) == clientA)
+        let udp = Array(reply[20...])
+        #expect(word(udp, 0) == 53 && word(udp, 2) == 50_000 && Int(word(udp, 4)) == udp.count)
+        #expect(sum16([192, 0, 2, 53] + clientA + [0, 17] + be(UInt16(udp.count)) + udp) == 0)
+        // NOERROR, authoritative, no answer, one authority.
+        let dns = Array(udp[8...])
+        #expect(word(dns, 0) == 0x1234 && word(dns, 2) == 0x8500)
+        #expect(Array(dns[4..<12]) == be(1) + be(0) + be(1) + be(0))
+        let question = Array(query.dns[12...])
+        #expect(Array(dns[12..<(12 + question.count)]) == question)
+        let owner: [UInt8] = [1] + Array("a".utf8) + [7] + Array("fixture".utf8) + [4] + Array("test".utf8) + [0]
+        let record = Array(dns[(12 + question.count)...])
+        #expect(Array(record.prefix(owner.count + 4)) == owner + be(6) + be(1))
+        #expect(record.count == owner.count + 10 + Int(word(record, owner.count + 8)))
+    }
+
+    @Test func anEmptyReplyIsSentWithoutAReceiptAndCountedApart() {
+        var query = Query()
+        query.type = 28
+        var replies = LiveSlotServer.Replies(answered: LiveSlotServer.maximumAnswersPerTunnel)
+        var sends = 0
+        func respond(_ sent: Bool = true) -> Bool {
+            LiveSlotServer.respond(to: query.packet(), slot: slotA, replies: &replies, send: { _ in sends += 1; return sent },
+                                   events: { Issue.record("a receipt: \($0)") })
+        }
+        #expect(!respond(false) && replies.empty == 0)
+        #expect(respond() && replies.empty == 1 && sends == 2)
+        replies.empty = LiveSlotServer.maximumAnswersPerTunnel
+        #expect(respond() && sends == 2)
+        #expect(replies == .init(answered: LiveSlotServer.maximumAnswersPerTunnel, empty: LiveSlotServer.maximumAnswersPerTunnel))
+    }
+
     @Test func theReceiptFollowsOnlyASuccessfulSend() {
         let packet = Query().packet()
-        var answered = 0
+        var replies = LiveSlotServer.Replies()
         var events: [LiveGatewayEvent] = []
         var sent: [[UInt8]] = []
         // A failed send: no receipt, no count, and the tunnel ends.
-        #expect(!LiveSlotServer.respond(to: packet, slot: slotA, answered: &answered,
+        #expect(!LiveSlotServer.respond(to: packet, slot: slotA, replies: &replies,
                                         send: { sent.append($0); return false }, events: { events.append($0) }))
-        #expect(events.isEmpty && answered == 0 && sent.count == 1)
+        #expect(events.isEmpty && replies == .init() && sent.count == 1)
         // A sent reply: one whole data frame, then the receipt.
         sent = []
-        #expect(LiveSlotServer.respond(to: packet, slot: slotA, answered: &answered,
+        #expect(LiveSlotServer.respond(to: packet, slot: slotA, replies: &replies,
                                        send: { sent.append($0); return events.isEmpty }, events: { events.append($0) }))
-        #expect(events == [.dnsQuery(nonce: "n0123456789abcdef")] && answered == 1)
+        #expect(events == [.dnsQuery(nonce: "n0123456789abcdef")] && replies == .init(answered: 1))
         guard case .answered(let reply, _) = LiveDNSResponder.answer(packet, client: clientA, dns: dnsA) else { return }
         #expect(sent == [LiveCSTPHeader.encode(.data, length: reply.count) + reply])
         // An ignored packet sends nothing and keeps the tunnel.
-        #expect(LiveSlotServer.respond(to: [0x45], slot: slotA, answered: &answered,
+        #expect(LiveSlotServer.respond(to: [0x45], slot: slotA, replies: &replies,
                                        send: { sent.append($0); return true }, events: { events.append($0) }))
         #expect(sent.count == 1 && events.count == 1)
     }
 
     @Test func answersStopAtTheCap() {
-        var answered = LiveSlotServer.maximumAnswersPerTunnel
+        var replies = LiveSlotServer.Replies(answered: LiveSlotServer.maximumAnswersPerTunnel)
         var sends = 0
-        #expect(LiveSlotServer.respond(to: Query().packet(), slot: slotA, answered: &answered,
+        #expect(LiveSlotServer.respond(to: Query().packet(), slot: slotA, replies: &replies,
                                        send: { _ in sends += 1; return true }, events: { _ in }))
-        #expect(sends == 0 && answered == LiveSlotServer.maximumAnswersPerTunnel)
+        #expect(sends == 0 && replies.answered == LiveSlotServer.maximumAnswersPerTunnel)
     }
 
     @Test func theReceiptLineCarriesOnlyTheNonce() {

@@ -221,8 +221,10 @@ public enum NetworkSpikeDNS {
         return result.count <= maximumBytes ? result : nil
     }
 
-    private static func soa(zone: NetworkSpikeDNSZone) -> [UInt8] {
-        let name = zone.rawValue
+    private static func soa(zone: NetworkSpikeDNSZone) -> [UInt8] { soa(name: zone.rawValue) }
+
+    /// The negative-cache SOA for `name`, as a whole record.
+    public static func soa(name: String) -> [UInt8] {
         let rdata = dnsName("ns." + name) + dnsName("hostmaster." + name)
             + [UInt32(1), 60, 60, 120, 60].flatMap(longBytes)
         return dnsName(name) + bytes(6) + bytes(1) + longBytes(60) + bytes(UInt16(rdata.count)) + rdata

@@ -56,7 +56,7 @@ public enum FixtureTunnelDNS {
     public static func run(slot: LiveSlotConfiguration, limits: Limits, now: () -> Int64,
                            receive: (_ count: Int, _ timeoutMilliseconds: Int64) -> Received,
                            send: ([UInt8]) -> Sent, event: (Event) -> Bool) -> End {
-        var answered = 0
+        var replies = LiveSlotServer.Replies()
         var reportedExhausted = false
         /// Exactly `count` bytes: the first by `firstBy`, the rest by the
         /// deadline `completeBy` derives from when the first arrived.
@@ -111,7 +111,7 @@ public enum FixtureTunnelDNS {
             case .disconnect:
                 return .disconnected
             case .data:
-                if answered >= LiveSlotServer.maximumAnswersPerTunnel {
+                if replies.answered >= LiveSlotServer.maximumAnswersPerTunnel {
                     if !reportedExhausted, let dns = slot.dns, let client = LiveDNSResponder.address(slot.address),
                        case .answered = LiveDNSResponder.answer(payload, client: client, dns: dns) {
                         reportedExhausted = true
@@ -121,7 +121,7 @@ public enum FixtureTunnelDNS {
                 }
                 var stoppedDuringSend = false
                 var delivered = true
-                let sent = LiveSlotServer.respond(to: payload, slot: slot, answered: &answered, send: { bytes in
+                let sent = LiveSlotServer.respond(to: payload, slot: slot, replies: &replies, send: { bytes in
                     let result = send(bytes)
                     if result == .stopped { stoppedDuringSend = true }
                     return result == .sent

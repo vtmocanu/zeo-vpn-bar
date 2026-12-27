@@ -5,8 +5,11 @@ import PrivilegedLaneProtocol
 /// question for exactly `n<16 hex>.<slot domain>` (the shared parser
 /// lowercases labels, so the nonce and its receipt are lowercase), sent over UDP
 /// from the slot's client address to its pushed server on port 53. The
-/// answer is the slot's fixed documentation address with TTL 0. Every other
-/// packet is ignored with a reason and never answered. Pure: no socket, no
+/// answer is the slot's fixed documentation address with TTL 0. The same
+/// question for AAAA gets an authoritative empty answer: the name has no
+/// IPv6 address, and a client that asks for both (`dscacheutil`) otherwise
+/// waits 30 s for that reply before it asks for A. Every other packet is
+/// ignored with a reason and never answered. Pure: no socket, no
 /// state; the caller frames the reply and bounds how many it sends.
 public enum LiveDNSResponder {
     public enum Ignored: String, Sendable, Equatable, CaseIterable {
@@ -16,6 +19,8 @@ public enum LiveDNSResponder {
     public enum Outcome: Sendable, Equatable {
         /// The reply as a raw IPv4 packet, and the query's nonce label.
         case answered(reply: [UInt8], nonce: String)
+        /// The empty AAAA reply. It is no receipt: only the A answer is.
+        case empty(reply: [UInt8])
         case ignored(Ignored)
     }
 
@@ -42,11 +47,13 @@ public enum LiveDNSResponder {
         let domain = dns.domain.split(separator: ".").map(String.init)
         guard question.labels.count == domain.count + 1, question.labels.dropFirst().elementsEqual(domain),
               let nonce = question.labels.first, isNonce(nonce) else { return .ignored(.name) }
+        func wrapped(_ reply: [UInt8]) -> [UInt8] {
+            ipv4UDP(reply, source: destination, destination: source, sourcePort: 53, destinationPort: word(udp, 0))
+        }
+        if question.type == 28 { return .empty(reply: wrapped(emptyReply(question, domain: dns.domain))) }
         guard question.type == 1 else { return .ignored(.type) }
         guard let answer = address(dns.answer) else { return .ignored(.destination) }
-        let reply = dnsReply(question, address: answer)
-        return .answered(reply: ipv4UDP(reply, source: destination, destination: source, sourcePort: 53,
-                                        destinationPort: word(udp, 0)), nonce: nonce)
+        return .answered(reply: wrapped(dnsReply(question, address: answer)), nonce: nonce)
     }
 
     /// `n` and 16 lowercase hexadecimal digits (after the parser lowercased
@@ -60,10 +67,18 @@ public enum LiveDNSResponder {
     /// Authoritative, recursion-desired and checking-disabled copied, one A
     /// record pointing back at the question name.
     static func dnsReply(_ question: NetworkSpikeDNSQuestion, address: [UInt8]) -> [UInt8] {
-        let flags: UInt16 = 0x8000 | 0x0400 | (question.flags & 0x0110)
-        let header = bytes(question.id) + bytes(flags) + bytes(1) + bytes(1) + bytes(0) + bytes(0)
         let record: [UInt8] = [0xc0, 0x0c] + bytes(1) + bytes(1) + [0, 0, 0, 0] + bytes(4) + address
-        return header + Array(question.questionBytes) + record
+        return header(question, answers: 1, authorities: 0) + Array(question.questionBytes) + record
+    }
+
+    /// The same header with no answer and the slot domain's SOA as authority.
+    static func emptyReply(_ question: NetworkSpikeDNSQuestion, domain: String) -> [UInt8] {
+        header(question, answers: 0, authorities: 1) + Array(question.questionBytes) + NetworkSpikeDNS.soa(name: domain)
+    }
+
+    private static func header(_ question: NetworkSpikeDNSQuestion, answers: UInt16, authorities: UInt16) -> [UInt8] {
+        let flags: UInt16 = 0x8000 | 0x0400 | (question.flags & 0x0110)
+        return bytes(question.id) + bytes(flags) + bytes(1) + bytes(answers) + bytes(authorities) + bytes(0)
     }
 
     static func ipv4UDP(_ payload: [UInt8], source: [UInt8], destination: [UInt8], sourcePort: UInt16,

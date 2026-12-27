@@ -36,7 +36,9 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
     private var lookups: [NetworkSpikeReadinessEvidence.Lookup] = []
     private var capped: Bool?
     private var skippedTicks: Int?
-    private var failed = false
+    /// The step that failed first, when the harness failed.
+    enum FailedStep: String { case register, launch, lookup, start, cancelled }
+    private var failure: FailedStep?
     private var cancelled = false
     /// Set when a lookup child could not be stopped and reaped.
     private var unreaped = false
@@ -78,8 +80,10 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
 
     /// The lookups, whether the schedule stopped capped (nil if it never stopped), and any harness failure.
     /// `skippedTicks` is nil until the schedule stopped.
-    var result: (lookups: [NetworkSpikeReadinessEvidence.Lookup], capped: Bool?, failed: Bool, skippedTicks: Int?) {
-        lock.withLock { (lookups, capped, failed || cancelled || unreaped, skippedTicks) }
+    var result: (lookups: [NetworkSpikeReadinessEvidence.Lookup], capped: Bool?, failure: String?, skippedTicks: Int?) {
+        lock.withLock {
+            (lookups, capped, failure?.rawValue ?? (cancelled ? FailedStep.cancelled.rawValue : unreaped ? "unreaped" : nil), skippedTicks)
+        }
     }
 
     private struct Running {
@@ -93,8 +97,8 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         var running: [Running] = []
         var stopping = false
         func record(_ lookup: NetworkSpikeReadinessEvidence.Lookup) { lock.withLock { lookups.append(lookup) } }
-        func fail() {
-            lock.withLock { failed = true }
+        func fail(_ step: FailedStep) {
+            lock.withLock { if failure == nil { failure = step } }
             // Stop reaps each child; one that cannot be confirmed is reported.
             for probe in running {
                 do { try probe.session.stop() } catch { lock.withLock { unreaped = true }; probe.session.abandon() }
@@ -102,7 +106,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
             running.removeAll()
         }
         while true {
-            if lock.withLock({ cancelled }) { fail(); return }
+            if lock.withLock({ cancelled }) { fail(.cancelled); return }
             if !stopping {
                 let step: NetworkSpikeReadinessSchedule.Step
                 switch follow {
@@ -115,15 +119,17 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
                 }
                 switch step {
                 case .start:
+                    var step = FailedStep.register
                     do {
                         let nonce = try Self.freshNonce()
                         try register(nonce)
+                        step = .launch
                         let request = try NetworkSpikeLookupRequest(owner: owner, query: nonce, name: .fixture, method: method)
                         let spawnedAt = RelayExchange.now()
                         running.append(.init(nonce: nonce, session: try makeLookup(request), spawnedAt: spawnedAt))
                     } catch {
                         if error is LookupChildUnreaped { lock.withLock { unreaped = true } }
-                        fail(); return
+                        fail(step); return
                     }
                 case .wait: break
                 case .stop(let wasCapped):
@@ -133,6 +139,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
             }
             var remaining: [Running] = []
             for probe in running {
+                var step = FailedStep.lookup
                 do {
                     let outcome = try probe.session.poll(milliseconds: 0)
                     let checked = RelayExchange.now()
@@ -140,6 +147,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
                     case .pending: remaining.append(probe)
                     case .completed(let outcome):
                         try probe.session.stop()
+                        step = .start
                         record(.init(nonce: probe.nonce, start: try start(of: probe, completed: checked), outcome: outcome))
                     case .expired:
                         try probe.session.stop()
@@ -148,7 +156,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
                     }
                 } catch {
                     // Stopped sessions are no-ops for the cleanup in fail().
-                    fail(); return
+                    fail(step); return
                 }
             }
             running = remaining
@@ -204,13 +212,13 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         let cancelled = prober { _ in running }
         cancelled.start()
         try waitFor { running.lock.withLock { running.polled } }
-        guard running.lock.withLock({ !running.stopped }), cancelled.finish(), running.lock.withLock({ running.stopped }), cancelled.result.failed else { throw Failed() }
+        guard running.lock.withLock({ !running.stopped }), cancelled.finish(), running.lock.withLock({ running.stopped }), cancelled.result.failure != nil else { throw Failed() }
         // A creation failure after one lookup started stops that lookup.
         let first = Fake()
         let refused = prober { index in if index == 1 { return first }; throw Failed() }
         refused.start()
         try waitFor { first.lock.withLock { first.stopped } }
-        guard refused.finish(), refused.result.failed else { throw Failed() }
+        guard refused.finish(), refused.result.failure == "launch" else { throw Failed() }
         // A creation failure whose child was not reaped makes cleanup incomplete.
         let attempted = NSLock()
         var tried = false
@@ -218,13 +226,13 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         unreaped.start()
         // Only after the creation ran: an earlier finish would cancel before it.
         try waitFor { attempted.withLock { tried } }
-        guard !unreaped.finish(), unreaped.result.failed else { throw Failed() }
+        guard !unreaped.finish(), unreaped.result.failure != nil else { throw Failed() }
         // A running lookup whose stop fails is abandoned and reported.
         let stuck = Fake(stopFails: true)
         let failing = prober { _ in stuck }
         failing.start()
         try waitFor { stuck.lock.withLock { stuck.polled } }
-        guard !failing.finish(), stuck.lock.withLock({ stuck.abandoned }), failing.result.failed else { throw Failed() }
+        guard !failing.finish(), stuck.lock.withLock({ stuck.abandoned }), failing.result.failure != nil else { throw Failed() }
         // A real subprocess: cancellation with it running terminates and reaps it.
         final class Process: RouteSliceReadinessLookup, @unchecked Sendable {
             let child: LaneChild
@@ -264,7 +272,7 @@ final class RouteSliceReadinessProber: @unchecked Sendable {
         }
         subprocess.start()
         try waitFor { real.lock.withLock { real.polled } }
-        guard Darwin.kill(real.child.pid, 0) == 0, subprocess.finish(), subprocess.result.failed,
+        guard Darwin.kill(real.child.pid, 0) == 0, subprocess.finish(), subprocess.result.failure != nil,
               let outcome = try real.child.poll(), outcome.signal == SIGTERM, !outcome.forced else { throw Failed() }
         // Reaped: the pid is no longer this process's child.
         var status: Int32 = 0
@@ -646,7 +654,7 @@ func rootRouteSliceProductionReadiness(method: NetworkSpikeMethod, identity: Inv
         // exposure the remaining evidence proves.
         var incomplete: [String] = salvage ? ["journey-failed"] : []
         if let refusal = state.refusal { incomplete.append(refusal) }
-        if probing.failed { incomplete.append("prober-failed") }
+        if let step = probing.failure { incomplete.append("prober-failed-" + step) }
         if probing.capped != false { incomplete.append("probing-capped") }
         if state.publicationsHeld != true { incomplete.append("publication-changed") }
         let samples: [NetworkSpikeProductionReadiness.StatusSample]

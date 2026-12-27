@@ -2959,6 +2959,13 @@ joins the pending combined user session.
   and markers, which leaves 133 probes. The readiness case keeps 52 of them
   for the ticks from C on, so a late C still gets its whole window. Its wall
   limit stays 33.25 s from the first probe.
+- *Status samples.* The agent samples at high priority with timer
+  coalescing off. The 50 ms limit between samples does not change: a longer
+  pause still makes the case inconclusive.
+- *Fixture answers.* The fixture answers an A question for a nonce name
+  with its fixed address, and an AAAA question for the same name with an
+  authoritative empty answer. Only the A answer is a receipt. A client that
+  asks for both otherwise waits for the missing AAAA reply.
 - *Destinations.* Each matched question is classed by destination: the
   batch's fixture server, the older spike fixture servers, other, or
   unknown when a name went to more than one. The class is reported; any

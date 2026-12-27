@@ -293,7 +293,7 @@ func runAuthAgent() async throws {
                 if sampling {
                     // Exactly one session so far; a second handle is a reconnect.
                     guard let handle = leases.onlyHandle else { throw LaneMessageError.ioFailure }
-                    sampler = Task { await AgentStatusSampler.run(handle, stopped: { cancellation.isRequested }) }
+                    sampler = AgentStatusSampler.start(handle, stopped: { cancellation.isRequested })
                 }
                 try transport.progress(.connected)
             }

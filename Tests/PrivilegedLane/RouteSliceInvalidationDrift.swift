@@ -131,7 +131,7 @@ func rootRouteSliceInvalidationDrift(method: NetworkSpikeMethod, identity: Invok
         var incomplete: [String] = salvage ? ["journey-failed"] : []
         if let refusal = observation.state.refusal { incomplete.append(refusal) }
         let probing = prober.result
-        if probing.failed { incomplete.append("prober-failed") }
+        if let step = probing.failure { incomplete.append("prober-failed-" + step) }
         if probing.capped != false { incomplete.append("probing-capped") }
         guard let removed = fault.interval else {
             report(caseName, "drift-inconclusive", (incomplete + ["no-fault"]).joined(separator: "+"))

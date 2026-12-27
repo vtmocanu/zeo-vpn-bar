@@ -82,6 +82,47 @@ func networkSpikeLookupClientDepartureControls() throws {
     }
 }
 
+/// The client replies and exits between the session's empty poll and its exit
+/// check: the next poll reads the buffered reply, or classifies an exit that
+/// sent none. The child waits on its socket, so the order is fixed.
+func networkSpikeLookupSessionExitControls() throws {
+    let frame = try LaneMessage(kind: .progress, body: JSONEncoder().encode(
+        NetworkSpikeLookupReply(.firstAnswer, startMicroseconds: 10, endMicroseconds: 20))).encoded()
+    let octal = frame.map { byte in
+        let digits = String(byte, radix: 8)
+        return "\\" + String(repeating: "0", count: 3 - digits.count) + digits
+    }.joined()
+    for (command, expected) in [("read x <&1; printf '\(octal)'", RootNetworkSpikeFailure?.none),
+                                ("read x <&1; exit 77", .lookupClientRefused), ("read x <&1; exit 0", .lookupClientFailed)] {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw LaneMessageError.ioFailure }
+        defer { pair.forEach { if $0 >= 0 { Darwin.close($0) } } }
+        try pair.forEach { try LaneMessage.configureSocket($0, timeoutSeconds: 1) }
+        let child = try networkSpikeControlShellChild(command, stdout: pair[1])
+        Darwin.close(pair[1]); pair[1] = -1
+        // The session owns the descriptor and the child from here.
+        let descriptor = pair[0]; pair[0] = -1
+        let session = RootNetworkSpikeLookupSession(descriptor: descriptor, child: child, method: .getaddrinfo)
+        defer { session.abandon() }
+        var exited = false
+        let first = try session.poll(milliseconds: 0, beforeExitCheck: {
+            var newline: UInt8 = 10
+            guard Darwin.write(descriptor, &newline, 1) == 1 else { return }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !exited && ContinuousClock.now < deadline {
+                exited = try child.poll() != nil
+                if !exited { Thread.sleep(forTimeInterval: 0.005) }
+            }
+        })
+        guard first == nil, exited else { throw RootNetworkSpikeFailure.protocolViolation }
+        do {
+            guard try session.poll(milliseconds: 0) == .firstAnswer, expected == nil,
+                  session.childInterval?.start == 10, session.childInterval?.end == 20
+            else { throw RootNetworkSpikeFailure.protocolViolation }
+        } catch let failure as RootNetworkSpikeFailure where expected != nil && failure == expected { /* Classified. */ }
+    }
+}
+
 func runNetworkSpikeLookupClient() throws {
     guard getuid() >= 500, geteuid() == getuid(), CommandLine.arguments.count == 2 else { throw GuardFailure.desktopRequired }
     var uid: uid_t = 1, gid: gid_t = 1
@@ -211,10 +252,20 @@ final class RootNetworkSpikeLookupSession {
         keep = true
         descriptor = pair[0]; self.child = child; method = request.method; fixture = request.expectsFixtureAnswer ? request.hostname : nil
     }
+
+    /// A session over an already running child, for the native controls.
+    init(descriptor: Int32, child: LaneChild, method: NetworkSpikeMethod) {
+        self.descriptor = descriptor; self.child = child; self.method = method
+    }
     deinit { abandon() }
 
     /// Waits at most `milliseconds` for input; the outcome once the client has finished.
     func poll(milliseconds: Int32) throws -> NetworkSpikeLookupOutcome? {
+        try poll(milliseconds: milliseconds, beforeExitCheck: {})
+    }
+
+    /// `beforeExitCheck` runs between an empty poll and the exit check, for the native controls.
+    func poll(milliseconds: Int32, beforeExitCheck: () throws -> Void) throws -> NetworkSpikeLookupOutcome? {
         guard !stopped else { throw RootNetworkSpikeFailure.worker }
         if endOfOutput {
             guard let status = try child.poll() else { Thread.sleep(forTimeInterval: Double(milliseconds) / 1_000); return nil }
@@ -255,7 +306,17 @@ final class RootNetworkSpikeLookupSession {
             if let start = reply.startMicroseconds, let end = reply.endMicroseconds, end >= start { childInterval = (start, end) }
             return reply.outcome
         }
-        if method != .dscacheutil, try child.poll() != nil { throw RootNetworkSpikeFailure.worker }
+        try beforeExitCheck()
+        // The client replies and then exits: an exit seen here may follow a
+        // reply that arrived after the poll above. An exited client's channel
+        // is always readable (its reply, or its end), so the next poll reads
+        // it; an end without a reply is classified there.
+        if method != .dscacheutil, try child.poll() != nil {
+            var after = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            let readable = Darwin.poll(&after, 1, 0)
+            if readable < 0 && errno == EINTR { return nil }
+            guard readable > 0 else { throw RootNetworkSpikeFailure.worker }
+        }
         return nil
     }
 

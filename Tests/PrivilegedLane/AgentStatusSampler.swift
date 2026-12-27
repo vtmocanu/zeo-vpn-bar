@@ -39,6 +39,17 @@ enum AgentStatusSampler {
 
     enum Ending: Equatable { case released, stopped, cancelled, refused }
 
+    /// `run` at high priority, with timer coalescing off while it samples: a
+    /// pause over 50 ms between samples makes the whole case inconclusive.
+    static func start(_ handle: EngineLeaseHandle, stopped: @escaping @Sendable () -> Bool) -> Task<(ending: Ending, sent: Int), Never> {
+        Task(priority: .high) {
+            let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                                                                 reason: "status sampling")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            return await run(handle, stopped: stopped)
+        }
+    }
+
     /// Polls `engine.status` through `handle` every `interval`. Before each
     /// request it stops on `stopped` or task cancellation; it stops after a
     /// released lease or a refused reply. `sent` counts requests that went
@@ -64,11 +75,15 @@ enum AgentStatusSampler {
             private let lock = NSLock()
             private var count = 0
             private let refuse: Bool
+            private var lowest: TaskPriority?
+            /// The lowest priority any request ran at.
+            var priority: TaskPriority? { lock.withLock { lowest } }
             init(refuse: Bool = false) { self.refuse = refuse }
             var calls: Int { lock.withLock { count } }
             func engineStart(_ request: consuming EngineStartRequest) async -> EngineCallOutcome<EngineStartResult> { .failed(.unavailable) }
             func engineStatus(_ request: consuming EngineStatusRequest) async -> EngineCallOutcome<EngineStatusResult> {
-                lock.withLock { count += 1 }
+                let current = Task.currentPriority
+                lock.withLock { count += 1; lowest = min(lowest ?? current, current) }
                 if refuse { return .failed(.unavailable) }
                 guard let result = try? EngineStatusResult(engineState: .starting, interfaceName: nil, metadata: nil,
                                                            exitReason: nil, diagnostics: []) else { return .failed(.unavailable) }
@@ -96,12 +111,13 @@ enum AgentStatusSampler {
         let revoked = CountingService()
         let revokedHandle = try handle(revoked)
         // Each loop is capped, so a regression fails here instead of hanging.
-        let first = Task { await run(revokedHandle, stopped: { revoked.calls > 200 }) }
+        let first = start(revokedHandle, stopped: { revoked.calls > 200 })
         try await waitFor(revoked, calls: 3)
         _ = revokedHandle.revoke()
         let byRevocation = await first.value
         try await Task.sleep(for: .milliseconds(50))
-        guard byRevocation.ending == .released, byRevocation.sent == revoked.calls, revokedHandle.isRevoked else { throw Failed() }
+        guard byRevocation.ending == .released, byRevocation.sent == revoked.calls, revokedHandle.isRevoked,
+              let priority = revoked.priority, priority >= .high else { throw Failed() }
         // Cancellation while the handle stays valid.
         let cancelled = CountingService()
         let validHandle = try handle(cancelled)
