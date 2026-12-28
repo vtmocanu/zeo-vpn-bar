@@ -318,7 +318,7 @@ Desktop-user roles (`--self-test`, `--route-stability-probe`) need no root. The 
 
 ## Testing decisions
 
-- Quiescence (provisional classifier, fixture archives): an enabled `DNSSettings` blocks; an enabled non-on-demand packet tunnel or app-layer proxy blocks unless it is positively shown inactive; an allowlisted filter whose installed system extension's team ID, bundle ID, state or signature does not match, or cannot be read, blocks.
+- Quiescence (provisional classifier, fixture archives): an enabled `DNSSettings` blocks; an enabled non-on-demand packet tunnel, app-layer proxy or tunnel stored with type 0 (which must also be listed as disconnected and have a verified installed provider) blocks unless it is positively shown inactive; an allowlisted filter whose installed system extension's team ID, bundle ID, state or signature does not match, or cannot be read, blocks.
 - Broker:
   - itinerary tests: only the next step's token runs; replaying, reordering, skipping and unknown tokens all abort into cleanup; a second command while a step runs aborts; oversize lines abort;
   - EOF, step deadline, lifetime (injected clock) and output overflow each cancel and reap a stub lane (one that ignores SIGINT included), run verification, and unstage only when verification passes;

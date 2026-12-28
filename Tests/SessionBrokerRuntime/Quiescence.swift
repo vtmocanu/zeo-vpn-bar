@@ -135,6 +135,12 @@ public protocol QuiescenceSources: Sendable {
     /// Whether the bundle's signature is valid and satisfies exactly this
     /// bundle ID and team ID.
     func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool
+    /// Every app extension with this bundle ID inside an app in
+    /// `/Applications`; throws when any candidate cannot be read.
+    func appExtensionBundles(_ bundle: String) throws -> [String]
+    /// Whether the bundle's Apple-issued signature is valid and names exactly
+    /// this identifier: the identity the kernel then holds for its process.
+    func signatureNames(path: String, identifier: String) throws -> Bool
     /// Every live process; nil if the list or any one of them cannot be read.
     func processes() -> [RunningProcess]?
     /// The session manager's record for a VPN or app proxy configuration.
@@ -306,12 +312,16 @@ public struct SystemQuiescence: QuiescenceChecking {
     /// - the session manager has a record for it, reading disconnected;
     /// - no process runs its provider: neither by the signing identity the
     ///   kernel holds (a system extension's is its bundle ID) nor by path;
-    /// - a packet tunnel: no tunnel interface on the host holds a routable
+    /// - a packet tunnel, or one of unset type: no tunnel interface on the host holds a routable
     ///   address, so no packet tunnel is up, whoever owns it;
     /// - an app-layer proxy, which needs no interface: its provider is an
     ///   installed system extension, so the process evidence covers it;
+    /// - one of unset type may be either, and a proxy shows no interface: its
+    ///   provider is an installed system extension, or one app extension whose
+    ///   signature carries the identity the process evidence looks for;
     /// - if the service list names it, that reads disconnected too. A
-    ///   missing entry says nothing: the list does not cover every kind.
+    ///   missing entry says nothing (the list does not cover every kind),
+    ///   except for one of unset type, which must be listed.
     func tunnelBlockers(_ tunnels: [TunnelCandidate], rows: [SystemExtensionRow], processes: [RunningProcess]?) -> [String] {
         let states: [String: String]
         do {
@@ -323,7 +333,7 @@ public struct SystemQuiescence: QuiescenceChecking {
             return ["network service list unreadable: \(error)"]
         }
         var blockers: [String] = []
-        if tunnels.contains(where: { $0.kind == .packetTunnel }) {
+        if tunnels.contains(where: { $0.kind != .appProxy }) {
             if let interfaces = sources.addressedTunnelInterfaces() {
                 blockers += interfaces.map { "tunnel interface \($0) holds an address" }
             } else {
@@ -354,7 +364,13 @@ public struct SystemQuiescence: QuiescenceChecking {
             if tunnel.kind == .appProxy, !rows.contains(where: { $0.bundle == tunnel.provider }) {
                 blockers.append("\(label): its provider is not an installed system extension")
             }
-            guard let state = states[tunnel.configuration] else { continue }
+            if tunnel.kind == .untyped, let reason = unverifiedProvider(tunnel.provider, rows: rows) {
+                blockers.append("\(label): \(reason)")
+            }
+            guard let state = states[tunnel.configuration] else {
+                if tunnel.kind == .untyped { blockers.append("\(label): not in the network service list") }
+                continue
+            }
             guard state == "Disconnected" else {
                 blockers.append("\(label): \(state)")
                 continue
@@ -370,6 +386,21 @@ public struct SystemQuiescence: QuiescenceChecking {
             }
         }
         return blockers
+    }
+
+    /// Why this provider's process could run under another identity; nil when
+    /// what is installed proves it could not.
+    private func unverifiedProvider(_ provider: String, rows: [SystemExtensionRow]) -> String? {
+        if rows.contains(where: { $0.bundle == provider }) { return nil }
+        do {
+            let bundles = try sources.appExtensionBundles(provider)
+            guard bundles.count == 1, let path = bundles.first else {
+                return "expected its provider as one installed extension, found \(bundles.count)"
+            }
+            return try sources.signatureNames(path: path, identifier: provider) ? nil : "its provider's code signature does not match"
+        } catch {
+            return "its provider is unreadable: \(error)"
+        }
     }
 }
 
@@ -424,12 +455,53 @@ public struct SystemQuiescenceSources: QuiescenceSources {
         return matches
     }
 
+    public func appExtensionBundles(_ bundle: String) throws -> [String] {
+        try Self.appExtensionBundles(bundle, under: "/Applications", owner: 0)
+    }
+
+    /// Only an app without a `PlugIns` directory has no extensions. Any other
+    /// directory or `Info.plist` that cannot be read might be a match, so it
+    /// throws; so does a match someone other than `owner` could change.
+    static func appExtensionBundles(_ bundle: String, under root: String, owner: uid_t) throws -> [String] {
+        let manager = FileManager.default
+        var matches: [String] = []
+        for app in try manager.contentsOfDirectory(atPath: root).sorted() where app.hasSuffix(".app") {
+            let parent = root + "/" + app + "/Contents/PlugIns"
+            var info = stat()
+            if stat(parent, &info) != 0 {
+                guard errno == ENOENT || errno == ENOTDIR else { throw QuiescenceFailure("cannot stat \(parent): errno \(errno)") }
+                continue
+            }
+            for entry in try manager.contentsOfDirectory(atPath: parent).sorted() where entry.hasSuffix(".appex") {
+                let path = parent + "/" + entry, plistPath = path + "/Contents/Info.plist"
+                let bytes = try readFile(plistPath, limit: 1 << 20, owner: nil)
+                guard let plist = (try? PropertyListSerialization.propertyList(from: Data(bytes), format: nil)) as? [String: Any],
+                      let identifier = plist["CFBundleIdentifier"] as? String else {
+                    throw QuiescenceFailure("unreadable Info.plist in \(path)")
+                }
+                guard identifier == bundle else { continue }
+                _ = try readFile(plistPath, limit: 1 << 20, owner: owner)
+                matches.append(path)
+            }
+        }
+        return matches
+    }
+
+    public func signatureNames(path: String, identifier: String) throws -> Bool {
+        guard Self.isSafeToken(identifier) else { throw QuiescenceFailure("identity not usable in a requirement") }
+        return try Self.satisfies(path, "=anchor apple generic and identifier \"\(identifier)\"")
+    }
+
     public func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool {
         guard Self.isSafeToken(identity.bundle), identity.team.utf8.count == 10, Self.isSafeToken(identity.team) else {
             throw QuiescenceFailure("identity not usable in a requirement")
         }
         let requirement = "=anchor apple generic and identifier \"\(identity.bundle)\" "
             + "and certificate leaf[subject.OU] = \"\(identity.team)\""
+        return try Self.satisfies(path, requirement)
+    }
+
+    private static func satisfies(_ path: String, _ requirement: String) throws -> Bool {
         let output = try ToolCommand.run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, path],
                                          timeout: .seconds(60))
         switch output.status {
@@ -520,17 +592,22 @@ public struct SystemQuiescenceSources: QuiescenceSources {
         }
     }
 
-    /// A regular, root-owned file that only root can write, read without
-    /// following a symlink or blocking, up to `limit` bytes.
+    /// A regular, root-owned file that only root can write.
     static func readRootFile(_ path: String, limit: Int) throws -> [UInt8] {
+        try readFile(path, limit: limit, owner: 0)
+    }
+
+    /// A regular file, read without following a symlink or blocking, up to
+    /// `limit` bytes; with an `owner`, only one that nobody else can write.
+    static func readFile(_ path: String, limit: Int, owner: uid_t?) throws -> [UInt8] {
         let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw QuiescenceFailure("cannot open \(path): errno \(errno)") }
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw QuiescenceFailure("cannot stat \(path): errno \(errno)") }
         guard info.st_mode & S_IFMT == S_IFREG else { throw QuiescenceFailure("\(path) is not a regular file") }
-        guard info.st_uid == 0, info.st_mode & (S_IWGRP | S_IWOTH) == 0 else {
-            throw QuiescenceFailure("\(path) is not root-owned and root-only writable")
+        if let owner, info.st_uid != owner || info.st_mode & (S_IWGRP | S_IWOTH) != 0 {
+            throw QuiescenceFailure(owner == 0 ? "\(path) is not root-owned and root-only writable" : "\(path) is writable by others")
         }
         guard info.st_size >= 0, Int(info.st_size) <= limit else { throw QuiescenceFailure("\(path) is too large") }
         var bytes: [UInt8] = []

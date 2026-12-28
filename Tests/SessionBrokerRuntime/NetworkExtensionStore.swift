@@ -158,11 +158,15 @@ public struct FilterCandidate: Equatable, Sendable {
     public let fingerprint: String
 }
 
-/// An enabled packet tunnel or app-layer proxy without on demand: a
+/// An enabled packet tunnel, app-layer proxy or untyped tunnel without on demand: a
 /// configuration that could run, which passes only when the check proves it
 /// idle (`SystemQuiescence.tunnelBlockers`).
 public struct TunnelCandidate: Equatable, Sendable {
-    public enum Kind: String, Sendable { case packetTunnel = "packet tunnel", appProxy = "app-layer proxy" }
+    public enum Kind: String, Sendable { case packetTunnel = "packet tunnel", appProxy = "app-layer proxy"
+        /// Stored with type 0, as seen for an installed client's idle entry:
+        /// which of the two it is stays unknown.
+        case untyped = "tunnel of unset type"
+    }
     public let configuration: String
     public let provider: String
     public let kind: Kind
@@ -291,6 +295,10 @@ public enum NetworkExtensionStore {
             result.blockers.append("configuration \(id): enabled on-demand packet tunnel (\(provider))")
         case 1:
             result.tunnels.append(TunnelCandidate(configuration: id, provider: provider))
+        case 0 where onDemand:
+            result.blockers.append("configuration \(id): enabled on-demand tunnel of unset type (\(provider))")
+        case 0:
+            result.tunnels.append(TunnelCandidate(configuration: id, provider: provider, kind: .untyped))
         default:
             result.blockers.append("configuration \(id): enabled VPN with unknown tunnel type \(tunnelType) (\(provider))")
         }

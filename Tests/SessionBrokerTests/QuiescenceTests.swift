@@ -275,6 +275,8 @@ enum StoreFixture {
             "00000000-0000-0000-0000-000000000006": F.configuration(["VPN": F.vpn()]),
             "00000000-0000-0000-0000-000000000007": F.configuration(["VPN": F.vpn(protocol: FixtureIKEv2Protocol([:]))]),
             "00000000-0000-0000-0000-000000000008": F.configuration(["VPN": F.vpn(protocol: FixtureSection([:]))]),
+            "00000000-0000-0000-0000-000000000009": F.configuration(["VPN": F.vpn(tunnelType: 0)]),
+            "00000000-0000-0000-0000-00000000000A": F.configuration(["VPN": F.vpn(onDemand: true, tunnelType: 0)]),
         ])
         #expect(result.blockers == [
             "configuration 00000000-0000-0000-0000-000000000002: enabled on-demand packet tunnel (com.example.tunnel)",
@@ -282,11 +284,13 @@ enum StoreFixture {
             "configuration 00000000-0000-0000-0000-000000000004: enabled VPN unreadable",
             "configuration 00000000-0000-0000-0000-000000000005: enabled VPN provider unreadable",
             "configuration 00000000-0000-0000-0000-000000000008: enabled VPN with unrecognized protocol NEFixtureSection",
+            "configuration 00000000-0000-0000-0000-00000000000A: enabled on-demand tunnel of unset type (com.example.tunnel)",
         ])
         #expect(result.tunnels == [
             TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000001", provider: "com.example.tunnel", kind: .appProxy),
             TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000006", provider: "com.example.tunnel"),
             TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000007", provider: "built-in NEVPNProtocolIKEv2"),
+            TunnelCandidate(configuration: "00000000-0000-0000-0000-000000000009", provider: "com.example.tunnel", kind: .untyped),
         ])
     }
 
@@ -482,6 +486,10 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
     }
     func extensionBundles(_ bundle: String) throws -> [String] { bundles[bundle] ?? [] }
     func signatureMatches(path: String, identity: FilterIdentity) throws -> Bool { try signature(path, identity) }
+    var appExtensions: () throws -> [String] = { [] }
+    var signatureName: (String, String) throws -> Bool = { _, _ in true }
+    func appExtensionBundles(_ bundle: String) throws -> [String] { try appExtensions() }
+    func signatureNames(path: String, identifier: String) throws -> Bool { try signatureName(path, identifier) }
     func processes() -> [RunningProcess]? { processList }
     func networkSession(_ id: String) throws -> NetworkSessionRecord {
         guard let record = sessions[id] else { throw QuiescenceFailure("no record") }
@@ -652,19 +660,91 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         #expect(blockers(check(blind)) == ["\(label): process list unreadable", "process list unreadable"])
     }
 
-    @Test(arguments: [1, 2]) func aTunnelWithoutADisconnectedSessionRecordBlocks(type: Int) {
+    @Test(arguments: [0, 1, 2]) func aTunnelWithoutADisconnectedSessionRecordBlocks(type: Int) {
         func with(_ record: NetworkSessionRecord?) -> [String] {
-            // Unlisted by the service list, so only the record speaks.
-            let sources = tunnel(type: type, state: nil, status: nil)
+            // Unlisted by the service list, so only the record speaks; one of unset type must be listed.
+            let sources = type == 0 ? tunnel(type: type) : tunnel(type: type, state: nil, status: nil)
             sources.extensions = Self.extensions([Self.tunnelRow])
             sources.sessions[F.first] = record
             return blockers(check(sources))
         }
-        let label = "enabled \(type == 1 ? "packet tunnel" : "app-layer proxy") \(F.first) (com.example.tunnel)"
+        let label = "enabled \(Self.kindName(type)) \(F.first) (com.example.tunnel)"
         #expect(with(Self.idle) == [])
         #expect(with(nil) == ["\(label): session unreadable: no record"])
         #expect(with(NetworkSessionRecord(status: 3, values: ["Status": 2, "NEStatus": 3, "SessionState": 5]))
             == ["\(label): its session does not read disconnected"])
+    }
+
+    @Test func extensionDiscoveryFailsClosedOnAnythingUnreadable() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.path + "/zeo-appex-" + UUID().uuidString
+        defer { _ = chmod(root + "/B.app/Contents/PlugIns", 0o755); try? manager.removeItem(atPath: root) }
+        func add(_ app: String, _ name: String, _ info: Data) throws -> String {
+            let path = "\(root)/\(app).app/Contents/PlugIns/\(name).appex"
+            try manager.createDirectory(atPath: path + "/Contents", withIntermediateDirectories: true)
+            try info.write(to: URL(fileURLWithPath: path + "/Contents/Info.plist"))
+            #expect(chmod(path + "/Contents/Info.plist", 0o644) == 0)
+            return path
+        }
+        func plist(_ id: String) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id], format: .xml, options: 0)
+        }
+        func find(owner: uid_t = getuid()) throws -> [String] {
+            try SystemQuiescenceSources.appExtensionBundles("com.example.tunnel", under: root, owner: owner)
+        }
+        // An app without a plug-in directory simply has none.
+        try manager.createDirectory(atPath: root + "/None.app/Contents", withIntermediateDirectories: true)
+        let match = try add("A", "Tunnel", plist("com.example.tunnel"))
+        let other = try add("B", "Other", plist("com.example.other"))
+        #expect(try find() == [match])
+        // A match that somebody else could change is refused, not skipped.
+        #expect(throws: QuiescenceFailure.self) { try find(owner: getuid() + 1) }
+        // One readable match beside a candidate that cannot be read: malformed, missing, unreadable, hidden.
+        let info = other + "/Contents/Info.plist"
+        try Data("not a plist".utf8).write(to: URL(fileURLWithPath: info))
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        try manager.removeItem(atPath: info)
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        _ = try add("B", "Other", plist("com.example.other"))
+        #expect(chmod(info, 0) == 0)
+        #expect(throws: QuiescenceFailure.self) { try find() }
+        #expect(chmod(info, 0o644) == 0)
+        #expect(try find() == [match])
+        #expect(chmod(root + "/B.app/Contents/PlugIns", 0) == 0)
+        #expect(throws: (any Error).self) { try find() }
+    }
+
+    static func kindName(_ type: Int) -> String {
+        [0: "tunnel of unset type", 1: "packet tunnel", 2: "app-layer proxy"][type] ?? "unknown"
+    }
+
+    @Test func aTunnelOfUnsetTypeNeedsTheProofOfBothKinds() {
+        let path = "/Applications/Example.app/Contents/PlugIns/Tunnel.appex"
+        func untyped(state: String? = "Disconnected", status: String? = "Disconnected\n",
+                     _ change: (FakeQuiescenceSources) -> Void = { _ in }) -> [String] {
+            let sources = tunnel(type: 0, state: state, status: status)
+            sources.appExtensions = { [path] }
+            sources.signatureName = { $0 == path && $1 == "com.example.tunnel" }
+            change(sources)
+            return blockers(check(sources))
+        }
+        let label = "enabled tunnel of unset type \(F.first) (com.example.tunnel)"
+        #expect(untyped() == [])
+        // An installed system extension is the other known packaging.
+        #expect(untyped { $0.appExtensions = { [] }; $0.extensions = Self.extensions([Self.tunnelRow]) } == [])
+        // Listed and disconnected, by name: a missing row or status proves nothing.
+        #expect(untyped(state: nil, status: nil) == ["\(label): not in the network service list"])
+        #expect(untyped(status: nil) == ["\(label): status unreadable: no status"])
+        #expect(untyped(state: "Connected", status: "Connected\n") == ["\(label): Connected"])
+        #expect(untyped { $0.tunnelInterfaces = ["utun9"] } == ["tunnel interface utun9 holds an address"])
+        #expect(untyped { $0.processList = [RunningProcess(pid: 40, path: "/x", identity: "com.example.tunnel")] }
+            == ["\(label): its provider runs as 40"])
+        // A provider that cannot be tied to that identity.
+        #expect(untyped { $0.appExtensions = { [] } } == ["\(label): expected its provider as one installed extension, found 0"])
+        #expect(untyped { $0.appExtensions = { [path, path + "2"] } } == ["\(label): expected its provider as one installed extension, found 2"])
+        #expect(untyped { $0.appExtensions = { throw QuiescenceFailure("denied") } } == ["\(label): its provider is unreadable: denied"])
+        #expect(untyped { $0.signatureName = { _, _ in false } } == ["\(label): its provider's code signature does not match"])
+        #expect(untyped { $0.signatureName = { _, _ in throw QuiescenceFailure("boom") } } == ["\(label): its provider is unreadable: boom"])
     }
 
     @Test func onlyTheKnownDisconnectedShapeIsIdle() {
@@ -726,8 +806,8 @@ final class FakeQuiescenceSources: QuiescenceSources, @unchecked Sendable {
         #expect(NetworkSessions.numbers(in: xpc_int64_create(1)) == nil)
     }
 
-    @Test(arguments: [1, 2]) func aRunningProviderBlocks(type: Int) {
-        let label = "enabled \(type == 1 ? "packet tunnel" : "app-layer proxy") \(F.first) (com.example.tunnel)"
+    @Test(arguments: [0, 1, 2]) func aRunningProviderBlocks(type: Int) {
+        let label = "enabled \(Self.kindName(type)) \(F.first) (com.example.tunnel)"
         func with(_ process: RunningProcess) -> [String] {
             let sources = tunnel(type: type)
             sources.extensions = Self.extensions([Self.tunnelRow])
