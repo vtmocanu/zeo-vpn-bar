@@ -37,16 +37,34 @@ enum LaneRoutes {
             let protected = protectedDestinations.contains(destination) || protectedDestinations.contains(unscoped)
             if otherInterface && neighbourFlags && literal && !protected {
                 if fields.count == 4 || expiringNeighbour {
-                    // R (reject) on a link-layer neighbour entry off any tunnel tracks
-                    // ARP/NDP resolution and clears on its own (measured as root).
-                    let neighbour = flags.contains("L") && !fields[3].hasPrefix("utun")
-                    let semantic = String(flags.filter { (neighbour ? "BS" : "RBS").contains($0) }.sorted())
+                    // A neighbour, from the raw flags: L, a link or MAC gateway, no gateway,
+                    // static or blackhole flag, on none of the kept interfaces. Its R
+                    // (reject) flag tracks ARP/NDP resolution and clears on its own
+                    // (measured as root); on every other row R counts.
+                    let linkGateway = macGateway || (fields[1].hasPrefix("link#") && fields[1].dropFirst(5).allSatisfy(\.isNumber))
+                    let neighbour = flags.contains("L") && linkGateway && !flags.contains(where: { "BGS".contains($0) })
+                        && !keptInterfaces.contains { fields[3].hasPrefix($0) }
+                    let semantic = neighbour ? neighbourMark : String(flags.filter { "BGRS".contains($0) }.sorted())
                     return [destination, String(fields[1]), "HOST-CACHE" + semantic, String(fields[3])].joined(separator: " ")
                 }
             }
             return fields.joined(separator: " ")
         })
     }
+
+    /// Without the link-layer neighbours `rows` marked: ARP and NDP add, resolve
+    /// and drop them whenever a device on the local network speaks. Cloned host
+    /// routes, protected destinations and the test interface always stay.
+    static func withoutNeighbours(_ rows: Set<String>) -> Set<String> {
+        rows.filter { row in
+            let fields = row.split(separator: " ")
+            return fields.count != 4 || fields[2] != "HOST-CACHE" + neighbourMark
+        }
+    }
+
+    private static let neighbourMark = "-NEIGHBOUR"
+    /// Loopback, tunnels and the lanes' own test interfaces: never neighbours.
+    private static let keptInterfaces = ["lo", "utun", "ppp", "ipsec", "tun", "tap", "feth"]
 
     static func hostOnly(_ rows: Set<String>) -> Bool {
         guard !rows.isEmpty else { return false }
@@ -113,13 +131,51 @@ enum LaneRoutes {
     }
 
     static func validAddressDelta(before: Set<String>, after: Set<String>, testInterface: String, expectedIndex: UInt32) -> Bool {
+        let before = withoutNeighbours(before), after = withoutNeighbours(after)
         let added = after.subtracting(before)
         return before.isSubset(of: after) && hostOnly(added.filter { !kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) })
     }
 
     /// After host-address removal only the interface's own IPv6 attachment may remain.
     static func validRemoval(before: Set<String>, after: Set<String>, testInterface: String, expectedIndex: UInt32) -> Bool {
-        before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }
+        let before = withoutNeighbours(before), after = withoutNeighbours(after)
+        return before.isSubset(of: after) && after.subtracting(before).allSatisfy { kernelIPv6Attach($0, testInterface: testInterface, expectedIndex: expectedIndex) }
+    }
+
+    static func neighbourControls() throws {
+        let name = "utun256"
+        let baseline = rows("default 192.0.2.1 UGScg en0\n198.51.100.7 link#4 UHLWI en0\n2001:db8::7%en0 link#4 UHLWI en0", interface: name)
+        // Resolved, expired and new neighbours, as seen on a live network.
+        for row in ["198.51.100.8 aa:bb:cc:dd:ee:ff UHLWIi en0 1160", "2001:db8::8%en0 aa:bb:cc:dd:ee:ff UHLWI en0",
+                    "198.51.100.9 link#4 UHLWIR en0 20"] {
+            let after = rows("default 192.0.2.1 UGScg en0\n" + row, interface: name)
+            guard after != baseline, withoutNeighbours(after) == withoutNeighbours(baseline) else { throw InterfaceCaseFailure.routeDump }
+        }
+        // Everything else still counts as a change.
+        for row in ["198.51.100.8 aa:bb:cc:dd:ee:ff UHLS en0", "198.51.100.8 aa:bb:cc:dd:ee:ff UHLWB en0",
+                    "198.51.100.8 aa:bb:cc:dd:ee:ff UHWI en0", "198.51.100.8 link#4 UHWIi en0", "198.51.100.8 aa:bb:cc:dd:ee:ff UGHLWI en0",
+                    "198.51.100.8 link#4 UGHLWI en0", "198.51.100.8 link#9 UHLWIR utun12", "198.51.100.8 192.0.2.1 UGHS en0",
+                    "198.51.100.8 192.0.2.1 UGHWIi en0", "198.51.100.8 aa:bb:cc:dd:ee:ff UHLWI lo0", "198.51.100.8 link#9 UHLWI utun12",
+                    "198.51.100.8 link#9 UHLWI utun256", "198.51.100.8 link#9 UHWI ppp0", "198.51.100.8 link#9 UHLWI feth0", "198.51.100.77 aa:bb:cc:dd:ee:ff UHLWI en0",
+                    "192.0.2.10 aa:bb:cc:dd:ee:ff UHLWI en0", "198.51.100.8/32 link#4 UCS en0", "198.51.100 link#4 UCS en0",
+                    "default 198.51.100.1 UGScI en0"] {
+            guard withoutNeighbours(baseline.union(rows(row, interface: name))) != withoutNeighbours(baseline) else { throw InterfaceCaseFailure.routeDump }
+        }
+        // The gateway flag alone is a change, and so is a neighbour turning into a clone.
+        guard rows("198.51.100.8 link#4 UGHWI en0", interface: name) != rows("198.51.100.8 link#4 UHWI en0", interface: name),
+              rows("198.51.100.8 link#4 UHLWI en0", interface: name) != rows("198.51.100.8 link#4 UHWI en0", interface: name)
+        else { throw InterfaceCaseFailure.routeDump }
+        // R alone counts on every row that is not a neighbour, and on none that is.
+        for row in ["198.51.100.8 link#9 UHLWI ppp0", "198.51.100.8 link#9 UHLWI feth0", "198.51.100.8 link#9 UHLWI utun12",
+                    "198.51.100.8 link#4 UGHLWI en0", "198.51.100.8 192.0.2.1 UGHLWI en0", "198.51.100.8 192.0.2.1 UHLWI en0",
+                    "198.51.100.8 link#4 UHLS en0", "198.51.100.8 link#4 UHWI en0"] {
+            guard rows(row, interface: name) != rows(row.replacingOccurrences(of: "UGH", with: "UGHR").replacingOccurrences(of: " UH", with: " UHR"), interface: name)
+            else { throw InterfaceCaseFailure.routeDump }
+        }
+        guard rows("198.51.100.8 link#4 UHLWI en0", interface: name) == rows("198.51.100.8 link#4 UHLWIR en0", interface: name)
+        else { throw InterfaceCaseFailure.routeDump }
+        guard withoutNeighbours(rows("198.51.100.7 link#4 UHLWI en0", interface: name)) != withoutNeighbours(baseline)
+        else { throw InterfaceCaseFailure.routeDump }
     }
 
     static func rejectFlagControls() throws {
@@ -407,7 +463,7 @@ func rootInterfaceCases() throws {
     while if_nametoindex(name) != 0 && ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.01) }
     guard if_nametoindex(name) == 0 else { throw InterfaceCaseFailure.remained }
     let afterClose = try LaneRoutes.capture(interface: nil)
-    guard afterClose == beforeCreation else {
+    guard LaneRoutes.withoutNeighbours(afterClose) == LaneRoutes.withoutNeighbours(beforeCreation) else {
         LaneRoutes.reportDelta(site: "interface-close-whole-table", before: beforeCreation, after: afterClose, testInterface: nil)
         throw InterfaceCaseFailure.routeChanged
     }

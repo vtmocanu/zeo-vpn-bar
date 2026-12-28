@@ -210,6 +210,27 @@ public enum Descriptors {
     }
 }
 
+/// What the broker keeps of the environment it was started with. sudo's
+/// configuration may pass more of the caller's than the broker needs.
+public enum BrokerEnvironment {
+    /// The invoking user, validated by each stage before use.
+    static let kept: Set<String> = ["SUDO_UID", "SUDO_GID"]
+
+    static func reduced(_ inherited: [String: String]) -> [String: String] {
+        inherited.filter { kept.contains($0.key) }
+            .merging(["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]) { _, fixed in fixed }
+    }
+
+    /// Reduces this process's own environment and returns what is left.
+    public static func reduce() -> [String: String] {
+        let inherited = ProcessInfo.processInfo.environment
+        let result = reduced(inherited)
+        for name in inherited.keys { unsetenv(name) }
+        for (name, value) in result { setenv(name, value, 1) }
+        return result
+    }
+}
+
 /// The broker's entry points. `main.swift` closes inherited descriptors,
 /// ignores SIGPIPE and sets the umask, then calls `run`.
 public enum BrokerEntry {

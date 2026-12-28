@@ -296,6 +296,7 @@ func selfTest() async throws {
     try await control("route-parser-controls") { try LaneRoutes.selfTest() }
     try await control("route-delta-controls") { try LaneRoutes.deltaControls() }
     try await control("ipv6-attach-controls") { try LaneRoutes.attachControls() }
+    try await control("neighbour-controls") { try LaneRoutes.neighbourControls() }
     try await control("reject-flag-controls") { try LaneRoutes.rejectFlagControls() }
     try await control("agent-setup-controls") { try AuthAgentSetup.selfTest() }
     try await control("agent-status-sampler-controls") { try await AgentStatusSampler.selfTest() }

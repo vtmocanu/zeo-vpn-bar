@@ -491,8 +491,10 @@ class Host:
         os.close(fd)
 
     def launch_broker(self, broker_path):
+        # Nothing of the caller's environment: sudo's configuration may pass some of it on to root.
         return subprocess.Popen(["/usr/bin/sudo", "--", str(broker_path)], stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0,
+                                env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"})
 
     def start_gateway_fixture(self, argv):
         """The fixture gateways as the desktop user, in their own process

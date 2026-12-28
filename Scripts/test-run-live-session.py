@@ -2436,6 +2436,18 @@ class WholeRunTests(FixtureCase):
             recorder.run("quick", ["/usr/bin/true"], 30, watch=watch)
         self.assertEqual(recorder.interrupted, ["quick"])
 
+    def test_the_broker_starts_without_the_callers_environment(self):
+        real_popen, calls = subprocess.Popen, []
+        runner.subprocess.Popen = lambda *args, **kwargs: calls.append((args, kwargs))
+        try:
+            runner.Host.launch_broker(None, Path("/x/broker"))
+        finally:
+            runner.subprocess.Popen = real_popen
+        (args, kwargs), = calls
+        self.assertEqual(args, (["/usr/bin/sudo", "--", "/x/broker"],))
+        self.assertEqual(kwargs["env"], {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"})
+        self.assertTrue(kwargs["close_fds"])
+
     def test_a_signal_while_a_child_starts_waits_until_it_can_be_reaped(self):
         fixture = self.fixture()
         recorder = fixture.host.recorder
