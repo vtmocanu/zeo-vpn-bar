@@ -1,6 +1,9 @@
 import Foundation
 import PrivilegedIPC
 import VPNCore
+#if ZEOVPN_ROUTE_SLICE
+import FixtureDNSRecord
+#endif
 
 /// What the lease tuple check found.
 enum EngineLeaseCheck: Equatable, Sendable {
@@ -75,8 +78,15 @@ protocol EngineLeaseLedger: AnyObject, Sendable {
     #if ZEOVPN_ROUTE_SLICE
     /// M3 D2c-2: the fixture DNS activation, read beside the journal.
     func fixtureActivation(now: Int64, probe: any FixtureOwnerProbe) -> FixtureActivationRead
+    /// The DNS pilot grant, read beside the journal.
+    func pilotGrant(now: Int64) -> PilotGrantRead
+    /// Leaves what an attempt would publish for the user to approve.
+    func proposePilot(_ proposal: DNSPilotProposal) -> Bool
     /// Every guard prefix journaled under any lease but `leaseID`.
     func dnsGuardPrefixes(excludingLease leaseID: LeaseID) -> [IPPrefix]
+    /// Every other lease with a resolver record, and the attempt it belongs
+    /// to: its entry is published, or not yet proven gone.
+    func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID]
     #endif
     /// Replaces the engine's resolver and guard records in one journal
     /// write, keeping its protection routes; nil clears a member. `false`

@@ -531,6 +531,8 @@ private final class DNSFixture: @unchecked Sendable {
     let outsideWrites = Locked(0)
     /// Added to the supervisor's monotonic clock, to reach 15 s revalidations quickly.
     let clockOffset = Locked<Duration>(.zero)
+    /// Seconds the wall clock moved since the fixture was made.
+    let wallOffset = Locked<Int64>(0)
     /// Runs at the start of every `environment.now()` call, on the caller's thread.
     let onNow = Locked<(@Sendable () -> Void)?>(nil)
     let directory: URL
@@ -569,7 +571,7 @@ private final class DNSFixture: @unchecked Sendable {
         try ("#!/bin/sh\n" + text + "\n").write(toFile: script, atomically: false, encoding: .utf8)
         guard chmod(script, 0o755) == 0 else { throw POSIXError(.EPERM) }
         let store = self.store, table = self.table, probe = self.probe, sessions = self.sessions, hook = self.hook
-        let offset = clockOffset, onNow = self.onNow
+        let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
             environment.now = {
                 onNow.value?()
@@ -583,7 +585,7 @@ private final class DNSFixture: @unchecked Sendable {
             }
             environment.guardTable = table
             environment.fixtureOwnerProbe = probe
-            environment.wallSeconds = { DNSFixture.wall }
+            environment.wallSeconds = { DNSFixture.wall + wallOffset.value }
             environment.renderingReader = {
                 guard withholdKill else { return ResolverRenderingReader(executable: script) }
                 return ResolverRenderingReader(executable: script, now: { .now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
@@ -614,6 +616,26 @@ private final class DNSFixture: @unchecked Sendable {
         let folder = fixture.sandbox.root + "/fixture-dns"
         guard mkdir(folder, 0o700) == 0, FileManager.default.createFile(atPath: folder + "/activation.json", contents: Data(text.utf8)),
               chmod(folder + "/activation.json", 0o600) == 0 else { throw POSIXError(.EIO) }
+    }
+
+    /// Plants `<root>/dns-pilot/grant.json` for the same request; nil `uid`
+    /// arms the pilot without a grant.
+    func grant(uid: UInt32? = 501, servers: [String] = ["198.51.100.53"], domains: [String] = ["corp.test"], expiresIn: Int64 = 600,
+               second: (servers: [String], domains: [String])? = nil) throws {
+        let folder = fixture.sandbox.root + "/dns-pilot"
+        if mkdir(folder, 0o700) != 0, errno != EEXIST { throw POSIXError(.EIO) }
+        guard let uid else { return }
+        func entry(_ profile: ProfileID, _ servers: [String], _ domains: [String]) throws -> DNSPilotSubject {
+            try #require(DNSPilotSubject(profileID: profile, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
+                                         serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+                                         servers: servers.map(address), domains: domains.map { DNSDomain(rawValue: $0)! }))
+        }
+        var entries = [try entry(profileA, servers, domains)]
+        if let second { entries.append(try entry(profileB, second.servers, second.domains)) }
+        let grant = try #require(DNSPilotGrant(id: UUID(), uid: uid, issuedAt: Self.wall - 1, expiresAt: Self.wall + expiresIn, entries: entries))
+        let path = folder + "/grant.json"
+        try? FileManager.default.removeItem(atPath: path)
+        guard FileManager.default.createFile(atPath: path, contents: try grant.encoded()), chmod(path, 0o600) == 0 else { throw POSIXError(.EIO) }
     }
 
     func status(_ lease: CreatedLease) -> EngineStatusResult? { sliceStatus(fixture, lease) }
@@ -669,6 +691,89 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.status(lease)?.network?.dns == .publicationHeld)
         #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
         #expect(try rig.fixture.journalEngine(lease)?.network?.guards?.isEmpty ?? true)
+    }
+
+    private var partnerHost: RouteRequest {
+        RouteRequest(prefix: prefix("198.51.100.52/32"), gateway: serverHost.gateway, interfaceIndex: serverHost.interfaceIndex, scoped: false)
+    }
+
+    @Test("a pilot grant: the undeclared partner is pinned to the tunnel before the guard, and DNS becomes configured")
+    func pilotConfigured() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        let routes = rig.fixture.harness.routes
+        #expect(routes.rows.contains(RouteTableDouble.row(for: serverHost)) && routes.rows.contains(RouteTableDouble.row(for: partnerHost)))
+        #expect(rig.status(lease)?.network?.installedRouteCount == 4 && rig.table.rows.count == 1)
+        #expect(rig.outsideWrites.value == 0)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a pilot partner route that goes missing withdraws DNS and its guard; the attempt stays up")
+    func pilotPartnerLost() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        try rig.fixture.harness.routes.delete(partnerHost)
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        #expect(rig.status(lease)?.network?.dnsDiagnosis?.failure == .routeLost)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
+    }
+
+    @Test("no pilot publication: not granted, another user, an expired grant, other servers or domains", arguments: 0...4)
+    func pilotHeld(variant: Int) async throws {
+        let rig = try DNSFixture()
+        switch variant {
+        case 0: try rig.grant(uid: nil)
+        case 1: try rig.grant(uid: 502)
+        case 2:
+            try rig.grant(expiresIn: 1)
+            rig.wallOffset.set(1)
+        case 3: try rig.grant(servers: ["198.51.100.54"])
+        default: try rig.grant(domains: ["corp.test", "lab.test"])
+        }
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0 && rig.serverHostAdds == 0)
+        let reasons: [EngineNetworkReport.DNSHold] = [.notApproved, .notApproved, .approvalExpired, .approvalChanged, .approvalChanged]
+        #expect(rig.status(lease)?.network?.dnsHold == reasons[variant])
+        // What this connection wants is left for the user to approve, exactly.
+        let data = try Data(contentsOf: URL(fileURLWithPath: rig.fixture.sandbox.root + "/dns-pilot/"
+            + DNSPilotProposal.fileName(for: profileA.rawValue)))
+        let proposal = try #require(DNSPilotProposal.parse(data))
+        #expect(proposal.uid == 501 && proposal.subject.servers == [address("198.51.100.53")])
+        #expect(proposal.subject.domains.map(\.rawValue) == ["corp.test"] && proposal.subject.endpoint.host == "vpn.example.com")
+    }
+
+    @Test("a pilot that is not armed, or a partner the tunnel does not carry, leaves no proposal", arguments: [false, true])
+    func pilotNoProposal(armed: Bool) async throws {
+        let rig = try DNSFixture()
+        if armed { try rig.grant(uid: nil) }
+        // The server's own key is pushed, so nothing of this tunnel carries the partner.
+        let metadata = armed ? try routedMetadata(includes: ["198.51.100.53/32"], split: ["corp.test"]) : pushed
+        let (lease, _) = try await startSlice(rig.fixture, metadata: metadata)
+        #expect(rig.status(lease)?.network?.dns == .publicationHeld)
+        #expect(rig.status(lease)?.network?.dnsHold == (armed ? .neighbourNotRouted : nil))
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot")) ?? []
+        #expect(files.isEmpty && rig.store.keys.isEmpty)
+    }
+
+    @Test("a revoked or replaced grant withdraws the publication", arguments: [false, true])
+    func pilotRevoked(replaced: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        if replaced { try rig.grant() } else { #expect(unlink(rig.fixture.sandbox.root + "/dns-pilot/grant.json") == 0) }
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        #expect(rig.status(lease)?.network?.dnsDiagnosis?.failure == .activationRevoked)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
     @Test("a reconnect that changes the authorized DNS metadata withdraws scoped DNS; the attempt stays up", arguments: [0, 1, 2, 3])
@@ -1067,6 +1172,144 @@ struct RouteSliceScopedDNSTests {
         runner.push(.up(pushed))
         _ = await eventually { [.up, .exited].contains(rig.status(lease)?.engineState) }
         return lease
+    }
+
+    /// Profile B pushing its own DNS server and `domain`.
+    private func startOtherWithDNS(_ rig: DNSFixture, launch: Int, domain: String) async throws -> CreatedLease {
+        let b = try rig.fixture.lease(profileB, 2), gateway = address("192.0.2.77")
+        guard case .success = rig.fixture.supervisor.start(try startRequest(b, profile: profileB, attempt: attempt(2), gateway: gateway),
+                                                           connection: rig.fixture.connection, routeSlice: true) else {
+            throw LeaseTestError.unexpectedBody
+        }
+        let runner = try #require(await rig.fixture.launchedRunner(launch))
+        _ = await eventually { runner.sentCommands.contains("tunnelStart") }
+        runner.push(.tlsConnected)
+        runner.push(.up(try EngineNetworkMetadata(
+            ipv4: IPv4Assignment(address: address("198.51.100.201"), netmask: address("255.255.255.255")), ipv6: nil, mtu: 1_400,
+            dnsServers: [address("203.0.113.153")], defaultDomain: nil, splitDNSDomains: [DNSDomain(rawValue: domain)!],
+            ipv4SplitInclude: [prefix("203.0.113.128/25")], ipv4SplitExclude: [], ipv6SplitInclude: [], ipv6SplitExclude: [],
+            gatewayAddress: gateway, overflow: [])))
+        _ = await eventually { [.up, .exited].contains(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState) }
+        return b
+    }
+
+    @Test("a fixture and a pilot publication never share a name, in either order", arguments: [false, true])
+    func fixtureAndPilotOverlap(pilotFirst: Bool) async throws {
+        let rig = try DNSFixture()
+        // Profile A is the fixture's; the grant's entry for it does not match.
+        try rig.activate()
+        try rig.grant(servers: ["198.51.100.54"], second: (["203.0.113.153"], ["corp.test"]))
+        twoProfiles(rig)
+        let a: CreatedLease, b: CreatedLease
+        if pilotFirst {
+            b = try await startOtherWithDNS(rig, launch: 0, domain: "corp.test")
+            #expect(rig.store.keys.count == 1)
+            a = try await startSecond(rig)
+        } else {
+            a = try await startSecond(rig, launch: 0)
+            #expect(rig.store.keys.count == 1)
+            b = try await startOtherWithDNS(rig, launch: 1, domain: "corp.test")
+        }
+        let first = pilotFirst ? sliceStatus(rig.fixture, b, profile: profileB, attempt: 2) : rig.status(a)
+        let later = pilotFirst ? rig.status(a) : sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)
+        #expect(first?.engineState == .up && later?.engineState == .up && later?.network?.dnsHold == .namesHeld)
+        #expect(rig.store.keys.count == 1)
+    }
+
+    @Test("another lease's resolver record with no driver of its attempt holds every name")
+    func journalResidueHolds() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        twoProfiles(rig)
+        let b = try await startOther(rig, includes: ["203.0.113.128/25"])
+        let left = LeaseJournalSnapshot.Resolver(token: String(repeating: "a1", count: 16), digest: String(repeating: "0f", count: 32), phase: .published)
+        #expect(rig.fixture.coordinator.updateDNSRecords(leaseID: b.leaseID, attemptID: attempt(2), resolvers: [left], guards: nil))
+        let a = try await startSecond(rig)
+        #expect(rig.status(a)?.engineState == .up && rig.status(a)?.network?.dnsHold == .namesHeld)
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
+        #expect(rig.fixture.coordinator.updateDNSRecords(leaseID: b.leaseID, attemptID: attempt(2), resolvers: nil, guards: nil))
+    }
+
+    @Test("a store loss ends a pilot publication: cleaned up, shown as failed, never added again")
+    func pilotStoreLoss() async throws {
+        let rig = try DNSFixture()
+        try rig.grant()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        rig.store.restartConfigd()
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        // The guards go with the restart that proves the entry gone.
+        #expect(await eventually { rig.table.rows.isEmpty })
+        #expect(rig.store.keys.isEmpty && rig.status(lease)?.engineState == .up)
+        #expect(rig.sessions.value.reduce(0) { $0 + $1.adds } == 1)
+    }
+
+    @Test("a live lookup that disagrees with the route dump about the partner: no pin, and no proposal", arguments: [true, false])
+    func partnerLookupDisagrees(granted: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant(uid: granted ? 501 : nil)
+        let routes = rig.fixture.harness.routes
+        routes.selections[.init(prefix: partnerHost.prefix, scope: nil)] = RouteTableDouble.row(for: defaultRoute)
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .neighbourNotRouted)
+        #expect(!routes.operations.contains(.add(partnerHost)) && rig.serverHostAdds == 0 && rig.table.installs == 0 && rig.store.keys.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: rig.fixture.sandbox.root + "/dns-pilot/" + DNSPilotProposal.fileName(for: profileA.rawValue)))
+    }
+
+    @Test("while the approval command holds the directory the helper leaves the reviewed proposal alone, without waiting")
+    func proposalNeverRacesTheWriter() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(uid: nil)
+        let folder = rig.fixture.sandbox.root + "/dns-pilot", path = folder + "/" + DNSPilotProposal.fileName(for: profileA.rawValue)
+        let reviewed = Data("reviewed".utf8)
+        try reviewed.write(to: URL(fileURLWithPath: path))
+        let fd = open(folder, O_RDONLY | O_DIRECTORY)
+        #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(rig.status(lease)?.network?.dnsHold == .notApproved)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == reviewed)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder).count == 1)
+        close(fd)
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        let subject = try #require(DNSPilotSubject(
+            profileID: profileA, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
+            serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
+            servers: [address("198.51.100.53")], domains: [DNSDomain(rawValue: "corp.test")!]))
+        let proposal = try #require(DNSPilotProposal(uid: 501, proposedAt: DNSFixture.wall, subject: subject))
+        #expect(rig.fixture.coordinator.proposePilot(proposal))
+        #expect(DNSPilotProposal.parse(try Data(contentsOf: URL(fileURLWithPath: path))) == proposal)
+    }
+
+    @Test("a grant file that cannot be trusted is not answered with a proposal", arguments: [true, false])
+    func refusedGrantNoProposal(wrongMode: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant(uid: 502)
+        let path = rig.fixture.sandbox.root + "/dns-pilot/grant.json"
+        if !wrongMode { try Data("{".utf8).write(to: URL(fileURLWithPath: path)) }
+        #expect(chmod(path, wrongMode ? 0o644 : 0o600) == 0)
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(rig.status(lease)?.engineState == .up && rig.status(lease)?.network?.dnsHold == .approvalUnreadable)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: rig.fixture.sandbox.root + "/dns-pilot") == ["grant.json"])
+        #expect(rig.store.keys.isEmpty && rig.table.installs == 0)
+    }
+
+    @Test("two pilot profiles whose domains compete: the later one is held, the first untouched; unrelated names publish both", arguments: [
+        ("lab.test", "a.lab.test", false), ("a.lab.test", "lab.test", false), ("lab.test", "lab.test", false),
+        ("lab.test", "mylab.test", true),
+    ])
+    func pilotDomainOverlap(first: String, second: String, publishes: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant(domains: [first], second: (["203.0.113.153"], [second]))
+        twoProfiles(rig)
+        let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: [first]))
+        #expect(rig.store.keys.count == 1)
+        let kept = rig.store.keys
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: second)
+        #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up })
+        #expect(rig.store.keys.count == (publishes ? 2 : 1) && Set(kept).isSubset(of: Set(rig.store.keys)))
+        if !publishes { #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld) }
+        #expect(rig.status(a)?.engineState == .up)
     }
 
     @Test("a takeover keeps the DNS server's host route, adds the freed prefix, and DNS stays configured")

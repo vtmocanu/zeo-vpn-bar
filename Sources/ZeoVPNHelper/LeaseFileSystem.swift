@@ -71,6 +71,12 @@ protocol LeaseFileSystem: Sendable {
     func close(_ descriptor: Int32)
 }
 
+extension LeaseFileSystem {
+    /// Takes the descriptor's exclusive advisory lock without waiting; false
+    /// when another process holds it. Closing the descriptor releases it.
+    func tryLock(_ descriptor: Int32) -> Bool { flock(descriptor, LOCK_EX | LOCK_NB) == 0 }
+}
+
 /// The production primitives over Darwin `*at` system calls.
 struct POSIXLeaseFileSystem: LeaseFileSystem {
     func openRoot(path: String) throws -> Int32 {

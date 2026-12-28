@@ -13,7 +13,8 @@ public enum EngineNetworkReportCodec {
     public static func payload(_ report: EngineNetworkReport) -> JSONValue {
         .object([
             "dns": report.dns.map {
-                dnsPayload($0, plan: report.dnsPlan, skippedDomains: report.dnsSkippedDomains, diagnosis: report.dnsDiagnosis)
+                dnsPayload($0, plan: report.dnsPlan, skippedDomains: report.dnsSkippedDomains, diagnosis: report.dnsDiagnosis,
+                           hold: report.dnsHold)
             } ?? .null,
             "dnsDomainsNotApplied": CodecScalars.numberToken(report.dnsDomainsNotApplied),
             "dnsServersNotApplied": CodecScalars.numberToken(report.dnsServersNotApplied),
@@ -38,12 +39,19 @@ public enum EngineNetworkReportCodec {
         else { return nil }
         let dns: EngineNetworkReport.DNSState?, dnsPlan: EngineNetworkReport.DNSPlan?
         var dnsSkippedDomains: [EngineNetworkReport.SkippedDNSDomain] = []
-        var dnsDiagnosis: EngineNetworkReport.DNSDiagnosis?
+        var dnsDiagnosis: EngineNetworkReport.DNSDiagnosis?, dnsHold: EngineNetworkReport.DNSHold?
         switch dnsValue {
         case .null: dns = nil; dnsPlan = nil
         default:
             guard let decoded = decodeDNS(dnsValue) else { return nil }
             (dns, dnsPlan, dnsSkippedDomains, dnsDiagnosis) = (decoded.state, decoded.plan, decoded.skippedDomains, decoded.diagnosis)
+            switch dnsValue.member("hold") {
+            case .null?: break
+            case let value?:
+                guard let hold = CodecScalars.string(from: value).flatMap(EngineNetworkReport.DNSHold.init(rawValue:)) else { return nil }
+                dnsHold = hold
+            case nil: return nil
+            }
         }
         let failure: EngineNetworkReport.Failure?
         switch failureValue {
@@ -60,7 +68,7 @@ public enum EngineNetworkReportCodec {
         return try? EngineNetworkReport(installedRouteCount: installed, protectionRouteCount: protections, reusedHostRouteCount: reused,
                                         retainedProtectionCount: retained, skipped: skipped, skippedOverflow: overflow,
                                         dnsServersNotApplied: servers, dnsDomainsNotApplied: domains, failure: failure, dns: dns,
-                                        dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis)
+                                        dnsPlan: dnsPlan, dnsSkippedDomains: dnsSkippedDomains, dnsDiagnosis: dnsDiagnosis, dnsHold: dnsHold)
     }
 
     /// `owner` is present exactly for `ownedByOtherProfile`, as a canonical
@@ -82,7 +90,8 @@ public enum EngineNetworkReportCodec {
         return .owned(prefix, by: owner)
     }
 
-    /// `dns` is `{state, plan, skippedDomains, diagnosis}`; `plan` is null or
+    /// `dns` is `{state, plan, skippedDomains, diagnosis, hold}`; `hold` is null
+    /// or a reason; `plan` is null or
     /// `{servers, matchDomainCount, skippedServers}`; `diagnosis` is null or
     /// `{failure, added, gradedPolls, evidenceMisses, ungradedPolls,
     /// lastPollReasons}`, where `lastPollReasons` is null before any graded
@@ -90,9 +99,10 @@ public enum EngineNetworkReportCodec {
     /// canonical; the report's own checks then apply.
     private static func dnsPayload(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan?,
                                    skippedDomains: [EngineNetworkReport.SkippedDNSDomain],
-                                   diagnosis: EngineNetworkReport.DNSDiagnosis?) -> JSONValue {
+                                   diagnosis: EngineNetworkReport.DNSDiagnosis?, hold: EngineNetworkReport.DNSHold?) -> JSONValue {
         .object([
             "diagnosis": diagnosis.map(diagnosisPayload) ?? .null,
+            "hold": hold.map { .string($0.rawValue) } ?? .null,
             "state": .string(state.rawValue),
             "plan": plan.map { plan in
                 .object([
@@ -161,7 +171,7 @@ public enum EngineNetworkReportCodec {
     private static func decodeDNS(_ value: JSONValue) -> (state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan?,
                                                           skippedDomains: [EngineNetworkReport.SkippedDNSDomain],
                                                           diagnosis: EngineNetworkReport.DNSDiagnosis?)? {
-        guard value.objectKeys == ["diagnosis", "plan", "skippedDomains", "state"],
+        guard value.objectKeys == ["diagnosis", "hold", "plan", "skippedDomains", "state"],
               let state = value.member("state").flatMap(CodecScalars.string(from:)).flatMap(EngineNetworkReport.DNSState.init(rawValue:)),
               let planValue = value.member("plan"),
               case .array(let rawDomains)? = value.member("skippedDomains"), rawDomains.count <= EngineNetworkReport.maximumDNSDomains,

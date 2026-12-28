@@ -1,0 +1,159 @@
+import Foundation
+import StrictJSON
+import VPNCore
+
+/// What one real profile's connection may publish as scoped DNS, exactly:
+/// the profile, the endpoint it reached, the server pin that connection
+/// matched, the resolver servers and the match domains.
+///
+/// The helper writes one as a proposal when only an approval is missing; the
+/// administrative writer shows it to the user and puts the same subject into
+/// a `DNSPilotGrant`.
+public struct DNSPilotSubject: Equatable, Sendable {
+    public static let maximumServers = 3
+    public static let maximumDomains = 64
+
+    public let profileID: ProfileID
+    public let endpoint: VPNEndpoint
+    public let serverPin: ServerPin
+    public let servers: [IPAddressLiteral]
+    public let domains: [DNSDomain]
+
+    /// Nil outside the bounds, for a repeated or IPv6 server, or a repeated domain.
+    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain]) {
+        guard (1...Self.maximumServers).contains(servers.count), Set(servers).count == servers.count,
+              servers.allSatisfy({ $0.family == .ipv4 }),
+              (1...Self.maximumDomains).contains(domains.count), Set(domains).count == domains.count
+        else { return nil }
+        self.profileID = profileID; self.endpoint = endpoint; self.serverPin = serverPin
+        self.servers = servers; self.domains = domains
+    }
+
+    /// Servers and domains compare as sets; everything else exactly.
+    public func covers(_ other: DNSPilotSubject) -> Bool {
+        profileID == other.profileID && endpoint == other.endpoint && serverPin == other.serverPin
+            && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
+    }
+
+    init?(_ raw: JSONValue) {
+        guard case .object(let fields) = raw, Set(fields.keys) == ["profileID", "endpoint", "serverPin", "servers", "domains"],
+              case .string(let profileText)? = fields["profileID"], let profileID = ProfileID(rawValue: profileText),
+              profileID.rawValue == profileText,
+              case .object(let endpointFields)? = fields["endpoint"], Set(endpointFields.keys) == ["host", "port"],
+              case .string(let host)? = endpointFields["host"],
+              case .number(let portToken)? = endpointFields["port"], let port = integerValue(from: portToken),
+              let endpoint = try? VPNEndpoint(host: host, port: port), endpoint.host == host,
+              case .string(let pinText)? = fields["serverPin"], let pin = ServerPin(rawValue: pinText), pin.rawValue == pinText,
+              let serverTexts = Self.strings(fields["servers"]), let domainTexts = Self.strings(fields["domains"])
+        else { return nil }
+        // Only canonical spellings: what the user was shown is what is meant.
+        let servers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:)), domains = domainTexts.compactMap(DNSDomain.init(rawValue:))
+        guard servers.map(\.rawValue) == serverTexts, domains.map(\.rawValue) == domainTexts else { return nil }
+        self.init(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains)
+    }
+
+    var fields: [String: Any] {
+        ["profileID": profileID.rawValue, "endpoint": ["host": endpoint.host, "port": endpoint.port] as [String: Any],
+         "serverPin": serverPin.rawValue, "servers": servers.map(\.rawValue), "domains": domains.map(\.rawValue)]
+    }
+
+    private static func strings(_ value: JSONValue?) -> [String]? {
+        guard case .array(let items)? = value else { return nil }
+        var result: [String] = []
+        for item in items {
+            guard case .string(let text) = item else { return nil }
+            result.append(text)
+        }
+        return result
+    }
+}
+
+/// The user's approval for real profiles to publish scoped DNS during the
+/// pilot, default off. Root-owned; without a valid, unexpired grant of the
+/// lease owner's own user that covers an attempt exactly, publication stays
+/// held. Pure: the caller reads the file and passes its bytes and the clock.
+/// Separate from `FixtureDNSActivation`, whose rules it does not change.
+public struct DNSPilotGrant: Equatable, Sendable {
+    public static let maximumBytes = 32 * 1024
+    public static let maximumLifetimeSeconds: Int64 = 30 * 24 * 60 * 60
+    public static let maximumEntries = 2
+
+    public enum Refusal: Error, Equatable, Sendable {
+        case tooLarge
+        case malformed
+        case unsupportedVersion
+        case expired
+        case expiryTooFar
+        /// Issued in the future: the clock went back.
+        case notYetValid
+        case invalidEntry
+    }
+
+    /// New for every approval, so a replaced grant never continues a publication.
+    public let id: UUID
+    public let uid: UInt32
+    public let issuedAt: Int64
+    public let expiresAt: Int64
+    public let entries: [DNSPilotSubject]
+
+    /// Nil for root, a lifetime outside the bounds, or entries that are none,
+    /// too many or repeat a profile.
+    public init?(id: UUID, uid: UInt32, issuedAt: Int64, expiresAt: Int64, entries: [DNSPilotSubject]) {
+        let (lifetime, overflow) = expiresAt.subtractingReportingOverflow(issuedAt)
+        guard uid != 0, issuedAt > 0, !overflow, (1...Self.maximumLifetimeSeconds).contains(lifetime),
+              (1...Self.maximumEntries).contains(entries.count), Set(entries.map(\.profileID)).count == entries.count
+        else { return nil }
+        self.id = id; self.uid = uid; self.issuedAt = issuedAt; self.expiresAt = expiresAt; self.entries = entries
+    }
+
+    public static func parse(_ data: Data, now: Int64) throws(Refusal) -> DNSPilotGrant {
+        guard data.count <= maximumBytes else { throw .tooLarge }
+        guard let document = try? JSONScanner.parse(data, maxDepth: 5), case .object(let root) = document else { throw .malformed }
+        guard case .number(let version)? = root["version"], integerValue(from: version) == 1 else { throw .unsupportedVersion }
+        guard Set(root.keys) == ["version", "id", "uid", "issuedAt", "expiresAt", "entries"],
+              case .string(let idText)? = root["id"], let id = UUID(uuidString: idText), id.uuidString.lowercased() == idText,
+              case .number(let uidToken)? = root["uid"], let uid = integerValue(from: uidToken).flatMap(UInt32.init(exactly:)),
+              case .number(let issuedToken)? = root["issuedAt"], let issued = integerValue(from: issuedToken).map(Int64.init),
+              case .number(let expiryToken)? = root["expiresAt"], let expiry = integerValue(from: expiryToken).map(Int64.init),
+              case .array(let rawEntries)? = root["entries"]
+        else { throw .malformed }
+        guard (1...maximumEntries).contains(rawEntries.count) else { throw .invalidEntry }
+        let entries = rawEntries.compactMap(DNSPilotSubject.init)
+        guard entries.count == rawEntries.count, Set(entries.map(\.profileID)).count == entries.count else { throw .invalidEntry }
+        let (lifetime, overflow) = expiry.subtractingReportingOverflow(issued)
+        guard !overflow, lifetime <= maximumLifetimeSeconds else { throw .expiryTooFar }
+        guard issued <= now else { throw .notYetValid }
+        guard now < expiry else { throw .expired }
+        guard let grant = DNSPilotGrant(id: id, uid: uid, issuedAt: issued, expiresAt: expiry, entries: entries) else { throw .malformed }
+        return grant
+    }
+
+    public func encoded() throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "version": 1, "id": id.uuidString.lowercased(), "uid": uid, "issuedAt": issuedAt, "expiresAt": expiresAt,
+            "entries": entries.map(\.fields),
+        ] as [String: Any], options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    public enum Decision: Equatable, Sendable {
+        case authorized
+        /// No entry for this profile, or the grant is another user's.
+        case notGranted
+        /// The profile is approved, but this connection differs from what was.
+        case changed
+    }
+
+    /// Whether this grant lets `uid`'s attempt publish exactly `subject`.
+    public func decision(for subject: DNSPilotSubject, uid: UInt32) -> Decision {
+        guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return .notGranted }
+        return entry.covers(subject) ? .authorized : .changed
+    }
+}
+
+/// Whether two match domains would compete for a name: equal, or one below
+/// the other on a label boundary. Both are canonical (`DNSDomain`).
+public enum DNSDomainOverlap {
+    public static func overlaps(_ a: DNSDomain, _ b: DNSDomain) -> Bool {
+        a == b || a.rawValue.hasSuffix("." + b.rawValue) || b.rawValue.hasSuffix("." + a.rawValue)
+    }
+}

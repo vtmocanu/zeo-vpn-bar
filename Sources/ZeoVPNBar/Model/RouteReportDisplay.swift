@@ -31,7 +31,7 @@ struct RouteReportDisplay: Equatable, Sendable {
         let servers = Int(report.dnsServersNotApplied), domains = Int(report.dnsDomainsNotApplied)
         dnsNotApplied = report.dns != nil || servers + domains == 0 ? nil
             : "DNS not applied: " + Self.plural(servers, "server") + ", " + Self.plural(domains, "domain")
-        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, ended: ended) }
+        dnsState = report.dns.map { Self.dnsState($0, plan: report.dnsPlan, hold: report.dnsHold, ended: ended) }
         dnsSkipped = (report.dnsPlan?.skippedServers ?? []).map { $0.server.rawValue + ": " + Self.reason($0.reason) }
             + report.dnsSkippedDomains.map { Self.domainText($0.domain) + ": " + Self.reason($0.reason) }
         // Neutral: the failure may follow a successful apply (a reconnect).
@@ -43,9 +43,10 @@ struct RouteReportDisplay: Equatable, Sendable {
     /// Only a live `configured` calls its plan configured; once the attempt
     /// ended it is what was last seen. The failure and cleanup states show
     /// their plan as the last attempt.
-    static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil, ended: Bool = false) -> String {
+    static func dnsState(_ state: EngineNetworkReport.DNSState, plan: EngineNetworkReport.DNSPlan? = nil,
+                         hold: EngineNetworkReport.DNSHold? = nil, ended: Bool = false) -> String {
         let label = switch state {
-        case .publicationHeld: "DNS held: pushed DNS is not published in this build"
+        case .publicationHeld: "DNS held: " + (hold.map(Self.reason) ?? "pushed DNS is not published in this build")
         case .notApplied: "DNS not applied"
         case .configured: ended ? "DNS last seen configured" : "DNS configured"
         case .failed: "DNS failed"
@@ -55,6 +56,17 @@ struct RouteReportDisplay: Equatable, Sendable {
         guard let plan else { return label }
         let summary = plan.servers.map(\.rawValue).joined(separator: ", ") + " · " + plural(plan.matchDomainCount, "domain")
         return label + (state == .configured ? ": " : " · last attempt: ") + summary
+    }
+
+    static func reason(_ hold: EngineNetworkReport.DNSHold) -> String {
+        switch hold {
+        case .notApproved: "not approved for this VPN"
+        case .approvalExpired: "the approval expired"
+        case .approvalChanged: "the VPN now asks for something else than was approved"
+        case .approvalUnreadable: "the approval cannot be read"
+        case .namesHeld: "another VPN uses these names"
+        case .neighbourNotRouted: "an address next to a DNS server is not routed through this VPN"
+        }
     }
 
     /// Canonical already; sanitized and capped like any helper-sent text.

@@ -49,6 +49,23 @@ public struct EngineNetworkReport: Equatable, Sendable {
         case takeoverFailed
     }
 
+    /// Why an attempt's DNS was not published, as `network.dns.hold`
+    /// (protocol 0x7F06). Closed reasons only: no address, name or path.
+    public enum DNSHold: String, CaseIterable, Sendable {
+        /// The user has not approved this profile's DNS.
+        case notApproved
+        case approvalExpired
+        /// The gateway, servers or domains differ from what was approved.
+        case approvalChanged
+        /// The approval cannot be read or trusted.
+        case approvalUnreadable
+        /// Another VPN holds one of the names, or its cleanup is pending.
+        case namesHeld
+        /// An address that shares a server's guard is not routed through
+        /// this VPN alone, so the guard could block it.
+        case neighbourNotRouted
+    }
+
     /// The attempt's scoped DNS, as `network.dns.state` (protocol 0x7F04).
     /// `publicationHeld` and `notApplied` come from the connect apply and the
     /// metadata; the others are the resolver lifecycle's labels. Neither DNS
@@ -119,7 +136,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// The lifecycle's first failure, kept through its cleanup.
         public enum Failure: String, CaseIterable, Sendable {
             case foreignGuard, guardUnobservable, guardNotInstalled, commitFailed, publishFailed, notReady, guardChanged
-            case storeLost, activationRevoked, interrupted, readbackLost
+            case storeLost, activationRevoked, interrupted, readbackLost, routeLost
         }
 
         /// Why one graded readiness poll did not find the publication configured.
@@ -205,11 +222,13 @@ public struct EngineNetworkReport: Equatable, Sendable {
     /// failure and cleanup states); with `configured` it carries no failure
     /// and its last poll passed.
     public let dnsDiagnosis: DNSDiagnosis?
+    /// Only with `publicationHeld`; nil when no listed reason applies.
+    public let dnsHold: DNSHold?
 
     public init(installedRouteCount: Int, protectionRouteCount: Int, reusedHostRouteCount: Int, retainedProtectionCount: Int,
                 skipped: [Skipped], skippedOverflow: Int, dnsServersNotApplied: Int, dnsDomainsNotApplied: Int,
                 failure: Failure?, dns: DNSState? = nil, dnsPlan: DNSPlan? = nil, dnsSkippedDomains: [SkippedDNSDomain] = [],
-                dnsDiagnosis: DNSDiagnosis? = nil) throws {
+                dnsDiagnosis: DNSDiagnosis? = nil, dnsHold: DNSHold? = nil) throws {
         let counts = [installedRouteCount, protectionRouteCount, reusedHostRouteCount, retainedProtectionCount,
                       dnsServersNotApplied, dnsDomainsNotApplied]
         guard counts.allSatisfy({ (0...Self.maximumCount).contains($0) }), skipped.count <= Self.maximumSkipped,
@@ -217,7 +236,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
               skippedOverflow == 0 || skipped.count == Self.maximumSkipped,
               skipped.allSatisfy(\.isConsistent),
               Self.dnsConsistent(dns, plan: dnsPlan, skippedDomains: dnsSkippedDomains),
-              Self.diagnosisConsistent(dns, dnsDiagnosis)
+              Self.diagnosisConsistent(dns, dnsDiagnosis), dnsHold == nil || dns == .publicationHeld
         else { throw EngineResultError.inconsistentStatus }
         self.installedRouteCount = UInt16(installedRouteCount); self.protectionRouteCount = UInt16(protectionRouteCount)
         self.reusedHostRouteCount = UInt16(reusedHostRouteCount); self.retainedProtectionCount = UInt16(retainedProtectionCount)
@@ -228,6 +247,7 @@ public struct EngineNetworkReport: Equatable, Sendable {
         self.dnsPlan = dnsPlan
         self.dnsSkippedDomains = dnsSkippedDomains
         self.dnsDiagnosis = dnsDiagnosis
+        self.dnsHold = dnsHold
     }
 
     static func diagnosisConsistent(_ state: DNSState?, _ diagnosis: DNSDiagnosis?) -> Bool {

@@ -45,6 +45,10 @@ let package = Package(
         .target(name: "SessionBrokerRuntime",
                 dependencies: ["SessionBrokerCore", "SessionBrokerSupport", "FixtureDNSRecord", "FixtureDNSActivationStore"],
                 path: "Tests/SessionBrokerRuntime"),
+        // The DNS pilot's administrative command (PRD #4): run by the user
+        // through sudo, never shipped in the app.
+        .target(name: "DNSPilotAdminCore", dependencies: ["FixtureDNSRecord"], path: "Tests/DNSPilotAdminCore"),
+        .executableTarget(name: "dns-pilot-admin", dependencies: ["DNSPilotAdminCore"], path: "Tests/DNSPilotAdmin"),
         // One table of activation-file layouts that the helper's reader and
         // the broker's reader must refuse alike (PRD #4 M3 D2c-3).
         .target(name: "FixtureRecordFileCases", path: "Tests/FixtureRecordFileCases"),
@@ -267,6 +271,7 @@ let package = Package(
             dependencies: ["SessionBrokerCore", "SessionBrokerRuntime", "RunnerTrust", "PrivilegedIPC", "FixtureDNSRecord",
                            "FixtureRecordFileCases", "FixtureDNSActivationStore"]
         ),
+        .testTarget(name: "DNSPilotAdminTests", dependencies: ["DNSPilotAdminCore", "FixtureDNSRecord", "VPNCore"]),
         .testTarget(
             name: "IntegrationTests",
             dependencies: [

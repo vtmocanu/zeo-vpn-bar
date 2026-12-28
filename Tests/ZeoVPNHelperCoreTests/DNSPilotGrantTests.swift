@@ -1,0 +1,126 @@
+#if ZEOVPN_ROUTE_SLICE
+import FixtureDNSRecord
+import Foundation
+import Testing
+import VPNCore
+@testable import ZeoVPNHelperCore
+
+// The DNS pilot grant. Synthetic documentation values only.
+
+private let now: Int64 = 1_800_000_000
+private let instant = ContinuousClock.now
+private let grantID = UUID(uuidString: "0000feed-0000-4000-8000-0000000000d3")!
+private let profile = ProfileID(rawValue: "6f9619ff-8b86-4011-b42d-00c04fc964ff")!
+private let otherProfile = ProfileID(rawValue: "6f9619ff-8b86-4011-b42d-00c04fc964fe")!
+private let pin = ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!
+private func domain(_ text: String) -> DNSDomain { DNSDomain(rawValue: text)! }
+private func ip(_ text: String) -> IPAddressLiteral { IPAddressLiteral(rawValue: text)! }
+
+private func subject(_ id: ProfileID = profile, host: String = "vpn.example.com", servers: [String] = ["198.51.100.53", "198.51.100.61"],
+                     domains: [String] = ["corp.example", "lab.example"]) throws -> DNSPilotSubject {
+    try #require(DNSPilotSubject(profileID: id, endpoint: try VPNEndpoint(host: host, port: 443), serverPin: pin,
+                                 servers: servers.map(ip), domains: domains.map(domain)))
+}
+
+private func grant(uid: UInt32 = 501, id: UUID = grantID, lifetime: Int64 = 600, entries: [DNSPilotSubject]? = nil) throws -> DNSPilotGrant {
+    try #require(DNSPilotGrant(id: id, uid: uid, issuedAt: now, expiresAt: now + lifetime, entries: try entries ?? [subject()]))
+}
+
+@Suite("DNS pilot grant")
+struct DNSPilotGrantTests {
+    @Test("a grant for two profiles reads back as written")
+    func roundTrip() throws {
+        let written = try grant(entries: [subject(), subject(otherProfile, domains: ["other.example"])])
+        #expect(try DNSPilotGrant.parse(written.encoded(), now: now + 1) == written)
+    }
+
+    @Test("bounds: root, no lifetime, over 30 days, no entry, three entries, a repeated profile")
+    func bounds() throws {
+        let one = try subject()
+        let third = try subject(ProfileID(rawValue: "6f9619ff-8b86-4011-b42d-00c04fc964fd")!)
+        let two = try subject(otherProfile)
+        func make(uid: UInt32 = 501, lifetime: Int64 = 600, _ entries: [DNSPilotSubject]) -> DNSPilotGrant? {
+            DNSPilotGrant(id: grantID, uid: uid, issuedAt: now, expiresAt: now + lifetime, entries: entries)
+        }
+        #expect(make([one]) != nil && make(lifetime: DNSPilotGrant.maximumLifetimeSeconds, [one, two]) != nil)
+        #expect(make(uid: 0, [one]) == nil && make(lifetime: 0, [one]) == nil && make([]) == nil && make([one, one]) == nil)
+        #expect(make(lifetime: DNSPilotGrant.maximumLifetimeSeconds + 1, [one]) == nil && make([one, two, third]) == nil)
+        #expect(DNSPilotSubject(profileID: profile, endpoint: one.endpoint, serverPin: pin, servers: [ip("2001:db8::53")],
+                                domains: [domain("corp.example")]) == nil)
+    }
+
+    private func refusal(_ edit: (inout [String: Any]) -> Void, at time: Int64 = now) throws -> DNSPilotGrant.Refusal? {
+        var root = try #require(try JSONSerialization.jsonObject(with: grant().encoded()) as? [String: Any])
+        edit(&root)
+        let data = try JSONSerialization.data(withJSONObject: root)
+        do { _ = try DNSPilotGrant.parse(data, now: time); return nil } catch { return error }
+    }
+
+    @Test("a strict, bounded record: anything unknown, expired, early or not canonical is refused")
+    func parsing() throws {
+        #expect(try refusal { _ in } == nil)
+        #expect(try refusal { $0["version"] = 2 } == .unsupportedVersion)
+        #expect(try refusal { $0["extra"] = 1 } == .malformed)
+        #expect(try refusal { $0["uid"] = 0 } == .malformed)
+        #expect(try refusal { $0["entries"] = [Any]() } == .invalidEntry)
+        #expect(try refusal({ _ in }, at: now + 600) == .expired)
+        #expect(try refusal({ _ in }, at: now - 1) == .notYetValid)
+        #expect(try refusal { $0["expiresAt"] = now + DNSPilotGrant.maximumLifetimeSeconds + 1 } == .expiryTooFar)
+        func entry(_ key: String, _ value: Any) throws -> DNSPilotGrant.Refusal? {
+            try refusal { root in
+                var entries = root["entries"] as? [[String: Any]] ?? []
+                entries[0][key] = value
+                root["entries"] = entries
+            }
+        }
+        #expect(try entry("domains", ["Corp.example"]) == .invalidEntry)
+        #expect(try entry("domains", ["corp.example", "corp.example"]) == .invalidEntry)
+        #expect(try entry("servers", ["198.51.100.0" + "53"]) == .invalidEntry)
+        #expect(try entry("unusedPartners", [String]()) == .invalidEntry)
+        do {
+            _ = try DNSPilotGrant.parse(Data(count: DNSPilotGrant.maximumBytes + 1), now: now)
+            Issue.record("oversized record accepted")
+        } catch { #expect(error == .tooLarge) }
+    }
+
+    @Test("only the granting user's exact connection is authorized; order does not matter")
+    func decisions() throws {
+        let grant = try grant()
+        #expect(grant.decision(for: try subject(servers: ["198.51.100.61", "198.51.100.53"], domains: ["lab.example", "corp.example"]), uid: 501) == .authorized)
+        #expect(grant.decision(for: try subject(), uid: 502) == .notGranted)
+        #expect(grant.decision(for: try subject(otherProfile), uid: 501) == .notGranted)
+        #expect(grant.decision(for: try subject(host: "vpn2.example.com"), uid: 501) == .changed)
+        #expect(grant.decision(for: try subject(servers: ["198.51.100.53"]), uid: 501) == .changed)
+        #expect(grant.decision(for: try subject(domains: ["corp.example"]), uid: 501) == .changed)
+    }
+
+    @Test("domains overlap when equal or nested on a label boundary")
+    func overlap() {
+        #expect(DNSDomainOverlap.overlaps(domain("lab.example"), domain("lab.example")))
+        #expect(DNSDomainOverlap.overlaps(domain("a.lab.example"), domain("lab.example")))
+        #expect(DNSDomainOverlap.overlaps(domain("lab.example"), domain("a.lab.example")))
+        #expect(!DNSDomainOverlap.overlaps(domain("mylab.example"), domain("lab.example")))
+        #expect(!DNSDomainOverlap.overlaps(domain("a.example"), domain("b.example")))
+    }
+
+    @Test("a bound authorization holds only for the same grant, on both clocks, and never from a fixture read")
+    func authorization() throws {
+        let base = try subject()
+        let wanted = DNSAuthorization.Subject(profileID: base.profileID, endpoint: base.endpoint, pin: base.serverPin,
+                                              servers: base.servers, domains: base.domains)
+        let grant = try grant()
+        #expect(DNSAuthorization.bind(.active(grant), uid: nil, subject: wanted, now: now, at: instant) == nil)
+        #expect(DNSAuthorization.bind(.active(grant), uid: 502, subject: wanted, now: now, at: instant) == nil)
+        #expect(DNSAuthorization.bind(PilotGrantRead.absent, uid: 501, subject: wanted, now: now, at: instant) == nil)
+        let bound = try #require(DNSAuthorization.bind(.active(grant), uid: 501, subject: wanted, now: now, at: instant))
+        #expect(bound.isPilot && bound.unusedPartners.isEmpty && bound.holds(.active(grant), now: now + 1, at: instant))
+        #expect(!bound.holds(.active(grant), now: now + 600, at: instant))
+        #expect(!bound.holds(.active(grant), now: now, at: instant.advanced(by: .seconds(600))))
+        #expect(!bound.holds(PilotGrantRead.absent, now: now, at: instant) && !bound.holds(FixtureActivationRead.absent, now: now, at: instant))
+        let replacement = try self.replacement()
+        #expect(!bound.holds(.active(replacement), now: now, at: instant))
+    }
+
+    private func replacement() throws -> DNSPilotGrant { try grant(id: UUID()) }
+}
+#endif

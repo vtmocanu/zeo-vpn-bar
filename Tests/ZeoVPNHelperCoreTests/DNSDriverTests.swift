@@ -42,7 +42,7 @@ struct DNSAuthorizationTests {
         #expect(DNSAuthorization.bind(.ownerGone, subject: subject, now: wallNow, at: base) == nil)
         #expect(DNSAuthorization.bind(activationRead(domains: ["b.test"]), subject: subject, now: wallNow, at: base) == nil)
         let bound = try #require(DNSAuthorization.bind(activationRead(), subject: subject, now: wallNow, at: base))
-        #expect(bound.expiresAt == wallNow + 600 && bound.entry.servers.count == 2)
+        #expect(bound.expiresAt == wallNow + 600 && bound.subject.servers.count == 2 && bound.unusedPartners.count == 2 && !bound.isPilot)
     }
 
     @Test("holds only for the same owner, run, expiry and entry, before the initial expiry")
@@ -56,7 +56,7 @@ struct DNSAuthorizationTests {
         #expect(!bound.holds(activationRead(servers: ["198.51.100.53"]), now: wallNow + 1, at: base))
         #expect(!bound.holds(activationRead(), now: wallNow + 600, at: base))
         #expect(!bound.holds(.ownerGone, now: wallNow + 1, at: base))
-        #expect(!bound.holds(.refused(.degraded), now: wallNow + 1, at: base))
+        #expect(!bound.holds(FixtureActivationRead.refused(.degraded), now: wallNow + 1, at: base))
         // The monotonic bound holds even when the wall clock moved backward.
         #expect(!bound.holds(activationRead(), now: wallNow - 3_600, at: base + .seconds(600)))
         #expect(bound.holds(activationRead(), now: wallNow - 3_600, at: base + .seconds(599)))
@@ -193,6 +193,9 @@ struct DNSDriverTests {
         let journal = Journal()
         let clock = Clock()
         let activation: Locked<FixtureActivationRead>
+        /// The pilot grant as the driver reads it; the authorization is bound
+        /// from it when the rig was made with one.
+        let pilot: Locked<PilotGrantRead>
         /// Section entries to refuse (as a timed-out acquisition), first come first refused.
         let sectionRefusals = Locked(0)
         private let reads = Locked<(@Sendable () -> FixtureActivationRead)?>(nil)
@@ -219,7 +222,9 @@ struct DNSDriverTests {
 
         let session: ResolverStoreDouble.Session
 
-        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, expiresIn: Int64 = 600) throws {
+        init(render: Bool = true, scriptBody: ((String) -> String)? = nil, withholdKill: Bool = false, expiresIn: Int64 = 600,
+             requiredPaths: DNSDriver.RequiredPaths = .init(), grant: DNSPilotGrant? = nil) throws {
+            pilot = Locked(grant.map(PilotGrantRead.active) ?? .notArmed)
             activation = Locked(activationRead(expiresAt: wallNow + expiresIn))
             directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-driver-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -240,7 +245,7 @@ struct DNSDriverTests {
             let sections = self.sections, outsideWrites = self.outsideWrites, inside = Locked(false), onSection = self.onSection
             let wall = self.wall, attemptCurrent = self.attemptCurrent, restartSessions = self.restartSessions
             let onRestartSession = self.onRestartSession, store = self.store, refusals = self.sectionRefusals
-            let table = self.table
+            let table = self.table, pilot = self.pilot
             table.onWrite = { if !inside.value { outsideWrites.set(outsideWrites.value + 1) } }
             session = store.session()
             let lifecycle = ResolverLifecycle(attempt: DNSDriverTests.attempt, tunnelIndex: DNSDriverTests.tunnel, session: session,
@@ -249,14 +254,18 @@ struct DNSDriverTests {
                                               skippedServers: [], skippedDomains: [])
             guard lifecycle.prepare(plan: plan, guards: DNSDriverTests.guards) == .advanced(.guardsReady),
                   case .advanced(.published) = lifecycle.publish(),
-                  let authorization = DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
+                  let authorization = grant == nil
+                    ? DNSAuthorization.bind(activation.value, subject: subject, now: wallNow, at: clock.now)
+                    : DNSAuthorization.bind(pilot.value, uid: 501, subject: subject, now: wallNow, at: clock.now)
             else { throw POSIXError(.EINVAL) }
             driver = DNSDriver(
                 lifecycle: lifecycle, authorization: authorization, tunnelIndex: DNSDriverTests.tunnel, plannedGuards: DNSDriverTests.guards,
+                requiredPaths: requiredPaths,
                 reader: withholdKill
                     ? ResolverRenderingReader(executable: scriptPath, now: { clock.now }, signal: { _, _ in 0 }, reapGrace: .milliseconds(50))
                     : ResolverRenderingReader(executable: scriptPath, now: { clock.now }),
                 dependencies: .init(now: { clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
+                                    readPilotGrant: { pilot.value },
                                     routes: routes, guardTable: table, inSection: { work in
                                         if refusals.value > 0 {
                                             refusals.set(refusals.value - 1)
@@ -291,6 +300,89 @@ struct DNSDriverTests {
         }
 
         deinit { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private static let requiredRoutes = subject.servers.map {
+        RouteRequest(prefix: IPPrefix(rawValue: "\($0.rawValue)/32")!, gateway: .link(index: tunnel), interfaceIndex: tunnel, scoped: false)
+    }
+
+    private func pathRig() throws -> Rig {
+        let rig = try Rig(requiredPaths: .init(routes: Self.requiredRoutes, addresses: subject.servers))
+        for route in Self.requiredRoutes { try rig.routes.add(route) }
+        return rig
+    }
+
+    @Test("a required route lost while the second qualifying poll is collected never reports configured")
+    func routeLostDuringReadiness() throws {
+        let rig = try pathRig()
+        let polls = Locked(0), labels = Locked<[ResolverLifecycle.Label]>([])
+        let routes = rig.routes
+        rig.driver.onLabel = { labels.set(labels.value + [$0]) }
+        rig.driver.onEvidence = {
+            polls.set(polls.value + 1)
+            if polls.value == 2 { try? routes.delete(Self.requiredRoutes[1]) }
+        }
+        rig.start()
+        #expect(rig.await { rig.driver.lifecycle.state == .dnsFailed(.routeLost) })
+        #expect(!labels.value.contains(.dnsConfigured) && rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+        #expect(rig.driver.snapshot.diagnosis?.failure == .routeLost && rig.outsideWrites.value == 0)
+    }
+
+    @Test("while the network section stays busy, an observed route loss shows cleanup pending, never configured, and the guards stay")
+    func routeLossVisibleWhileBlocked() throws {
+        let rig = try pathRig()
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        let guards = rig.table.rows
+        rig.sectionRefusals.set(.max)
+        try rig.routes.delete(Self.requiredRoutes[0])
+        rig.driver.control.reconnected(dnsChanged: false)
+        #expect(rig.await { rig.driver.label == .dnsFailedCleanupPending })
+        #expect(rig.driver.snapshot.diagnosis?.failure == .routeLost)
+        #expect(rig.table.rows == guards && !guards.isEmpty && rig.store.keys.count == 1)
+        try rig.routes.add(Self.requiredRoutes[0])
+        rig.sectionRefusals.set(0)
+        #expect(rig.await { rig.driver.lifecycle.state == .dnsFailed(.routeLost) && rig.driver.label == .dnsFailed })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a pilot approval revoked or expired while the network section stays busy: cleanup pending at once, then withdrawn",
+          arguments: [false, true])
+    func pilotRevocationVisibleWhileBlocked(expired: Bool) throws {
+        let entry = try #require(subject.pilotSubject)
+        let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: wallNow - 1, expiresAt: wallNow + 600, entries: [entry]))
+        let rig = try Rig(grant: grant)
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        let guards = rig.table.rows
+        rig.sectionRefusals.set(.max)
+        if expired { rig.clock.advance(.seconds(601)) } else { rig.pilot.set(.absent) }
+        rig.driver.control.reconnected(dnsChanged: false)
+        #expect(rig.await { rig.driver.label == .dnsFailedCleanupPending })
+        #expect(rig.driver.snapshot.diagnosis?.failure == .activationRevoked)
+        #expect(rig.table.rows == guards && !guards.isEmpty && rig.store.keys.count == 1)
+        rig.sectionRefusals.set(0)
+        #expect(rig.await { rig.driver.label == .dnsFailed && rig.driver.lifecycle.state == .dnsFailed(.activationRevoked) })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("a route loss seen while the network section is busy still withdraws, although the route came back")
+    func routeLossIsLatched() throws {
+        let rig = try pathRig()
+        rig.start()
+        #expect(rig.await { rig.driver.label == .dnsConfigured })
+        let routes = rig.routes, refusals = rig.sectionRefusals
+        // The loss is observed, the section refused, and only then does the
+        // route return.
+        let before = rig.driver.steps
+        refusals.set(1)
+        try routes.delete(Self.requiredRoutes[0])
+        rig.clock.advance(DNSDriver.revalidationInterval + .seconds(1))
+        rig.driver.control.reconnected(dnsChanged: false)
+        #expect(rig.await { refusals.value == 0 })
+        try routes.add(Self.requiredRoutes[0])
+        #expect(rig.await { rig.driver.lifecycle.state == .dnsFailed(.routeLost) })
+        #expect(rig.driver.steps > before && rig.store.keys.isEmpty && rig.table.rows.isEmpty)
     }
 
     @Test("a matching publication becomes configured; teardown then claims it and removes everything")

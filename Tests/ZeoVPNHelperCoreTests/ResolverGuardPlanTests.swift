@@ -70,6 +70,86 @@ struct ResolverGuardPlanTests {
             == .held(.skipped([.init(server: server, reason: .partnerInUse)])))
     }
 
+    // MARK: Partners the attempt's own tunnel carries
+
+    private static let net24 = RouteRequest(prefix: net("192.0.2.0/24"), gateway: .link(index: 300), interfaceIndex: 300, scoped: false)
+    private static let partnerPin = RouteRequest(prefix: net("192.0.2.52/32"), gateway: .link(index: 300), interfaceIndex: 300, scoped: false)
+    private static let carried = [row("0.0.0.0/0", via: "198.51.100.1"), row("192.0.2.0/24", interface: 300)]
+
+    private func plan(routes: [KernelRoute] = carried, tunnelRoutes: [RouteRequest] = [net24], installedPins: [RouteRequest] = [],
+                      capacity: Int = 2, _ change: (ResolverGuardPlan.Facts) -> ResolverGuardPlan.Facts = { $0 }) -> ResolverGuardPlan.Outcome {
+        var given = change(facts(declared: [], routes: routes))
+        given.carrier = .init(tunnelIndex: 300, tunnelRoutes: tunnelRoutes, installedPins: installedPins, remainingCapacity: capacity)
+        return ResolverGuardPlan.make(servers: [server], loopbackIndex: 1, facts: given)
+    }
+
+    @Test("an undeclared partner the attempt's own tunnel route carries is pinned to that tunnel")
+    func carriedPartnerIsPinned() {
+        let ready = ResolverGuardPlan.Outcome.ready([GuardRoute(prefix: net("192.0.2.52/31"), loopbackIndex: 1)!], partnerPins: [Self.partnerPin])
+        #expect(plan() == ready)
+        // The same answer once the pin stands: the recheck before publishing.
+        let standing = Self.carried + [row("192.0.2.53/32", interface: 300), row("192.0.2.52/32", interface: 300)]
+        #expect(plan(routes: standing, installedPins: [Self.partnerPin]) == ready)
+        #expect(plan(routes: standing) == .held(.skipped([.init(server: server, reason: .partnerRoutedElsewhere)])))
+        // A host row the kernel cloned from the tunnel route is that route in use.
+        let cloned = KernelRoute(prefix: net("192.0.2.52/32"), gateway: .link(index: 300), interfaceIndex: 300,
+                                 flags: UInt32(RTF_UP | RTF_HOST | RTF_WASCLONED))
+        #expect(plan(routes: Self.carried + [cloned]) == ready)
+    }
+
+    private static let elsewhere: [[KernelRoute]] = {
+        let byDefault = row("0.0.0.0/0", via: "198.51.100.1")
+        var cases: [[KernelRoute]] = [[byDefault]]
+        // On another tunnel, or on this one behind a next hop, down or rejecting.
+        cases.append([byDefault, row("192.0.2.0/24", interface: 301)])
+        cases.append([byDefault, row("192.0.2.0/24", via: "203.0.113.77", interface: 300)])
+        for flags in [0, UInt32(RTF_UP | RTF_REJECT)] {
+            cases.append([KernelRoute(prefix: net("192.0.2.0/24"), gateway: .link(index: 300), interfaceIndex: 300, flags: flags)])
+        }
+        // Beside this attempt's route: a longer foreign route, a tie, the
+        // partner's key, the guard's key, a next hop at the partner, and a
+        // tunnel prefix this attempt did not install.
+        let beside: [KernelRoute] = [
+            row("192.0.2.48/28", via: "198.51.100.7"), row("192.0.2.0/24", via: "198.51.100.7"),
+            row("192.0.2.52/32", via: "198.51.100.7"), row("192.0.2.52/31", interface: 4),
+            row("203.0.113.0/24", via: "192.0.2.52"), row("192.0.2.32/27", interface: 300),
+        ]
+        for route in beside { cases.append(carried + [route]) }
+        return cases
+    }()
+
+    @Test("a partner another path carries, or no tunnel route of this attempt, is never overridden", arguments: elsewhere)
+    func partnerRoutedElsewhere(_ routes: [KernelRoute]) {
+        #expect(plan(routes: routes) == .held(.skipped([.init(server: server, reason: .partnerRoutedElsewhere)])))
+    }
+
+    private static let roles: [ResolverGuardPlan.Facts] = {
+        let partner = "192.0.2.52"
+        return [
+            facts(declared: [], localAddresses: [partner], routes: carried),
+            facts(declared: [], localNetworks: ["192.0.2.48/29"], routes: carried),
+            facts(declared: [], gateway: partner, routes: carried),
+            facts(declared: [], systemResolvers: [partner], routes: carried),
+            facts(declared: [], protected: [partner], routes: carried),
+            facts(declared: [], tunnelHosts: [partner], routes: carried),
+            facts(declared: [], otherServers: [partner], routes: carried),
+        ]
+    }()
+
+    @Test("a carried partner that has another role holds publication", arguments: roles)
+    func carriedPartnerWithARole(_ facts: ResolverGuardPlan.Facts) {
+        #expect(plan { _ in facts } == .held(.skipped([.init(server: server, reason: .partnerInUse)])))
+    }
+
+    @Test("a pin counts against the caps, and a declared partner needs none")
+    func pinCapacity() {
+        #expect(plan(capacity: 0) == .held(.skipped([.init(server: server, reason: .partnerOverCap)])))
+        var declared = facts(routes: Self.carried)
+        declared.carrier = .init(tunnelIndex: 300, tunnelRoutes: [Self.net24], remainingCapacity: 0)
+        #expect(ResolverGuardPlan.make(servers: [server], loopbackIndex: 1, facts: declared)
+            == .ready([GuardRoute(prefix: net("192.0.2.52/31"), loopbackIndex: 1)!]))
+    }
+
     @Test("a /31 another lease already guards is not taken again")
     func heldElsewhere() {
         #expect(ResolverGuardPlan.make(servers: [server], loopbackIndex: 1, facts: facts(otherGuards: ["192.0.2.52/31"]))

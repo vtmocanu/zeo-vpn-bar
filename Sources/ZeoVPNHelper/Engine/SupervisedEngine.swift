@@ -6,6 +6,11 @@ import VPNCore
 /// Identifies the connection whose router started an engine.
 struct EngineConnectionToken: Hashable, Sendable {
     private let id = UUID()
+    /// The client's effective user, as the kernel reported it for the
+    /// accepted connection; nil when unknown.
+    let uid: UInt32?
+
+    init(uid: UInt32? = nil) { self.uid = uid }
 }
 
 /// One engine's state. Mutable fields sit behind `lock`; the supervisor's
@@ -149,6 +154,10 @@ final class SupervisedEngine: @unchecked Sendable {
     /// stayed up without scoped DNS.
     var dnsFailedAtStart: Bool { lock.withLock { dnsFailedAtStartValue } }
     private var dnsFailedAtStartValue = false
+    /// Why the connect apply deliberately did not publish DNS.
+    func recordDNSHold(_ hold: EngineNetworkReport.DNSHold?) { lock.withLock { dnsHoldValue = hold } }
+    var dnsHold: EngineNetworkReport.DNSHold? { lock.withLock { dnsHoldValue } }
+    private var dnsHoldValue: EngineNetworkReport.DNSHold?
 
     func recordNetworkMetadata(_ metadata: EngineNetworkMetadata) {
         lock.withLock { networkMetadataValue = metadata }

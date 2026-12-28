@@ -3,6 +3,9 @@ import Foundation
 import PrivilegedIPC
 import PrivilegedIPCCodec
 import VPNCore
+#if ZEOVPN_ROUTE_SLICE
+import FixtureDNSRecord
+#endif
 
 /// The helper's lease and lifecycle coordinator.
 ///
@@ -572,6 +575,22 @@ public final class LeaseCoordinator: PrivilegedOperationCoordinating, HelperHeal
         lock.unlock()
         return FixtureActivationRead.evaluate(file, now: now, probe: probe)
     }
+
+    /// The DNS pilot grant as it stands now, under the same rules.
+    func pilotGrant(now: Int64) -> PilotGrantRead {
+        let file: FixtureActivationFile?
+        lock.lock()
+        if isOperational, let store { file = store.readPilotGrant() } else { file = .refused(.degraded) }
+        lock.unlock()
+        return PilotGrantRead.evaluate(file, now: now)
+    }
+
+    func proposePilot(_ proposal: DNSPilotProposal) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOperational, let store else { return false }
+        return store.writePilotProposal(proposal)
+    }
     #endif
 
     // MARK: Helpers
@@ -845,6 +864,17 @@ extension LeaseCoordinator: EngineLeaseLedger {
         defer { lock.unlock() }
         return leases.filter { $0.leaseID != leaseID }
             .flatMap { $0.engine?.network?.guards ?? [] }.compactMap { IPPrefix(rawValue: $0.prefix) }
+    }
+
+    func dnsResolverLeases(excludingLease leaseID: LeaseID) -> [LeaseID: AttemptID] {
+        lock.lock()
+        defer { lock.unlock() }
+        var held: [LeaseID: AttemptID] = [:]
+        for lease in leases where lease.leaseID != leaseID {
+            guard let engine = lease.engine, !(engine.network?.resolvers ?? []).isEmpty else { continue }
+            held[lease.leaseID] = engine.attemptID
+        }
+        return held
     }
     #endif
 

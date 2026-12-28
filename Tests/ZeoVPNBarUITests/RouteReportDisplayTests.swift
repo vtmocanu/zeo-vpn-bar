@@ -58,6 +58,8 @@ struct RouteReportDisplayTests {
         let held = try dnsReport(.publicationHeld)
         let display = RouteReportDisplay(held, ended: false)
         #expect(display.dnsState == "DNS held: pushed DNS is not published in this build")
+        let reasons = EngineNetworkReport.DNSHold.allCases.map { RouteReportDisplay.dnsState(.publicationHeld, hold: $0) }
+        #expect(Set(reasons).count == reasons.count && reasons.allSatisfy { $0.hasPrefix("DNS held: ") && !$0.contains("this build") })
         // Richer details replace the counts.
         #expect(display.dnsNotApplied == nil && display.dnsSkipped.isEmpty)
         #expect(RouteReportDisplay(try report(), ended: false).dnsState == nil)

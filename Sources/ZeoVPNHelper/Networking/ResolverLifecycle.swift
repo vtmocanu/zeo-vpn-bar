@@ -80,6 +80,9 @@ final class ResolverLifecycle {
         /// A configured entry's readback was absent, changed or unreadable
         /// (M3 D2c-2): withdrawn without deletion authority.
         case readbackLost
+        /// A tunnel host route the guards depend on, a server's or a
+        /// partner's, no longer stands: withdrawn, guards kept until then.
+        case routeLost
     }
 
     /// Where a store-session loss happened, which bounds what may follow.
@@ -186,6 +189,7 @@ final class ResolverLifecycle {
     private var revoked = false
     /// A configured readback drifted: the withdrawal's end reason.
     private var readbackDrift = false
+    private var routeGone = false
     /// Polls whose evidence was accepted for grading (M3 D2c-2), so a
     /// driver's refusal of late or unauthorized evidence is observable.
     private(set) var acceptedPolls = 0
@@ -456,7 +460,7 @@ final class ResolverLifecycle {
     }
 
     private var withdrawalReason: Failure {
-        revoked ? .activationRevoked : readbackDrift ? .readbackLost : .notReady
+        revoked ? .activationRevoked : readbackDrift ? .readbackLost : routeGone ? .routeLost : .notReady
     }
 
     /// A transport reconnect finished (M3 D2c-2): passes graded before it
@@ -475,6 +479,20 @@ final class ResolverLifecycle {
         publication.revokeDeletion()
         readbackDrift = true
         latch(.readbackLost)
+        state = .withdrawing(startedAt: instant, checksDone: 0)
+        return cleanupCheck()
+    }
+
+    /// A host route the guards depend on is gone or changed while published
+    /// or configured: the bounded withdrawal starts, with deletion authority.
+    func routeLost(now instant: ContinuousClock.Instant) -> Step {
+        switch state {
+        case .published, .configured: break
+        default: return .invalidInput
+        }
+        routeGone = true
+        run = nil
+        latch(.routeLost)
         state = .withdrawing(startedAt: instant, checksDone: 0)
         return cleanupCheck()
     }

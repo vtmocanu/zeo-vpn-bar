@@ -9,14 +9,15 @@ public enum PrivilegedIPCWireContract {
     /// route-slice builds. Bumped from 0x7F01 when the network report gained
     /// the owner skip and the takeover failure (M2), from 0x7F02 when it
     /// gained `dns` (M3 D2b), from 0x7F03 when `dns` gained its plan and
-    /// skipped domains and the `notApplied` state (M3 D5), and from 0x7F04 when
-    /// it gained `diagnosis` (M3 D3c), so mismatched slice builds refuse at
+    /// skipped domains and the `notApplied` state (M3 D5), from 0x7F04 when
+    /// it gained `diagnosis` (M3 D3c), and from 0x7F05 when it gained `hold`
+    /// and the `routeLost` failure (the DNS pilot), so mismatched slice builds refuse at
     /// negotiation instead of at a status decode. Only the current value is
     /// offered, so an app and helper from different slice builds negotiate
     /// v2. The helper then serves an ordinary v2 session (no `network`, a
     /// slice engine's status is a conflict, v2 stop still cleans up), and a
     /// slice app does not fall back: it starts no engine on that session.
-    public static let routeSliceProtocolVersion: UInt16 = 0x7F05
+    public static let routeSliceProtocolVersion: UInt16 = 0x7F06
     #if ZEOVPN_ROUTE_SLICE
     public static let supportedProtocolVersions: [UInt16] = [1, 2, routeSliceProtocolVersion]
     #else

@@ -53,7 +53,7 @@ private final class LiveHelperListener: NSObject, NSXPCListenerDelegate, @unchec
         _ listener: NSXPCListener,
         shouldAcceptNewConnection connection: NSXPCConnection
     ) -> Bool {
-        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator))
+        HelperConnectionBinding.bind(connection, router: HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: connection.effectiveUserIdentifier))
         return true
     }
 }

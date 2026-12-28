@@ -136,18 +136,20 @@ struct RouteSliceNetworkReportTests {
                 let payload = EngineNetworkReportCodec.payload(network)
                 #expect(EngineNetworkReportCodec.decode(payload) == network)
                 let bytes = String(decoding: CanonicalJSONWriter.data(from: payload), as: UTF8.self)
-                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"diagnosis":null,"plan":"# } ?? #"{"dns":null,"#))
+                #expect(bytes.hasPrefix(state.map { _ in #"{"dns":{"diagnosis":null,"hold":null,"plan":"# } ?? #"{"dns":null,"#))
             }
         }
         #expect(base.dns == nil && base.dnsPlan == nil && base.dnsSkippedDomains.isEmpty)
         guard case .object(var members) = EngineNetworkReportCodec.payload(base) else { Issue.record("not an object"); return }
         let held: [String: JSONValue] = ["state": .string("publicationHeld"), "plan": .null, "skippedDomains": .array([]),
-                                         "diagnosis": .null]
+                                         "diagnosis": .null, "hold": .null]
         func with(_ key: String, _ value: JSONValue?) -> JSONValue { var copy = held; copy[key] = value; return .object(copy) }
         let refused: [JSONValue?] = [
             with("state", .string("dnsProtected")), with("state", .string("newLookupsProtected")), with("state", .null),
             with("extra", .null), with("plan", nil), with("skippedDomains", nil), with("skippedDomains", .null),
-            with("diagnosis", nil), // the 0x7F04 shape
+            with("hold", nil), // the 0x7F05 shape
+            with("hold", .string("other")), with("hold", .bool(true)),
+            with("diagnosis", nil),
             .object(["state": .string("publicationHeld")]), // the 0x7F03 shape
             .object([:]), .string("publicationHeld"), .array([]),
             nil, // the 0x7F02 key set: no dns member at all
@@ -160,6 +162,22 @@ struct RouteSliceNetworkReportTests {
         #expect(EngineNetworkReportCodec.decode(.object(members))?.dns == .publicationHeld)
     }
 
+    @Test("every hold reason round-trips with publication held, and is refused with any other state")
+    func holdReasons() throws {
+        for hold in EngineNetworkReport.DNSHold.allCases {
+            func make(_ state: EngineNetworkReport.DNSState?) throws -> EngineNetworkReport {
+                try EngineNetworkReport(installedRouteCount: 0, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0,
+                                        skipped: [], skippedOverflow: 0, dnsServersNotApplied: 0, dnsDomainsNotApplied: 0,
+                                        failure: nil, dns: state, dnsHold: hold)
+            }
+            let report = try make(.publicationHeld)
+            #expect(EngineNetworkReportCodec.decode(EngineNetworkReportCodec.payload(report)) == report)
+            for state: EngineNetworkReport.DNSState? in [nil, .notApplied, .failed, .cleanupPending] {
+                #expect(throws: EngineResultError.self) { try make(state) }
+            }
+        }
+    }
+
     @Test("golden bytes: a configured plan with a skipped server and two skipped domains")
     func dnsGolden() throws {
         let plan = try EngineNetworkReport.DNSPlan(servers: [address("198.51.100.53")], matchDomainCount: 2,
@@ -167,7 +185,7 @@ struct RouteSliceNetworkReportTests {
         let network = try dnsReport(.configured, plan: plan, skippedDomains: [skippedDomain("home.arpa", .specialPurpose),
                                                                                skippedDomain("corp", .requiresVPNWideDNS)])
         let bytes = String(decoding: CanonicalJSONWriter.data(from: EngineNetworkReportCodec.payload(network)), as: UTF8.self)
-        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
+        #expect(bytes.hasPrefix(#"{"dns":{"diagnosis":null,"hold":null,"plan":{"matchDomainCount":2,"servers":["198.51.100.53"],"#
             + #""skippedServers":[{"reason":"noUsableRoute","server":"192.0.2.1"}]},"#
             + #""skippedDomains":[{"domain":"home.arpa","reason":"specialPurpose"},{"domain":"corp","reason":"requiresVPNWideDNS"}],"#
             + #""state":"configured"},"#))

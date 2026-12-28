@@ -17,7 +17,7 @@ struct EngineFixture {
     let harness: EngineHarness
     let coordinator: LeaseCoordinator
     var supervisor: EngineSupervisor { coordinator.engineSupervisor }
-    let connection = EngineConnectionToken()
+    let connection = EngineConnectionToken(uid: 501)
 
     init(stopTimeout: Duration = .milliseconds(200), clock: TestClock? = nil, networkApplyTimeout: Duration = .seconds(10),
          repointsEnabled: Bool? = false, publicationProbe: (@Sendable () -> Void)? = nil,

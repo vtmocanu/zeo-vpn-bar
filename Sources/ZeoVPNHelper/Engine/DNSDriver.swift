@@ -20,28 +20,74 @@ struct DNSAuthorization: Equatable, Sendable {
         let domains: [DNSDomain]
     }
 
-    let owner: FixtureDNSActivation.Owner
-    let entry: FixtureDNSActivation.Entry
+    /// What the authorization came from. The two never stand in for each other.
+    enum Source: Equatable, Sendable {
+        case fixture(owner: FixtureDNSActivation.Owner, entry: FixtureDNSActivation.Entry)
+        /// One approval of the user who started the attempt.
+        case pilot(grantID: UUID, uid: UInt32)
+    }
+
+    let source: Source
     let expiresAt: Int64
     let subject: Subject
     /// `expiresAt` on the monotonic clock, as of binding.
     let expiryInstant: ContinuousClock.Instant
+
+    /// The partners the source declares unused; a pilot grant declares none.
+    var unusedPartners: Set<IPAddressLiteral> {
+        if case .fixture(_, let entry) = source { entry.unusedPartners } else { [] }
+    }
+
+    var isPilot: Bool { if case .pilot = source { true } else { false } }
 
     static func bind(_ read: FixtureActivationRead, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
         guard case .active(let activation) = read,
               let entry = activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                                  servers: subject.servers, domains: subject.domains, now: now)
         else { return nil }
-        return DNSAuthorization(owner: activation.owner, entry: entry, expiresAt: activation.expiresAt, subject: subject,
+        return DNSAuthorization(source: .fixture(owner: activation.owner, entry: entry), expiresAt: activation.expiresAt, subject: subject,
                                 expiryInstant: instant.advanced(by: .seconds(max(activation.expiresAt - now, 0))))
+    }
+
+    /// `uid` is the connecting client's, as the kernel reported it; nil never binds.
+    static func bind(_ read: PilotGrantRead, uid: UInt32?, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
+        guard case .active(let grant) = read, now < grant.expiresAt, let uid, let wanted = subject.pilotSubject,
+              grant.decision(for: wanted, uid: uid) == .authorized else { return nil }
+        return DNSAuthorization(source: .pilot(grantID: grant.id, uid: uid), expiresAt: grant.expiresAt, subject: subject,
+                                expiryInstant: instant.advanced(by: .seconds(max(grant.expiresAt - now, 0))))
     }
 
     /// Both clocks must be before the expiry; then a fresh read must match.
     func holds(_ read: FixtureActivationRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
-        guard instant < expiryInstant, now < expiresAt, case .active(let activation) = read, activation.owner == owner,
-              activation.expiresAt == expiresAt else { return false }
+        guard case .fixture(let owner, let entry) = source, instant < expiryInstant, now < expiresAt,
+              case .active(let activation) = read, activation.owner == owner, activation.expiresAt == expiresAt else { return false }
         return activation.authorizing(profileID: subject.profileID, endpoint: subject.endpoint, matchedPin: subject.pin,
                                       servers: subject.servers, domains: subject.domains, now: now) == entry
+    }
+
+    func holds(_ read: PilotGrantRead, now: Int64, at instant: ContinuousClock.Instant) -> Bool {
+        guard case .pilot(let grantID, let uid) = source, instant < expiryInstant, now < expiresAt,
+              case .active(let grant) = read, grant.id == grantID, grant.expiresAt == expiresAt,
+              let wanted = subject.pilotSubject else { return false }
+        return grant.decision(for: wanted, uid: uid) == .authorized
+    }
+
+    /// Reads only the source this authorization came from.
+    func holds(fixture: () -> FixtureActivationRead, pilot: () -> PilotGrantRead, now: () -> Int64,
+               at instant: () -> ContinuousClock.Instant) -> Bool {
+        if isPilot {
+            let read = pilot()
+            return holds(read, now: now(), at: instant())
+        }
+        let read = fixture()
+        return holds(read, now: now(), at: instant())
+    }
+}
+
+extension DNSAuthorization.Subject {
+    /// Nil when it is outside what a pilot grant can name.
+    var pilotSubject: DNSPilotSubject? {
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains)
     }
 }
 
@@ -208,6 +254,7 @@ final class DNSDriver: @unchecked Sendable {
         var now: @Sendable () -> ContinuousClock.Instant
         var wallNow: @Sendable () -> Int64
         var readActivation: @Sendable () -> FixtureActivationRead
+        var readPilotGrant: @Sendable () -> PilotGrantRead = { .notArmed }
         var routes: any RouteTable
         var guardTable: any ResolverGuardTable
         /// Runs a cleanup step inside the network section, bounded; false
@@ -235,6 +282,15 @@ final class DNSDriver: @unchecked Sendable {
     let tunnelIndex: UInt32
     /// The guards planned at DNS start: what other leases' plans must avoid.
     let plannedGuards: [GuardRoute]
+    /// What a pilot publication depends on, rechecked with its
+    /// authorization: every server and guarded partner host route, and that
+    /// each address selects the tunnel. Empty for a fixture, whose partners
+    /// are declared unused.
+    struct RequiredPaths: Sendable {
+        var routes: [RouteRequest] = []
+        var addresses: [IPAddressLiteral] = []
+    }
+    let requiredPaths: RequiredPaths
     /// The plan this driver publishes, as the status reports it (M3 D5).
     let reportedPlan: EngineNetworkReport.DNSPlan?
     /// Owned by the driver's thread while it runs, then by the claimant.
@@ -258,6 +314,9 @@ final class DNSDriver: @unchecked Sendable {
     /// A revocation decided but not yet run (the section was not entered in
     /// time): retried at once until it runs or the driver stops.
     private var revokePending = false
+    /// The same for an observed route loss: a later matching read never
+    /// erases it.
+    private var routeLossPending = false
     /// Test seam: driver steps taken, to prove an idle driver does not spin.
     private(set) var steps = 0
     /// Test seam: every label the driver publishes, on its thread.
@@ -267,9 +326,9 @@ final class DNSDriver: @unchecked Sendable {
     var onEvidence: (@Sendable () -> Void)?
 
     init(lifecycle: ResolverLifecycle, authorization: DNSAuthorization, tunnelIndex: UInt32, plannedGuards: [GuardRoute],
-         reportedPlan: EngineNetworkReport.DNSPlan? = nil, reader: ResolverRenderingReader, dependencies: Dependencies) {
+         requiredPaths: RequiredPaths = .init(), reportedPlan: EngineNetworkReport.DNSPlan? = nil, reader: ResolverRenderingReader, dependencies: Dependencies) {
         self.lifecycle = lifecycle; self.authorization = authorization; self.tunnelIndex = tunnelIndex
-        self.plannedGuards = plannedGuards; self.reportedPlan = reportedPlan
+        self.plannedGuards = plannedGuards; self.requiredPaths = requiredPaths; self.reportedPlan = reportedPlan
         self.reader = reader; self.dependencies = dependencies
         labelValue = lifecycle.label
         let start = dependencies.now()
@@ -329,8 +388,16 @@ final class DNSDriver: @unchecked Sendable {
         return !reader.hasPendingChild
     }
 
+    /// A pilot's route loss or lost approval seen but not yet acted on (the
+    /// section is busy): already a failure with everything still to remove,
+    /// never configured. A fixture's revocation shows once it runs.
+    private var pendingFailure: ResolverLifecycle.Failure? {
+        if revokePending, authorization.isPilot { return .activationRevoked }
+        return routeLossPending ? .routeLost : nil
+    }
+
     private func publishLabel() {
-        let label = lifecycle.label
+        let label = pendingFailure == nil ? lifecycle.label : .dnsFailedCleanupPending
         let diagnosis = label == .none ? nil : diagnosis()
         labelLock.withLock { labelValue = label; diagnosisValue = diagnosis }
         onLabel?(label)
@@ -348,7 +415,7 @@ final class DNSDriver: @unchecked Sendable {
         }
         let bound = { (count: Int) in min(count, EngineNetworkReport.maximumCount) }
         return try? EngineNetworkReport.DNSDiagnosis(
-            failure: lifecycle.firstFailure.map(Self.wireFailure), added: lifecycle.added,
+            failure: (lifecycle.firstFailure ?? pendingFailure).map(Self.wireFailure), added: lifecycle.added,
             gradedPolls: bound(lifecycle.acceptedPolls), evidenceMisses: bound(evidenceMisses),
             ungradedPolls: bound(ungradedPolls), lastPoll: lastPoll)
     }
@@ -366,6 +433,7 @@ final class DNSDriver: @unchecked Sendable {
         case .activationRevoked: .activationRevoked
         case .interrupted: .interrupted
         case .readbackLost: .readbackLost
+        case .routeLost: .routeLost
         }
     }
 
@@ -385,7 +453,7 @@ final class DNSDriver: @unchecked Sendable {
     /// finished reconnect. Expiry is scheduled while something can still be
     /// published or re-added; never once revoked or withdrawing.
     private func nextDue() -> ContinuousClock.Instant? {
-        if revokePending { return dependencies.now() }
+        if revokePending || routeLossPending { return dependencies.now() }
         switch lifecycle.state {
         case .published(let addedAt):
             return min(nextPoll, addedAt.advanced(by: ResolverLifecycle.deadline), expiryInstant)
@@ -425,7 +493,7 @@ final class DNSDriver: @unchecked Sendable {
 
     /// The monotonic expiry first, then a fresh read of the activation.
     private func authorized() -> Bool {
-        authorization.holds(dependencies.readActivation(), now: dependencies.wallNow(), at: dependencies.now())
+        authorization.holds(fixture: dependencies.readActivation, pilot: dependencies.readPilotGrant, now: dependencies.wallNow, at: dependencies.now)
     }
 
     /// Latched until it runs: a section acquisition that timed out retries.
@@ -455,6 +523,10 @@ final class DNSDriver: @unchecked Sendable {
             revoke()
             return
         }
+        if routeLossPending {
+            withdrawForRoutes()
+            return
+        }
         let start = now()
         switch lifecycle.state {
         case .published(let addedAt):
@@ -465,6 +537,7 @@ final class DNSDriver: @unchecked Sendable {
             }
             nextPoll = start.advanced(by: Self.pollInterval)
             guard authorized() else { return revoke() }
+            guard routesStand() else { return withdrawForRoutes() }
             // No readiness evidence while a reconnect is under way.
             let epoch = control.epoch
             guard !epoch.reconnecting else { return }
@@ -473,6 +546,12 @@ final class DNSDriver: @unchecked Sendable {
                 return
             }
             onEvidence?()
+            // Collecting can block, so the routes are read again for the
+            // poll they would qualify.
+            guard routesStand() else {
+                ungradedPolls += 1
+                return withdrawForRoutes()
+            }
             guard authorized() else {
                 // Collected, then dropped for the revocation: never graded.
                 ungradedPolls += 1
@@ -493,6 +572,7 @@ final class DNSDriver: @unchecked Sendable {
             guard start >= nextRevalidation || start >= expiryInstant else { return }
             nextRevalidation = start.advanced(by: Self.revalidationInterval)
             guard authorized() else { return revoke() }
+            guard routesStand() else { return withdrawForRoutes() }
             let epoch = control.epoch
             guard !epoch.reconnecting, let read = lifecycle.readPublication() else { return }
             switch read.value {
@@ -516,6 +596,21 @@ final class DNSDriver: @unchecked Sendable {
         default:
             return
         }
+    }
+
+    /// Every required host route reads back exactly and its address selects
+    /// the tunnel. An unreadable table counts as lost: the guards may be
+    /// blocking a partner.
+    private func routesStand() -> Bool {
+        requiredPaths.addresses.isEmpty || DNSServerRoutes.stand(requiredPaths.routes, servers: requiredPaths.addresses,
+                                                                 tunnelIndex: tunnelIndex, table: dependencies.routes)
+    }
+
+    /// Latched until it runs, like a revocation.
+    private func withdrawForRoutes() {
+        let lifecycle = self.lifecycle, now = dependencies.now
+        routeLossPending = true
+        if mutate({ _ = lifecycle.routeLost(now: now()) }) { routeLossPending = false }
     }
 
     /// The store session was lost: the restart schedule begins.
@@ -552,7 +647,8 @@ final class DNSDriver: @unchecked Sendable {
             // key, so the guards go once it is proven absent.
             lifecycle.closeSession()
             if case .storeLost(.publication) = lifecycle.state {
-                let routesIntact = serversSelectTunnel()
+                // A pilot publication is never re-added: the user reconnects.
+                let routesIntact = !authorization.isPilot && serversSelectTunnel()
                 if !authorized() {
                     _ = lifecycle.revoke(now: now())
                 } else if !routesIntact || !dependencies.attemptCurrent() || !control.isRunning {

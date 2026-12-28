@@ -27,7 +27,7 @@ public final class HelperRequestRouter: @unchecked Sendable {
     private let coordinator: PrivilegedOperationCoordinating?
     private let engineSupervisor: EngineSupervisor?
     /// The connection this router serves.
-    let connection = EngineConnectionToken()
+    let connection: EngineConnectionToken
     private let lock = NSLock()
     private var negotiatedVersion = PrivilegedIPCWireContract.negotiationProtocolVersion
     /// Set once the connection is invalidated; a later start is refused, so
@@ -45,8 +45,10 @@ public final class HelperRequestRouter: @unchecked Sendable {
     init(
         healthProvider: HelperHealthProviding,
         coordinator: PrivilegedOperationCoordinating?,
-        engineSupervisor: EngineSupervisor?
+        engineSupervisor: EngineSupervisor?,
+        clientUID: UInt32? = nil
     ) {
+        connection = EngineConnectionToken(uid: clientUID)
         // The helper's supported list is frozen in the wire contract and is a
         // valid non-empty ascending set, so construction cannot fail.
         self.helperVersions = (try? SupportedProtocolVersions(
