@@ -72,9 +72,10 @@ private final class MultiLeaseRig {
     let probe = ProbeAction()
 
     /// `repointsEnabled` nil keeps the production default.
-    init(resolvers: [String] = [], repointsEnabled: Bool? = false) throws {
+    init(resolvers: [String] = [], repointsEnabled: Bool? = false, routeCheckInterval: Duration? = nil) throws {
         let probe = self.probe
-        fixture = try EngineFixture(repointsEnabled: repointsEnabled, publicationProbe: { probe.run() })
+        fixture = try EngineFixture(repointsEnabled: repointsEnabled, publicationProbe: { probe.run() },
+                                    configure: { if let routeCheckInterval { $0.routeCheckInterval = routeCheckInterval } })
         fixture.harness.snapshot.resolvers = resolvers.map(address)
         try fixture.harness.routes.add(defaultRoute)
         let interfaces = fixture.harness.interfaces, table = fixture.harness.routes
@@ -639,6 +640,168 @@ struct RouteSliceMultiLeaseTests {
             let wire = try #require(EngineSupervisor.networkReport(report, failure: nil, metadata: try metadata(), retained: 0))
             #expect(Int(wire.protectionRouteCount) == shown)
         }
+    }
+}
+
+@Suite("Route slice: a connected attempt's split routes are read back", .timeLimit(.minutes(1)))
+struct RouteStandingTests {
+    private let interval = Duration.milliseconds(40)
+
+    /// Waits until `count` more dumps ran, so checks certainly happened.
+    private func checks(_ rig: MultiLeaseRig, _ count: Int) async -> Bool {
+        let before = rig.routes.operations.filter { $0 == .routes }.count
+        return await eventually { rig.routes.operations.filter { $0 == .routes }.count >= before + count }
+    }
+
+    @Test("a removed route ends that attempt with routesLost and a clean teardown; the other VPN stays up; nothing is re-added")
+    func removedRoute() async throws {
+        let rig = try MultiLeaseRig(routeCheckInterval: interval)
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/25"])
+        try await rig.connect(b, v4: ["198.51.100.128/25"])
+        #expect(await checks(rig, 6))
+        #expect(rig.status(a)?.engineState == .up && rig.status(b)?.engineState == .up)
+        let lost = try rig.link("198.51.100.0/25", a), adds = rig.adds.count
+        rig.routes.drop(RouteTableDouble.row(for: lost))
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.exitReason == .networkApplyFailed && rig.status(a)?.network?.failure == .routesLost)
+        #expect(await eventually { (try? rig.fixture.journalEngine(a.lease)) == .some(nil) })
+        #expect(await checks(rig, 4))
+        #expect(rig.status(b)?.engineState == .up && rig.status(b)?.network?.failure == nil)
+        #expect(rig.adds.count == adds && rig.health == .active)
+        await rig.disconnect(b)
+        #expect(rig.routes.rows == [RouteTableDouble.row(for: defaultRoute)])
+    }
+
+    @Test("a replaced route, and one lost in the other address family, end the attempt")
+    func replacedRoute() async throws {
+        for family in ["198.51.100.0/25", "2001:db8:1::/48"] {
+            let rig = try MultiLeaseRig(routeCheckInterval: interval)
+            let a = try rig.member(1, profileA)
+            try await rig.connect(a, v4: ["198.51.100.0/25"], v6: ["2001:db8:1::/48"])
+            let row = RouteTableDouble.row(for: try rig.link(family, a))
+            rig.routes.replace(row, with: KernelRoute(prefix: row.prefix, gateway: .link(index: 4), interfaceIndex: 4, flags: row.flags))
+            #expect(await eventually { rig.status(a)?.engineState == .exited })
+            #expect(rig.status(a)?.network?.failure == .routesLost)
+        }
+    }
+
+    @Test("a route taken over from a released VPN is checked too")
+    func takenOverRoute() async throws {
+        let rig = try MultiLeaseRig(routeCheckInterval: interval)
+        let a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        try await rig.connect(a, v4: ["198.51.100.0/24"])
+        try await rig.connect(b, v4: ["198.51.100.0/24", "203.0.113.128/25"])
+        await rig.disconnect(a)
+        let taken = RouteTableDouble.row(for: try rig.link("198.51.100.0/24", b))
+        #expect(await eventually { rig.routes.rows.contains(taken) })
+        #expect(await checks(rig, 4))
+        #expect(rig.status(b)?.engineState == .up)
+        rig.routes.drop(taken)
+        #expect(await eventually { rig.status(b)?.engineState == .exited })
+        #expect(rig.status(b)?.network?.failure == .routesLost)
+    }
+
+    @Test("a table that stays unreadable ends the attempt as routesUnverified, never as lost")
+    func unreadable() async throws {
+        let rig = try MultiLeaseRig(routeCheckInterval: interval)
+        let a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["198.51.100.0/25"])
+        rig.routes.failures[.routes] = .timedOut
+        #expect(await eventually { rig.status(a)?.exitReason == .networkApplyFailed })
+        #expect(rig.status(a)?.network?.failure == .routesUnverified)
+    }
+
+    @Test("counting: a loss at once, unreadable twice in a row, and a readable check or a reconnect starts over")
+    func counting() throws {
+        func engine() throws -> SupervisedEngine {
+            let rig = try MultiLeaseRig(), a = try rig.member(1, profileA)
+            let engine = SupervisedEngine(leaseID: a.lease.leaseID, profileID: a.profile, attemptID: a.attempt, connection: rig.fixture.connection,
+                                          gatewayAddress: a.gateway,
+                                          handoff: EngineStartHandoff(try startRequest(a.lease, profile: a.profile, attempt: a.attempt, gateway: a.gateway)),
+                                          routeSlice: true)
+            engine.markUp(metadata: try rig.metadata(a, v4: ["198.51.100.0/25"]))
+            return engine
+        }
+        func outcome(_ engine: SupervisedEngine) -> (failure: RouteSliceApplier.Failure?, reason: EngineExitReason?) {
+            engine.markExited()
+            return (engine.networkFacts.failure, engine.status()?.exitReason)
+        }
+        let lost = try engine()
+        #expect(lost.routeCheck == .due && !lost.claimEnd(after: .standing) && lost.claimEnd(after: .lost))
+        // Claimed once: the cause and the reason stand, and no later check or stop changes them.
+        #expect(lost.routeCheck == .over && !lost.claimEnd(after: .lost))
+        _ = lost.requestStop(nil)
+        #expect(outcome(lost) == (.routesLost, .networkApplyFailed))
+
+        let unread = try engine()
+        #expect(!unread.claimEnd(after: .unreadable) && !unread.claimEnd(after: .standing) && !unread.claimEnd(after: .unreadable))
+        // Before the reconnect and after it never add up; nothing counts during it.
+        unread.markReconnecting()
+        #expect(unread.routeCheck == .skipped && !unread.claimEnd(after: .lost) && !unread.claimEnd(after: .unreadable))
+        #expect(unread.networkFacts.failure == nil && !unread.hasDecidedOutcome)
+        unread.markUp(metadata: try metadata())
+        #expect(!unread.claimEnd(after: .unreadable) && unread.claimEnd(after: .unreadable))
+        #expect(outcome(unread) == (.routesUnverified, .networkApplyFailed))
+
+        // A stop or an outcome that came between the read and the claim wins:
+        // no cause is attached and nothing is claimed.
+        let decided = try engine()
+        decided.decide(.engineExited)
+        #expect(decided.routeCheck == .over && !decided.claimEnd(after: .lost) && outcome(decided) == (nil, .engineExited))
+        let stopped = try engine()
+        _ = stopped.requestStop(nil)
+        #expect(stopped.routeCheck == .over && !stopped.claimEnd(after: .lost) && outcome(stopped) == (nil, nil))
+    }
+
+    @Test("a stop that arrives while the routes are read wins: a clean stop, no lost-route cause")
+    func stopDuringRead() async throws {
+        let rig = try MultiLeaseRig(routeCheckInterval: interval)
+        let a = try rig.member(1, profileA)
+        try await rig.connect(a, v4: ["198.51.100.0/25"])
+        let row = RouteTableDouble.row(for: try rig.link("198.51.100.0/25", a)), routes = rig.routes
+        // Only its supervisor is used, which is safe from any thread.
+        nonisolated(unsafe) let fixture = rig.fixture
+        let once = Counter()
+        // The first read from here on finds the route gone, with a stop requested before it answers.
+        routes.onRoutes = {
+            guard once.next() == 1 else { return }
+            _ = fixture.stop(a.lease, a.profile, a.attempt)
+            routes.drop(row)
+        }
+        #expect(await eventually { rig.status(a)?.engineState == .exited })
+        #expect(rig.status(a)?.exitReason == nil && rig.status(a)?.network?.failure == nil)
+    }
+
+    @Test("a proven loss in one family is not hidden by an unreadable other one; only the exact attempt's split routes count")
+    func standing() throws {
+        let v4 = RouteRequest(prefix: prefix("198.51.100.0/25"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
+        let v6 = RouteRequest(prefix: prefix("2001:db8:1::/48"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
+        struct OneFamily: RouteTable {
+            let rows: [KernelRoute]
+            func routes(of family: IPAddressLiteral.Family) throws -> [KernelRoute] {
+                guard family == .ipv4 else { throw RouteTableError.timedOut }
+                return rows
+            }
+            func get(_: IPPrefix, scope: UInt32?) throws -> KernelRoute? { nil }
+            func add(_: RouteRequest) throws {}
+            func change(_: RouteRequest) throws {}
+            func delete(_: RouteRequest) throws {}
+        }
+        let full = RouteTableDouble(rows: [RouteTableDouble.row(for: v4), RouteTableDouble.row(for: v6)])
+        #expect(RouteStanding.check([v4, v6], table: full) == .standing && RouteStanding.check([], table: full) == .standing)
+        for _ in 0..<8 { #expect(RouteStanding.check([v4, v6], table: OneFamily(rows: [])) == .lost) }
+        #expect(RouteStanding.check([v4, v6], table: OneFamily(rows: full.rows)) == .unreadable)
+
+        let rig = try MultiLeaseRig(), a = try rig.member(1, profileA), b = try rig.member(2, profileB)
+        var table = NetworkOwnership.Table()
+        table.register(leaseID: a.lease.leaseID, attemptID: a.attempt, tunnelIndex: 9, metadata: try rig.metadata(a, v4: ["198.51.100.0/25"]))
+        let host = RouteRequest(prefix: prefix("198.51.100.53/32"), gateway: .link(index: 9), interfaceIndex: 9, scoped: false)
+        table.view.tunnelRoutes = [.init(owner: a.lease.leaseID, route: v4), .init(owner: a.lease.leaseID, route: host, dnsServer: true),
+                                   .init(owner: b.lease.leaseID, route: v6)]
+        #expect(table.splitRoutes(leaseID: a.lease.leaseID, attemptID: a.attempt) == [v4])
+        #expect(table.splitRoutes(leaseID: a.lease.leaseID, attemptID: b.attempt) == nil)
+        #expect(table.splitRoutes(leaseID: b.lease.leaseID, attemptID: b.attempt) == nil)
     }
 }
 #endif

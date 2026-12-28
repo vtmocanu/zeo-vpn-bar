@@ -25,6 +25,7 @@ enum RouteSlicePilotBatch: String, CaseIterable {
               RouteSlicePilotBatch(rawValue: "dns-pilot:") == nil, RouteSlicePilotBatch(rawValue: "") == nil,
               allCases.allSatisfy({ RouteSliceReadinessEntry.parse($0.rawValue) == nil }) else { throw GuardFailure.executableUnsafe }
         try RootPilotWatch.selfTest()
+        try RootPilotEndWatch.selfTest()
         try RootPilotWakeWatch.selfTest()
         try RootConfigurationDaemon.selfTest()
     }
@@ -236,6 +237,94 @@ struct RootPilotWatch {
     }
 }
 
+/// Watches a lost include end the attempt: when each part was first seen
+/// gone, whatever the outcome. Passes once every part is gone and a reply
+/// named the loss; at the deadline it fails. The guard may never be gone
+/// while the key is still there.
+struct RootPilotEndWatch {
+    struct Sample {
+        var include = ProtectionRouteObservation?.some(.absent)
+        var guarded = ProtectionRouteObservation?.some(.absent)
+        /// Read after the guard; nil when unreadable.
+        var keyPresent: Bool? = false
+        var hostRoutesGone = true
+        var enginePresent = false
+        var interfacePresent = false
+        var failure = EngineNetworkReport.Failure?.some(.routesLost)
+    }
+    enum Verdict: Equatable { case waiting, passed, failed(RootDNSFailure) }
+
+    let start: ContinuousClock.Instant
+    let within: Duration
+    private var seen: [String: Duration] = [:]
+    private var firstLoss: String?
+    private(set) var last = "none"
+
+    init(start: ContinuousClock.Instant, within: Duration) { self.start = start; self.within = within }
+
+    static func name(_ value: ProtectionRouteObservation?) -> String {
+        switch value {
+        case .matching?: "matching"
+        case .absent?: "absent"
+        case .foreign?: "foreign"
+        case nil: "unreadable"
+        }
+    }
+
+    mutating func sample(_ sample: Sample, at now: ContinuousClock.Instant) -> Verdict {
+        let elapsed = start.duration(to: now)
+        let key = sample.keyPresent.map { $0 ? "present" : "gone" } ?? "unreadable"
+        last = "include-\(Self.name(sample.include))-guard-\(Self.name(sample.guarded))-key-\(key)-host-routes-\(sample.hostRoutesGone ? "gone" : "present")"
+            + "-engine-\(sample.enginePresent ? "present" : "gone")-interface-\(sample.interfacePresent ? "present" : "gone")"
+            + "-failure-\(sample.failure?.rawValue ?? "none")"
+        let gone = ["key": sample.keyPresent == false, "include": sample.include == .absent, "guard": sample.guarded == .absent,
+                    "engine": !sample.enginePresent, "interface": !sample.interfacePresent, "reported": sample.failure == .routesLost]
+        for (part, holds) in gone where holds && seen[part] == nil { seen[part] = elapsed }
+        // The state in which the include was first not the attempt's own.
+        if firstLoss == nil, let include = sample.include, include != .matching { firstLoss = last }
+        if sample.guarded == .absent, sample.keyPresent == true { return .failed(.guardMismatch) }
+        if let failure = sample.failure, failure != .routesLost { return .failed(.wrongReason) }
+        // The deadline first: a clean state found at or past it is too late.
+        guard elapsed < within else { return .failed(.notEnded) }
+        return gone.values.allSatisfy { $0 } && sample.hostRoutesGone ? .passed : .waiting
+    }
+
+    var rendered: String {
+        ["key", "include", "guard", "engine", "interface", "reported"].map { part in
+            "\(part)-ms-" + (seen[part].map { String(RouteSliceStatusRecorder.milliseconds($0)) } ?? "none")
+        }.joined(separator: "-")
+    }
+    var loss: String { firstLoss ?? "never" }
+
+    static func selfTest() throws {
+        let t0 = ContinuousClock.now
+        func run(_ samples: [(Double, Sample)]) -> (Verdict, RootPilotEndWatch) {
+            var watch = RootPilotEndWatch(start: t0, within: .seconds(45)), verdict = Verdict.waiting
+            for (seconds, sample) in samples {
+                verdict = watch.sample(sample, at: t0.advanced(by: .milliseconds(Int(seconds * 1000))))
+                if verdict != .waiting { break }
+            }
+            return (verdict, watch)
+        }
+        func with(_ change: (inout Sample) -> Void) -> Sample { var sample = Sample(); change(&sample); return sample }
+        let up = with { $0.include = .matching; $0.guarded = .matching; $0.keyPresent = true; $0.hostRoutesGone = false
+            $0.enginePresent = true; $0.interfacePresent = true; $0.failure = nil }
+        let lost = with { $0.guarded = .matching; $0.enginePresent = true; $0.interfacePresent = true; $0.failure = nil }
+        let passed = run([(0, up), (2, lost), (6, Sample())])
+        guard passed.0 == .passed, passed.1.rendered == "key-ms-2000-include-ms-2000-guard-ms-6000-engine-ms-6000-interface-ms-6000-reported-ms-6000",
+              passed.1.loss.hasPrefix("include-absent-guard-matching-key-gone-host-routes-gone-engine-present"),
+              // Up without its include, a missing reason, or any part left: never a pass.
+              run([(0, up), (2, lost), (45, lost)]).0 == .failed(.notEnded),
+              run([(6, with { $0.failure = nil }), (45, with { $0.failure = nil })]).0 == .failed(.notEnded),
+              run([(6, with { $0.guarded = .foreign }), (7, with { $0.guarded = nil }), (45, with { $0.interfacePresent = true })]).0 == .failed(.notEnded),
+              run([(0, up), (44.999, Sample())]).0 == .passed, run([(0, up), (45, Sample())]).0 == .failed(.notEnded),
+              run([(6, with { $0.hostRoutesGone = false })]).0 == .waiting, run([(6, with { $0.keyPresent = nil })]).0 == .waiting,
+              run([(6, with { $0.failure = .routesUnverified })]).0 == .failed(.wrongReason),
+              run([(6, with { $0.keyPresent = true })]).0 == .failed(.guardMismatch),
+              run([(1, with { $0.include = nil })]).1.loss == "never" else { throw GuardFailure.executableUnsafe }
+    }
+}
+
 /// What every pilot case starts from and must leave behind.
 private struct RootPilotBaseline {
     let evidence: RootDNSEvidence
@@ -308,6 +397,41 @@ private struct RootPilotBaseline {
         }
         guard recorder.latest(for: interface)?.report.dnsDiagnosis?.failure == reason else { throw rootDNSFailure(.wrongReason) }
         try RootDNSEvidence.requireReleased(root, interface: interface, pid: pid, uid: uid)
+    }
+
+    /// Samples from `start` until the attempt ended by itself with nothing
+    /// left; the first loss, every first-seen time and the last sample are
+    /// reported before any failure is thrown. `ready` holds a pass back
+    /// until the case's own condition is met.
+    func requireEnded(_ name: String, from start: ContinuousClock.Instant, _ recorder: RouteSliceStatusRecorder,
+                      publication: RootDNSPublication, interface: String, pid: Int32, uid: UInt32, within: Duration = .seconds(45),
+                      ready: () throws -> Bool = { true }) throws {
+        var watch = RootPilotEndWatch(start: start, within: within)
+        let index = if_nametoindex(interface)
+        guard index != 0 else { throw rootDNSFailure(.tunnelLost) }
+        let include = RootPilotEvidence.request(RootDNSEvidence.includePrefix, tunnel: index)
+        defer {
+            report(name + "-first-loss", "measured", watch.loss)
+            report(name + "-timing", "measured", watch.rendered)
+            report(name + "-last", "measured", watch.last + "-exit-" + (recorder.ended.exit ?? "none"))
+        }
+        while true {
+            let ready = try ready()
+            let rows = try? RootRouteSliceEvidence.routes()
+            let sample = RootPilotEndWatch.Sample(
+                include: rows.map { ProtectionRouteMatcher.observeTunnelRoute(include, in: $0) },
+                guarded: GuardRouteMatcher.observe(publication.guardRoute, in: rows),
+                keyPresent: RootDNSEvidence.keyVisible(),
+                hostRoutesGone: rows.map { RootPilotEvidence.hostRows($0).isEmpty } ?? false,
+                enginePresent: POSIXEngineProcesses().inspect(pid)?.realUID == uid,
+                interfacePresent: if_nametoindex(interface) != 0,
+                failure: recorder.ended.failure)
+            switch watch.sample(sample, at: .now) {
+            case .passed where ready: return
+            case .failed(let failure): throw rootDNSFailure(failure)
+            case .passed, .waiting: Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
     }
 }
 
@@ -398,29 +522,56 @@ func rootRouteSlicePilotRevoke() throws -> RootRouteSliceJourney {
     }
 }
 
+/// `dns-pilot-include-loss`: configured, then the lane removes the split
+/// include itself, after re-reading it. The VPN may not stay up without its
+/// route: the helper ends the attempt, names the cause and cleans up.
+func rootRouteSlicePilotIncludeLoss() throws -> RootRouteSliceJourney {
+    let baseline = try RootPilotBaseline(), recorder = RouteSliceStatusRecorder()
+    var journey = pilotJourney("dns-pilot-include-loss", "lost-include-ended-the-attempt-named-the-cause-and-left-nothing",
+                               baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
+        let (publication, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
+        try RootDNSEvidence.requireTunnelRoute(interface)
+        do { try POSIXRouteTable().delete(RootPilotEvidence.request(RootDNSEvidence.includePrefix, tunnel: tunnel)) }
+        catch { throw rootDNSFailure(.removal) }
+        try baseline.requireEnded("dns-pilot-include-loss", from: .now, recorder, publication: publication, interface: interface,
+                                  pid: pid, uid: uid)
+    }
+    journey.expectsEngineEnd = true
+    return journey
+}
+
 /// `dns-pilot-store-restart`: configured, then the system's configuration
-/// daemon is stopped once and restarted by launchd. The key goes with it;
-/// the helper must release the guard and never publish again on its own.
+/// daemon is stopped once and restarted by launchd. The key goes with it,
+/// and the new daemon flushes routes, the include among them: the attempt
+/// must end visibly and leave nothing, never stay up without its route.
 func rootRouteSlicePilotStoreRestart() throws -> RootRouteSliceJourney {
     let baseline = try RootPilotBaseline(), recorder = RouteSliceStatusRecorder()
-    return pilotJourney("dns-pilot-store-restart", "configuration-daemon-restarted-key-gone-guard-released-tunnel-kept-no-readd",
-                        baseline: baseline, recorder: recorder) { _, interface, root, pid, uid in
-        let (publication, tunnel) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
+    var journey = pilotJourney("dns-pilot-store-restart", "configuration-daemon-restarted-attempt-ended-named-the-cause-and-left-nothing",
+                               baseline: baseline, recorder: recorder, afterUp: { _, interface, root, pid, uid in
+        let (publication, _) = try baseline.requireConfigured(recorder, root: root, interface: interface, pid: pid, uid: uid)
         // Identified again right before the one signal.
         guard let daemon = RootConfigurationDaemon.current(), RootConfigurationDaemon.current() == daemon else { throw rootDNSFailure(.store) }
         let start = ContinuousClock.now
         guard kill(daemon.pid, SIGTERM) == 0 else { throw rootDNSFailure(.removal) }
-        while true {
+        var back = false
+        try baseline.requireEnded("dns-pilot-store-restart", from: start, recorder, publication: publication, interface: interface,
+                                  pid: pid, uid: uid, within: .seconds(75)) {
+            guard !back else { return true }
             // What is left of the 30 s bounds each launchctl too.
             let left = Duration.seconds(30) - start.duration(to: .now)
             guard left > .zero else { throw rootDNSFailure(.store) }
-            if let current = RootConfigurationDaemon.current(within: left), current != daemon { break }
-            Thread.sleep(forTimeInterval: 0.05)
+            guard let current = RootConfigurationDaemon.current(within: left), current != daemon else { return false }
+            back = true
+            report("dns-pilot-store-restart-daemon", "measured", "back-after-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
+            return true
         }
-        report("dns-pilot-store-restart-daemon", "measured", "back-after-ms-\(RouteSliceStatusRecorder.milliseconds(start.duration(to: .now)))")
-        try baseline.requireWithdrawn("dns-pilot-store-restart", from: start, recorder, publication: publication, tunnel: tunnel,
-                                      reason: .storeLost, root: root, interface: interface, pid: pid, uid: uid)
-    }
+    }, afterTeardown: { root in
+        // The new daemon also brings the host's own rows back in its time.
+        try baseline.requireRestored(root, .residue, network: false)
+        try baseline.requireNetworkBack(within: .seconds(60))
+    })
+    journey.expectsEngineEnd = true
+    return journey
 }
 
 /// The system's configuration daemon: the process launchd names for its

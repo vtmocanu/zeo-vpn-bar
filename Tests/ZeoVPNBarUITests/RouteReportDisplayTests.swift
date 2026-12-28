@@ -118,6 +118,11 @@ struct RouteReportDisplayTests {
 
     @Test("cleanup warning: none once confirmed; last-seen count only when observed")
     func cleanupWarning() throws {
+        // An attempt ended for its routes says which it was, beside the cleanup warning.
+        for (failure, words) in [(EngineNetworkReport.Failure.routesLost, "removed or replaced"), (.routesUnverified, "could not be checked")] {
+            let ended = EndedRouteDisplay(EndedNetworkSummary(attemptID: AttemptID(), report: try report(retained: 1, failure: failure), cleanupConfirmed: false))
+            #expect(ended.report?.failure?.contains(words) == true && ended.cleanupWarning != nil)
+        }
         let attempt = AttemptID()
         #expect(EndedRouteDisplay.cleanupWarning(EndedNetworkSummary(attemptID: attempt, report: try report(retained: 3), cleanupConfirmed: true)) == nil)
         #expect(EndedRouteDisplay.cleanupWarning(EndedNetworkSummary(attemptID: attempt, report: try report(retained: 3), cleanupConfirmed: false))

@@ -267,10 +267,12 @@ struct DNSDriverTests {
                 dependencies: .init(now: { clock.now }, wallNow: { wall.value }, readActivation: { reads.value?() ?? activation.value },
                                     readPilotGrant: { pilot.value },
                                     routes: routes, guardTable: table, inSection: { work in
-                                        if refusals.value > 0 {
-                                            refusals.set(refusals.value - 1)
-                                            return false
-                                        }
+                                        // One step: a test's reset must not be overwritten.
+                                        if refusals.update({ count in
+                                            guard count > 0 else { return false }
+                                            count -= 1
+                                            return true
+                                        }) { return false }
                                         sections.set(sections.value + 1)
                                         onSection.value?()
                                         inside.set(true); work(); inside.set(false)

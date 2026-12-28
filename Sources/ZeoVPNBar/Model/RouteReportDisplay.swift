@@ -141,6 +141,8 @@ struct RouteReportDisplay: Equatable, Sendable {
         case .journalWrite: "the helper could not record its routes"
         case .routeWrite: "the routing table refused a change"
         case .takeoverFailed: "a route another profile released could not be taken over"
+        case .routesLost: "a VPN route was removed or replaced, so the VPN was disconnected; reconnect to restore it"
+        case .routesUnverified: "the VPN routes could not be checked, so the VPN was disconnected; reconnect to try again"
         }
     }
 }

@@ -47,6 +47,9 @@ struct RouteSliceApplier {
         case journalWrite
         case routeWrite(RouteTableError)
         case unreadable
+        /// After connect (`RouteStanding`), never from an apply.
+        case routesLost
+        case routesUnverified
     }
 
     /// The attempt's current routes: its connect apply, then each takeover.

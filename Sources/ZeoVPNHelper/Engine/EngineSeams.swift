@@ -220,6 +220,9 @@ struct EngineEnvironment: Sendable {
     /// The progress deadline for applying one engine's route plan, checked
     /// between operations and at publication.
     var networkApplyTimeout: Duration = .seconds(10)
+    /// How often a connected route-slice attempt's split routes are read
+    /// back: the polling target, before any wait for the network section.
+    var routeCheckInterval: Duration = .seconds(5)
     /// `NetworkOwnership.repointsEnabled` for this helper's network section:
     /// on in production since the lane readback of the kernel route change
     /// passed (2026-12-01), for `Repoint.executable` re-points only. A test

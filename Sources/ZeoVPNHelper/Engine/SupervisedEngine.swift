@@ -326,8 +326,51 @@ final class SupervisedEngine: @unchecked Sendable {
     func markReconnecting() {
         lock.withLock {
             if stage != .exited { stage = .reconnecting }
+            unreadableRouteChecks = 0
         }
     }
+
+    /// Unreadable route checks in a row (route-slice builds); a readable one or a reconnect
+    /// starts over.
+    private var unreadableRouteChecks = 0
+
+    #if ZEOVPN_ROUTE_SLICE
+    enum RouteCheck { case due, skipped, over }
+
+    /// Whether the split routes are to be read now: only while up. Over once
+    /// a stop was requested or an outcome decided.
+    var routeCheck: RouteCheck {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage != .exited else { return .over }
+            return stage == .up ? .due : .skipped
+        }
+    }
+
+    /// Counts one check and, when it must end the attempt, claims the end in
+    /// the same step: a proven loss at once, an unreadable table the second
+    /// time in a row. True only when this call decided the outcome, with its
+    /// cause recorded; the caller then kills the runner. Nothing counts and
+    /// nothing is claimed when a reconnect, stop or outcome came first.
+    func claimEnd(after standing: RouteStanding) -> Bool {
+        lock.withLock {
+            guard !stopRequested, decided == nil, stage == .up else { return false }
+            let failure: RouteSliceApplier.Failure
+            switch standing {
+            case .standing:
+                unreadableRouteChecks = 0
+                return false
+            case .lost: failure = .routesLost
+            case .unreadable:
+                unreadableRouteChecks += 1
+                guard unreadableRouteChecks >= 2 else { return false }
+                failure = .routesUnverified
+            }
+            if networkFailureValue == nil { networkFailureValue = failure }
+            decided = .some(.networkApplyFailed)
+            return true
+        }
+    }
+    #endif
 
     /// The addresses applied at `up`.
     var appliedPair: (ipv4: IPAddressLiteral?, ipv6: IPAddressLiteral?)? { lock.withLock { applied } }

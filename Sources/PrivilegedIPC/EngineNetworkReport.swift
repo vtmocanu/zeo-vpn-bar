@@ -47,6 +47,12 @@ public struct EngineNetworkReport: Equatable, Sendable {
         /// was refused, or the release left cleanup pending). The attempt
         /// stays connected; the prefixes stay unrouted.
         case takeoverFailed
+        /// A connected attempt's own split route was gone or no longer its
+        /// own; the attempt ended.
+        case routesLost
+        /// A connected attempt's split routes could not be read twice in a
+        /// row, so nothing is claimed about them; the attempt ended.
+        case routesUnverified
     }
 
     /// Why an attempt's DNS was not published, as `network.dns.hold`

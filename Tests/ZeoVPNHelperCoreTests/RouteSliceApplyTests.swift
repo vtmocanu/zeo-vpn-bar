@@ -538,7 +538,8 @@ private final class DNSFixture: @unchecked Sendable {
     let directory: URL
     let fixture: EngineFixture
 
-    init(body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false) throws {
+    init(body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
+         routeCheckInterval: Duration? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let dump = """
@@ -573,6 +574,7 @@ private final class DNSFixture: @unchecked Sendable {
         let store = self.store, table = self.table, probe = self.probe, sessions = self.sessions, hook = self.hook
         let offset = clockOffset, onNow = self.onNow, wallOffset = self.wallOffset
         fixture = try EngineFixture(configure: { environment in
+            if let routeCheckInterval { environment.routeCheckInterval = routeCheckInterval }
             environment.now = {
                 onNow.value?()
                 return ContinuousClock.now + offset.value
@@ -819,6 +821,29 @@ struct RouteSliceScopedDNSTests {
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
+    }
+
+    @Test("configd restarts and takes the split routes: the attempt ends as routesLost, and the release clears key, guard and journal")
+    func configdRestartFlushesRoutes() async throws {
+        let rig = try DNSFixture(routeCheckInterval: .milliseconds(100))
+        try rig.activate()
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        rig.store.restartConfigd()
+        let routes = rig.fixture.harness.routes
+        for row in routes.rows { if case .link = row.gateway { routes.drop(row) } }
+        #expect(await eventually { rig.status(lease)?.engineState == .exited })
+        #expect(rig.status(lease)?.exitReason == .networkApplyFailed && rig.status(lease)?.network?.failure == .routesLost)
+        #expect(rig.store.keys.isEmpty)
+        // The original session died with configd, so teardown proves nothing
+        // and keeps the record; the app's release then proves it through a fresh one.
+        let coordinator = rig.fixture.coordinator
+        #expect(await eventually {
+            let body = send(coordinator, .leaseRemove, removePayload(profileA, lease.leaseID, lease.capabilityBytes))
+            guard case .success = body else { return false }
+            return (try? removeOutcome(body)) == .removed
+        })
+        #expect(rig.table.rows.isEmpty && rig.outsideWrites.value == 0)
     }
 
     @Test("configd restarts while configured: the attempt stays up, DNS failed, nothing re-added; teardown still clears")
@@ -1264,12 +1289,14 @@ struct RouteSliceScopedDNSTests {
         let folder = rig.fixture.sandbox.root + "/dns-pilot", path = folder + "/" + DNSPilotProposal.fileName(for: profileA.rawValue)
         let reviewed = Data("reviewed".utf8)
         try reviewed.write(to: URL(fileURLWithPath: path))
-        let fd = open(folder, O_RDONLY | O_DIRECTORY)
+        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
         let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
         #expect(rig.status(lease)?.network?.dnsHold == .notApproved)
         #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == reviewed)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder).count == 1)
+        // Unlocked, not only closed: a child another test starts may hold a copy.
+        #expect(flock(fd, LOCK_UN) == 0)
         close(fd)
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         let subject = try #require(DNSPilotSubject(

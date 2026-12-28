@@ -154,6 +154,9 @@ struct RootRouteSliceJourney {
     /// DNS inside the tunnel and this log, the channel's only reader once the
     /// tunnel is up, records its receipts.
     var receipts: FixtureReceiptLog? = nil
+    /// The helper itself ends the attempt during `afterUp`: the agent must
+    /// then fail on its own, instead of being told to stop.
+    var expectsEngineEnd = false
     /// The agent, relay and gateway may stay for the ten minutes a case that
     /// waits for the person needs, instead of two to three.
     var longHold = false
@@ -182,12 +185,20 @@ final class RouteSliceStatusRecorder: @unchecked Sendable {
     /// per interface the latest up reply (its network report, if any) and
     /// when it came, so another interface's reply never hides it.
     private var statusReplies = 0
+    /// From a reply of any state: the network failure, and the exit reason.
+    private var networkFailure: EngineNetworkReport.Failure?
+    private var exit: String?
+    var ended: (failure: EngineNetworkReport.Failure?, exit: String?) { lock.withLock { (networkFailure, exit) } }
     private var upByInterface: [String: (report: EngineNetworkReport?, at: ContinuousClock.Instant)] = [:]
     func observe(_ body: Data) throws {
         let response = try WireEnvelopeCodec.decodeResponseFrame(body)
         guard response.operation == .engineStatus, case .success(let result) = response.body else { return }
         let status = try ResultPayloadDecoders.decodeEngineStatus(result, routeSlice: true)
         record(up: status.engineState == .up, interface: status.interfaceName?.rawValue, report: status.network)
+        lock.withLock {
+            if let failure = status.network?.failure { networkFailure = failure }
+            if status.engineState == .exited { exit = status.exitReason?.rawValue ?? "stopped" }
+        }
     }
     /// One decoded status reply.
     func record(up: Bool, interface: String?, report: EngineNetworkReport?, at now: ContinuousClock.Instant = .now) {
@@ -773,6 +784,7 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
                 try journey("dns-pilot-approval", rootRouteSlicePilotApproval)
                 try journey("dns-pilot-route-loss", rootRouteSlicePilotRouteLoss)
                 try journey("dns-pilot-revoke", rootRouteSlicePilotRevoke)
+                try journey("dns-pilot-include-loss", rootRouteSlicePilotIncludeLoss)
                 try run("dns-pilot-crash-recovery") {
                     try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
                         routes: rootRouteSlicePilotCrashRecovery())

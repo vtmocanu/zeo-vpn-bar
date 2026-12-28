@@ -287,8 +287,9 @@ func rootSyntheticJourney(
             try RunnerVerifier.installed().verifyRunningProcess(launch.pid)
             try KernelInterfaceSnapshot.read(interfaceNames[0]).requireHostAddresses([IPAddressLiteral(rawValue: "192.0.2.10")!], mtu: 1400)
         }
-        if killTunnel {
-            environment.processes.killChild(launch.pid)
+        let engineEnds = killTunnel || routes?.expectsEngineEnd == true
+        if engineEnds {
+            if killTunnel { environment.processes.killChild(launch.pid) }
             let exitDeadline = ContinuousClock.now.advanced(by: .seconds(20))
             while try agent.poll() == nil && ContinuousClock.now < exitDeadline { Thread.sleep(forTimeInterval: 0.01) }
             guard try agent.poll() == LaneChildOutcome(forced: false, exitStatus: 70, signal: nil) else { throw RootJourneyFailure.childExit }
@@ -307,7 +308,7 @@ func rootSyntheticJourney(
         guard !helper.engineSupervisor.hasActiveEngines, environment.processes.isClean,
               try POSIXEngineProcesses().processes(ownedBy: launch.uid).isEmpty,
               interfaceNames.allSatisfy({ if_nametoindex($0) == 0 }) else { throw RootJourneyFailure.engineTeardown }
-        if killTunnel {
+        if engineEnds {
             guard environment.processes.recordedExit(launch.pid) == .signaled(SIGKILL) else { throw RootJourneyFailure.engineTeardown }
         }
         try routes?.afterTeardown(files.path)

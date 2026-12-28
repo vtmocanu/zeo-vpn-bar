@@ -785,6 +785,7 @@ final class EngineSupervisor: @unchecked Sendable {
                         end(engine, .networkApplyFailed)
                         return
                     }
+                    watchRoutes(of: engine)
                     continue
                 }
                 #endif
@@ -953,6 +954,34 @@ final class EngineSupervisor: @unchecked Sendable {
         case nil:
             engine.recordNetworkFailure(.deadline)
             return false
+        }
+    }
+
+    /// Reads the connected attempt's split routes back every
+    /// `routeCheckInterval` until it ends, inside the network section, so no
+    /// takeover, release or reconnect overlaps a read. A loss is never
+    /// repaired: the attempt ends as after a changed route policy, and its
+    /// teardown removes the resolver, guards and protections as always.
+    private func watchRoutes(of engine: SupervisedEngine) {
+        environment.scheduler.run(after: environment.routeCheckInterval) { [weak self, weak engine] in
+            guard let self, let engine else { return }
+            switch engine.routeCheck {
+            case .over: return
+            case .skipped: break
+            case .due: checkRoutes(of: engine)
+            }
+            watchRoutes(of: engine)
+        }
+    }
+
+    private func checkRoutes(of engine: SupervisedEngine) {
+        let routes = environment.routes, processes = environment.processes
+        _ = network.withSection { table in
+            // Asked again: the wait for the section can be long.
+            guard engine.routeCheck == .due,
+                  let owned = table.splitRoutes(leaseID: engine.leaseID, attemptID: engine.attemptID),
+                  engine.claimEnd(after: RouteStanding.check(owned, table: routes)) else { return }
+            engine.killChild(processes)
         }
     }
 
@@ -1182,6 +1211,8 @@ final class EngineSupervisor: @unchecked Sendable {
         case .journalWrite: .journalWrite
         case .routeWrite: .routeWrite
         case .unreadable: .unreadable
+        case .routesLost: .routesLost
+        case .routesUnverified: .routesUnverified
         }
     }
 

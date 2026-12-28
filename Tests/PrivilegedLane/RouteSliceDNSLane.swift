@@ -26,7 +26,7 @@ enum RootDNSFixture {
 enum RootDNSFailure: String, Error {
     case activation, baseline, store, notConfigured, publication, keyMismatch, guardMismatch, removal, notFailed, reverted,
          reAdded, tunnelLost, released, keyKept, prefixKeys, recordsMissing, recovery, residue, stale,
-         hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake
+         hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake, notEnded
 }
 
 /// Names the failing D3c check before throwing it.
