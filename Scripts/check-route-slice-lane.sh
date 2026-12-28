@@ -27,6 +27,10 @@ for role in --root-cases --live --network-spike --network-spike-plan --network-s
 done
 # Its own role still needs root.
 expect_refusal "$slice" --route-slice-cases 77 rootRequired
+expect_refusal "$slice" --route-slice-cases 77 rootRequired dns-pilot
+expect_refusal "$slice" --route-slice-cases 77 rootRequired dns-pilot-store-restart
+expect_refusal "$slice" --route-slice-cases 77 rootRequired dns-pilot-sleep
+expect_refusal "$slice" --route-slice-cases 64 invalid-arguments dns-pilot --quiescence-policy-stdin
 # Measurement 18's batch: its arguments are checked before the root check, which it then needs.
 expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo
 expect_refusal "$slice" --route-slice-cases 77 rootRequired production-readiness:getaddrinfo --quiescence-policy-stdin
@@ -59,6 +63,11 @@ runner="$root/DerivedData/Build/Products/Development/ZeoVPNBar.app/Contents/Help
     printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases)"
     [[ "$printed" == *"$slice_dir/ZeoVPNPrivilegedLane"* && "$printed" != *"$normal_dir/"* ]] || fail 'The S7 printer did not stage the route-slice lane only.'
     [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases'* ]] || fail 'The S7 printer did not run the S7 role.'
+    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases dns-pilot)"
+    [[ "$printed" == *'"$lane_bin/ZeoVPNPrivilegedLane" --route-slice-cases dns-pilot' && "$printed" != *policy* ]] \
+        || fail 'The DNS pilot printer did not run its batch alone.'
+    printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases dns-pilot-store-restart)"
+    [[ "${printed%%sudo*}" == *'restarts macOS'*'(configd) once'* ]] || fail 'The store restart was not disclosed before sudo.'
     # Measurement 18: one bounded snapshot of the private policy is validated
     # and hashed before any sudo, and only those bytes reach the lane.
     printed="$("$root/Scripts/print-privileged-lane-command.sh" --route-slice-cases production-readiness:getaddrinfo,multiResolver)"

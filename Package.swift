@@ -61,7 +61,7 @@ let package = Package(
                 "ZeoVPNHelperCore", "ZeoVPNHelperLaunch", "PrivilegedIPC", "PrivilegedIPCCodec",
                 "EngineRunnerProtocol", "RunnerTrust", "HelperClient", "VPNRuntime", "OpenConnectEngine",
                 "ProfileStore", "CredentialStore", "CredentialStoreTestSupport", "PrivilegedLaneSupport",
-                "FixtureDNSRecord", "FixtureDNSActivationStore",
+                "FixtureDNSRecord", "FixtureDNSActivationStore", "DNSPilotAdminCore",
                 // Measurement 18's interception check: the session broker's own.
                 "SessionBrokerCore", "SessionBrokerRuntime",
                 .product(name: "PrivilegedLaneProtocol", package: "PrivilegedLaneProtocol"),

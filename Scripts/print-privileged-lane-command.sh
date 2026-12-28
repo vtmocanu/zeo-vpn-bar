@@ -6,6 +6,7 @@ config=
 slots=AB
 spike_args=()
 readiness=
+pilot=
 if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
     role=--live
     config="$2"
@@ -15,16 +16,16 @@ if [[ ($# == 2 || $# == 3) && "$1" == --live && "$2" == /* ]]; then
 elif [[ ($# == 1 || $# == 2) && "$1" == --route-slice-cases ]]; then
     role=--route-slice-cases
     if [[ $# == 2 ]]; then
-        readiness="$2"
-        [[ "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ ]] \
-            || { echo 'Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...].' >&2; exit 64; }
+        if [[ "$2" == dns-pilot || "$2" == dns-pilot-store-restart || "$2" == dns-pilot-sleep ]]; then pilot="$2"; else readiness="$2"; fi
+        [[ -n "$pilot" || "$readiness" =~ ^(production-readiness|invalidation-drift):(getaddrinfo|dscacheutil|multiResolver)(,(getaddrinfo|dscacheutil|multiResolver))*$ ]] \
+            || { echo 'Measurement 18 takes production-readiness: or invalidation-drift: with <getaddrinfo|dscacheutil|multiResolver>[,...]; the DNS pilot takes dns-pilot, dns-pilot-store-restart or dns-pilot-sleep.' >&2; exit 64; }
     fi
 elif [[ $# -ge 1 && "$1" == --network-spike ]]; then
     role=--network-spike
     shift
     spike_args=("$@")
 elif [[ $# != 0 ]]; then
-    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,...]]' >&2
+    echo 'Usage: print-privileged-lane-command.sh [--network-spike [--batches ID,...] | --live /absolute/outside-repository/config.json [A|B|AB] | --route-slice-cases [production-readiness:API,... | invalidation-drift:API,... | dns-pilot | dns-pilot-store-restart | dns-pilot-sleep]]' >&2
     exit 64
 fi
 
@@ -51,6 +52,10 @@ runner="$app/Contents/Helpers/io.github.vtmocanu.zeo-vpn-bar.openconnect-runner"
 # printf %q preserves literal spaces/metacharacters. This only prints; it
 # does not execute sudo and never requests a password or edits sudoers.
 printf '%s\n' 'Disconnect other VPN clients before root cases 1-8; the lane compares global routing state.'
+case "$pilot" in
+    dns-pilot-store-restart) printf '%s\n' "This batch restarts macOS's network settings service (configd) once. Networking and DNS on this Mac may pause for some seconds, and other VPNs may drop." ;;
+    dns-pilot-sleep) printf '%s\n' 'This batch asks you to put this Mac to sleep for 30 seconds and wake it.' ;;
+esac
 gate=
 if [[ -n "$readiness" ]]; then
     # The private allowlist is read once, by the user's own shell, into one
@@ -72,6 +77,7 @@ if [[ -n "$readiness" ]]; then printf '%s' "$gate"'/usr/bin/xxd -r -p <<< "$poli
 printf '%s' 'sudo "$lane_bin/ZeoVPNPrivilegedLane" '
 printf '%q' "$role"
 if [[ -n "$readiness" ]]; then printf ' %q --quiescence-policy-stdin' "$readiness"; fi
+if [[ -n "$pilot" ]]; then printf ' %q' "$pilot"; fi
 if [[ "$role" == --live ]]; then printf ' %q %q' "$config" "$slots"; fi
 if [[ "$role" == --network-spike && ${#spike_args[@]} -gt 0 ]]; then printf ' %q' "${spike_args[@]}"; fi
 printf '\n'

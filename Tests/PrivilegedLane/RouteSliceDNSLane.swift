@@ -25,7 +25,8 @@ enum RootDNSFixture {
 
 enum RootDNSFailure: String, Error {
     case activation, baseline, store, notConfigured, publication, keyMismatch, guardMismatch, removal, notFailed, reverted,
-         reAdded, tunnelLost, released, keyKept, prefixKeys, recordsMissing, recovery, residue, stale
+         reAdded, tunnelLost, released, keyKept, prefixKeys, recordsMissing, recovery, residue, stale,
+         hostRoute, proposal, pathNotRestored, wrongReason, noSleep, mixedAfterWake
 }
 
 /// Names the failing D3c check before throwing it.
@@ -215,7 +216,11 @@ final class RootDNSEvidence {
         guard case .success(let dump) = ResolverRenderingReader.production().read(until: .now.advanced(by: .seconds(10))) else {
             return nil
         }
-        return dump.resolvers.allSatisfy { resolver in
+        return renderingClean(dump)
+    }
+
+    static func renderingClean(_ dump: ResolverDump) -> Bool {
+        dump.resolvers.allSatisfy { resolver in
             var domain = resolver.domain?.lowercased() ?? ""
             if domain.hasSuffix(".") { domain.removeLast() }
             return domain != RootDNSFixture.domain && !resolver.nameservers.contains(.ipv4(RootDNSFixture.server))

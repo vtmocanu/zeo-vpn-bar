@@ -91,6 +91,7 @@ enum RouteSliceLaneGate {
         try RouteSliceStatusRecorder.selfTest()
         try RouteSliceReadinessEgress.selfTest()
         try RouteSliceDriftFault.selfTest()
+        try RouteSlicePilotBatch.selfTest()
 #endif
         // Only the typed inconclusive outcome escapes the fail records.
         guard routeSliceCaseEnding(RouteSliceMultiFailure.inconclusive) == .inconclusive,
@@ -144,10 +145,18 @@ struct RootRouteSliceJourney {
     /// M3 D3c: the gateway pushes slot A's DNS, the helper gets the resolver
     /// store and guard table, and the lane writes the activation record.
     var fixtureDNS = false
+#if ZEOVPN_ROUTE_SLICE
+    /// Beside `fixtureDNS`: a pilot approval authorizes the pushed DNS in
+    /// place of the activation record.
+    var pilot: RootDNSPilot? = nil
+#endif
     /// Measurement 18 only, beside `fixtureDNS`: the gateway answers slot A's
     /// DNS inside the tunnel and this log, the channel's only reader once the
     /// tunnel is up, records its receipts.
     var receipts: FixtureReceiptLog? = nil
+    /// The agent, relay and gateway may stay for the ten minutes a case that
+    /// waits for the person needs, instead of two to three.
+    var longHold = false
     /// Measurement 18: a malformed receipt log (its reader ended) is left to
     /// the grade, which keeps it from quiet without hiding exposure. A
     /// reader that never ended still fails the journey.
@@ -508,6 +517,10 @@ struct RootRouteSliceCrash {
     /// M3 D3c: as `RootRouteSliceJourney.fixtureDNS`, for the driver's helper
     /// and the recovering coordinator; the relay's replies feed the hook.
     var fixtureDNS = false
+#if ZEOVPN_ROUTE_SLICE
+    /// As `RootRouteSliceJourney.pilot`.
+    var pilot: RootDNSPilot? = nil
+#endif
     var observeReply: (@Sendable (Data) throws -> Void)? = nil
     /// The case's own fixed reason, in place of the route-presence one.
     var passReasonOverride: String? = nil
@@ -702,11 +715,20 @@ func rootRouteSliceLANPrecedence(invoking: InvokingIdentity, journey: (RootRoute
     }
 }
 
+/// The opt-in batches of the route-slice lane.
+enum RouteSliceOptIn {
+    case readiness(RouteSliceReadinessEntry.Selection)
+#if ZEOVPN_ROUTE_SLICE
+    case pilot(RouteSlicePilotBatch)
+#endif
+}
+
 /// The S7 cases run here, one at a time, each through the synthetic journey
 /// with its own store and ownership ledger.
-/// `readiness` selects measurement 18's opt-in cases instead of the S7 set.
+/// `selection` picks measurement 18's or the DNS pilot's opt-in cases
+/// instead of the S7 set.
 func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: LaneCancellation,
-                        readiness: RouteSliceReadinessEntry.Selection? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
+                        selection: RouteSliceOptIn? = nil, policy: RouteSliceQuiescence.Policy = .empty) throws {
     guard getuid() == 0, geteuid() == 0, laneRouteSliceBuild else { throw GuardFailure.rootRequired }
     let invocation = try RootLaneLock()
     defer { withExtendedLifetime(invocation) {} }
@@ -739,7 +761,32 @@ func runRouteSliceCases(invoking: InvokingIdentity, runner: URL, cancellation: L
     }
     do {
 #if ZEOVPN_ROUTE_SLICE
-        if let readiness {
+        if case .pilot(let batch)? = selection {
+            func journey(_ name: String, _ routes: () throws -> RootRouteSliceJourney) throws {
+                try run(name) {
+                    try rootSyntheticJourney(certificate: false, invoking: invoking, source: source, owner: resources, fixture: fixture,
+                        runner: runner, identity: identity, cancellation: cancellation, routes: routes())
+                }
+            }
+            switch batch {
+            case .cases:
+                try journey("dns-pilot-approval", rootRouteSlicePilotApproval)
+                try journey("dns-pilot-route-loss", rootRouteSlicePilotRouteLoss)
+                try journey("dns-pilot-revoke", rootRouteSlicePilotRevoke)
+                try run("dns-pilot-crash-recovery") {
+                    try rootHelperKillCase(invoking: invoking, source: source, runner: runner, owner: resources, cancellation: cancellation,
+                        routes: rootRouteSlicePilotCrashRecovery())
+                }
+            case .storeRestart:
+                try journey("dns-pilot-store-restart", rootRouteSlicePilotStoreRestart)
+            case .sleep:
+                try journey("dns-pilot-sleep") { try rootRouteSlicePilotSleep(cancellation: cancellation) }
+            }
+            try cleanup()
+            report("route-slice-cases", "pass", batch.rawValue + "-cases-and-owned-resource-cleanup")
+            return
+        }
+        if case .readiness(let readiness)? = selection {
             try RouteSliceReadinessBatch.all(readiness.methods) { method in
                 let name = readiness.kind.rawValue + "-" + method.rawValue
                 try run(name) {

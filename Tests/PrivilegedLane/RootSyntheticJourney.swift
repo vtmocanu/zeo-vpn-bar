@@ -97,6 +97,16 @@ func rootSyntheticJourney(
         try spawnLaneDesktopChild(agent: agent, files: files, resources: resources, invoking: invoking, source: source, fixture: fixture)
     }
 
+    func armPilot(storePath: String, ready: RootGatewayReady) throws -> Bool {
+#if ZEOVPN_ROUTE_SLICE
+        guard let pilot = routes?.pilot else { return false }
+        try pilot.arm(storePath: storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
+        return true
+#else
+        return false
+#endif
+    }
+
     func stopFixture() throws {
         guard let fixtureChild, let fixtureChannel else { return }
         try stopLaneFixture(fixtureChild, channel: fixtureChannel)
@@ -136,6 +146,7 @@ func rootSyntheticJourney(
         if let routes { gatewaySetup["splitIncludes"] = routes.splitIncludes }
         if routes?.fixtureDNS == true { gatewaySetup["fixtureDNS"] = true }
         if routes?.receipts != nil { gatewaySetup["answerDNS"] = true }
+        if routes?.longHold == true { gatewaySetup["longHold"] = true }
         try LaneMessage(kind: .setup, body: JSONSerialization.data(withJSONObject: gatewaySetup)).write(to: gatewayFD)
         let readyMessage = try LaneMessage.read(from: gatewayFD, deadline: .now.advanced(by: .seconds(15)))
         guard readyMessage.kind == .setup else { throw RootJourneyFailure.gatewaySetup }
@@ -151,9 +162,11 @@ func rootSyntheticJourney(
         if routes?.fixtureDNS == true {
             // Held before anything is published: cleanup withdraws whatever
             // a failed activation left.
-            let activation = try RootDNSActivation.acquire(storePath: files.storePath)
-            dnsActivation = activation
-            try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+            if try !armPilot(storePath: files.storePath, ready: ready) {
+                let activation = try RootDNSActivation.acquire(storePath: files.storePath)
+                dnsActivation = activation
+                try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+            }
         }
         let (agent, agentFD) = try spawn(agent: true)
         do { try waitForAgentReady(descriptor: agentFD, lifetime: .seconds(15)) }
@@ -164,13 +177,13 @@ func rootSyntheticJourney(
         let setup = AuthAgentSetup(directory: files.desktopPath, runner: runner.path,
             arm64Hash: arm.hex, x86Hash: x86.hex, host: ready.host, port: ready.port,
             pin: ready.pin, identityFile: ready.identityFile, certificateMode: certificateMode,
-            statusSampling: routes?.statusSampling == true ? true : nil)
+            statusSampling: routes?.statusSampling == true ? true : nil, longHold: routes?.longHold == true ? true : nil)
         let observeReply: @Sendable (Data) throws -> Void
         if let hook = routes?.observeReply { observeReply = hook } else { observeReply = { _ in } }
-        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper),
+        let reader = RootAgentRelay(descriptor: agentFD, router: HelperServiceFactory.makeRouter(sharing: helper, clientUID: invoking.uid),
                                     observeReply: observeReply, observeExchange: routes?.observeExchange)
         relay = reader
-        reader.start()
+        reader.start(lifetime: .seconds(routes?.longHold == true ? 660 : 180))
         try routes?.beforeConnect?()
         try LaneMessage(kind: .setup, body: JSONEncoder().encode(setup)).write(to: agentFD)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))

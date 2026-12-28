@@ -150,9 +150,18 @@ func rootHelperKillCase(invoking: InvokingIdentity, source: String, runner: URL,
         if routes?.fixtureDNS == true {
             // Held before anything is published: cleanup withdraws whatever
             // a failed activation left.
-            let activation = try RootDNSActivation.acquire(storePath: files.storePath)
-            dnsActivation = activation
-            try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+            var armed = false
+#if ZEOVPN_ROUTE_SLICE
+            if let pilot = routes?.pilot {
+                try pilot.arm(storePath: files.storePath, host: ready.host, port: ready.port, pin: ready.pin, uid: invoking.uid)
+                armed = true
+            }
+#endif
+            if !armed {
+                let activation = try RootDNSActivation.acquire(storePath: files.storePath)
+                dnsActivation = activation
+                try activation.activate(host: ready.host, port: ready.port, pin: ready.pin)
+            }
         }
         let remote = RootDriverConnection(descriptor: helperFD)
         connection = remote

@@ -76,6 +76,9 @@ struct GatewaySetup: Decodable {
     /// tunnel and report each answered nonce to the lane. Only `true`, only
     /// beside `fixtureDNS`.
     var answerDNS: Bool? = nil
+    /// Only `true`, only beside `fixtureDNS`: hold the tunnel for up to
+    /// eleven minutes instead of two.
+    var longHold: Bool? = nil
     var assignedAddress: FixtureTunnelAddress { tunnelAddress ?? .first }
     /// The scoped DNS the D3c cases push: one documentation server and one
     /// `.test` domain, the same tuple as the live fixture's slot A.
@@ -83,13 +86,14 @@ struct GatewaySetup: Decodable {
     static func decode(_ body: Data) throws -> GatewaySetup {
         guard let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "clientCertificate", "certificateMode", "splitIncludes", "tunnelAddress",
-                                             "fixtureDNS", "answerDNS"])
+                                             "fixtureDNS", "answerDNS", "longHold"])
         else { throw FixtureFailure.configuration }
         let setup = try JSONDecoder().decode(Self.self, from: body)
         guard setup.directory.hasPrefix("/"), !setup.directory.contains("\0"),
               setup.certificateMode == nil || setup.clientCertificate,
               setup.tunnelAddress == nil || setup.splitIncludes != nil,
               setup.fixtureDNS == nil || setup.fixtureDNS == true && setup.splitIncludes?.contains(.firstDocumentation) == true,
+              setup.longHold == nil || setup.longHold == true && setup.fixtureDNS == true,
               setup.answerDNS == nil || setup.answerDNS == true && setup.fixtureDNS == true else {
             throw FixtureFailure.configuration
         }
@@ -175,7 +179,7 @@ func serve(_ setup: GatewaySetup) throws {
         identityFile: setup.clientCertificate ? encrypted.path : nil)
     try LaneMessage(kind: .setup, body: JSONEncoder().encode(ready)).write(to: 3)
     func stop() throws {
-        let message = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(120)))
+        let message = try LaneMessage.read(from: 3, deadline: .now.advanced(by: .seconds(setup.longHold == true ? 660 : 120)))
         guard message.kind == .stop else { throw FixtureFailure.protocolViolation }
         try LaneMessage.requireEnd(from: 3)
         fake_gateway_close_connection(gateway)
@@ -306,6 +310,8 @@ func selfTest() async throws {
     for refused in [["fixtureDNS": true], ["fixtureDNS": false, "splitIncludes": ["192.0.2.0/24"]],
                     ["fixtureDNS": true, "splitIncludes": ["198.51.100.0/24"]],
                     ["answerDNS": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["longHold": true, "splitIncludes": ["192.0.2.0/24"]],
+                    ["longHold": false, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]],
                     ["answerDNS": false, "fixtureDNS": true, "splitIncludes": ["192.0.2.0/24"]]] as [[String: Any]] {
         let configuration = base.merging(refused) { $1 }
         do { _ = try GatewaySetup.decode(JSONSerialization.data(withJSONObject: configuration)); throw FixtureFailure.protocolViolation }

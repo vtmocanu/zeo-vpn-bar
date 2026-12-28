@@ -481,14 +481,18 @@ do {
     }
 #if ZEOVPN_ROUTE_SLICE
     // Measurement 18's opt-in batch, its arguments checked before the role's root guard.
-    var readiness: RouteSliceReadinessEntry.Selection?
+    var selection: RouteSliceOptIn?
     // The private quiescence policy arrives on standard input from the
     // unprivileged launcher (`--quiescence-policy-stdin`); without it the
     // policy is empty and any active content filter blocks. The launcher
     // first validates the same bytes without root (`--quiescence-policy-check`).
     var policyOnStdin = false
     if role == .routeSliceCases && (CommandLine.arguments.count == 3 || CommandLine.arguments.count == 4) {
-        guard let selection = RouteSliceReadinessEntry.parse(CommandLine.arguments[2]) else { report("entry", "fail", "invalid-arguments"); exit(64) }
+        let readiness = RouteSliceReadinessEntry.parse(CommandLine.arguments[2])
+        // The DNS pilot's batches take no quiescence policy.
+        if CommandLine.arguments.count == 3, let batch = RouteSlicePilotBatch(rawValue: CommandLine.arguments[2]) { selection = .pilot(batch) }
+        else if let readiness { selection = .readiness(readiness) }
+        else { report("entry", "fail", "invalid-arguments"); exit(64) }
         if CommandLine.arguments.count == 4 {
             switch CommandLine.arguments[3] {
             case "--quiescence-policy-stdin": policyOnStdin = true
@@ -511,7 +515,6 @@ do {
             default: report("entry", "fail", "invalid-arguments"); exit(64)
             }
         }
-        readiness = selection
     }
 #endif
     try validateRole(role, euid: geteuid())
@@ -594,7 +597,7 @@ do {
         )
         try executableIsSafe(for: identity.uid)
 #if ZEOVPN_ROUTE_SLICE
-        let extra = readiness == nil ? 0 : (policyOnStdin ? 2 : 1)
+        let extra = selection == nil ? 0 : (policyOnStdin ? 2 : 1)
 #else
         let extra = 0
 #endif
@@ -611,7 +614,7 @@ do {
                 }
                 policy = read
             }
-            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, readiness: readiness, policy: policy)
+            try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation, selection: selection, policy: policy)
 #else
             try runRouteSliceCases(invoking: identity, runner: runner, cancellation: cancellation)
 #endif

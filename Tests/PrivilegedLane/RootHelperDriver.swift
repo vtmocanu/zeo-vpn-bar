@@ -32,7 +32,7 @@ func runRootHelperDriver() throws {
     let coordinator = LeaseCoordinator(root: setup.root + "/store", expectedOwnerUID: 0,
         random: SystemCapabilityRandomSource(), fileSystem: POSIXLeaseFileSystem(), engineEnvironment: runtime.environment)
     guard coordinator.currentHealth().mode == .active else { throw RootJourneyFailure.connection }
-    let router = HelperServiceFactory.makeRouter(sharing: coordinator)
+    let router = HelperServiceFactory.makeRouter(sharing: coordinator, clientUID: setup.uid)
     defer { router.connectionInvalidated() }
     try LaneMessage(kind: .progress, body: Data("driver-ready".utf8)).write(to: 3)
     let deadline = ContinuousClock.now.advanced(by: .seconds(180))

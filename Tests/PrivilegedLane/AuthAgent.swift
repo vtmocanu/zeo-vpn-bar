@@ -97,6 +97,8 @@ struct AuthAgentSetup: Codable {
     /// Measurement 18's production-readiness batch only: once connected,
     /// sample `engine.status` every 10 ms through the session's lease handle.
     var statusSampling: Bool? = nil
+    /// Only `true`: stay connected for up to ten minutes instead of two.
+    var longHold: Bool? = nil
 
     /// The fixed lane profiles by slot: ID and display name.
     static let profiles: [Int: (id: ProfileID, name: String)] = [
@@ -108,7 +110,7 @@ struct AuthAgentSetup: Codable {
     static func decode(_ bytes: Data) throws -> Self {
         guard let fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               Set(fields.keys).isSubset(of: ["directory", "runner", "arm64Hash", "x86Hash", "host", "port", "pin", "identityFile",
-                                             "certificateMode", "profileSlot", "statusSampling"])
+                                             "certificateMode", "profileSlot", "statusSampling", "longHold"])
         else { throw LaneMessageError.malformedHeader }
         let setup = try JSONDecoder().decode(Self.self, from: bytes)
         var info = stat()
@@ -123,6 +125,7 @@ struct AuthAgentSetup: Codable {
               setup.identityFile == nil || setup.identityFile == setup.directory + "/fixture.p12",
               setup.certificateMode == nil || setup.identityFile != nil,
               setup.profileSlot.map({ profiles[$0] != nil && setup.certificateMode == nil }) ?? true,
+              setup.longHold != false,
               setup.statusSampling.map({ $0 && setup.certificateMode == nil && (setup.profileSlot ?? 1) == 1 }) ?? true
         else { throw LaneMessageError.malformedHeader }
         return setup
@@ -283,7 +286,7 @@ func runAuthAgent() async throws {
     do {
         if cancellation.isRequested { try transport.progress(.cancelled); return }
         _ = try await runtime.connect(profileID: id)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(setup.longHold == true ? 600 : 120))
         var connected = false
         while !cancellation.isRequested && ContinuousClock.now < deadline {
             let state = await runtime.state(of: id)
