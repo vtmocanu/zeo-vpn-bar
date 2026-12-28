@@ -21,7 +21,7 @@ expect_failure() {
 write_log() {
     local selected_module="${1:-}" selected_arch="${2:-}" change="${3:-}" module arch flags
     : >"$temp_dir/build.log"
-    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC; do
+    for module in HelperClient ZeoVPNBarUI RunnerTrust ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore; do
         for arch in arm64 x86_64; do
             flags='-D ZEOVPN_LIVE_XPC -DZEO_SIGNED_INTEGRATION'
             [[ "${LOG_MODE:-normal}" != route-slice ]] || flags+=' -D ZEOVPN_ROUTE_SLICE'
@@ -68,7 +68,7 @@ LOG_MODE=route-slice write_log
 "$verifier" --check-live-build-log "$temp_dir/build.log" route-slice >/dev/null
 expect_failure 'a normal live build compiler invocation enables ZEOVPN_ROUTE_SLICE' \
     "$verifier" --check-live-build-log "$temp_dir/build.log" normal
-for module in HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC; do
+for module in HelperClient ZeoVPNBarUI ZeoVPNHelperCore VPNRuntime OpenConnectEngine PrivilegedIPC OpenConnectRunnerCore; do
     for arch in arm64 x86_64; do
         LOG_MODE=route-slice write_log "$module" "$arch" missing-slice
         expect_failure "$module $arch compiler invocation omits ZEOVPN_ROUTE_SLICE" \

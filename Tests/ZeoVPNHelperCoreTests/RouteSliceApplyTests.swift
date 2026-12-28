@@ -75,6 +75,24 @@ struct RouteSliceApplyTests {
         #expect(network.skipped.isEmpty && network.failure == nil && network.dnsServersNotApplied == 1)
     }
 
+    @Test("a runner that exits without a terminal event is a visible crash that leaves no route, interface or engine record")
+    func abandonedRunnerIsCleanedUp() async throws {
+        let fixture = try routedFixture()
+        let interfaces = fixture.harness.interfaces
+        fixture.harness.presence.answer { _ in interfaces.openedInterfaces.allSatisfy(\.isClosed) ? .absent : .present }
+        let (lease, runner) = try await startSlice(fixture, metadata: try routedMetadata())
+        #expect(sliceStatus(fixture, lease)?.engineState == .up)
+        #expect(fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
+        // The runner's stall watchdog ends the process with this status.
+        runner.end(.exited(70))
+        #expect(await eventually { sliceStatus(fixture, lease)?.engineState == .exited })
+        #expect(sliceStatus(fixture, lease)?.exitReason == .engineCrashed)
+        #expect(await eventually { (try? fixture.journalEngine(lease)) == nil })
+        #expect(!interfaces.openedInterfaces.isEmpty && interfaces.openedInterfaces.allSatisfy(\.isClosed))
+        #expect(!fixture.harness.routes.rows.contains(RouteTableDouble.row(for: protection)))
+        #expect(fixture.coordinator.currentHealth().mode == .active)
+    }
+
     @Test("a tunnel route whose key a foreign route holds is skipped, never adopted; the rest apply")
     func foreignTunnelRoute() async throws {
         let fixture = try routedFixture()

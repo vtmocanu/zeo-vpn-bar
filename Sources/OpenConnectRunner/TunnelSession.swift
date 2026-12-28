@@ -6,14 +6,32 @@ import VPNCore
 
 enum TunnelSession {
     static let reconnectIntervalSeconds = Int32(RECONNECT_INTERVAL_MIN)
+    /// How long one GlobalProtect reconnect may take, retries included. The
+    /// library's own bound is 60 s of pauses plus up to four 15 s connects;
+    /// this one also covers a gateway that accepts and then stays silent.
+    static let stallLimit = DispatchTimeInterval.seconds(120)
+    /// GlobalProtect without ESP. When ESP does not come up, the library opens
+    /// the HTTPS tunnel once with no retry, and one failure there ends the
+    /// session; over TLS alone a broken stream takes the retrying reconnect.
+    #if ZEOVPN_ROUTE_SLICE
+    static let globalProtectTLSOnly = true
+    #else
+    static let globalProtectTLSOnly = false
+    #endif
     static func run(
         _ start: borrowing TunnelStartCommand, descriptor: Int32,
         tunnelDescriptor: Int32, identityDescriptor: Int32, budget: RunnerStreamBudget,
         routeProbe: (VPNEndpoint) -> Bool, reconnectTimeout: Int32, reconnectInterval: Int32,
+        globalProtectTLSOnly: Bool, stallLimit: DispatchTimeInterval,
         trace: @escaping @Sendable (String) -> Void
     ) throws -> TunnelExitCode {
         let control = try AuthControl(descriptor: descriptor, trace: trace)
         let context = try TunnelLibraryContext(start, control: control, tunnelDescriptor: tunnelDescriptor)
+        let watchdog = StallWatchdog(limit: stallLimit, interrupt: { control.interrupt() }, abandon: { _exit(70) })
+        let tlsOnly = start.engineProtocol == .globalProtect && globalProtectTLSOnly
+        if tlsOnly { context.watchdog = watchdog }
+        // Last of the deferred steps: a teardown that hangs is abandoned too.
+        defer { watchdog.finish() }
         control.start(budget: budget)
         defer { control.finish() }
         guard fcntl(tunnelDescriptor, F_GETFD) >= 0 else { return .engineExited }
@@ -35,6 +53,9 @@ enum TunnelSession {
         guard protocolName.withCString({ openconnect_set_protocol(vpn, $0) }) == 0,
               start.connectURL.rawValue.withCString({ openconnect_parse_url(vpn, $0) }) == 0
         else { return .engineExited }
+        if tlsOnly {
+            guard openconnect_disable_dtls(vpn) == 0 else { return .engineExited }
+        }
         openconnect_override_getaddrinfo(vpn, pinnedAddress)
         guard context.cookie.bytes.withCStringBytes({ openconnect_set_cookie(vpn, $0) }) == 0 else { return .engineExited }
         if start.hasClientIdentity {
@@ -74,6 +95,12 @@ enum TunnelSession {
         let result = openconnect_mainloop(vpn, reconnectTimeout, reconnectInterval)
         trace("tunnel.mainloop.return=\(result)")
         if control.protocolViolated { throw RunnerProtocolError.invalidBody }
+        if watchdog.expired {
+            if let failure = context.failure { return failure }
+            guard context.transportFailure else { return .gatewayUnreachable }
+            let endpoint = try VPNEndpoint(host: start.gatewayAddress.rawValue, port: Int(start.connectURL.port))
+            return routeProbe(endpoint) ? .gatewayRouteUnusable : .gatewayUnreachable
+        }
         if context.failure == nil, !control.isCancelled, result < 0, context.transportFailure {
             let endpoint = try VPNEndpoint(host: start.gatewayAddress.rawValue, port: Int(start.connectURL.port))
             return routeProbe(endpoint) ? .gatewayRouteUnusable : .gatewayUnreachable
@@ -139,6 +166,7 @@ enum TunnelSession {
             context.applied = metadata
             context.reconnecting = false
             context.transportFailure = false
+            context.watchdog?.disarm()
         } catch { context.fail(.invalidMetadata) }
     }
 
@@ -161,6 +189,8 @@ final class TunnelLibraryContext {
     var transportFailure = false
     var applied: EngineNetworkMetadata?
     var reconnecting = false
+    /// Set only for GlobalProtect over TLS alone.
+    var watchdog: StallWatchdog?
     private var reconnectTimes: [ContinuousClock.Instant] = []
 
     init(_ start: borrowing TunnelStartCommand, control: AuthControl, tunnelDescriptor: Int32) throws {
@@ -183,6 +213,9 @@ final class TunnelLibraryContext {
         case Int32(COPENCONNECT_SESSION_REJECTED.rawValue):
             if failure == nil { failure = .sessionRejected }
         case Int32(COPENCONNECT_RECONNECTING.rawValue): reconnectStarted()
+        case Int32(COPENCONNECT_RECONNECT_DUE.rawValue):
+            guard watchdog != nil else { return }
+            reconnectStarted()
         case Int32(COPENCONNECT_TLS_NEGOTIATION.rawValue):
             // After up, AnyConnect opens a new HTTPS session only to reconnect.
             // GlobalProtect also opens one for its periodic HIP check, which
@@ -196,6 +229,8 @@ final class TunnelLibraryContext {
 
     private func reconnectStarted() {
         guard applied != nil else { return }
+        // Armed once per reconnect: a retry never extends the limit.
+        watchdog?.arm()
         do { try beginReconnect() } catch { control.abortProtocol() }
     }
 
