@@ -85,6 +85,10 @@ public enum CLIRender {
                 out += "  " + CLIText.clean(row.title) + ": " + row.values.map(CLIText.clean).joined(separator: ", ") + "\n"
             }
             if connection.settingsOverflow { out += "  (the gateway sent more settings than the app keeps)\n" }
+            if let dns = connection.dns {
+                out += "  " + CLIText.clean(dns.text) + "\n"
+                for line in dns.skipped { out += "    not used: " + CLIText.clean(line) + "\n" }
+            }
         }
         return out
     }

@@ -35,6 +35,31 @@ struct RouteReportDisplayTests {
         #expect(RouteReportDisplay.failure(.metadataOverflow) == "the gateway sent more routes than supported")
     }
 
+    @Test("status carries the helper's DNS tokens with the details view's wording, and nothing without a DNS state")
+    @MainActor func controlDNS() throws {
+        var details = RuntimeConnectionDetails.empty
+        details.network = try report(servers: 1)
+        #expect(AppModel.controlConnection(details) == nil)
+        for state in EngineNetworkReport.DNSState.allCases where state != .configured {
+            details.network = try dnsReport(state)
+            let dns = try #require(AppModel.controlConnection(details)?.dns)
+            #expect(dns.state == state.rawValue && dns.hold == nil)
+            #expect(dns.text == RouteReportDisplay.dnsState(state))
+        }
+        let plan = try EngineNetworkReport.DNSPlan(servers: [IPAddressLiteral(rawValue: "192.0.2.53")!], matchDomainCount: 1, skippedServers: [])
+        let left = EngineNetworkReport.SkippedDNSDomain(domain: DNSDomain(rawValue: "extra.example")!, reason: .tooMany)
+        details.network = try dnsReport(.configured, plan: plan, skippedDomains: [left])
+        let configured = try #require(AppModel.controlConnection(details)?.dns)
+        #expect(configured.text == "DNS configured: 192.0.2.53 · 1 domain" && configured.skipped == ["extra.example: over the domain limit"])
+        for hold in EngineNetworkReport.DNSHold.allCases {
+            details.network = try EngineNetworkReport(
+                installedRouteCount: 1, protectionRouteCount: 0, reusedHostRouteCount: 0, retainedProtectionCount: 0, skipped: [],
+                skippedOverflow: 0, dnsServersNotApplied: 1, dnsDomainsNotApplied: 1, failure: nil, dns: .publicationHeld, dnsHold: hold)
+            let dns = try #require(AppModel.controlConnection(details)?.dns)
+            #expect(dns.hold == hold.rawValue && dns.text == "DNS held: " + RouteReportDisplay.reason(hold))
+        }
+    }
+
     @Test("live and ended wording, skipped lines with overflow, DNS not applied, failure")
     func wording() throws {
         let skipped = (0..<32).map { EngineNetworkReport.Skipped(prefix: IPPrefix(rawValue: "198.51.100.\($0)/32")!, reason: .localNetwork) }

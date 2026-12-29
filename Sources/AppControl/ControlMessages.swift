@@ -457,6 +457,26 @@ public struct ControlSettingRow: Codable, Equatable, Sendable {
     }
 }
 
+/// The current attempt's scoped DNS, as the helper last reported it.
+public struct ControlDNS: Codable, Equatable, Sendable {
+    /// The helper's token: `publicationHeld`, `notApplied`, `configured`,
+    /// `failed`, `failedCleanupPending` or `cleanupPending`.
+    public let state: String
+    /// For `publicationHeld`: the reason's token, when the helper gave one.
+    public let hold: String?
+    /// The state in the app's own wording, as the details view shows it.
+    public let text: String
+    /// Pushed servers and domains the helper left out, each with its reason.
+    public let skipped: [String]
+
+    public init(state: String, hold: String? = nil, text: String, skipped: [String] = []) {
+        self.state = state
+        self.hold = hold
+        self.text = text
+        self.skipped = skipped
+    }
+}
+
 /// The current attempt's connection details. Present only while an attempt
 /// has reported any.
 public struct ControlConnection: Codable, Equatable, Sendable {
@@ -465,12 +485,15 @@ public struct ControlConnection: Codable, Equatable, Sendable {
     public let settings: [ControlSettingRow]
     /// The gateway sent more settings than the app keeps.
     public let settingsOverflow: Bool
+    /// Absent until the helper reports a DNS state for the attempt.
+    public let dns: ControlDNS?
 
-    public init(interface: String?, reconnecting: Bool, settings: [ControlSettingRow], settingsOverflow: Bool) {
+    public init(interface: String?, reconnecting: Bool, settings: [ControlSettingRow], settingsOverflow: Bool, dns: ControlDNS? = nil) {
         self.interface = interface
         self.reconnecting = reconnecting
         self.settings = settings
         self.settingsOverflow = settingsOverflow
+        self.dns = dns
     }
 }
 
