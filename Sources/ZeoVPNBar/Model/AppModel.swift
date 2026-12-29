@@ -52,6 +52,10 @@ final class AppModel {
     @ObservationIgnored let coordinator: RuntimeCoordinator
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
+    /// The open surfaces that may hold typed text; see ``watch(_:)``.
+    @ObservationIgnored var promptSessions: [WeakPromptSession] = []
+    /// Whether the system tells the app about sleep; see ``offersPopoverSignIn``.
+    var sleepIsReported = false
     @ObservationIgnored private var started = false
 
     // MARK: Store

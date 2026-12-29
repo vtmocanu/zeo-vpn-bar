@@ -31,9 +31,11 @@ enum MainWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel(dependencies: AppComposition.production())
     private var control: AppControlEndpoint?
+    private lazy var pauses = SystemPauseObserver { [model] in model.emptyTypedText(for: $0) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         control = AppControlEndpoint.start(model: model, location: ControlEndpointLocation.standard())
+        model.sleepIsReported = pauses.start()
         Task { await model.start() }
     }
 
