@@ -22,6 +22,8 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Checks that you create can contact addresses on your local network.</string>
 	<key>ZeoVPNAuthorizedHelperRequirement</key>
 	<string>anchor apple generic and identifier "io.github.vtmocanu.zeo-vpn-bar.helper" and certificate leaf[subject.OU] = "$(DEVELOPMENT_TEAM)" and ! entitlement["com.apple.security.get-task-allow"] exists and ! entitlement["com.apple.security.cs.disable-library-validation"] exists and ! entitlement["com.apple.security.cs.allow-dyld-environment-variables"] exists and ! entitlement["com.apple.security.cs.allow-unsigned-executable-memory"] exists and ! entitlement["com.apple.security.cs.disable-executable-page-protection"] exists and ! entitlement["com.apple.security.cs.allow-jit"] exists</string>
 </dict>

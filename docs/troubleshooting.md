@@ -120,6 +120,14 @@ engine messages, not gateway credentials or raw response bodies. The
 [verification guide](verification.md) records measured results and pending
 root, real-gateway and accessibility checks.
 
+## A check of a local address fails
+
+macOS 15 and later ask before an app may contact devices on your local network. Without that permission, a check of a local address may fail, for example with "Could not connect" or "The query could not be sent", the same as for a host that is not there. The app cannot tell the two apart. Look in System Settings, Privacy & Security, Local Network, and turn on Zeo VPN Bar.
+
+## The checks file is damaged
+
+The Checks page then shows no checks and runs none, and the file stays as it is. **Start Over** keeps a copy beside it, named `checks.corrupt-` and an ID, and begins with an empty list. It is not offered when the file was saved by a newer version, or when it is too large or not a plain file, because the app cannot know what is in it.
+
 ## Automatic reconnect stopped
 
 The profile's row, its page and `zeovpn status` give the reason:

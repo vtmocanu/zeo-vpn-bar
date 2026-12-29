@@ -1,3 +1,5 @@
+import Dispatch
+import struct Foundation.Date
 import VPNCore
 
 /// What one run of one saved version of a check saw.
@@ -8,6 +10,10 @@ public struct CheckResult: Equatable, Sendable {
     /// Nil when the check expects nothing.
     public let verdict: CheckVerdict?
     public let elapsed: Duration
+    /// When the run ended, and its place among all that ended. The runner sets
+    /// both, because results can reach their readers in another order.
+    public internal(set) var ended = Date.distantPast
+    public internal(set) var number: UInt64 = 0
 }
 
 public enum CheckRunOutcome: Equatable, Sendable {
@@ -20,8 +26,8 @@ public enum CheckRunOutcome: Equatable, Sendable {
 
 /// Runs the saved checks, a bounded number at a time. It knows which version of
 /// each check is the saved one: only that version runs, and a run of another
-/// one gives no result, however it ends. What waits is bounded by the list,
-/// because a check has at most one run waiting.
+/// one gives no result, however it ends. What waits is bounded by the list and
+/// one draft, because each has at most one run waiting.
 public actor CheckRunner {
     public static let maximumChecks = 16
     static let maximumActive = 4
@@ -35,6 +41,7 @@ public actor CheckRunner {
     private struct Run {
         let token: UInt64
         let check: CheckDefinition
+        let isDraft: Bool
         var waiters: [Waiter]
         var isCancelled = false
         var task: Task<Void, Never>?
@@ -46,7 +53,13 @@ public actor CheckRunner {
 
     private let transport: any CheckTransport
     private let clock: any Clock<Duration>
+    private let date: @Sendable () -> Date
+    private var lastEnded: UInt64 = 0
     private var saved: [CheckDefinition] = []
+    /// What the open form is trying, under an ID of its own.
+    private var draft: CheckDefinition?
+    /// The latest trial that was started or ended.
+    private var lastTrial: UInt64 = 0
     private var lastToken: UInt64 = 0
     private var queued: [Run] = []
     /// Until the transport has returned, also after a cancellation.
@@ -56,9 +69,10 @@ public actor CheckRunner {
         self.init(transport: SystemCheckTransport(), clock: ContinuousClock())
     }
 
-    init(transport: any CheckTransport, clock: any Clock<Duration>) {
+    init(transport: any CheckTransport, clock: any Clock<Duration>, date: @escaping @Sendable () -> Date = { Date() }) {
         self.transport = transport
         self.clock = clock
+        self.date = date
     }
 
     // MARK: Requests
@@ -72,34 +86,57 @@ public actor CheckRunner {
         cancelOutdated()
     }
 
-    /// Runs a saved check, or joins its run. A request for another version than
-    /// the saved one, such as one that was delayed, changes nothing.
-    public func run(_ id: CheckID, revision: CheckRevision) async -> CheckRunOutcome {
+    /// Runs a saved check, or joins its run. A request for anything but the
+    /// saved version, such as one that was delayed, changes nothing.
+    public func run(_ check: CheckDefinition) async -> CheckRunOutcome {
         await withCheckedContinuation { continuation in
-            guard let check = saved.first(where: { $0.id == id && $0.revision == revision }) else {
-                return continuation.resume(returning: .cancelled)
-            }
+            guard saved.contains(check) else { return continuation.resume(returning: .cancelled) }
             request(check) { continuation.resume(returning: $0) }
         }
     }
 
-    /// Runs every saved check, or joins its run, in the order of the list as
-    /// places become free. The outcomes are in the same order.
-    public func runAll() async -> [CheckRunOutcome] {
-        // All are requested before the first wait, so nothing gets in between.
-        let answers = saved.map { check in
-            let (stream, continuation) = AsyncStream.makeStream(of: CheckRunOutcome.self)
-            request(check) { outcome in
-                continuation.yield(outcome)
-                continuation.finish()
+    /// Runs these checks, or joins their runs, in this order as places become
+    /// free. Each outcome comes as soon as it is there. As in ``run(_:)``, one
+    /// that is not the saved version is only answered.
+    public func runAll(_ checks: [CheckDefinition]) -> AsyncStream<(check: CheckDefinition, outcome: CheckRunOutcome)> {
+        let (stream, continuation) = AsyncStream.makeStream(of: (check: CheckDefinition, outcome: CheckRunOutcome).self)
+        let group = DispatchGroup()
+        for check in checks {
+            guard saved.contains(check) else {
+                continuation.yield((check, .cancelled))
+                continue
             }
-            return stream
+            group.enter()
+            request(check) { outcome in
+                continuation.yield((check, outcome))
+                group.leave()
+            }
         }
-        var outcomes: [CheckRunOutcome] = []
-        for answer in answers {
-            for await outcome in answer { outcomes.append(outcome) }
+        group.notify(queue: .global()) { continuation.finish() }
+        return stream
+    }
+
+    /// Runs a check that is not saved, before the ones that wait. There is one
+    /// at a time: a later trial, or the end of this one, cancels it. Trials are
+    /// numbered upwards by the caller, so a request or an end that was delayed
+    /// cannot touch a later trial, and none starts after its own end.
+    public func tryOut(_ check: CheckDefinition, trial: UInt64) async -> CheckRunOutcome {
+        // An ID that no saved check has, so neither run can be the other's.
+        guard trial > lastTrial, let copy = try? CheckDefinition(kind: check.kind, timeout: check.timeout) else { return .cancelled }
+        lastTrial = trial
+        draft = copy
+        cancelOutdated()
+        return await withCheckedContinuation { continuation in
+            request(copy, isDraft: true) { continuation.resume(returning: $0) }
         }
-        return outcomes
+    }
+
+    /// For a form that was changed or closed.
+    public func endTrial(_ trial: UInt64) {
+        guard trial >= lastTrial else { return }
+        lastTrial = trial
+        draft = nil
+        cancelOutdated()
     }
 
     // MARK: Queue
@@ -112,14 +149,14 @@ public actor CheckRunner {
         (active + queued).filter { $0.check.id == id }.reduce(0) { $0 + $1.waiters.count }
     }
 
-    private func request(_ check: CheckDefinition, waiter: @escaping Waiter) {
+    private func request(_ check: CheckDefinition, isDraft: Bool = false, waiter: @escaping Waiter) {
         if let index = active.firstIndex(where: { $0.check == check && !$0.isCancelled }) {
             Self.join(&active[index], waiter)
         } else if let index = queued.firstIndex(where: { $0.check == check }) {
             Self.join(&queued[index], waiter)
         } else {
             lastToken += 1
-            queued.append(Run(token: lastToken, check: check, waiters: [waiter]))
+            queued.insert(Run(token: lastToken, check: check, isDraft: isDraft, waiters: [waiter]), at: isDraft ? 0 : queued.count)
             startNext()
         }
     }
@@ -128,10 +165,10 @@ public actor CheckRunner {
         if run.waiters.count < maximumWaiters { run.waiters.append(waiter) } else { waiter(.busy) }
     }
 
-    /// Starts what waits, in order, one run per check at a time.
+    /// Starts what waits, in order, one run per check and one draft at a time.
     private func startNext() {
         while active.count < Self.maximumActive,
-              let index = queued.firstIndex(where: { run in !active.contains { $0.check.id == run.check.id } }) {
+              let index = queued.firstIndex(where: { run in !active.contains { $0.check.id == run.check.id || $0.isDraft && run.isDraft } }) {
             var run = queued.remove(at: index)
             let (token, check, transport, clock) = (run.token, run.check, transport, clock)
             run.task = Task { [weak self] in
@@ -147,16 +184,22 @@ public actor CheckRunner {
     private func ended(_ token: UInt64, _ result: CheckResult) {
         guard let index = active.firstIndex(where: { $0.token == token }) else { return }
         let run = active.remove(at: index)
-        if !run.isCancelled { run.answer(.finished(result)) }
+        if !run.isCancelled {
+            lastEnded += 1
+            var result = result
+            (result.ended, result.number) = (date(), lastEnded)
+            run.answer(.finished(result))
+        }
         startNext()
     }
 
     /// Whoever waits hears at once; the place stays taken until the transport
     /// has returned.
     private func cancelOutdated() {
-        for run in queued where !saved.contains(run.check) { run.answer(.cancelled) }
-        queued.removeAll { !saved.contains($0.check) }
-        for index in active.indices where !saved.contains(active[index].check) && !active[index].isCancelled {
+        let isCurrent = { [saved, draft] (check: CheckDefinition) in check == draft || saved.contains(check) }
+        for run in queued where !isCurrent(run.check) { run.answer(.cancelled) }
+        queued.removeAll { !isCurrent($0.check) }
+        for index in active.indices where !isCurrent(active[index].check) && !active[index].isCancelled {
             active[index].isCancelled = true
             active[index].task?.cancel()
             active[index].answer(.cancelled)

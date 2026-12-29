@@ -88,10 +88,17 @@ public actor CheckStore {
     /// Replaces the list. A failure can still leave the new list on disk, so
     /// ``state`` is read from there again.
     public func save(_ checks: [CheckDefinition]) throws {
+        try update { $0 = checks }
+    }
+
+    /// Changes the list that is in the file now, which another copy of the app
+    /// may have changed since it was shown. Nothing is written if `edit` throws.
+    public func update(_ edit: @Sendable (inout [CheckDefinition]) throws -> Void) throws {
         // The file as it is now: a newer one must not be replaced.
         let snapshot = snapshot()
         state = Self.state(of: snapshot)
-        guard case .ready = state else { throw CheckStoreError.unavailable }
+        guard case .ready(var checks) = state else { throw CheckStoreError.unavailable }
+        try edit(&checks)
         try write(checks, over: snapshot)
     }
 

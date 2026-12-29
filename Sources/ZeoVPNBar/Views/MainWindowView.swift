@@ -5,21 +5,31 @@ import VPNCore
 /// The main window. A profile store in recovery replaces the whole content.
 struct MainWindowView: View {
     let model: AppModel
+    @State private var showsChecks = false
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             switch model.storeStatus {
             case .loading:
                 ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .unreadable(let message):
-                UnreadableStoreView(model: model, message: message)
+                aboveChecks(UnreadableStoreView(model: model, message: message))
             case .recovery(let report):
-                RecoveryView(model: model, report: report)
+                aboveChecks(RecoveryView(model: model, report: report))
             case .ready:
                 ProfilesView(model: model)
             }
         }
         .frame(minWidth: 680, minHeight: 440)
+        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
+    }
+
+    /// The page scrolls, so its length must not set the window's height.
+    @ViewBuilder
+    private func aboveChecks(_ page: some View) -> some View {
+        page.frame(minHeight: 0, idealHeight: 380, maxHeight: .infinity)
+        ChecksBar(model: model.checks, isOpen: $showsChecks)
     }
 }
 
@@ -28,11 +38,15 @@ struct ProfilesView: View {
     let model: AppModel
     @State private var selection: SidebarItem?
     @State private var editor: ProfileEditor?
+    @State private var checkForm: CheckFormRequest?
+    /// The checks as a sheet, while the setup page has no sidebar for them.
+    @State private var showsChecks = false
 
     /// `editor` is an editor that is open from the start.
-    init(model: AppModel, editor: ProfileEditor? = nil) {
+    init(model: AppModel, editor: ProfileEditor? = nil, selection: SidebarItem? = nil) {
         self.model = model
         _editor = State(initialValue: editor)
+        _selection = State(initialValue: selection)
     }
 
     var body: some View {
@@ -41,6 +55,7 @@ struct ProfilesView: View {
         VStack(spacing: 0) {
             if model.showsSetup {
                 SetupView(model: model) { editor = ProfileEditor(model: model, mode: .create, preset: $0) }
+                ChecksBar(model: model.checks, isOpen: $showsChecks)
             } else {
                 profileList
             }
@@ -55,7 +70,12 @@ struct ProfilesView: View {
         .sheet(item: $editor) { editor in
             ProfileEditorView(editor: editor) { selection = .profile($0) }
         }
-        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil) { request in
+        // Here and not on the page, so that an open form outlives the page.
+        .sheet(item: $checkForm) { request in
+            if let checks = model.checks { CheckFormView(model: checks, check: request.check) }
+        }
+        .modifier(ChecksSheet(model: model.checks, isOpen: $showsChecks))
+        .modifier(WindowRequestConsumer(model: model, editorIsOpen: editor != nil || checkForm != nil || showsChecks) { request in
             switch request {
             case .profile(let id): selection = .profile(id)
             case .newProfile: editor = ProfileEditor(model: model, mode: .create)
@@ -86,6 +106,10 @@ struct ProfilesView: View {
                 Section("This Mac") {
                     HelperSidebarRow(display: HelperPageDisplay(model: model))
                         .tag(SidebarItem.helper)
+                    if let checks = model.checks {
+                        ChecksSidebarRow(display: ChecksSidebarDisplay(checks))
+                            .tag(SidebarItem.checks)
+                    }
                 }
             }
             // Below the list, so it stays in view with any number of profiles.
@@ -137,6 +161,10 @@ struct ProfilesView: View {
             }
         case .helper:
             HelperPageView(model: model)
+        case .checks:
+            if let checks = model.checks {
+                ChecksPageView(model: checks) { checkForm = CheckFormRequest(check: $0) }
+            }
         case nil:
             Text(model.profiles.isEmpty ? "Create a profile to get started." : "Select a profile.")
         }

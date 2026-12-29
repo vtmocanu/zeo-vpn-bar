@@ -21,7 +21,7 @@ struct EngineSecretSnapshotTests {
 
     private func snapshot(_ model: AppModel, _ editor: ProfileEditor, _ actions: PopoverActions? = nil) {
         let owned = SecretPathAcceptanceTests.uiOwnedDump(model)
-        #expect(!owned.labels.isEmpty)
+        #expect(owned.labels.contains(where: { $0.contains("checks") }))
         #expect(Self.leaks(owned.text).isEmpty)
         // The editor's model reference leads into stores/test dependencies;
         // its own fields, including the entire draft, remain in scope.
@@ -123,7 +123,7 @@ struct EngineSecretSnapshotTests {
             }
         }
         #expect(declarations == names.count)
-        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor"])
+        #expect(Set(names) == ["AppModel", "ProfileEditor", "PopoverActions", "ReconnectSupervisor", "ChecksModel"])
     }
 
     @Test("a chosen certificate file keeps the passphrase out of the editor before, during, and after a failed and a good import")

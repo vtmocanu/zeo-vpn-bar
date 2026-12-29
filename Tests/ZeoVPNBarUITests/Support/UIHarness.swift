@@ -1,6 +1,7 @@
 import CredentialStore
 import CredentialStoreTestSupport
 import Foundation
+@testable import LocalChecks
 import PrivilegedIPC
 import ProfileStore
 import Testing
@@ -164,7 +165,8 @@ struct UIHarness {
             helperStatusSource: status,
             adapters: EngineAdapterRegistry(adapters: [engine]),
             clock: ContinuousClock(),
-            timeouts: .default
+            timeouts: .default,
+            checks: { ChecksModel(store: CheckStore(paths: paths), runner: CheckRunner(transport: SampleTransport(), clock: ContinuousClock())) }
         )
         return UIHarness(
             base: base,

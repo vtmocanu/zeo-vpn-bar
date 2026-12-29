@@ -184,7 +184,7 @@ struct SystemCheckTransportTests {
         let folder = root.appendingPathComponent("Sources/LocalChecks", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
         #expect(files.count >= 6)
-        let allowed: Set<String> = ["import VPNCore", "import Darwin", "import Dispatch", "import dnssd"]
+        let allowed: Set<String> = ["import VPNCore", "import Darwin", "import Dispatch", "import dnssd", "import struct Foundation.Date"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for line in text.split(separator: "\n") where line.contains("import ") && !line.hasPrefix("//") {

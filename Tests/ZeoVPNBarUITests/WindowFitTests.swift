@@ -1,5 +1,6 @@
 import AppKit
 import HelperClient
+import ProfileStore
 import SwiftUI
 import Testing
 import VPNCore
@@ -125,6 +126,50 @@ struct WindowFitTests {
             try #require(bitmap.representation(using: .png, properties: [:]))
                 .write(to: URL(fileURLWithPath: try #require(renderDirectory)).appendingPathComponent("fit-stacked-end.png"))
             try await MainWindowRenderTests.writeWindow(model, "fit-stacked-top", size: size, select: profile.id)
+        }
+    }
+
+    @Test("the longest Checks page below a warning can be scrolled to in the smallest window")
+    func checksPage() async throws {
+        let h = try await UIHarness.make(profiles: [try UIFixtures.profile("Work VPN")], beforeLoad: {
+            try Data("{".utf8).write(to: $0.appendingPathComponent("cleanup-manifest.json"))
+        })
+        let checks = try #require(h.model.checks)
+        for number in 1...CheckStore.maximumChecks {
+            var form = CheckForm()
+            (form.host, form.port) = ("192.0.2.\(number)", number % 2 == 0 ? "443" : "8443")
+            #expect(await checks.save(try form.definition()) == nil)
+        }
+        await checks.runAll()
+        #expect(checks.lastRuns.count == CheckStore.maximumChecks)
+
+        let size = Self.sizes[0]
+        let host = NSHostingView(rootView: ProfilesView(model: h.model, selection: .checks).frame(minWidth: 680, minHeight: 440))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(size)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.height <= 440 + 40, "\(host.fittingSize)")
+        let areas = Self.scrollViews(in: host).filter { !($0.documentView is NSTableView) }
+        #expect(areas.count == 1)
+        let area = try #require(areas.first)
+        let width = area.contentView.bounds.width - area.contentInsets.left - area.contentInsets.right - 32
+        func height(_ view: some View) -> CGFloat {
+            NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        }
+        let blocks = height(VStack(alignment: .leading, spacing: 12) { StatusBanners(model: h.model) })
+        let page = height(ChecksPageView(model: checks) { _ in })
+        #expect(blocks > 40 && page > size.height, "\(blocks) and \(page)")
+        #expect(try #require(area.documentView).frame.height >= blocks + page)
+
+        if renderDirectory != nil {
+            try await MainWindowRenderTests.writeWindow(
+                ProfilesView(model: h.model, selection: .checks), "fit-checks", size: size
+            )
         }
     }
 

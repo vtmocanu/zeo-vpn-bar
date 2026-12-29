@@ -1,0 +1,212 @@
+import Foundation
+import LocalChecks
+import Observation
+import ProfileStore
+import VPNCore
+
+/// The Checks page's state: the saved list, what runs, and the last result of
+/// each check. It also runs the checks that have a schedule.
+@MainActor @Observable
+final class ChecksModel {
+    struct LastRun: Equatable {
+        /// What ran, whole: its result fits no other version.
+        let check: CheckDefinition
+        let result: CheckResult
+    }
+
+    enum Problem: Error, Equatable {
+        /// A failed write can still have changed the file, so the texts point to
+        /// the list, which was read again.
+        case notSaved
+        case notReset
+        /// The check is not the one the user saw any more.
+        case changedMeanwhile
+
+        var text: String {
+            switch self {
+            case .notSaved: return "Saving did not finish. The page shows what is in the file now."
+            case .notReset: return "Starting over did not finish. The page shows what is in the file now."
+            case .changedMeanwhile: return "This check was changed or deleted meanwhile. The page shows what is in the file now."
+            }
+        }
+    }
+
+    /// Nil until the file has been read.
+    private(set) var state: CheckStore.State?
+    private(set) var lastRuns: [CheckID: LastRun] = [:]
+    /// Checks with a run that was asked for here or by the schedule.
+    private(set) var running: [CheckID: Int] = [:]
+    private(set) var problem: Problem?
+
+    @ObservationIgnored private let store: CheckStore
+    @ObservationIgnored private let runner: CheckRunner
+    /// When each scheduled check runs next.
+    @ObservationIgnored private var due: [CheckDefinition: ContinuousClock.Instant] = [:]
+    /// The last operation on the list; they run one after the other.
+    @ObservationIgnored private var lastOperation: Task<Void, Never>?
+    @ObservationIgnored private var lastTrial: UInt64 = 0
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    /// The clock and the wait; tests replace them before ``start()``.
+    @ObservationIgnored var now: @MainActor () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+
+    init(store: CheckStore, runner: CheckRunner) {
+        self.store = store
+        self.runner = runner
+    }
+
+    var checks: [CheckDefinition] {
+        if case .ready(let checks)? = state { return checks }
+        return []
+    }
+
+    var canAdd: Bool {
+        if case .ready(let checks)? = state { return checks.count < CheckStore.maximumChecks }
+        return false
+    }
+
+    // MARK: The list
+
+    func start() async {
+        await serially { await self.take(self.store.load()) }
+    }
+
+    /// Adds a check, or puts it in the place of `original` if that is still
+    /// what the file holds. Returns what went wrong with this change.
+    @discardableResult
+    func save(_ check: CheckDefinition, replacing original: CheckDefinition? = nil) async -> Problem? {
+        await change { checks in
+            guard let original else { return checks.append(check) }
+            guard let index = checks.firstIndex(of: original) else { throw Problem.changedMeanwhile }
+            checks[index] = check
+        }
+    }
+
+    @discardableResult
+    func delete(_ check: CheckDefinition) async -> Problem? {
+        await change { checks in
+            guard let index = checks.firstIndex(of: check) else { throw Problem.changedMeanwhile }
+            checks.remove(at: index)
+        }
+    }
+
+    /// Puts an unreadable file aside and begins with no checks.
+    func startOver() async {
+        await serially {
+            do {
+                try await self.store.startOver()
+                self.problem = nil
+            } catch {
+                self.problem = .notReset
+            }
+            await self.take(self.store.state)
+        }
+    }
+
+    private func change(_ edit: @escaping @Sendable (inout [CheckDefinition]) throws -> Void) async -> Problem? {
+        await serially {
+            var problem: Problem?
+            do {
+                try await self.store.update(edit)
+            } catch {
+                problem = error as? Problem ?? .notSaved
+            }
+            self.problem = problem
+            await self.take(self.store.state)
+            return problem
+        }
+    }
+
+    /// Runs after every earlier operation, so an older list never replaces a
+    /// newer one here or in the runner.
+    private func serially<Value: Sendable>(_ operation: @escaping @MainActor () async -> Value) async -> Value {
+        let earlier = lastOperation
+        let task = Task { @MainActor in
+            await earlier?.value
+            return await operation()
+        }
+        lastOperation = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// Shows and runs only what the file holds.
+    private func take(_ new: CheckStore.State) async {
+        state = new
+        let checks = checks
+        lastRuns = lastRuns.filter { checks.contains($0.value.check) }
+        var next: [CheckDefinition: ContinuousClock.Instant] = [:]
+        for check in checks {
+            guard let schedule = check.schedule else { continue }
+            next[check] = due[check] ?? now().advanced(by: .seconds(schedule.rawValue * 60))
+        }
+        due = next
+        await runner.use(checks)
+        setTimer()
+    }
+
+    // MARK: Runs
+
+    func run(_ check: CheckDefinition) async {
+        running[check.id, default: 0] += 1
+        ended(check, await runner.run(check))
+    }
+
+    func runAll() async {
+        let checks = checks
+        for check in checks { running[check.id, default: 0] += 1 }
+        for await (check, outcome) in await runner.runAll(checks) { ended(check, outcome) }
+    }
+
+    /// A number for one test run of the form, higher than every earlier one.
+    func newTrial() -> UInt64 {
+        lastTrial += 1
+        return lastTrial
+    }
+
+    /// Runs what the form holds, without saving it.
+    func tryOut(_ draft: CheckDefinition, trial: UInt64) async -> CheckResult? {
+        if case .finished(let result) = await runner.tryOut(draft, trial: trial) { return result }
+        return nil
+    }
+
+    func endTrial(_ trial: UInt64) async {
+        await runner.endTrial(trial)
+    }
+
+    private func ended(_ check: CheckDefinition, _ outcome: CheckRunOutcome) {
+        let left = (running[check.id] ?? 1) - 1
+        running[check.id] = left > 0 ? left : nil
+        if case .finished(let result) = outcome { show(result, of: check) }
+    }
+
+    /// Results can arrive late: only the newest one of the saved version shows.
+    func show(_ result: CheckResult, of check: CheckDefinition) {
+        guard checks.contains(check), result.number > lastRuns[check.id]?.result.number ?? 0 else { return }
+        lastRuns[check.id] = LastRun(check: check, result: result)
+    }
+
+    // MARK: Schedule
+
+    /// Waits for the check that is due next. After the Mac slept, a check that
+    /// missed several times runs once.
+    private func setTimer() {
+        timer?.cancel()
+        guard let first = due.values.min() else { return timer = nil }
+        timer = Task { [weak self, sleep] in
+            guard (try? await sleep(first)) != nil, !Task.isCancelled else { return }
+            self?.runDue()
+        }
+    }
+
+    private func runDue() {
+        let now = now()
+        for check in checks {
+            guard let schedule = check.schedule, let time = due[check], time <= now else { continue }
+            due[check] = now.advanced(by: .seconds(schedule.rawValue * 60))
+            Task { await run(check) }
+        }
+        setTimer()
+    }
+}

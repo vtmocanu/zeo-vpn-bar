@@ -50,6 +50,8 @@ struct MemoryOnlyCredential: Hashable, Sendable {
 final class AppModel {
     @ObservationIgnored let dependencies: AppDependencies
     @ObservationIgnored let coordinator: RuntimeCoordinator
+    /// The Checks page and its schedule.
+    @ObservationIgnored let checks: ChecksModel?
     @ObservationIgnored private var drain: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var started = false
@@ -251,6 +253,7 @@ final class AppModel {
     init(dependencies: AppDependencies) {
         self.dependencies = dependencies
         terminateApp = dependencies.terminate
+        checks = dependencies.checks?()
         let (events, continuation) = AsyncStream.makeStream(of: RuntimeEvent.self, bufferingPolicy: .unbounded)
         coordinator = RuntimeCoordinator(
             profileStore: dependencies.profileStore,
@@ -289,6 +292,8 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        // A file of its own: checks work in whatever state the profiles are.
+        await checks?.start()
         await loadStores()
         await refreshHelperStatus()
         unlockObserver = DistributedNotificationCenter.default().addObserver(

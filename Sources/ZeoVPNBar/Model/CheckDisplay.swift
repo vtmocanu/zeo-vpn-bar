@@ -1,3 +1,5 @@
+import Foundation
+import ProfileStore
 import VPNCore
 
 /// A check in words: what it tries, what it expects, and where it sends
@@ -140,5 +142,70 @@ struct CheckResultDisplay: Equatable, Sendable {
         if milliseconds < 1000 { return "\(Int(milliseconds)) ms" }
         let tenths = Int(milliseconds / 100)
         return "\(tenths / 10).\(tenths % 10) s"
+    }
+}
+
+/// One row of the Checks page.
+struct CheckRowDisplay: Equatable, Sendable {
+    let title: String
+    let expectation: String
+    /// Nil while there is no result.
+    let mark: CheckResultDisplay.Mark?
+    let result: String
+    let detail: String?
+    /// The schedule and the last run.
+    let timing: String
+
+    @MainActor
+    init(_ check: CheckDefinition, last: ChecksModel.LastRun?, isRunning: Bool, now: Date) {
+        let display = CheckDisplay(check)
+        (title, expectation) = (display.title, display.expectation)
+        let shown = last.map { CheckResultDisplay(check, observation: $0.result.observation, elapsed: $0.result.elapsed) }
+        mark = isRunning ? nil : shown?.mark
+        detail = isRunning ? nil : shown?.detail
+        result = isRunning ? "Running…" : shown.map(Self.verdict) ?? "Not run yet"
+        timing = CheckForm.title(check.schedule) + (last.map { " · Last run " + Self.age(now.timeIntervalSince($0.result.ended)) } ?? "")
+    }
+
+    /// The outcome with its verdict in words, because the mark is only a sign.
+    static func verdict(_ result: CheckResultDisplay) -> String {
+        switch result.mark {
+        case .pass: return "Pass: " + result.text
+        case .failed: return "Failed: " + result.text
+        case .observed: return result.text
+        }
+    }
+
+    static func age(_ seconds: TimeInterval) -> String {
+        let minutes = Int(max(0, seconds) / 60)
+        if minutes < 1 { return "less than a minute ago" }
+        if minutes < 60 { return "\(minutes) min ago" }
+        return "\(minutes / 60) h ago"
+    }
+}
+
+/// The Checks entry in the sidebar: the last results, in numbers.
+struct ChecksSidebarDisplay: Equatable, Sendable {
+    let text: String
+    /// A check failed, or the saved checks cannot be used.
+    let showsMark: Bool
+
+    @MainActor
+    init(_ model: ChecksModel) {
+        self.init(state: model.state, verdicts: model.lastRuns.values.compactMap(\.result.verdict))
+    }
+
+    init(state: CheckStore.State?, verdicts: [CheckVerdict]) {
+        switch state {
+        case nil:
+            (text, showsMark) = ("", false)
+        case .unreadable?, .blocked?, .newerVersion?:
+            (text, showsMark) = ("Not available", true)
+        case .ready(let checks)?:
+            let passed = verdicts.count { $0 == .pass }, failed = verdicts.count { $0 == .failed }
+            let counts = [passed > 0 ? "\(passed) passed" : nil, failed > 0 ? "\(failed) failed" : nil].compactMap(\.self)
+            text = !counts.isEmpty ? counts.joined(separator: ", ") : checks.isEmpty ? "None yet" : "\(checks.count) saved"
+            showsMark = failed > 0
+        }
     }
 }
