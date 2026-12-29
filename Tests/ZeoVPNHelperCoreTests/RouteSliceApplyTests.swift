@@ -538,10 +538,22 @@ private final class DNSFixture: @unchecked Sendable {
     let directory: URL
     let fixture: EngineFixture
 
-    init(body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
+    init(alsoRendered: [String] = [], body: ((String) -> String)? = nil, reapTimeout: Duration? = nil, withholdKill: Bool = false,
          routeCheckInterval: Duration? = nil) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("zeo-dns-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let added = alsoRendered.enumerated().map { index, name in
+            """
+
+            resolver #\(index + 3)
+              domain   : \(name)
+              nameserver[0] : 198.51.100.53
+              flags    : Supplemental, Request A records
+              reach    : 0x00000002 (Reachable)
+              order    : 100000
+
+            """
+        }.joined()
         let dump = """
             DNS configuration
 
@@ -556,7 +568,7 @@ private final class DNSFixture: @unchecked Sendable {
               flags    : Supplemental, Request A records
               reach    : 0x00000002 (Reachable)
               order    : 100000
-
+            \(added)
             DNS configuration (for scoped queries)
 
             resolver #1
@@ -623,18 +635,19 @@ private final class DNSFixture: @unchecked Sendable {
     /// Plants `<root>/dns-pilot/grant.json` for the same request; nil `uid`
     /// arms the pilot without a grant.
     func grant(uid: UInt32? = 501, servers: [String] = ["198.51.100.53"], domains: [String] = ["corp.test"], expiresIn: Int64 = 600,
-               second: (servers: [String], domains: [String])? = nil) throws {
+               extra: [String] = [], second: (servers: [String], domains: [String])? = nil, secondExtra: [String] = [], id: UUID = UUID()) throws {
         let folder = fixture.sandbox.root + "/dns-pilot"
         if mkdir(folder, 0o700) != 0, errno != EEXIST { throw POSIXError(.EIO) }
         guard let uid else { return }
-        func entry(_ profile: ProfileID, _ servers: [String], _ domains: [String]) throws -> DNSPilotSubject {
+        func entry(_ profile: ProfileID, _ servers: [String], _ domains: [String], _ extra: [String]) throws -> DNSPilotSubject {
             try #require(DNSPilotSubject(profileID: profile, endpoint: try VPNEndpoint(host: "vpn.example.com", port: 443),
                                          serverPin: ServerPin(rawValue: "pin-sha256:" + String(repeating: "A", count: 43) + "=")!,
-                                         servers: servers.map(address), domains: domains.map { DNSDomain(rawValue: $0)! }))
+                                         servers: servers.map(address), domains: domains.map { DNSDomain(rawValue: $0)! },
+                                         extraDomains: extra.map { DNSDomain(rawValue: $0)! }))
         }
-        var entries = [try entry(profileA, servers, domains)]
-        if let second { entries.append(try entry(profileB, second.servers, second.domains)) }
-        let grant = try #require(DNSPilotGrant(id: UUID(), uid: uid, issuedAt: Self.wall - 1, expiresAt: Self.wall + expiresIn, entries: entries))
+        var entries = [try entry(profileA, servers, domains, extra)]
+        if let second { entries.append(try entry(profileB, second.servers, second.domains, secondExtra)) }
+        let grant = try #require(DNSPilotGrant(id: id, uid: uid, issuedAt: Self.wall - 1, expiresAt: Self.wall + expiresIn, entries: entries))
         let path = folder + "/grant.json"
         try? FileManager.default.removeItem(atPath: path)
         guard FileManager.default.createFile(atPath: path, contents: try grant.encoded()), chmod(path, 0o600) == 0 else { throw POSIXError(.EIO) }
@@ -712,6 +725,58 @@ struct RouteSliceScopedDNSTests {
         _ = rig.fixture.stop(lease, profileA, attempt(1))
         #expect(await eventually { (try? rig.fixture.journalEngine(lease)) == .some(nil) })
         #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("names added to a pilot grant are published with the gateway's own, to the same servers, and withdrawn together")
+    func pilotAddedNames() async throws {
+        let rig = try DNSFixture(alsoRendered: ["extra.test"])
+        try rig.grant(extra: ["extra.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        #expect(rig.status(lease)?.network?.dnsPlan?.matchDomainCount == 2)
+        let key = try #require(rig.store.keys.first)
+        let expected = try ResolverEntry(servers: [address("198.51.100.53")], matchDomains: [DNSDomain(rawValue: "corp.test")!, DNSDomain(rawValue: "extra.test")!],
+                                         interfaceName: nil)
+        #expect(rig.store.keys.count == 1 && rig.store.value(key) == .entry(expected))
+        _ = rig.fixture.stop(lease, profileA, attempt(1))
+        #expect(await eventually { rig.status(lease)?.engineState == .exited })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty)
+    }
+
+    @Test("an added name macOS does not list for the approved servers: never configured, everything withdrawn")
+    func pilotAddedNameNotRendered() async throws {
+        let rig = try DNSFixture()
+        try rig.grant(extra: ["extra.test"])
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
+    }
+
+    @Test("the same grant ID and expiry with other added names withdraws every name", arguments: [[String](), ["other.test"]])
+    func pilotAddedNamesRewritten(extra: [String]) async throws {
+        let rig = try DNSFixture(alsoRendered: ["extra.test"]), id = UUID()
+        try rig.grant(extra: ["extra.test"], id: id)
+        let (lease, _) = try await startSlice(rig.fixture, metadata: pushed)
+        #expect(await eventually { rig.status(lease)?.network?.dns == .configured })
+        try rig.grant(extra: extra, id: id)
+        rig.clockOffset.set(DNSDriver.revalidationInterval + .seconds(1))
+        #expect(await eventually { rig.status(lease)?.network?.dns == .failed })
+        #expect(rig.status(lease)?.network?.dnsDiagnosis?.failure == .activationRevoked)
+        #expect(rig.store.keys.isEmpty && rig.table.rows.isEmpty && rig.status(lease)?.engineState == .up)
+    }
+
+    @Test("an added name that competes with the other VPN's holds the later one, whichever side added it", arguments: [false, true])
+    func pilotAddedNameOverlap(laterAdds: Bool) async throws {
+        let rig = try DNSFixture()
+        try rig.grant(domains: ["corp.test"], extra: laterAdds ? [] : ["lab.test"], second: (["203.0.113.153"], [laterAdds ? "other.test" : "a.lab.test"]),
+                      secondExtra: laterAdds ? ["corp.test"] : [])
+        twoProfiles(rig)
+        let (a, _) = try await startSlice(rig.fixture, metadata: try routedMetadata(includes: ["198.51.100.0/25"], split: ["corp.test"]))
+        #expect(rig.store.keys.count == 1)
+        let b = try await startOtherWithDNS(rig, launch: 1, domain: laterAdds ? "other.test" : "a.lab.test")
+        #expect(await eventually { sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.engineState == .up })
+        #expect(sliceStatus(rig.fixture, b, profile: profileB, attempt: 2)?.network?.dnsHold == .namesHeld)
+        #expect(rig.store.keys.count == 1 && rig.status(a)?.engineState == .up)
     }
 
     @Test("a pilot partner route that goes missing withdraws DNS and its guard; the attempt stays up")

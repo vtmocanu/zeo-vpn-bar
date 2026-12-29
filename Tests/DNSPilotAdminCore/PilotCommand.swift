@@ -7,7 +7,7 @@ import VPNCore
 /// it prints, asks and writes. Runs as root through `sudo`; approvals are
 /// bound to the user who ran `sudo`.
 public struct PilotCommand {
-    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID [--beside APPROVED_ID]] | revoke"
+    public static let usage = "usage: dns-pilot-admin arm | status | approve [--days 1-30] [--only PROFILE_ID [--beside APPROVED_ID] [--also NAME]...] | revoke"
 
     public let rootPath: String
     public let owner: uid_t
@@ -53,7 +53,7 @@ public struct PilotCommand {
     }
 
     static func options(_ arguments: [String]) -> (days: Int64, scope: PilotScope)? {
-        var days: Int64?, only: ProfileID?, beside: ProfileID?, rest = arguments[...]
+        var days: Int64?, only: ProfileID?, beside: ProfileID?, also: [DNSDomain] = [], rest = arguments[...]
         while let name = rest.popFirst() {
             guard let value = rest.popFirst() else { return nil }
             switch name {
@@ -66,13 +66,17 @@ public struct PilotCommand {
             case "--beside":
                 guard beside == nil, let profile = ProfileID(rawValue: value) else { return nil }
                 beside = profile
+            case "--also":
+                guard let name = DNSDomain(rawValue: value) else { return nil }
+                also.append(name)
             default: return nil
             }
         }
         switch (only, beside) {
-        case (nil, nil): return (days ?? 30, .any)
-        case (let only?, nil): return (days ?? 30, .only(only))
-        case (let only?, let beside?) where only != beside: return (days ?? 30, .only(only, beside: beside))
+        // Added names belong to one named profile.
+        case (nil, nil) where also.isEmpty: return (days ?? 30, .any)
+        case (let only?, nil): return (days ?? 30, .only(only, also: also))
+        case (let only?, let beside?) where only != beside: return (days ?? 30, .only(only, beside: beside, also: also))
         default: return nil
         }
     }
@@ -110,6 +114,13 @@ public struct PilotCommand {
             return 1
         }
         var entries = reviewed.map(\.proposal.subject)
+        if case .only(let only, _, let also) = scope, !also.isEmpty, let index = entries.firstIndex(where: { $0.profileID == only }) {
+            guard let extended = entries[index].adding(also) else {
+                print("An added name is repeated, already asked for by the VPN, or cannot be used. Nothing was changed.")
+                return 1
+            }
+            entries[index] = extended
+        }
         let proposed = Set(entries.map(\.profileID))
         let shown = try store.grant(now: now())
         if case .valid(let standing) = shown.grant, standing.uid == uid {
@@ -133,8 +144,8 @@ public struct PilotCommand {
         }
         for (index, one) in entries.enumerated() {
             for other in entries[(index + 1)...] {
-                for name in one.domains {
-                    if let clash = other.domains.first(where: { DNSDomainOverlap.overlaps(name, $0) }) {
+                for name in one.allDomains {
+                    if let clash = other.allDomains.first(where: { DNSDomainOverlap.overlaps(name, $0) }) {
                         print("Note: two VPNs want competing names (\(name.rawValue), \(clash.rawValue)). Only the first to connect gets its DNS.")
                     }
                 }
@@ -164,6 +175,7 @@ public struct PilotCommand {
         print("    pin      \(subject.serverPin.rawValue)")
         print("    servers  \(subject.servers.map(\.rawValue).joined(separator: ", "))")
         print("    names    \(subject.domains.map(\.rawValue).joined(separator: ", "))")
+        if !subject.extraDomains.isEmpty { print("    added    \(subject.extraDomains.map(\.rawValue).joined(separator: ", "))") }
     }
 
     static func date(_ seconds: Int64) -> String {

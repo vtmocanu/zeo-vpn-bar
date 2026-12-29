@@ -1460,17 +1460,17 @@ final class EngineSupervisor: @unchecked Sendable {
               let loopback = environment.interfacePresence.index(of: "lo0")
         else { return .skipped(nil) }
         let ownProtected = report.plan.protections.compactMap { IPAddressLiteral(rawValue: $0.destination) } + report.plan.reusedHostRoutes
-        guard let plan = try? RouteSliceDNSPlan.make(.init(
+        guard let pushedPlan = try? RouteSliceDNSPlan.make(.init(
                   metadata: metadata, tunnelIndex: tunnelIndex, tunnelRoutes: report.installed, protectedAddresses: ownProtected,
                   helperTunnelHosts: helperHosts, systemResolvers: resolvers, localNetworks: lans, kernelRoutes: v4 + v6,
                   helperTunnelInterfaces: helperTunnels,
                   remainingRouteCapacity: Self.dnsRouteCapacity(report))),
               // Only servers this attempt's routes already carry: a host route
               // over the default route is not installed in this slice.
-              plan.publishes, plan.serverRoutes.isEmpty
+              pushedPlan.publishes, pushedPlan.serverRoutes.isEmpty
         else { return .skipped(nil) }
         let authorizationSubject = DNSAuthorization.Subject(profileID: engine.profileID, endpoint: subject.endpoint, pin: subject.pin,
-                                                            servers: plan.servers, domains: plan.matchDomains)
+                                                            servers: pushedPlan.servers, domains: pushedPlan.matchDomains)
         let pilot = ledger.pilotGrant(now: wall())
         let bound = DNSAuthorization.bind(ledger.fixtureActivation(now: wall(), probe: probe),
                                           subject: authorizationSubject, now: wall(), at: environment.now())
@@ -1478,6 +1478,8 @@ final class EngineSupervisor: @unchecked Sendable {
         // Unauthorized: planned on only for an armed pilot, to propose it.
         guard bound != nil || pilot.approvable else { return .skipped(pilot == .notArmed ? nil : .approvalUnreadable) }
         let mayPin = bound?.isPilot ?? true
+        // A proposal names only what the gateway asked for.
+        let plan = pushedPlan.adding(bound?.extraDomains ?? [])
         let otherDrivers = lock.withLock { dnsDrivers.filter { $0.key != leaseID } }
         let others = otherDrivers.map(\.value.driver)
         // Domains are reserved by the network section this runs in, then by
@@ -1487,7 +1489,7 @@ final class EngineSupervisor: @unchecked Sendable {
         // name.
         guard ledger.dnsResolverLeases(excludingLease: leaseID).allSatisfy({ otherDrivers[$0.key]?.attempt == $0.value }),
               !others.contains(where: { other in
-                  other.authorization.subject.domains.contains { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } }
+                  other.authorization.publishedDomains.contains { theirs in plan.matchDomains.contains { DNSDomainOverlap.overlaps($0, theirs) } }
               })
         else { return .skipped(.namesHeld) }
         // Only a pilot grant lets a partner be pinned; a fixture declares its own.

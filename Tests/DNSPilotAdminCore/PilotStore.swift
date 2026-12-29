@@ -31,23 +31,24 @@ public enum PilotScope: Equatable, Sendable {
     /// Only this profile may be waiting. Alone, it must be the whole approval.
     /// `beside` a profile this user has already approved, the approval must
     /// hold exactly the two, with that one's entry as it stands and no name
-    /// of one the same as, above or below a name of the other.
-    case only(ProfileID, beside: ProfileID? = nil)
+    /// of one the same as, above or below a name of the other. `also` are
+    /// exactly the names the user adds to what this profile asked for.
+    case only(ProfileID, beside: ProfileID? = nil, also: [DNSDomain] = [])
 
     /// Why `entries` may not become the approval; nil when they may.
     func refusal(entries: [DNSPilotSubject], waiting: [DNSPilotSubject], standing: PilotStore.Grant, uid: UInt32) -> PilotStoreFailure? {
-        guard case .only(let only, let beside) = self else { return nil }
+        guard case .only(let only, let beside, let also) = self else { return nil }
         var approved: DNSPilotGrant?
         if case .valid(let grant) = standing { approved = grant }
         if let approved, approved.uid != uid { return .otherUser }
         let wanted = [only] + (beside.map { [$0] } ?? [])
         guard entries.count == wanted.count, Set(entries.map(\.profileID)) == Set(wanted), waiting.map(\.profileID) == [only] else { return .otherProfile }
-        // What is approved for it is what it asked for.
-        guard entries.contains(waiting[0]) else { return .changed(DNSPilotProposal.fileName(for: only.rawValue)) }
+        // What is approved for it is what it asked for, with exactly the added names.
+        guard let wantedEntry = waiting[0].adding(also), entries.contains(wantedEntry) else { return .changed(DNSPilotProposal.fileName(for: only.rawValue)) }
         guard let beside else { return nil }
         guard let approved, approved.entries.allSatisfy({ wanted.contains($0.profileID) }),
               let kept = approved.entries.first(where: { $0.profileID == beside }), entries.contains(kept) else { return .otherProfile }
-        guard !waiting[0].domains.contains(where: { name in kept.domains.contains { DNSDomainOverlap.overlaps(name, $0) } }) else { return .competingNames }
+        guard !wantedEntry.allDomains.contains(where: { name in kept.allDomains.contains { DNSDomainOverlap.overlaps(name, $0) } }) else { return .competingNames }
         return nil
     }
 }

@@ -14,7 +14,7 @@ public struct DNSPilotProposal: Equatable, Sendable {
     public let subject: DNSPilotSubject
 
     public init?(uid: UInt32, proposedAt: Int64, subject: DNSPilotSubject) {
-        guard uid != 0, proposedAt > 0 else { return nil }
+        guard uid != 0, proposedAt > 0, subject.extraDomains.isEmpty else { return nil }
         self.uid = uid; self.proposedAt = proposedAt; self.subject = subject
     }
 

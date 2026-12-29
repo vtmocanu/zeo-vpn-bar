@@ -17,26 +17,44 @@ public struct DNSPilotSubject: Equatable, Sendable {
     public let endpoint: VPNEndpoint
     public let serverPin: ServerPin
     public let servers: [IPAddressLiteral]
+    /// The match domains the gateway asked for.
     public let domains: [DNSDomain]
+    /// Names the user added to an approval, answered by the same servers.
+    /// Never part of what a connection asks for, so a proposal has none.
+    public let extraDomains: [DNSDomain]
 
-    /// Nil outside the bounds, for a repeated or IPv6 server, or a repeated domain.
-    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain]) {
+    public var allDomains: [DNSDomain] { domains + extraDomains }
+
+    /// Nil outside the bounds, for a repeated or IPv6 server, a repeated
+    /// domain, or an added name that is a single label, special-purpose or
+    /// anywhere below `arpa`.
+    public init?(profileID: ProfileID, endpoint: VPNEndpoint, serverPin: ServerPin, servers: [IPAddressLiteral], domains: [DNSDomain],
+                 extraDomains: [DNSDomain] = []) {
         guard (1...Self.maximumServers).contains(servers.count), Set(servers).count == servers.count,
               servers.allSatisfy({ $0.family == .ipv4 }),
-              (1...Self.maximumDomains).contains(domains.count), Set(domains).count == domains.count
+              !domains.isEmpty, domains.count + extraDomains.count <= Self.maximumDomains,
+              Set(domains + extraDomains).count == domains.count + extraDomains.count,
+              extraDomains.allSatisfy({ $0.rawValue.contains(".") && !$0.isSpecialPurpose && !$0.rawValue.hasSuffix(".arpa") })
         else { return nil }
         self.profileID = profileID; self.endpoint = endpoint; self.serverPin = serverPin
-        self.servers = servers; self.domains = domains
+        self.servers = servers; self.domains = domains; self.extraDomains = extraDomains
     }
 
-    /// Servers and domains compare as sets; everything else exactly.
+    /// The same request with these added names in place of any it has.
+    public func adding(_ extra: [DNSDomain]) -> DNSPilotSubject? {
+        DNSPilotSubject(profileID: profileID, endpoint: endpoint, serverPin: serverPin, servers: servers, domains: domains, extraDomains: extra)
+    }
+
+    /// Whether this approves what `other`'s connection asks for. Servers and
+    /// domains compare as sets; everything else exactly. Added names are the
+    /// approval's own and are not compared.
     public func covers(_ other: DNSPilotSubject) -> Bool {
         profileID == other.profileID && endpoint == other.endpoint && serverPin == other.serverPin
             && Set(servers) == Set(other.servers) && Set(domains) == Set(other.domains)
     }
 
     init?(_ raw: JSONValue) {
-        guard case .object(let fields) = raw, Set(fields.keys) == ["profileID", "endpoint", "serverPin", "servers", "domains"],
+        guard case .object(let fields) = raw, Set(fields.keys).subtracting(["extraDomains"]) == ["profileID", "endpoint", "serverPin", "servers", "domains"],
               case .string(let profileText)? = fields["profileID"], let profileID = ProfileID(rawValue: profileText),
               profileID.rawValue == profileText,
               case .object(let endpointFields)? = fields["endpoint"], Set(endpointFields.keys) == ["host", "port"],
@@ -44,17 +62,25 @@ public struct DNSPilotSubject: Equatable, Sendable {
               case .number(let portToken)? = endpointFields["port"], let port = integerValue(from: portToken),
               let endpoint = try? VPNEndpoint(host: host, port: port), endpoint.host == host,
               case .string(let pinText)? = fields["serverPin"], let pin = ServerPin(rawValue: pinText), pin.rawValue == pinText,
-              let serverTexts = Self.strings(fields["servers"]), let domainTexts = Self.strings(fields["domains"])
+              let serverTexts = Self.strings(fields["servers"]), let domainTexts = Self.strings(fields["domains"]),
+              // Absent when there are none, never empty: one spelling.
+              let extraTexts = fields["extraDomains"] == nil ? [] : Self.strings(fields["extraDomains"]),
+              fields["extraDomains"] == nil || !extraTexts.isEmpty
         else { return nil }
         // Only canonical spellings: what the user was shown is what is meant.
         let servers = serverTexts.compactMap(IPAddressLiteral.init(rawValue:)), domains = domainTexts.compactMap(DNSDomain.init(rawValue:))
-        guard servers.map(\.rawValue) == serverTexts, domains.map(\.rawValue) == domainTexts else { return nil }
-        self.init(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains)
+        let extra = extraTexts.compactMap(DNSDomain.init(rawValue:))
+        guard servers.map(\.rawValue) == serverTexts, domains.map(\.rawValue) == domainTexts, extra.map(\.rawValue) == extraTexts else { return nil }
+        self.init(profileID: profileID, endpoint: endpoint, serverPin: pin, servers: servers, domains: domains, extraDomains: extra)
     }
 
     var fields: [String: Any] {
-        ["profileID": profileID.rawValue, "endpoint": ["host": endpoint.host, "port": endpoint.port] as [String: Any],
-         "serverPin": serverPin.rawValue, "servers": servers.map(\.rawValue), "domains": domains.map(\.rawValue)]
+        var fields: [String: Any] = [
+            "profileID": profileID.rawValue, "endpoint": ["host": endpoint.host, "port": endpoint.port] as [String: Any],
+            "serverPin": serverPin.rawValue, "servers": servers.map(\.rawValue), "domains": domains.map(\.rawValue),
+        ]
+        if !extraDomains.isEmpty { fields["extraDomains"] = extraDomains.map(\.rawValue) }
+        return fields
     }
 
     private static func strings(_ value: JSONValue?) -> [String]? {
@@ -147,6 +173,12 @@ public struct DNSPilotGrant: Equatable, Sendable {
     public func decision(for subject: DNSPilotSubject, uid: UInt32) -> Decision {
         guard uid == self.uid, let entry = entries.first(where: { $0.profileID == subject.profileID }) else { return .notGranted }
         return entry.covers(subject) ? .authorized : .changed
+    }
+
+    /// The names the user added for exactly this attempt; nil unless authorized.
+    public func extraDomains(for subject: DNSPilotSubject, uid: UInt32) -> [DNSDomain]? {
+        guard decision(for: subject, uid: uid) == .authorized else { return nil }
+        return entries.first { $0.profileID == subject.profileID }?.extraDomains
     }
 }
 

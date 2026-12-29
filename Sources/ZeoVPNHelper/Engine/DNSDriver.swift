@@ -32,6 +32,11 @@ struct DNSAuthorization: Equatable, Sendable {
     let subject: Subject
     /// `expiresAt` on the monotonic clock, as of binding.
     let expiryInstant: ContinuousClock.Instant
+    /// Names the pilot grant adds to the subject's own; a fixture adds none.
+    var extraDomains: [DNSDomain] = []
+
+    /// Every name this publication answers for.
+    var publishedDomains: [DNSDomain] { subject.domains + extraDomains }
 
     /// The partners the source declares unused; a pilot grant declares none.
     var unusedPartners: Set<IPAddressLiteral> {
@@ -52,9 +57,9 @@ struct DNSAuthorization: Equatable, Sendable {
     /// `uid` is the connecting client's, as the kernel reported it; nil never binds.
     static func bind(_ read: PilotGrantRead, uid: UInt32?, subject: Subject, now: Int64, at instant: ContinuousClock.Instant) -> DNSAuthorization? {
         guard case .active(let grant) = read, now < grant.expiresAt, let uid, let wanted = subject.pilotSubject,
-              grant.decision(for: wanted, uid: uid) == .authorized else { return nil }
+              let extra = grant.extraDomains(for: wanted, uid: uid) else { return nil }
         return DNSAuthorization(source: .pilot(grantID: grant.id, uid: uid), expiresAt: grant.expiresAt, subject: subject,
-                                expiryInstant: instant.advanced(by: .seconds(max(grant.expiresAt - now, 0))))
+                                expiryInstant: instant.advanced(by: .seconds(max(grant.expiresAt - now, 0))), extraDomains: extra)
     }
 
     /// Both clocks must be before the expiry; then a fresh read must match.
@@ -69,7 +74,7 @@ struct DNSAuthorization: Equatable, Sendable {
         guard case .pilot(let grantID, let uid) = source, instant < expiryInstant, now < expiresAt,
               case .active(let grant) = read, grant.id == grantID, grant.expiresAt == expiresAt,
               let wanted = subject.pilotSubject else { return false }
-        return grant.decision(for: wanted, uid: uid) == .authorized
+        return grant.extraDomains(for: wanted, uid: uid) == extraDomains
     }
 
     /// Reads only the source this authorization came from.

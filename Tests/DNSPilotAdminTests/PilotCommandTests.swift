@@ -27,7 +27,9 @@ private final class Sandbox {
     }
     deinit { try? FileManager.default.removeItem(atPath: root) }
 
-    func run(_ arguments: String...) -> Int32 {
+    func run(_ arguments: String...) -> Int32 { run(arguments) }
+
+    func run(_ arguments: [String]) -> Int32 {
         PilotCommand(rootPath: root, owner: getuid(), uid: 501, now: { self.time }, interactive: interactive, print: { self.output.append($0) }, ask: { _ in
             self.onAsk?()
             return self.answers.isEmpty ? nil : self.answers.removeFirst()
@@ -227,6 +229,53 @@ struct PilotCommandTests {
         let both = try #require(box.grant)
         #expect(Set(both.entries.map(\.profileID.rawValue)) == [profileA, profileB] && both.entries.contains(first.entries[0]))
         #expect(both.id != first.id && box.files == ["grant.json"])
+    }
+
+    @Test("added names: shown apart, written for the named profile only, kept beside it, and refused when they compete or cannot be used")
+    func addedNames() throws {
+        let box = try Sandbox()
+        try box.propose()
+        for bad in [["approve", "--also", "extra.example"], ["approve", "--only", profileA, "--also", "Extra.example"], ["approve", "--only", profileA, "--also"]] {
+            box.answers = ["yes"]
+            #expect(box.run(bad) == 2 && box.answers.count == 1)
+        }
+        for bad in ["corp.example", "example", "printer.local", "2.0.192.in-addr.arpa", "8.b.d.0.1.0.0.2.ip6.arpa"] {
+            #expect(box.run("approve", "--only", profileA, "--also", bad) == 1 && box.grant == nil && box.answers.count == 1)
+        }
+        #expect(box.run("approve", "--only", profileA, "--also", "extra.example", "--also", "two.example") == 0)
+        let first = try #require(box.grant)
+        #expect(first.entries[0].domains.map(\.rawValue) == ["corp.example"])
+        #expect(first.entries[0].extraDomains.map(\.rawValue) == ["extra.example", "two.example"])
+        #expect(box.output.contains("    names    corp.example") && box.output.contains("    added    extra.example, two.example"))
+        // The other profile may not take a name below an added one, nor add one that competes.
+        box.answers = ["yes"]
+        try box.propose(profileB, domains: ["a.extra.example"])
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA) == 1 && box.grant == first)
+        try box.propose(profileB, domains: ["lab.example"])
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA, "--also", "a.extra.example") == 1 && box.grant == first && box.answers.count == 1)
+        #expect(box.run("approve", "--only", profileB, "--beside", profileA, "--also", "more.example") == 0)
+        let both = try #require(box.grant)
+        #expect(both.entries.contains(first.entries[0]) && both.entries.first { $0.profileID.rawValue == profileB }?.extraDomains.map(\.rawValue) == ["more.example"])
+    }
+
+    @Test("the commit's lock refuses added names that are not exactly the ones shown")
+    func addedNamesUnderTheLock() throws {
+        let box = try Sandbox()
+        try box.propose()
+        let store = try PilotStore.open(rootPath: box.root, owner: getuid())
+        let reviewed = try store.proposals(uid: 501), asked = try #require(reviewed.first).proposal.subject
+        let shown = [DNSDomain(rawValue: "extra.example")!], other = [DNSDomain(rawValue: "other.example")!]
+        func commit(_ extra: [DNSDomain], also: [DNSDomain]) throws {
+            let entry = try #require(asked.adding(extra))
+            let grant = try #require(DNSPilotGrant(id: UUID(), uid: 501, issuedAt: now, expiresAt: now + 60, entries: [entry]))
+            try store.commit(grant, reviewed: reviewed, replacing: nil, scope: .only(asked.profileID, also: also), now: now)
+        }
+        for (extra, also) in [(other, shown), ([], shown), (shown, []), (shown + other, shown)] {
+            #expect(throws: PilotStoreFailure.changed(DNSPilotProposal.fileName(for: profileA))) { try commit(extra, also: also) }
+            #expect(box.grant == nil)
+        }
+        try commit(shown, also: shown)
+        #expect(box.grant?.entries.first?.extraDomains == shown)
     }
 
     @Test("beside an approved profile, the commit's lock refuses a changed kept entry, a third profile and another user's approval")

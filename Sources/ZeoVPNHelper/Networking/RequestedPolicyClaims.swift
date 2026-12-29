@@ -197,13 +197,8 @@ enum RequestedPolicyClaims {
     }
 
     static func specialDomainReason(_ domain: DNSDomain) -> DomainReason? {
-        let name = domain.rawValue
-        if name == "local" || name.hasSuffix(".local") || name == "localhost" || name.hasSuffix(".localhost")
-            || name == "home.arpa" || name.hasSuffix(".home.arpa") || name == "arpa"
-            || name == "in-addr.arpa" || name == "ip6.arpa" {
-            return .specialPurpose
-        }
-        if !name.contains(".") { return .requiresVPNWideDNS }
+        if domain.isSpecialPurpose { return .specialPurpose }
+        if !domain.rawValue.contains(".") { return .requiresVPNWideDNS }
         return nil
     }
 }

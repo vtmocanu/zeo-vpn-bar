@@ -91,6 +91,12 @@ enum RouteSliceDNSPlan {
 
         /// Publish only with at least one usable server and one domain.
         var publishes: Bool { !servers.isEmpty && !matchDomains.isEmpty }
+
+        /// This plan with the names an approval adds; servers and routes stay.
+        func adding(_ extra: [DNSDomain]) -> Plan {
+            Plan(servers: servers, serverRoutes: serverRoutes, pinnedRoutes: pinnedRoutes, matchDomains: matchDomains + extra,
+                 skippedServers: skippedServers, skippedDomains: skippedDomains)
+        }
     }
 
     enum Refusal: Error, Equatable, Sendable {

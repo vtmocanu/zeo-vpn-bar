@@ -94,6 +94,36 @@ struct DNSPilotGrantTests {
         #expect(grant.decision(for: try subject(domains: ["corp.example"]), uid: 501) == .changed)
     }
 
+    @Test("added names: read back as written, absent when none, bounded, and authorizing nothing the gateway did not ask for")
+    func addedNames() throws {
+        let asked = try subject()
+        let extended = try #require(asked.adding([domain("extra.example"), domain("two.example")]))
+        let plain = try grant().encoded()
+        #expect(!String(decoding: plain, as: UTF8.self).contains("extraDomains"))
+        let grant = try grant(entries: [extended])
+        #expect(try DNSPilotGrant.parse(grant.encoded(), now: now) == grant)
+        #expect(grant.decision(for: asked, uid: 501) == .authorized)
+        #expect(grant.extraDomains(for: asked, uid: 501)?.map(\.rawValue) == ["extra.example", "two.example"])
+        #expect(grant.extraDomains(for: asked, uid: 502) == nil)
+        // A gateway that now asks for an added name itself is a new request.
+        #expect(grant.decision(for: try subject(domains: ["corp.example", "lab.example", "extra.example"]), uid: 501) == .changed)
+        for refused in ["corp.example", "example", "printer.local", "host.localhost", "home.arpa", "in-addr.arpa", "2.0.192.in-addr.arpa",
+                        "8.b.d.0.1.0.0.2.ip6.arpa", "e164.arpa"] {
+            #expect(asked.adding([domain(refused)]) == nil)
+        }
+        #expect(asked.adding([domain("extra.example"), domain("extra.example")]) == nil)
+        #expect(asked.adding((0..<62).map { domain("n\($0).example") }) != nil && asked.adding((0..<63).map { domain("n\($0).example") }) == nil)
+        // A connection's proposal never carries any.
+        #expect(DNSPilotProposal(uid: 501, proposedAt: now, subject: extended) == nil)
+        for value in [[String](), ["Extra.example"], ["corp.example"], ["local"], ["2.0.192.in-addr.arpa"]] {
+            #expect(try refusal { root in
+                var entries = root["entries"] as? [[String: Any]] ?? []
+                entries[0]["extraDomains"] = value
+                root["entries"] = entries
+            } == .invalidEntry)
+        }
+    }
+
     @Test("domains overlap when equal or nested on a label boundary")
     func overlap() {
         #expect(DNSDomainOverlap.overlaps(domain("lab.example"), domain("lab.example")))
@@ -117,10 +147,17 @@ struct DNSPilotGrantTests {
         #expect(!bound.holds(.active(grant), now: now + 600, at: instant))
         #expect(!bound.holds(.active(grant), now: now, at: instant.advanced(by: .seconds(600))))
         #expect(!bound.holds(PilotGrantRead.absent, now: now, at: instant) && !bound.holds(FixtureActivationRead.absent, now: now, at: instant))
+        // The added names are bound with the grant.
+        let added = try #require(base.adding([domain("extra.example")]))
+        let extended = try self.replacement(id: grantID, entries: [added])
+        let wider = try #require(DNSAuthorization.bind(.active(extended), uid: 501, subject: wanted, now: now, at: instant))
+        #expect(bound.publishedDomains == base.domains && wider.publishedDomains == base.domains + [domain("extra.example")])
+        #expect(wider.holds(.active(extended), now: now, at: instant) && !wider.holds(.active(grant), now: now, at: instant))
+        #expect(!bound.holds(.active(extended), now: now, at: instant))
         let replacement = try self.replacement()
         #expect(!bound.holds(.active(replacement), now: now, at: instant))
     }
 
-    private func replacement() throws -> DNSPilotGrant { try grant(id: UUID()) }
+    private func replacement(id: UUID = UUID(), entries: [DNSPilotSubject]? = nil) throws -> DNSPilotGrant { try grant(id: id, entries: entries) }
 }
 #endif
